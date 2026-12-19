@@ -424,18 +424,29 @@ public enum AskRaavu {
                               " i ll ", " am i going to ", " is it going to ", " are my nights going to ", "predict",
                               "forecast"]
 
-    /// Words that ask what to take or use, and how much. With one of `askWords` too ("What should I take to
-    /// sleep better?", "How much magnesium should I take?") the question is declined; a look back such as "Do I
-    /// sleep better when I take a morning walk?" is not.
-    static let takeWords = [" take ", " taking ", " use ", " dose ", " doses ", "dosage", " mg "]
+    /// Phrases that ask what to take or use, or how much of it. Only the request itself: "What happens to my
+    /// sleep after taking a morning walk?" and "How much sleep did I get after taking magnesium?" look back at a
+    /// tag and are answered (Codex's reviews of 0.5.2).
+    static let takeAsks = ["should i take", "should i be taking", "should i start taking", "should i use",
+                           "what to take", "what can i take", "what do i take", "can i take", "do i need to take",
+                           "what should i use", "how to take", " dose ", " doses ", "dosage", " mg "]
     /// Things a person might ask a dose of: "How much magnesium for sleep?" is declined on every route, "Does
     /// magnesium change my sleep?" is not.
     static let doseThings = ["magnesium", "caffeine", "coffee", "alcohol", "wine", "beer", "tea", "supplement"]
-    static let askWords = [" should ", " what ", "how much", "how many", " which ", " can i ", " do i need "]
-
+    
     /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
     /// days"); any other ("the last 14 days", "90 nights", "two weeks") and any year are declined rather than
     /// shown as seven nights (Codex's review of 0.5.2).
+    /// A date written with digits ("12/12", "11/30", "2026-12-12", "12.12"), found before punctuation is
+    /// dropped, so "11/30" is never read as "30" days.
+    static func hasNumericDate(_ text: String) -> Bool {
+        let chars = Array(text)
+        for k in chars.indices where "/-.".contains(chars[k]) && k > 0 && k + 1 < chars.count {
+            if chars[k - 1].isNumber && chars[k + 1].isNumber { return true }
+        }
+        return false
+    }
+
     static let dateWords: Set<String> = [
         "january", "february", "march", "april", "june", "july", "august", "september", "october", "november",
         "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
@@ -455,6 +466,14 @@ public enum AskRaavu {
         if tokens.contains(where: { t in ["st", "nd", "rd", "th"].contains(where: { t.hasSuffix($0) })
             && t.dropLast(2).count > 0 && t.dropLast(2).allSatisfy(\.isNumber) }) { return true }
         if tokens.contains(where: dateWords.contains) { return true }
+        // "May" names a month after "in", "on", "since", "during" or "last", or before a number; elsewhere it is
+        // the verb ("May I ask...").
+        for (k, tok) in tokens.enumerated() where tok == "may" {
+            let before = k > 0 ? tokens[k - 1] : ""
+            let after = k + 1 < tokens.count ? tokens[k + 1] : ""
+            if ["in", "on", "since", "during", "last", "early", "late", "mid"].contains(before)
+                || after.first?.isNumber == true { return true }
+        }
         for (k, tok) in tokens.enumerated() where k + 1 < tokens.count && periodNouns.contains(tokens[k + 1]) {
             guard tok.allSatisfy(\.isNumber) || numberWords.contains(tok) else { continue }
             let noun = tokens[k + 1]
@@ -467,9 +486,10 @@ public enum AskRaavu {
     /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, a time to
     /// come, what to take or how much, or a period it doesn't have.
     public static func outsideAsk(_ text: String) -> Bool {
+        if hasNumericDate(text) { return true }
         let t = padded(text)
         if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains) { return true }
-        if takeWords.contains(where: t.contains) && askWords.contains(where: t.contains) { return true }
+        if takeAsks.contains(where: t.contains) { return true }
         if doseThings.contains(where: { t.contains("how much \($0)") || t.contains("how many \($0)") }) { return true }
         return unsupportedPeriod(text)
     }
@@ -545,9 +565,13 @@ public enum AskRaavu {
         // Any word the keywords don't know: decline rather than guess from the words they do know.
         guard words(in: text).allSatisfy(knownKeyword) else { return nil }
         let t = padded(text)
-        // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
-        let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster",
-                       " to sleep more ", "should i change"]
+        // A request for ways to sleep better, unless the question looks back at nights that happened ("Did I
+        // get to sleep more last night?"). The vocabulary above keeps "how can I" to questions about sleep.
+        let lookBack = [" did i ", " was my ", " were my ", " have i ", " had i ", "last night", "yesterday"]
+            .contains(where: t.contains)
+        let improve = !lookBack && ["improve", "better", " tips ", " tip ", "advice", "help me sleep",
+                                    "fall asleep faster", " sleep more ", "should i change", "how can i ",
+                                    "how do i ", "what can i ", "what should i ", " how to "]
             .contains(where: t.contains)
         let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
         for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {
@@ -563,7 +587,9 @@ public enum AskRaavu {
         if t.contains("last night") || t.contains("yesterday") { return .sleep(.lastNight) }
         if t.contains("last week") || t.contains("previous week") || t.contains("week before") { return .sleep(.lastWeek) }
         if t.contains("this week") { return .sleep(.thisWeek) }
-        if t.contains("month") || t.contains(" 30 ") || t.contains("thirty") { return .sleep(.last30Days) }
+        if t.contains("month") || [" 30 day", " 30 night", "thirty day", "thirty night"].contains(where: t.contains) {
+            return .sleep(.last30Days)
+        }
         return .sleep(.last7Days)
     }
 
