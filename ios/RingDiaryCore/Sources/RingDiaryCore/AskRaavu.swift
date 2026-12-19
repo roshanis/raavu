@@ -1,13 +1,13 @@
 import Foundation
 
 // AskRaavu: "Ask Raavu", questions about your own nights. The person taps a ready question or types one.
-// Everything that decides the answer is here, in plain Swift: which question it is (`AskQuery`) and the facts
-// for it from the last 30 days on this phone (`facts`). Apple Intelligence, when the person turns it on, does
-// two small jobs in the app: it sorts a typed question into one of the fixed labels (`label(of:)` reads its
-// reply), and it words the facts as a short answer, shown only when it passes RingKit's `AskCheck` (every
-// number one of the facts' own, every word from the facts or a fixed list). Without it, or when it declines, is slow
-// or fails the check, typed questions go through `match` (fixed keywords) and the answer is the facts
-// themselves. Nothing leaves the phone. It changes no score and no data.
+// Everything that decides the answer is here, in plain Swift: which question it is (`AskQuery`, `understand`)
+// and the facts for it from the last 30 days on this phone (`facts`). Apple Intelligence, when the person turns it
+// on, has one job: it sorts a typed question into one of the fixed labels (`sorted(of:)` reads its reply). It
+// writes nothing the screen shows (0.5.2): the answer is always the facts as written here. Without it, or when
+// it fails or replies with no label, typed questions go through `match` (fixed keywords). A question about
+// something Ask has no numbers for, a time to come, what to take, or a period it doesn't have is declined on
+// every route (`outsideAsk`). Nothing leaves the phone. It changes no score and no data.
 
 /// What a question asks.
 public enum AskTopic: String, CaseIterable, Sendable {
@@ -77,8 +77,8 @@ public struct AskNight: Equatable, Sendable {
     }
 }
 
-/// The answer's facts: a short title and the lines, each a whole sentence. Shown as they are when no worded
-/// answer passes, and always under "Show the numbers".
+/// The answer's facts: a short title and the lines, each a whole sentence. Always shown as they are: the
+/// model never writes any of the answer (0.5.2).
 public struct AskFacts: Equatable, Sendable {
     public var title: String
     public var lines: [String]
@@ -347,29 +347,164 @@ public enum AskRaavu {
 
     // MARK: understanding a typed question
 
-    /// Reads the model's reply as a label ("sleep last_week", "tag alcohol", "improve_sleep"), or nil for
-    /// "none" and anything else.
-    public static func label(of reply: String) -> AskQuery? {
+    /// What the model's sorting reply says: one of the labels, a plain "none" (the question is not one Ask
+    /// answers), or something that is neither.
+    public enum Sorted: Equatable, Sendable {
+        case query(AskQuery)
+        case declined
+        case unreadable
+    }
+
+    /// Reads the model's reply. "none" is a refusal and stays one: it is never retried through the keywords.
+    /// A label with a period or tag that does not exist ("sleep next_year", "tag pizza") is unreadable, not a
+    /// guess at the nearest label.
+    public static func sorted(of reply: String) -> Sorted {
         let words = reply.lowercased()
             .replacingOccurrences(of: "`", with: " ").replacingOccurrences(of: "\"", with: " ")
             .replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: ":", with: " ")
             .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "," }).map(String.init)
-        guard let first = words.first else { return nil }
+        guard let first = words.first else { return .unreadable }
         switch first {
+        case "none":
+            return .declined
         case "sleep":
-            guard words.count >= 2, let p = AskPeriod(rawValue: words[1]) else { return .sleep(.last7Days) }
-            return .sleep(p)
+            guard words.count >= 2 else { return .query(.sleep(.last7Days)) }
+            guard let p = AskPeriod(rawValue: words[1]) else { return .unreadable }
+            return .query(.sleep(p))
         case "tag":
-            guard words.count >= 2, let t = TagKind(rawValue: words[1]) else { return nil }
-            return .tag(t)
+            guard words.count >= 2, let t = TagKind(rawValue: words[1]) else { return .unreadable }
+            return .query(.tag(t))
         case "improve_sleep":
-            return .improveSleep
+            return .query(.improveSleep)
         default:
             // A label without its first word ("cold_shower", "last_week"), as the model sometimes replies.
-            if let t = TagKind(rawValue: first) { return .tag(t) }
-            if let p = AskPeriod(rawValue: first) { return .sleep(p) }
-            return nil
+            if let t = TagKind(rawValue: first) { return .query(.tag(t)) }
+            if let p = AskPeriod(rawValue: first) { return .query(.sleep(p)) }
+            return .unreadable
         }
+    }
+
+    /// Reads the model's reply as a label ("sleep last_week", "tag alcohol", "improve_sleep"), or nil for
+    /// "none" and anything else.
+    public static func label(of reply: String) -> AskQuery? {
+        if case .query(let q) = sorted(of: reply) { return q }
+        return nil
+    }
+
+    /// The question Ask answers for a typed text, or nil to say it can't answer that yet. A text about
+    /// something Ask has no numbers for is declined whatever the model said. The model's "none" is declined
+    /// too. Only when the model is off, failed, or replied something unreadable do the fixed keywords decide.
+    public static func understand(_ text: String, model: Sorted?) -> AskQuery? {
+        if outsideAsk(text) { return nil }
+        switch model {
+        case .query(let q): return q
+        case .declined: return nil
+        case .unreadable, nil: return match(text)
+        }
+    }
+
+    /// Words for things Ask has no numbers for, or that ask what to take or use. A question with any of them
+    /// is declined, even when it also says sleep ("How was my resting heart rate last week?", "How much water
+    /// should I drink?").
+    static let outsideWords = [
+        "heart", "pulse", "bpm", "hrv", "resting", "oxygen", "spo2", "blood", "temperature", "breath",
+        "steps", "step count", "calorie", "weight", "readiness", "score",
+        "water", "hydrat", "juice", "milk", "soda",
+        "pill", "medicine", "medication", "prescri", "drug", "supplement", "cure", "disorder",
+        "doctor",
+        // Stems of named conditions and sleep aids, so a question about one is declined on every route,
+        // the model's included (Antigravity's review of 0.5.2). Stems, so the app's texts hold no such name.
+        "insomn", "apne", "apnoe", "narcolep", "melaton", "diagno", "sympt", "snor", "restless leg",
+    ]
+
+    /// Words that ask about a time to come. Ask only has nights that already happened, so "How much sleep will I
+    /// get tomorrow?" is declined, never answered with last week (Codex's review of 0.5.2). Only phrases that
+    /// predict: "going to the gym" is a place, not a forecast.
+    static let futureWords = ["tomorrow", "tonight", "next week", "next month", "next night", " will i ", " will my ",
+                              " i ll ", " am i going to ", " is it going to ", " are my nights going to ", "predict",
+                              "forecast"]
+
+    /// Words that ask what to take or use, and how much. With one of `askWords` too ("What should I take to
+    /// sleep better?", "How much magnesium should I take?") the question is declined; a look back such as "Do I
+    /// sleep better when I take a morning walk?" is not.
+    static let takeWords = [" take ", " use ", " dose ", " doses ", "dosage", " mg "]
+    static let askWords = [" should ", " what ", "how much", "how many", " which ", " can i ", " do i need "]
+
+    /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
+    /// days"); any other ("the last 14 days", "90 nights", "two weeks") and any year are declined rather than
+    /// shown as seven nights (Codex's review of 0.5.2).
+    static let periodNouns: Set<String> = ["day", "days", "night", "nights", "week", "weeks", "month", "months"]
+    static let numberWords: Set<String> = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "hundred",
+    ]
+    static func unsupportedPeriod(_ text: String) -> Bool {
+        let tokens = padded(text).split(separator: " ").map(String.init)
+        if tokens.contains(where: { ["year", "years", "fortnight", "decade"].contains($0) }) { return true }
+        for (k, tok) in tokens.enumerated() where k + 1 < tokens.count && periodNouns.contains(tokens[k + 1]) {
+            guard tok.allSatisfy(\.isNumber) || numberWords.contains(tok) else { continue }
+            let noun = tokens[k + 1]
+            let ok = ["7", "seven", "30", "thirty"].contains(tok) && ["day", "days", "night", "nights"].contains(noun)
+            if !ok { return true }
+        }
+        return false
+    }
+
+    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, a time to
+    /// come, what to take or how much, or a period it doesn't have.
+    public static func outsideAsk(_ text: String) -> Bool {
+        let t = padded(text)
+        if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains) { return true }
+        if takeWords.contains(where: t.contains) && askWords.contains(where: t.contains) { return true }
+        return unsupportedPeriod(text)
+    }
+
+    /// Every word the fixed keywords accept in a question. Without a model nothing reads the meaning, so a
+    /// question with any other word is declined rather than matched on the words it shares with a real one
+    /// (a request about something else that also says "sleep better" gets no sleep tips). Joining words,
+    /// question words, words about nights and periods, and every word of the tags' names and keywords.
+    static let keywordVocabulary: Set<String> = {
+        var known = Set<String>([
+            "a", "about", "affect", "affected", "affects", "after", "afternoon", "all", "am", "an", "and", "any",
+            "are", "as", "asleep", "at", "average", "bad", "badly", "be", "bed", "bedtime", "been", "before",
+            "better", "but", "by", "can", "change", "changed", "changes", "could", "d", "day", "days", "deeper",
+            "did", "differ", "difference", "different", "differently", "do", "does", "doing", "during", "early",
+            "earlier", "effect", "effects", "enough", "evening", "evenings", "ever", "fall", "falling", "faster",
+            "few", "for", "from", "get", "getting", "go", "good", "got", "had", "has", "have", "help", "helps",
+            "how", "i", "if", "impact", "improve", "improving", "in", "is", "it", "its", "just", "last", "late",
+            "lately", "later", "less", "like", "ll", "long", "longer", "look", "looks", "lot", "m", "make",
+            "makes", "many", "me", "mess", "month", "more", "morning", "much", "my", "night", "nights", "of",
+            "often", "on", "or", "past", "previous", "problem", "quicker", "quality", "re", "really", "recent",
+            "recently", "rest", "rested", "s", "shorter", "should", "sleep", "sleeping", "slept", "so", "some",
+            "t", "tag", "tagged", "take", "taking", "than", "that", "the", "them", "then", "there", "these",
+            "they", "thirty", "this", "those", "time", "times", "tip", "tips", "to", "total", "usual", "usually",
+            "ve", "wake", "waking", "was", "way", "week", "weeks", "well", "went", "were", "what", "when",
+            "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
+            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give", "over", "happen",
+            "happens", "going", "show", "anything", "work", "watching", "eating", "one", "use", "when", "worse",
+            "night", "week", "where", "which", "like",
+        ])
+        for (tag, keys) in tagWords {
+            for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
+                + AskRaavu.words(in: tag.rawValue) { known.insert(w) }
+        }
+        return known
+    }()
+
+    /// A word the keywords know, or its plural ("workouts", "flights", "showers").
+    static func knownKeyword(_ w: String) -> Bool {
+        keywordVocabulary.contains(w) || (w.hasSuffix("s") && keywordVocabulary.contains(String(w.dropLast())))
+    }
+
+    /// `text` lowercased with every mark that is not a letter or digit turned into a space, and a space at each
+    /// end, so " rest " finds "Help me get better rest." and "rest!" alike.
+    static func padded(_ text: String) -> String {
+        " " + String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }) + " "
+    }
+
+    /// The ASCII letter runs of `text`, lowercased ("what's" gives "what" and "s").
+    static func words(in text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !($0.isASCII && $0.isLetter) }).map(String.init)
     }
 
     /// Words that name each tag in a typed question.
@@ -388,14 +523,22 @@ public enum AskRaavu {
         (.lateScreen, ["screen", "phone in bed", "tv", "netflix", "scrolling", "laptop"]),
     ]
 
-    /// The question for a typed text by fixed keywords, without any model, or nil.
+    /// The question for a typed text by fixed keywords, without any model, or nil. Declines what `outsideAsk`
+    /// names and any question with a word outside `keywordVocabulary`.
     public static func match(_ text: String) -> AskQuery? {
-        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ") + " "
-        let improve = ["improve", "better", "tips", "tip", "advice", "help me sleep", "how can i", "how do i",
-                       "how should i", "fall asleep faster"].contains(where: t.contains)
-        let sleepWord = ["sleep", "slept", "night", "bed", "rest"].contains(where: t.contains)
+        if outsideAsk(text) { return nil }
+        // Any word the keywords don't know: decline rather than guess from the words they do know.
+        guard words(in: text).allSatisfy(knownKeyword) else { return nil }
+        let t = padded(text)
+        // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
+        let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster",
+                       " sleep more ", "should i change"]
+            .contains(where: t.contains)
+        let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
         for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {
-            if improve && !["affect", "change", "does", "impact", "effect"].contains(where: t.contains) {
+            // "Are my rest days better nights?" and "Do I sleep better after a workout?" ask about the tag.
+            if improve && !["affect", "change", "does", "impact", "effect", " are ", " do i ", " is my "]
+                .contains(where: t.contains) {
                 break
             }
             return .tag(tag)
@@ -403,14 +546,14 @@ public enum AskRaavu {
         if improve && sleepWord { return .improveSleep }
         guard sleepWord else { return nil }
         if t.contains("last night") || t.contains("yesterday") { return .sleep(.lastNight) }
-        if t.contains("last week") || t.contains("previous week") { return .sleep(.lastWeek) }
+        if t.contains("last week") || t.contains("previous week") || t.contains("week before") { return .sleep(.lastWeek) }
         if t.contains("this week") { return .sleep(.thisWeek) }
-        if t.contains("month") || t.contains("30") { return .sleep(.last30Days) }
+        if t.contains("month") || t.contains(" 30 ") || t.contains("thirty") { return .sleep(.last30Days) }
         return .sleep(.last7Days)
     }
 
     /// What the screen says when a typed question is neither understood nor matched.
-    public static let notUnderstood = "I can answer questions about your sleep over a period, how a Daily tag "
+    public static let notUnderstood = "I can't answer that yet. I can answer questions about your sleep over a period, how a Daily tag "
         + "such as travel or alcohol lines up with your nights, and how you might sleep better. Try one of the "
         + "questions above."
 
@@ -438,19 +581,6 @@ public enum AskRaavu {
         + "tag late_screen: whether screens late in the evening line up with their nights\n"
         + "improve_sleep: how they could sleep better\n"
         + "none: anything else\n"
-
-    /// Instructions for wording the facts as an answer.
-    public static let wordInstructions = "You answer a person's question about their own sleep tracker in two to "
-        + "four short sentences, speaking to them as you. Start with the answer itself, not with I. Use only the facts you are given. Write every number "
-        + "exactly as it appears in the facts and add no other numbers. Say how things compare only with the "
-        + "words the facts use, such as more, less, longer or shorter. Keep any idea from the facts as it is. "
-        + "Do not say that one thing brings about another. Do not name any condition and give no health advice. "
-        + "Present an idea as an idea to try, never as something they already did. Plain, warm and calm."
-
-    /// The prompt for wording: the question and the facts.
-    public static func wordPrompt(question: String, facts: AskFacts) -> String {
-        "Question: " + question.prefix(300) + "\n\nFacts:\n" + facts.lines.map { "- " + $0 }.joined(separator: "\n")
-    }
 
     // MARK: sample mode
 

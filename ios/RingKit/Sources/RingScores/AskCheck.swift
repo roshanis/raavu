@@ -28,7 +28,7 @@ public enum AskCheck {
         "idea", "if", "in", "into", "is", "it", "its", "just", "keep", "keeping", "last", "like", "likely",
         "little", "look", "looked", "looks", "m", "h", "bpm", "made", "makes", "many", "may", "maybe", "means",
         "might", "minute", "minutes", "morning", "mornings", "my", "next", "night", "nights", "notice", "noticed", "now",
-        "of", "often", "on", "one", "or", "other", "others", "our", "out", "overall", "past", "pattern",
+        "of", "often", "on", "one", "or", "other", "others", "our", "out", "own", "overall", "past", "pattern",
         "per", "perhaps", "period", "recent", "recently", "recorded", "rest", "rested", "roughly", "routine", "saw",
         "see", "seem", "seems", "should", "show", "showed", "shows", "since", "slept", "sleep", "sleeping", "so",
         "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those",
@@ -161,6 +161,9 @@ public enum AskCheck {
         text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// The whole-answer check of 0.5.0 and 0.5.1. Since 0.5.2 the app shows no model-written text at all (the
+    /// answer is always AskRaavu's own sentences), so nothing in the app calls this; it stays for the chaos
+    /// rules and as the record of what was checked. It never caught two numbers swapped in place (Codex).
     /// The worded answer, trimmed, when it may be shown: not empty, not too long, every number one of the
     /// facts' own quantities ("07" and "7" count as the same; "6.52" is not "6" and "52"; no digits from
     /// other scripts), each with the same unit, or none, as somewhere in the facts, at least one number when the facts have one,

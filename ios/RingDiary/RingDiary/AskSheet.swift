@@ -3,9 +3,10 @@ import SwiftUI
 
 /// "Ask Raavu": questions about your own nights, opened from Today's toolbar. The ready questions always
 /// work. A typed question is sorted by Apple Intelligence when its switch is on (off until the phone's owner
-/// turns it on) and by fixed keywords otherwise. The facts are always worked out by `AskRaavu` in plain
-/// Swift; Apple Intelligence may only word them, and its answer is shown only when it passes
-/// RingKit's `AskCheck`. Nothing leaves the phone, nothing is kept, and nothing here changes any data.
+/// turns it on) and by fixed keywords otherwise. The answer is always `AskRaavu`'s own sentences, worked out in
+/// plain Swift: Apple Intelligence only picks which answer fits (0.5.2; Codex showed that any text the model
+/// writes can carry a number or advice the facts don't). Nothing leaves the phone, nothing is kept, and nothing
+/// here changes any data.
 struct AskSheet: View {
     let nights: [AskNight]
     let tags: DayTagLog
@@ -18,7 +19,6 @@ struct AskSheet: View {
     @State private var text = ""
     @State private var busy = false
     @State private var answer: Answer?
-    @State private var showNumbers = false
     @State private var job: Task<Void, Never>?
     @State private var requests = AskRequests()
     /// "Try with sample nights": made-up nights and tags instead of this phone's, for showing Ask. Never kept.
@@ -28,7 +28,6 @@ struct AskSheet: View {
     struct Answer: Equatable {
         var question: String
         var facts: AskFacts?
-        var worded: String?
         var note: String?
         var sample = false
     }
@@ -107,26 +106,16 @@ struct AskSheet: View {
             VStack(alignment: .leading, spacing: Space.m) {
                 Text(a.question).font(DashFont.caption).foregroundStyle(Ink.secondary)
                 if let facts = a.facts {
-                    Text(a.worded ?? facts.plain)
-                        .font(DashFont.body)
-                        .foregroundStyle(Ink.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    // Raavu's own sentences: every number and every comparison is the app's.
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        ForEach(Array(facts.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(DashFont.body).foregroundStyle(Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .textSelection(.enabled)
                     if let note = a.note {
                         ChartCaption(note)
-                    }
-                    if a.worded != nil {
-                        DisclosureGroup(isExpanded: $showNumbers) {
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                ForEach(Array(facts.lines.enumerated()), id: \.offset) { _, line in
-                                    Text(line).font(DashFont.caption).foregroundStyle(Ink.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .padding(.top, Space.xs)
-                        } label: {
-                            Text(AskTexts.showNumbers).font(DashFont.caption.weight(.semibold))
-                        }
                     }
                 } else {
                     Text(AskRaavu.notUnderstood)
@@ -164,7 +153,6 @@ struct AskSheet: View {
         guard !q.isEmpty, !busy else { return }
         typing = false
         busy = true
-        showNumbers = false
         let apple = useApple && appleReady
         let sample = sample
         let nights = sample ? AskRaavu.sampleNights(today: today) : nights
@@ -173,24 +161,22 @@ struct AskSheet: View {
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in
-            var found = query
-            if found == nil, apple {
-                found = await AskWriter.sort(q).query
+            var sorted: AskRaavu.Sorted? = nil
+            if query == nil, apple {
+                sorted = await AskWriter.sort(q).sorted
             }
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
             guard requests.isCurrent(id), !Task.isCancelled else { return }
-            if found == nil { found = AskRaavu.match(q) }
-            guard let found else {
-                answer = Answer(question: q, facts: nil, worded: nil, note: nil, sample: sample)
+            // The model's "none" declines; only a missing or unreadable reply falls back to the keywords.
+            guard let found = query ?? AskRaavu.understand(q, model: sorted) else {
+                answer = Answer(question: q, facts: nil, note: nil, sample: sample)
                 busy = false
                 return
             }
             let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today, lastNightIn: lastNightIn)
-            var worded: String? = nil
-            if apple { worded = await AskWriter.word(question: q, facts: facts) }
-            guard requests.isCurrent(id), !Task.isCancelled else { return }
-            let note: String? = worded != nil ? AskTexts.byApple : (apple ? AskTexts.plainFallback : nil)
-            answer = Answer(question: q, facts: facts, worded: worded, note: note, sample: sample)
+            var note: String? = nil
+            if case .query? = sorted { note = AskTexts.byApple }
+            answer = Answer(question: q, facts: facts, note: note, sample: sample)
             busy = false
         }
     }
@@ -201,15 +187,13 @@ enum AskTexts {
     static let intro = "Ask about your own nights. Answers come from the last 30 days on this iPhone."
     static let placeholder = "Ask about your sleep"
     static let thinking = "Looking at your nights…"
-    static let thinkingApple = "Apple Intelligence is looking at your nights…"
-    static let showNumbers = "Show the numbers"
-    static let byApple = "Worded on this iPhone by Apple Intelligence from the numbers below."
-    static let plainFallback = "Shown as plain numbers: Apple Intelligence's wording did not pass the app's checks this time."
-    static let toggle = "Answer with Apple Intelligence"
-    static let toggleFooter = "Apple Intelligence reads your typed question and words the answer on this iPhone. "
-        + "The numbers always come from Raavu, and an answer is shown only if every number in it is one of yours."
-    static let notAvailable = "Apple Intelligence isn't available on this iPhone right now, so questions are "
-        + "matched by keywords and answers are shown as plain numbers."
+    static let thinkingApple = "Apple Intelligence is reading your question…"
+    static let byApple = "Apple Intelligence picked this answer for your question on this iPhone. The answer is Raavu's own."
+    static let toggle = "Read questions with Apple Intelligence"
+    static let toggleFooter = "Apple Intelligence reads your typed question on this iPhone and picks which of "
+        + "Raavu's answers fits. The answer itself is always Raavu's own sentences."
+    static let notAvailable = "Apple Intelligence isn't available on this iPhone right now, so typed questions "
+        + "are matched by keywords."
     static let sampleToggle = "Try with sample nights"
     static let samplePrefix = "Sample: "
     static let footer = "Nothing you ask leaves this iPhone or is kept. These answers only describe your own "

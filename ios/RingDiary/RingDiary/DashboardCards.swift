@@ -1539,11 +1539,18 @@ struct ActivityCard: View {
                             .contentTransition(.numericText())
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: steps)
                         // The day's own target (the line below names it), not the Activity score's fixed
-                        // 10,000 reference: one goal for the count, the bar and VoiceOver (issue 23).
-                        Text("of \(Wording.steps(target.stepGoal) ?? "\(target.stepGoal)") steps")
-                            .font(DashFont.body).foregroundStyle(Ink.secondary)
+                        // 10,000 reference: one goal for the count, the bar and VoiceOver (issue 23). A day
+                        // with no Readiness score has no target: the count alone, no bar, nothing made up.
+                        if let target {
+                            Text("of \(Wording.steps(target.stepGoal) ?? "\(target.stepGoal)") steps")
+                                .font(DashFont.body).foregroundStyle(Ink.secondary)
+                        } else {
+                            Text("steps").font(DashFont.body).foregroundStyle(Ink.secondary)
+                        }
                     }
-                    PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
+                    if let target {
+                        PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
+                    }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
                                                         system: UnitSystem.from(raw: unitSystemRaw),
@@ -1588,9 +1595,10 @@ struct ActivityCard: View {
                                           history: history)
     }
 
-    /// Daily step and load target aligned with Readiness, normal-range flags, and body signals (D9).
-    private var dailyTarget: DynamicDailyTarget {
-        DynamicDailyTarget.forDay(
+    /// Daily step and load target aligned with Readiness, normal-range flags, and body signals (D9); nil on a
+    /// day with no Readiness score (issue 23).
+    private var dailyTarget: DynamicDailyTarget? {
+        DynamicDailyTarget.forDayIfReady(
             readiness: page.readiness.score,
             flagged: page.bodySignals || !page.readiness.flagged.isEmpty,
             earlyWarning: page.drift != nil
@@ -1598,8 +1606,9 @@ struct ActivityCard: View {
     }
 
     /// Cardio load (when 5-minute logging is present) or observed cadence notice plus the daily target.
-    private func cardioOrTargetLine(target: DynamicDailyTarget) -> String {
+    private func cardioOrTargetLine(target: DynamicDailyTarget?) -> String {
         guard !page.dayHR.isEmpty else {
+            guard let target else { return CardioStrainWording.noTargetLine }
             return CardioStrainWording.targetOnlyLine(target: target)
         }
         let rhr = page.vitals.first { $0.kind == .restingHR }?.mean
@@ -2272,7 +2281,7 @@ struct TrendChart: View {
     }
 }
 
-/// Steps per day, against the dashed 10,000 goal (labelled on the axis). Today's bar, until its steps
+/// Steps per day, against the dashed 10,000 line, the Activity score's fixed reference (labelled on the axis). Today's bar, until its steps
 /// were read at or after 21:00, is faded and called "so far", the same rule as today's Activity score.
 struct StepsTrend: View {
     let days: [TrendDay]
@@ -2293,7 +2302,7 @@ struct StepsTrend: View {
         let top = max(Double(DashboardWording.stepGoal), bars.map(\.value).max() ?? 0)
         let goal = Double(DashboardWording.stepGoal)
         let hi = (top / 5000).rounded(.up) * 5000
-        // Three labels with the goal always one of them, so the dashed goal line has its number.
+        // Three labels with the reference always one of them, so the dashed line has its number.
         let ticks: [Double] = hi > goal ? [0, goal, hi] : [0, goal / 2, goal]
         let todayISO = days.last?.iso
         let shown: String? = {
@@ -2317,7 +2326,7 @@ struct StepsTrend: View {
                                                                      ? inProgressOpacity(colorScheme) : 1))
                             .cornerRadius(3)
                     }
-                    RuleMark(y: .value("Goal", goal))
+                    RuleMark(y: .value("Activity score reference", goal))
                         .foregroundStyle(Ink.secondary.opacity(0.7))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     ScrubRule(x: scrub)

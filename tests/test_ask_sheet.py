@@ -15,8 +15,19 @@ def test_a_switch_ends_the_running_question():
     stop = src[src.index("private func stopAsking()"):src.index("private func ask(")]
     assert "requests.invalidate()" in stop and "answer = nil" in stop and "job?.cancel()" in stop
     job = src[src.index("let id = requests.start()"):src.index("/// Ask Raavu's fixed texts.")]
-    # Both awaits are followed by the same guard before anything is shown.
-    assert job.count("guard requests.isCurrent(id), !Task.isCancelled else { return }") == 2
+    # Every await is followed by the same guard before anything is shown (one since 0.5.2: sorting).
+    awaits = job.count("await ")
+    assert awaits >= 1
+    assert job.count("guard requests.isCurrent(id), !Task.isCancelled else { return }") == awaits
+
+
+def test_the_answer_shows_no_model_written_text():
+    # 0.5.2 (Codex): the answer is always AskRaavu's own sentences; the model only sorts the question.
+    sheet = (APP / "AskSheet.swift").read_text()
+    writer = (APP / "AskWriter.swift").read_text()
+    assert "AskWriter.word" not in sheet and "worded" not in sheet
+    assert "static func word(" not in writer
+    assert "ForEach(Array(facts.lines.enumerated())" in sheet
 
 
 def test_the_ask_button_follows_todays_check_in_not_the_shown_page():

@@ -369,7 +369,7 @@ public enum DashboardWording {
         public static let tempTrend = "Average skin temperature each night. The shaded band is your 14-day range."
         public static let spo2Trend = "The ring's average blood oxygen estimate each night. A rough pattern, not a medical reading."
         public static let stressTrend = "Average stress estimate each day. Lower is calmer."
-        public static let stepsTrend = "Steps each day, against the 10,000 step goal."
+        public static let stepsTrend = "Steps each day. The dashed line is 10,000 steps, the Activity score's fixed reference for everyone, not a personal goal."
         public static let batteryLevel = "Your ring's battery over the last 30 days. Jumps up are charges."
         public static let batteryDrain = "How fast the battery ran down between two readings off the charger, in % per hour. Each dot is one stretch."
         public static let batteryNights = "Battery used each night, from the last reading of the evening to the first of the morning. For a clean night, tap Sync now at bedtime and again when you wake, with the ring off the charger."
