@@ -659,11 +659,19 @@ func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
 /// The trend charts' x axis: one category per day, a few labels, and no vertical lines (they would fall
 /// between days). Up to 6 days every day is labelled: picking 4 of 5 left a wide gap where a labelled day
 /// seemed to be missing ("Nov 14 … Nov 16"). From 7 days, 4 labels (every other day for a week).
+///
+/// The labels to show are picked twice: as the marks' values, and again inside the label, which draws
+/// text only for a picked day. On an iPhone the 30-day charts drew every day's date on top of each other
+/// (all 30 dates in one smudge): Swift Charts placed a mark at every category although the values named
+/// only 4. With the second check a day that is not picked has an empty label wherever Charts puts it.
 func dayAxis(_ labels: [String]) -> some AxisContent {
-    AxisMarks(values: DashboardWording.axisLabels(labels, count: labels.count <= 6 ? labels.count : 4)) { value in
-        AxisValueLabel(centered: true) {
-            if let label = value.as(String.self) {
+    let shown = DashboardWording.axisLabels(labels, count: labels.count <= 6 ? labels.count : 4)
+    let keep = Set(shown)
+    return AxisMarks(values: shown) { value in
+        AxisValueLabel(centered: true, collisionResolution: .disabled) {
+            if let label = value.as(String.self), keep.contains(label) {
                 Text(label).font(DashFont.axis).foregroundStyle(Ink.secondary)
+                    .lineLimit(1).fixedSize()
             }
         }
     }

@@ -224,6 +224,7 @@ for look in light dark; do
   shot "08a2-trends-week-more-$look" trends-week-more  # the same card scrolled to "More about last week", open
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
+  shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
   # Ring tab
   shot "09-battery-$look" battery           # the ring's status, battery level, drain and time left
   shot "09b-battery-nights-$look" battery-nights   # the battery history: level, the Nights list, drain details
