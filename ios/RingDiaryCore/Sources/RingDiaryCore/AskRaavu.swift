@@ -427,9 +427,15 @@ public enum AskRaavu {
     /// Phrases that ask what to take or use, or how much of it. Only the request itself: "What happens to my
     /// sleep after taking a morning walk?" and "How much sleep did I get after taking magnesium?" look back at a
     /// tag and are answered (Codex's reviews of 0.5.2).
-    static let takeAsks = ["should i take", "should i be taking", "should i start taking", "should i use",
-                           "what to take", "what can i take", "what do i take", "can i take", "do i need to take",
-                           "what should i use", "how to take", " dose ", " doses ", "dosage", " mg "]
+    static let takeAsks: [String] = {
+        var out = [" dose ", " doses ", "dosage", " mg "]
+        for (verb, ing) in [("take", "taking"), ("use", "using")] {
+            out += ["should i \(verb)", "should i be \(ing)", "should i start \(ing)", "what to \(verb)",
+                    "what can i \(verb)", "what do i \(verb)", "what should i \(verb)", "can i \(verb)",
+                    "could i \(verb)", "do i need to \(verb)", "how to \(verb)", "is it ok to \(verb)"]
+        }
+        return out
+    }()
     /// Things a person might ask a dose of: "How much magnesium for sleep?" is declined on every route, "Does
     /// magnesium change my sleep?" is not.
     static let doseThings = ["magnesium", "caffeine", "coffee", "alcohol", "wine", "beer", "tea", "supplement"]
@@ -517,7 +523,7 @@ public enum AskRaavu {
             "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
             "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give", "over", "happen",
             "happens", "going", "show", "anything", "work", "watching", "eating", "one", "use", "when", "worse",
-            "night", "week", "where", "which", "like",
+            "night", "week", "where", "which", "like", "may", "see",
         ])
         for (tag, keys) in tagWords {
             for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
@@ -531,10 +537,13 @@ public enum AskRaavu {
         keywordVocabulary.contains(w) || (w.hasSuffix("s") && keywordVocabulary.contains(String(w.dropLast())))
     }
 
-    /// `text` lowercased with every mark that is not a letter or digit turned into a space, and a space at each
-    /// end, so " rest " finds "Help me get better rest." and "rest!" alike.
+    /// `text` lowercased with every mark that is not a letter or digit turned into a space, every run of spaces
+    /// made one, and a space at each end, so " rest " finds "Help me get better rest." and "rest!" alike.
     static func padded(_ text: String) -> String {
-        " " + String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }) + " "
+        // One space between words, however many marks or spaces sat there ("What should  I take", "30  days").
+        let words = String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " })
+            .split(separator: " ", omittingEmptySubsequences: true)
+        return " " + words.joined(separator: " ") + " "
     }
 
     /// The ASCII letter runs of `text`, lowercased ("what's" gives "what" and "s").

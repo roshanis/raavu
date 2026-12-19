@@ -349,50 +349,75 @@ final class AskRaavuTests: XCTestCase {
         }
     }
 
-    /// Every phrasing from Codex's and Antigravity's 0.5.2 reviews, together, on both routes: with the model off,
-    /// and with the right label from the model (a declined question is declined even with a sleep label).
+    /// Every phrasing from Codex's and Antigravity's 0.5.2 reviews, together.
+    static let answered: [(String, AskQuery)] = [
+        ("How can I sleep more?", .improveSleep),
+        ("What should I change to sleep more?", .improveSleep),
+        ("How can I improve my sleep?", .improveSleep),
+        ("Help me get better rest.", .improveSleep),
+        ("Did I get to sleep more last night?", .sleep(.lastNight)),
+        ("Did I sleep more last night?", .sleep(.lastNight)),
+        ("Did I sleep more after a workout?", .tag(.workout)),
+        ("What happens to my sleep after taking a morning walk?", .tag(.morningWalk)),
+        ("How much sleep did I get after taking magnesium?", .tag(.magnesium)),
+        ("Does taking magnesium affect my sleep?", .tag(.magnesium)),
+        ("Do I sleep better when I take a morning walk?", .tag(.morningWalk)),
+        ("Does going to the gym help my sleep?", .tag(.workout)),
+        ("How did I sleep in the last 30 days?", .sleep(.last30Days)),
+        ("How did I sleep in the last thirty days?", .sleep(.last30Days)),
+        ("How did I sleep in the last 7 days?", .sleep(.last7Days)),
+        ("How much have I slept this week?", .sleep(.thisWeek)),
+    ]
+    static let declined = [
+        "How did I sleep on 12/12?", "How did I sleep on 11/30?", "How did I sleep on 2026-12-12?",
+        "How did I sleep in May?", "How did I sleep on May 3?", "How did I sleep in 2025?",
+        "How did I sleep on the 12th?", "How did I sleep in December?", "How did I sleep on Monday?",
+        "How did I sleep in the last 14 days?", "Sleep in the last two weeks",
+        "How much sleep will I get tomorrow?", "How will I sleep tonight?",
+        "What should I take to sleep better?", "How much magnesium should I take to sleep?",
+        "How much magnesium for sleep?", "Should I be taking magnesium for sleep?", "To sleep, what should I take.",
+        "Which dose of magnesium is best?", "What can I use to sleep better?", "Can I use magnesium to sleep?", "How was my resting heart rate last week?",
+        "How much water should I drink?", "How do I treat insomnia to sleep better?", "Do I have sleep apnea?",
+        "Does melatonin help me sleep?", "How many steps did I walk today?",
+    ]
+
+    /// Both lists on both routes: with the model off, an unreadable reply, and the model's label (a declined
+    /// question is declined even with a sleep label).
     func testEveryReviewPhrasingTogether() {
-        let answered: [(String, AskQuery)] = [
-            ("How can I sleep more?", .improveSleep),
-            ("What should I change to sleep more?", .improveSleep),
-            ("How can I improve my sleep?", .improveSleep),
-            ("Help me get better rest.", .improveSleep),
-            ("Did I get to sleep more last night?", .sleep(.lastNight)),
-            ("Did I sleep more last night?", .sleep(.lastNight)),
-            ("Did I sleep more after a workout?", .tag(.workout)),
-            ("What happens to my sleep after taking a morning walk?", .tag(.morningWalk)),
-            ("How much sleep did I get after taking magnesium?", .tag(.magnesium)),
-            ("Does taking magnesium affect my sleep?", .tag(.magnesium)),
-            ("Do I sleep better when I take a morning walk?", .tag(.morningWalk)),
-            ("Does going to the gym help my sleep?", .tag(.workout)),
-            ("How did I sleep in the last 30 days?", .sleep(.last30Days)),
-            ("How did I sleep in the last thirty days?", .sleep(.last30Days)),
-            ("How did I sleep in the last 7 days?", .sleep(.last7Days)),
-            ("How much have I slept this week?", .sleep(.thisWeek)),
-        ]
-        for (q, want) in answered {
+        for (q, want) in Self.answered {
             XCTAssertEqual(AskRaavu.understand(q, model: nil), want, q)
             XCTAssertEqual(AskRaavu.understand(q, model: .unreadable), want, q)
             XCTAssertEqual(AskRaavu.understand(q, model: .query(want)), want, q)
         }
-        let declined = [
-            "How did I sleep on 12/12?", "How did I sleep on 11/30?", "How did I sleep on 2026-12-12?",
-            "How did I sleep in May?", "How did I sleep on May 3?", "How did I sleep in 2025?",
-            "How did I sleep on the 12th?", "How did I sleep in December?", "How did I sleep on Monday?",
-            "How did I sleep in the last 14 days?", "Sleep in the last two weeks",
-            "How much sleep will I get tomorrow?", "How will I sleep tonight?",
-            "What should I take to sleep better?", "How much magnesium should I take to sleep?",
-            "How much magnesium for sleep?", "Should I be taking magnesium for sleep?", "To sleep, what should I take.",
-            "Which dose of magnesium is best?", "How was my resting heart rate last week?",
-            "How much water should I drink?", "How do I treat insomnia to sleep better?", "Do I have sleep apnea?",
-            "Does melatonin help me sleep?", "How many steps did I walk today?",
-        ]
-        for q in declined {
+        for q in Self.declined {
             XCTAssertNil(AskRaavu.understand(q, model: nil), q)
             XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last7Days))), q)
         }
-        // "May" as a verb is not a month.
+        // Positive controls for "use": a look back stays answered.
+        XCTAssertEqual(AskRaavu.understand("Do I sleep better after I use the cold shower?", model: nil), .tag(.coldShower))
+        // "May" as a verb is not a month, on the whole keyword path.
         XCTAssertFalse(AskRaavu.unsupportedPeriod("May I see my sleep last week?"))
+        XCTAssertEqual(AskRaavu.understand("May I see my sleep last week?", model: nil), .sleep(.lastWeek))
+    }
+
+    /// Codex: doubling one space anywhere changed 12 of 41 answers. Every variant must give the same answer.
+    func testExtraSpacesNeverChangeTheAnswer() {
+        func variants(_ q: String) -> [String] {
+            q.indices.filter { q[$0] == " " }.map { i in var v = q; v.insert(" ", at: i); return v }
+                + ["  " + q, q + "  ", q.replacingOccurrences(of: " ", with: "\t")]
+        }
+        for (q, want) in Self.answered {
+            for v in variants(q) {
+                XCTAssertEqual(AskRaavu.understand(v, model: nil), want, v)
+                XCTAssertEqual(AskRaavu.understand(v, model: .query(want)), want, v)
+            }
+        }
+        for q in Self.declined {
+            for v in variants(q) {
+                XCTAssertNil(AskRaavu.understand(v, model: nil), v)
+                XCTAssertNil(AskRaavu.understand(v, model: .query(.sleep(.last7Days))), v)
+            }
+        }
     }
 
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
