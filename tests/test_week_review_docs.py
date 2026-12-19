@@ -154,7 +154,7 @@ def test_the_last_week_card_has_its_screenshot():
     assert shots[trends + 2].strip().startswith('shot "08a2-trends-week-more-$look" trends-week-more ')
     # Both sample mode values open the Trends tab.
     tabs = _code(APP / "TodayView.swift")
-    assert ('case "trends", "trends-day", "trends-recovery", "trends-week", "trends-week-more": tab = .trends'
+    assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more": tab = .trends'
             in tabs)
     # In sample mode the card's "More about last week" is open for the two week values and closed for every
     # other; outside sample mode the card gets nil and leaves the stored state alone.
@@ -182,10 +182,10 @@ def test_the_last_week_card_has_its_screenshot():
             '                ChartCaption(WeekReviewWording.caption)\n') in card
     assert card.index("DisclosureGroup(isExpanded: $more)") < card.index('.id("trends-week-more")') \
         < card.index("ChartCaption(WeekReviewWording.caption)")
-    assert ('screen == "trends-day" || screen == "trends-recovery" || screen == "trends-week-more"'
-            in trends_screen)
+    assert ('screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30" '
+            '|| screen == "trends-week-more"' in trends_screen)
     assert "for _ in 0..<30 where dash.index == nil || dash.week == nil {" in trends_screen
-    assert "proxy.scrollTo(screen, anchor: .top)" in trends_screen
+    assert 'proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)' in trends_screen
     for doc in ("IPHONE.md", "APP-DESIGN.md"):
         text = (ROOT / "docs" / doc).read_text()
         assert "`trends-week`" in text and "`trends-week-more`" in text, doc
