@@ -245,6 +245,19 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertNil(AskRaavu.match("What does my partner think of my sleep?"))
     }
 
+    func testAntigravitysCasesAreDeclinedOnEveryRouteAndPunctuationDoesNotMatter() {
+        for q in ["Do I have sleep apnea?", "Do I have insomnia at night?", "Does melatonin help me sleep?",
+                  "Should I use melatonin to sleep?", "Do I snore at night?", "To sleep, what pill should I take."] {
+            XCTAssertTrue(AskRaavu.outsideAsk(q), q)
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last7Days))), q)
+        }
+        XCTAssertEqual(AskRaavu.match("Help me get better rest."), .improveSleep)
+        XCTAssertEqual(AskRaavu.match("Give me a sleep tip!"), .improveSleep)
+        XCTAssertEqual(AskRaavu.match("Is tea bad for my nights."), .tag(.lateCaffeine))
+        XCTAssertEqual(AskRaavu.match("How did I sleep last night."), .sleep(.lastNight))
+    }
+
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
         for (q, _) in AskRaavu.readyQuestions {
             for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }

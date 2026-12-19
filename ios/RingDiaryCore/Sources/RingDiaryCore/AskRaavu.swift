@@ -412,6 +412,9 @@ public enum AskRaavu {
         "water", "hydrat", "juice", "milk", "soda",
         "pill", "medicine", "medication", "prescri", "drug", "supplement", "cure", "disorder",
         "doctor",
+        // Stems of named conditions and sleep aids, so a question about one is declined on every route,
+        // the model's included (Antigravity's review of 0.5.2). Stems, so the app's texts hold no such name.
+        "insomn", "apne", "apnoe", "narcolep", "melaton", "diagno", "sympt", "snor", "restless leg",
     ]
 
     /// Words that ask about a time to come. Ask only has nights that already happened, so "How much sleep will I
@@ -421,8 +424,7 @@ public enum AskRaavu {
     /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, or a time
     /// to come.
     public static func outsideAsk(_ text: String) -> Bool {
-        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
-            .replacingOccurrences(of: ",", with: " ") + " "
+        let t = padded(text)
         return outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains)
     }
 
@@ -447,7 +449,7 @@ public enum AskRaavu {
             "they", "thirty", "this", "those", "time", "times", "tip", "tips", "to", "total", "usual", "usually",
             "ve", "wake", "waking", "was", "way", "week", "weeks", "well", "went", "were", "what", "when",
             "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
-            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards",
+            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give",
         ])
         for (tag, keys) in tagWords {
             for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
@@ -455,6 +457,12 @@ public enum AskRaavu {
         }
         return known
     }()
+
+    /// `text` lowercased with every mark that is not a letter or digit turned into a space, and a space at each
+    /// end, so " rest " finds "Help me get better rest." and "rest!" alike.
+    static func padded(_ text: String) -> String {
+        " " + String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }) + " "
+    }
 
     /// The ASCII letter runs of `text`, lowercased ("what's" gives "what" and "s").
     static func words(in text: String) -> [String] {
@@ -483,8 +491,7 @@ public enum AskRaavu {
         if outsideAsk(text) { return nil }
         // Any word the keywords don't know: decline rather than guess from the words they do know.
         guard words(in: text).allSatisfy(keywordVocabulary.contains) else { return nil }
-        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
-            .replacingOccurrences(of: ",", with: " ") + " "
+        let t = padded(text)
         // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
         let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster"]
             .contains(where: t.contains)
