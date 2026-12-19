@@ -18,7 +18,6 @@ struct AskSheet: View {
     @State private var text = ""
     @State private var busy = false
     @State private var answer: Answer?
-    @State private var showNumbers = false
     @State private var job: Task<Void, Never>?
     @State private var requests = AskRequests()
     /// "Try with sample nights": made-up nights and tags instead of this phone's, for showing Ask. Never kept.
@@ -107,26 +106,24 @@ struct AskSheet: View {
             VStack(alignment: .leading, spacing: Space.m) {
                 Text(a.question).font(DashFont.caption).foregroundStyle(Ink.secondary)
                 if let facts = a.facts {
-                    Text(a.worded ?? facts.plain)
-                        .font(DashFont.body)
-                        .foregroundStyle(Ink.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    // Apple Intelligence's lead, with no numbers (`AskCheck.checkLead`), then Raavu's own
+                    // sentences, which hold every number and every comparison.
+                    if let lead = a.worded {
+                        Text(lead)
+                            .font(DashFont.body.weight(.semibold))
+                            .foregroundStyle(Ink.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        ForEach(Array(facts.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(DashFont.body).foregroundStyle(Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .textSelection(.enabled)
                     if let note = a.note {
                         ChartCaption(note)
-                    }
-                    if a.worded != nil {
-                        DisclosureGroup(isExpanded: $showNumbers) {
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                ForEach(Array(facts.lines.enumerated()), id: \.offset) { _, line in
-                                    Text(line).font(DashFont.caption).foregroundStyle(Ink.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .padding(.top, Space.xs)
-                        } label: {
-                            Text(AskTexts.showNumbers).font(DashFont.caption.weight(.semibold))
-                        }
                     }
                 } else {
                     Text(AskRaavu.notUnderstood)
@@ -164,7 +161,6 @@ struct AskSheet: View {
         guard !q.isEmpty, !busy else { return }
         typing = false
         busy = true
-        showNumbers = false
         let apple = useApple && appleReady
         let sample = sample
         let nights = sample ? AskRaavu.sampleNights(today: today) : nights
@@ -173,14 +169,14 @@ struct AskSheet: View {
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in
-            var found = query
-            if found == nil, apple {
-                found = await AskWriter.sort(q).query
+            var sorted: AskRaavu.Sorted? = nil
+            if query == nil, apple {
+                sorted = await AskWriter.sort(q).sorted
             }
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
             guard requests.isCurrent(id), !Task.isCancelled else { return }
-            if found == nil { found = AskRaavu.match(q) }
-            guard let found else {
+            // The model's "none" declines; only a missing or unreadable reply falls back to the keywords.
+            guard let found = query ?? AskRaavu.understand(q, model: sorted) else {
                 answer = Answer(question: q, facts: nil, worded: nil, note: nil, sample: sample)
                 busy = false
                 return
@@ -202,12 +198,11 @@ enum AskTexts {
     static let placeholder = "Ask about your sleep"
     static let thinking = "Looking at your nights…"
     static let thinkingApple = "Apple Intelligence is looking at your nights…"
-    static let showNumbers = "Show the numbers"
-    static let byApple = "Worded on this iPhone by Apple Intelligence from the numbers below."
-    static let plainFallback = "Shown as plain numbers: Apple Intelligence's wording did not pass the app's checks this time."
+    static let byApple = "The first line was written on this iPhone by Apple Intelligence. Every number is Raavu's own."
+    static let plainFallback = "Shown as Raavu's own sentences: Apple Intelligence's opening did not pass the app's checks this time."
     static let toggle = "Answer with Apple Intelligence"
-    static let toggleFooter = "Apple Intelligence reads your typed question and words the answer on this iPhone. "
-        + "The numbers always come from Raavu, and an answer is shown only if every number in it is one of yours."
+    static let toggleFooter = "Apple Intelligence reads your typed question and writes a short opening on this "
+        + "iPhone. The numbers, and how they compare, are always Raavu's own sentences."
     static let notAvailable = "Apple Intelligence isn't available on this iPhone right now, so questions are "
         + "matched by keywords and answers are shown as plain numbers."
     static let sampleToggle = "Try with sample nights"

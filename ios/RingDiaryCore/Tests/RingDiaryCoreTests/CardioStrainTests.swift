@@ -114,6 +114,22 @@ final class CardioStrainTests: XCTestCase {
         XCTAssertEqual(CardioStrainWording.targetOnlyLine(target: t), "Steady day target: 9,000 steps.")
     }
 
+    /// Issue 23 (0.5.2): a day with no Readiness score has no target at all, so nothing shows 9,000.
+    func testNoReadinessMeansNoTarget() {
+        XCTAssertNil(DynamicDailyTarget.forDayIfReady(readiness: nil))
+        XCTAssertNil(DynamicDailyTarget.forDayIfReady(readiness: nil, flagged: true, earlyWarning: true))
+        XCTAssertEqual(DynamicDailyTarget.forDayIfReady(readiness: 90), DynamicDailyTarget.forDay(readiness: 90))
+        let one = CardioStrain.compute(samples: [CardioHRSample(minuteOfDay: 600, bpm: 142)])
+        XCTAssertEqual(CardioStrainWording.summaryLine(strain: one, target: nil), CardioStrainWording.noTargetLine)
+        let denseSamples = (0..<120).map { CardioHRSample(minuteOfDay: 480 + $0 * 5, bpm: $0 < 12 ? 150 : 72) }
+        let dense = CardioStrain.compute(samples: denseSamples, restingHR: 60, maxHR: 185)
+        let line = CardioStrainWording.summaryLine(strain: dense, target: nil)
+        XCTAssertTrue(line.hasPrefix("Cardio load "), line)
+        XCTAssertTrue(line.contains(CardioStrainWording.noTargetLine), line)
+        XCTAssertFalse(line.contains("9,000") || line.contains("target:") || line.contains("follows this morning"), line)
+        XCTAssertFalse(CardioStrainWording.noTargetLine.contains(where: \.isNumber))
+    }
+
     /// Issue 23: the Activity card's bar is measured against the day's own target, below, at and above it.
     func testStepsBarUsesTheDaysTarget() {
         let recovery = DynamicDailyTarget.forDay(readiness: 60)

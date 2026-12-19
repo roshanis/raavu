@@ -77,8 +77,8 @@ public struct AskNight: Equatable, Sendable {
     }
 }
 
-/// The answer's facts: a short title and the lines, each a whole sentence. Shown as they are when no worded
-/// answer passes, and always under "Show the numbers".
+/// The answer's facts: a short title and the lines, each a whole sentence. Always shown as they are, after
+/// Apple Intelligence's lead when one passes `AskCheck.checkLead`.
 public struct AskFacts: Equatable, Sendable {
     public var title: String
     public var lines: [String]
@@ -347,29 +347,78 @@ public enum AskRaavu {
 
     // MARK: understanding a typed question
 
-    /// Reads the model's reply as a label ("sleep last_week", "tag alcohol", "improve_sleep"), or nil for
-    /// "none" and anything else.
-    public static func label(of reply: String) -> AskQuery? {
+    /// What the model's sorting reply says: one of the labels, a plain "none" (the question is not one Ask
+    /// answers), or something that is neither.
+    public enum Sorted: Equatable, Sendable {
+        case query(AskQuery)
+        case declined
+        case unreadable
+    }
+
+    /// Reads the model's reply. "none" is a refusal and stays one: it is never retried through the keywords.
+    /// A label with a period or tag that does not exist ("sleep next_year", "tag pizza") is unreadable, not a
+    /// guess at the nearest label.
+    public static func sorted(of reply: String) -> Sorted {
         let words = reply.lowercased()
             .replacingOccurrences(of: "`", with: " ").replacingOccurrences(of: "\"", with: " ")
             .replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: ":", with: " ")
             .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "," }).map(String.init)
-        guard let first = words.first else { return nil }
+        guard let first = words.first else { return .unreadable }
         switch first {
+        case "none":
+            return .declined
         case "sleep":
-            guard words.count >= 2, let p = AskPeriod(rawValue: words[1]) else { return .sleep(.last7Days) }
-            return .sleep(p)
+            guard words.count >= 2 else { return .query(.sleep(.last7Days)) }
+            guard let p = AskPeriod(rawValue: words[1]) else { return .unreadable }
+            return .query(.sleep(p))
         case "tag":
-            guard words.count >= 2, let t = TagKind(rawValue: words[1]) else { return nil }
-            return .tag(t)
+            guard words.count >= 2, let t = TagKind(rawValue: words[1]) else { return .unreadable }
+            return .query(.tag(t))
         case "improve_sleep":
-            return .improveSleep
+            return .query(.improveSleep)
         default:
             // A label without its first word ("cold_shower", "last_week"), as the model sometimes replies.
-            if let t = TagKind(rawValue: first) { return .tag(t) }
-            if let p = AskPeriod(rawValue: first) { return .sleep(p) }
-            return nil
+            if let t = TagKind(rawValue: first) { return .query(.tag(t)) }
+            if let p = AskPeriod(rawValue: first) { return .query(.sleep(p)) }
+            return .unreadable
         }
+    }
+
+    /// Reads the model's reply as a label ("sleep last_week", "tag alcohol", "improve_sleep"), or nil for
+    /// "none" and anything else.
+    public static func label(of reply: String) -> AskQuery? {
+        if case .query(let q) = sorted(of: reply) { return q }
+        return nil
+    }
+
+    /// The question Ask answers for a typed text, or nil to say it can't answer that yet. A text about
+    /// something Ask has no numbers for is declined whatever the model said. The model's "none" is declined
+    /// too. Only when the model is off, failed, or replied something unreadable do the fixed keywords decide.
+    public static func understand(_ text: String, model: Sorted?) -> AskQuery? {
+        if outsideAsk(text) { return nil }
+        switch model {
+        case .query(let q): return q
+        case .declined: return nil
+        case .unreadable, nil: return match(text)
+        }
+    }
+
+    /// Words for things Ask has no numbers for, or that ask what to take or use. A question with any of them
+    /// is declined, even when it also says sleep ("How was my resting heart rate last week?", "How much water
+    /// should I drink?").
+    static let outsideWords = [
+        "heart", "pulse", "bpm", "hrv", "resting", "oxygen", "spo2", "blood", "temperature", "breath",
+        "steps", "step count", "calorie", "weight", "readiness", "score",
+        "water", "hydrat", "juice", "milk", "soda",
+        "pill", "medicine", "medication", "prescri", "drug", "supplement", " take ", "cure", "disorder",
+        "doctor",
+    ]
+
+    /// True when the typed text is about something Ask can't answer.
+    public static func outsideAsk(_ text: String) -> Bool {
+        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
+            .replacingOccurrences(of: ",", with: " ") + " "
+        return outsideWords.contains(where: t.contains)
     }
 
     /// Words that name each tag in a typed question.
@@ -388,14 +437,20 @@ public enum AskRaavu {
         (.lateScreen, ["screen", "phone in bed", "tv", "netflix", "scrolling", "laptop"]),
     ]
 
-    /// The question for a typed text by fixed keywords, without any model, or nil.
+    /// The question for a typed text by fixed keywords, without any model, or nil. Declines what `outsideAsk`
+    /// names.
     public static func match(_ text: String) -> AskQuery? {
-        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ") + " "
-        let improve = ["improve", "better", "tips", "tip", "advice", "help me sleep", "how can i", "how do i",
-                       "how should i", "fall asleep faster"].contains(where: t.contains)
-        let sleepWord = ["sleep", "slept", "night", "bed", "rest"].contains(where: t.contains)
+        if outsideAsk(text) { return nil }
+        let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
+            .replacingOccurrences(of: ",", with: " ") + " "
+        // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
+        let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster"]
+            .contains(where: t.contains)
+        let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
         for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {
-            if improve && !["affect", "change", "does", "impact", "effect"].contains(where: t.contains) {
+            // "Are my rest days better nights?" and "Do I sleep better after a workout?" ask about the tag.
+            if improve && !["affect", "change", "does", "impact", "effect", " are ", " do i ", " is my "]
+                .contains(where: t.contains) {
                 break
             }
             return .tag(tag)
@@ -410,7 +465,7 @@ public enum AskRaavu {
     }
 
     /// What the screen says when a typed question is neither understood nor matched.
-    public static let notUnderstood = "I can answer questions about your sleep over a period, how a Daily tag "
+    public static let notUnderstood = "I can't answer that yet. I can answer questions about your sleep over a period, how a Daily tag "
         + "such as travel or alcohol lines up with your nights, and how you might sleep better. Try one of the "
         + "questions above."
 
@@ -439,13 +494,15 @@ public enum AskRaavu {
         + "improve_sleep: how they could sleep better\n"
         + "none: anything else\n"
 
-    /// Instructions for wording the facts as an answer.
-    public static let wordInstructions = "You answer a person's question about their own sleep tracker in two to "
-        + "four short sentences, speaking to them as you. Start with the answer itself, not with I. Use only the facts you are given. Write every number "
-        + "exactly as it appears in the facts and add no other numbers. Say how things compare only with the "
-        + "words the facts use, such as more, less, longer or shorter. Keep any idea from the facts as it is. "
-        + "Do not say that one thing brings about another. Do not name any condition and give no health advice. "
-        + "Present an idea as an idea to try, never as something they already did. Plain, warm and calm."
+    /// Instructions for the lead: the one or two sentences Apple Intelligence may write before the app's own
+    /// sentences. No numbers and no word about which way anything went (`AskCheck.checkLead`): the facts, shown
+    /// right after, carry both, so the model can't swap or flip them (Codex's review of 0.5.1).
+    public static let wordInstructions = "You write the opening of an answer to a person's question about their "
+        + "own sleep tracker. The app shows its own sentences with every number right after yours, so write no "
+        + "numbers at all and do not say whether anything went up or down, was more or less, longer or shorter, "
+        + "earlier or later, better or worse. In one or two short sentences, speaking to them as you, say what the "
+        + "sentences below look at and that they come from their own nights. Do not start with I. Do not say that "
+        + "one thing brings about another. Do not name any condition and give no health advice. Plain, warm and calm."
 
     /// The prompt for wording: the question and the facts.
     public static func wordPrompt(question: String, facts: AskFacts) -> String {

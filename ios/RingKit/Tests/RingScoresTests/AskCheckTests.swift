@@ -145,4 +145,53 @@ final class AskCheckTests: XCTestCase {
             + "Try winding down 30 minutes earlier for a week, and see whether your time asleep goes up."
         XCTAssertEqual(AskCheck.check(worded, lines: improve), .success(worded))
     }
+
+    // MARK: the lead (0.5.2)
+
+    /// The facts Codex used: 6 h asleep out of 9 h in bed, less than usual.
+    let swapFacts = [
+        "Last week (Mon, 7 Dec to Sun, 13 Dec): 6 nights recorded.",
+        "Average time asleep: 6\u{00A0}h, out of 9\u{00A0}h in bed.",
+        "Your usual over your other 20 nights of the last 30 days: 7\u{00A0}h asleep, so 1\u{00A0}h less sleep than usual.",
+    ]
+
+    func testALeadWithNoNumbersPasses() {
+        for lead in ["Here is how your sleep went last week, from your own nights.",
+                     "This looks at your nights last week next to your usual.",
+                     "Here's what your own nights show about last week. "] {
+            XCTAssertEqual(AskCheck.checkLead(lead, lines: swapFacts),
+                           .success(lead.trimmingCharacters(in: .whitespacesAndNewlines)), lead)
+        }
+    }
+
+    func testALeadCanNotSwapFlipOrInventANumber() {
+        // Codex's two cases on 0.5.1: the old check passed both.
+        XCTAssertEqual(AskCheck.checkLead("You slept 9 h asleep out of 6 h in bed.", lines: swapFacts), .failure(.newNumber))
+        XCTAssertEqual(AskCheck.checkLead("Your time asleep was -3 h.", lines: swapFacts), .failure(.newNumber))
+        // Any digit, from any script, and spelled-out comparisons.
+        XCTAssertEqual(AskCheck.checkLead("Your nights were ６ hours.", lines: swapFacts), .failure(.newNumber))
+        XCTAssertEqual(AskCheck.checkLead("You slept more than usual last week.", lines: swapFacts), .failure(.newWord))
+        // "less" is in the facts, and still not allowed in a lead.
+        XCTAssertEqual(AskCheck.checkLead("You slept less last week.", lines: swapFacts), .failure(.newWord))
+        XCTAssertEqual(AskCheck.checkLead("Last week was a good week for sleep.", lines: swapFacts), .failure(.newWord))
+        XCTAssertEqual(AskCheck.checkLead("You did not sleep last week.", lines: swapFacts), .failure(.negation))
+    }
+
+    func testALeadStaysShortPlainAndInScript() {
+        XCTAssertEqual(AskCheck.checkLead("   ", lines: swapFacts), .failure(.empty))
+        XCTAssertEqual(AskCheck.checkLead(String(repeating: "your sleep ", count: 30), lines: swapFacts), .failure(.tooLong))
+        XCTAssertEqual(AskCheck.checkLead("Here is your sleep. Here it is. Here it is again.", lines: swapFacts),
+                       .failure(.tooLong))
+        XCTAssertEqual(AskCheck.checkLead("Here is your sleep 💤", lines: swapFacts), .failure(.newWord))
+        XCTAssertEqual(AskCheck.checkLead("Here is your sueño.", lines: swapFacts), .failure(.newWord))
+        XCTAssertEqual(AskCheck.checkLead("Here is your insomnia report.", lines: swapFacts), .failure(.newWord))
+    }
+
+    func testEveryDirectionWordFailsALead() {
+        // Even where the facts or the plain list hold it.
+        for w in AskCheck.directionWords.sorted() {
+            XCTAssertEqual(AskCheck.checkLead("Here is your sleep \(w) last week.", lines: swapFacts + ["\(w)."]),
+                           .failure(.newWord), w)
+        }
+    }
 }

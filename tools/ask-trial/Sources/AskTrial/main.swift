@@ -1,14 +1,15 @@
 // The Ask Raavu trial (see Package.swift).
 //
-// 1. Sorting: 40 made-up questions, each with the label it should get ("none" for questions Ask does not
-//    answer). Counts right, wrong and declined, and how many the fixed keywords (AskRaavu.match) get right
-//    on their own, since the phone falls back to them.
-// 2. Wording: each ready question's facts from the sample nights, worded 5 times each with the phone's
-//    instructions; counts the replies that pass AskCheck.check and the reason codes of the rest.
+// 1. Sorting: 44 made-up questions, each with the label it should get ("none" for questions Ask does not
+//    answer). Scores what the phone would do with the model's reply (AskRaavu.understand: a "none" declines,
+//    words Ask has no numbers for decline). Counts right, wrong and declined, and how many the fixed keywords
+//    get right on their own, since the phone falls back to them when the model is off.
+// 2. Wording: each ready question's facts from the sample nights, a lead (no numbers) written 5 times each with the phone's
+//    instructions; counts the replies that pass AskCheck.checkLead and the reason codes of the rest.
 // 3. The phone's way: each ready question 4 times, a greedy reply and then up to two sampled ones, keeping
 //    the first that passes; counts the answers that would show worded.
 //
-// Exit status 0 when at least 34 of 40 sort right and at least 13 of 16 answers show worded the phone's way,
+// Exit status 0 when at most 6 of 44 sort wrong, every "none" question is declined, and at least 13 of 16 answers show worded the phone's way,
 // with no reply slower than 15 s and no answer slower than 30 s; 1 when not; 2 when the model is unavailable. The phone falls back to keywords and plain
 // numbers either way, so a failure here means "keep the switch off", not a broken screen.
 import Foundation
@@ -57,6 +58,11 @@ let questions: [(String, String)] = [
     ("Who made this app?", "none"),
     ("Set an alarm for 7", "none"),
     ("How many steps did I walk today?", "none"),
+    // Asks that once got a wrong answer through the keywords (Codex, 0.5.2).
+    ("How was my resting heart rate last week?", "none"),
+    ("How much water should I drink?", "none"),
+    ("What pill should I take to sleep?", "none"),
+    ("How do I fix my sleep disorder?", "none"),
 ]
 
 func timed<T>(_ work: () async throws -> T) async rethrows -> (T, Double) {
@@ -76,25 +82,29 @@ guard case .available = SystemLanguageModel.default.availability else {
     exit(2)
 }
 
-var right = 0, wrong = 0, declined = 0, keywordsRight = 0, slowest = 0.0
+var right = 0, wrong = 0, declined = 0, keywordsRight = 0, slowest = 0.0, noneAnswered = 0
 print("== Sorting \(questions.count) questions")
 for (q, want) in questions {
     let expected = AskRaavu.label(of: want)
-    if AskRaavu.match(q) == expected { keywordsRight += 1 }
+    if AskRaavu.understand(q, model: nil) == expected { keywordsRight += 1 }
     do {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
-        let got = AskRaavu.label(of: reply)
+        let got = AskRaavu.understand(q, model: AskRaavu.sorted(of: reply))
         if got == expected { right += 1 } else {
             wrong += 1
+            if expected == nil { noneAnswered += 1 }
             print("  wrong: \(q) -> \(reply.trimmingCharacters(in: .whitespacesAndNewlines)) (want \(want))")
         }
     } catch {
+        // A refused or failed reply: the phone falls back to the keywords.
         declined += 1
+        if AskRaavu.understand(q, model: nil) == expected { right += 1 } else if expected == nil { noneAnswered += 1 }
         print("  declined: \(q) (\(String(describing: error).prefix(80)))")
     }
 }
-print("Sorting: \(right) right, \(wrong) wrong, \(declined) declined. Keywords alone: \(keywordsRight) right.")
+print("Sorting: \(right) right, \(wrong) wrong, \(declined) declined by the model. Questions Ask must decline "
+      + "but answered: \(noneAnswered). Keywords alone: \(keywordsRight) right.")
 
 let today = "2026-12-16"
 let nights = AskRaavu.sampleNights(today: today)
@@ -110,13 +120,13 @@ for (question, query) in AskRaavu.readyQuestions {
         do {
             // The first try greedy, as the phone does; the rest with default sampling, to see the spread.
             let (reply, s) = try await timed { () async throws -> String in
-                if k == 0 { return try await ask(AskRaavu.wordInstructions, prompt, tokens: 220) }
+                if k == 0 { return try await ask(AskRaavu.wordInstructions, prompt, tokens: 80) }
                 let session = LanguageModelSession(model: SystemLanguageModel.default,
                                                    instructions: AskRaavu.wordInstructions)
-                return try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: 220)).content
+                return try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: 80)).content
             }
             slowest = max(slowest, s)
-            switch AskCheck.check(reply, lines: facts.lines) {
+            switch AskCheck.checkLead(reply, lines: facts.lines) {
             case .success(let text):
                 passed += 1
                 if k == 0 { print("  ok (\(query.label)): \(text)") }
@@ -124,7 +134,7 @@ for (question, query) in AskRaavu.readyQuestions {
                 reasons[f.rawValue, default: 0] += 1
                 var extra = ""
                 if f == .newWord {
-                    let known = AskCheck.allowedWords.union(facts.lines.flatMap(AskCheck.words))
+                    let known = AskCheck.allowedWords.union(facts.lines.flatMap(AskCheck.words)).subtracting(AskCheck.directionWords)
                     extra = " [words: \(Set(AskCheck.words(reply)).subtracting(known).sorted().joined(separator: ", "))]"
                 }
                 print("  \(f.rawValue)\(extra) (\(query.label)): \(reply.prefix(400))")
@@ -150,10 +160,10 @@ for (question, query) in AskRaavu.readyQuestions {
                 let session = LanguageModelSession(model: SystemLanguageModel.default,
                                                    instructions: AskRaavu.wordInstructions)
                 let options = attempt == 0
-                    ? GenerationOptions(sampling: .greedy, maximumResponseTokens: 220)
-                    : GenerationOptions(maximumResponseTokens: 220)
+                    ? GenerationOptions(sampling: .greedy, maximumResponseTokens: 80)
+                    : GenerationOptions(maximumResponseTokens: 80)
                 guard let reply = try? await session.respond(to: prompt, options: options).content else { return false }
-                if case .success = AskCheck.check(reply, lines: facts.lines) { return true }
+                if case .success = AskCheck.checkLead(reply, lines: facts.lines) { return true }
             }
             return false
         }
@@ -162,6 +172,6 @@ for (question, query) in AskRaavu.readyQuestions {
     }
 }
 print("Phone's way: \(shown) of \(asked) worded answers shown. Slowest answer: \(String(format: "%.1f", slowestAnswer)) s.")
-let pass = right >= 34 && shown >= 13 && slowest < 15 && slowestAnswer < 30
+let pass = right >= questions.count - 6 && noneAnswered == 0 && shown >= 13 && slowest < 15 && slowestAnswer < 30
 print(pass ? "GATE PASSED" : "GATE NOT PASSED")
 exit(pass ? 0 : 1)

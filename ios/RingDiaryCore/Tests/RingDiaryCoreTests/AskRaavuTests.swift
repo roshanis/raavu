@@ -186,6 +186,70 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.match("Does a morning walk help me sleep?"), .tag(.morningWalk))
     }
 
+    func testQuestionsAskCannotAnswerAreDeclinedNotGuessed() {
+        // Codex's probes on 0.5.1: each once got a sleep, alcohol or tips answer through the keywords.
+        let outside = [
+            "How was my resting heart rate last week?",
+            "What was my heart rate last night?",
+            "How much water should I drink?",
+            "Should I drink more water before bed?",
+            "What pill should I take to sleep?",
+            "Which medicine helps me sleep better?",
+            "How do I fix my sleep disorder?",
+            "How do I cure my bad nights?",
+            "How many steps did I walk today?",
+            "What's my readiness score?",
+            "Does my weight change my sleep?",
+            "What's my blood oxygen at night?",
+        ]
+        for q in outside {
+            XCTAssertTrue(AskRaavu.outsideAsk(q), q)
+            XCTAssertNil(AskRaavu.match(q), q)
+            // Declined whatever the model said, even a sleep label.
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.lastWeek))), q)
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+        }
+        // A bare "how do I" is not a request for sleep tips.
+        XCTAssertNil(AskRaavu.match("How do I change my ring's battery?"))
+        XCTAssertNil(AskRaavu.match("How can I export my data?"))
+        // The ready questions and the old matches still work.
+        for (q, query) in AskRaavu.readyQuestions {
+            XCTAssertFalse(AskRaavu.outsideAsk(q), q)
+            XCTAssertEqual(AskRaavu.understand(q, model: nil), query, q)
+        }
+        XCTAssertEqual(AskRaavu.match("Help me get better rest"), .improveSleep)
+        XCTAssertEqual(AskRaavu.match("Are my rest days better nights?"), .tag(.restDay))
+        XCTAssertEqual(AskRaavu.match("Do drinks change my nights?"), .tag(.alcohol))
+        XCTAssertEqual(AskRaavu.match("Do I sleep better after a workout?"), .tag(.workout))
+        XCTAssertEqual(AskRaavu.match("How can I sleep better after drinking?"), .improveSleep)
+        XCTAssertEqual(AskRaavu.match("What time do I go to bed?"), .sleep(.last7Days))
+    }
+
+    func testTheModelsNoneDeclinesAndIsNeverRetriedThroughKeywords() {
+        let q = "How was my average sleep last week?"   // the keywords would answer this
+        XCTAssertEqual(AskRaavu.sorted(of: "none"), .declined)
+        XCTAssertEqual(AskRaavu.sorted(of: " None.\n"), .declined)
+        XCTAssertNil(AskRaavu.understand(q, model: .declined))
+        // A missing model or an unreadable reply falls back to the keywords.
+        XCTAssertEqual(AskRaavu.understand(q, model: nil), .sleep(.lastWeek))
+        XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: "I think it's about sleep")), .sleep(.lastWeek))
+        // The model's label wins over the keywords when it is readable.
+        XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: "sleep last_30_days")), .sleep(.last30Days))
+    }
+
+    func testAPeriodOrTagThatDoesNotExistIsUnreadableNotTheNearestLabel() {
+        XCTAssertEqual(AskRaavu.sorted(of: "sleep next_year"), .unreadable)
+        XCTAssertEqual(AskRaavu.sorted(of: "sleep tomorrow"), .unreadable)
+        XCTAssertEqual(AskRaavu.sorted(of: "tag pizza"), .unreadable)
+        XCTAssertEqual(AskRaavu.sorted(of: "sleep"), .query(.sleep(.last7Days)))
+        XCTAssertEqual(AskRaavu.sorted(of: ""), .unreadable)
+        XCTAssertNil(AskRaavu.label(of: "sleep next_year"))
+    }
+
+    func testTheDeclineSaysSoFirst() {
+        XCTAssertTrue(AskRaavu.notUnderstood.hasPrefix("I can't answer that yet."))
+    }
+
     // MARK: labels
 
     func testLabelsRoundTrip() {

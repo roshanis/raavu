@@ -28,7 +28,7 @@ public enum AskCheck {
         "idea", "if", "in", "into", "is", "it", "its", "just", "keep", "keeping", "last", "like", "likely",
         "little", "look", "looked", "looks", "m", "h", "bpm", "made", "makes", "many", "may", "maybe", "means",
         "might", "minute", "minutes", "morning", "mornings", "my", "next", "night", "nights", "notice", "noticed", "now",
-        "of", "often", "on", "one", "or", "other", "others", "our", "out", "overall", "past", "pattern",
+        "of", "often", "on", "one", "or", "other", "others", "our", "out", "own", "overall", "past", "pattern",
         "per", "perhaps", "period", "recent", "recently", "recorded", "rest", "rested", "roughly", "routine", "saw",
         "see", "seem", "seems", "should", "show", "showed", "shows", "since", "slept", "sleep", "sleeping", "so",
         "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those",
@@ -161,6 +161,9 @@ public enum AskCheck {
         text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// The older whole-answer check (0.5.0 and 0.5.1): kept for the Mac trial's comparison and the chaos rules,
+    /// but the app no longer shows a model-written number; it shows a lead checked by `checkLead` and then the
+    /// facts as Raavu wrote them.
     /// The worded answer, trimmed, when it may be shown: not empty, not too long, every number one of the
     /// facts' own quantities ("07" and "7" count as the same; "6.52" is not "6" and "52"; no digits from
     /// other scripts), each with the same unit, or none, as somewhere in the facts, at least one number when the facts have one,
@@ -203,6 +206,44 @@ public enum AskCheck {
         if words(rest).contains(where: negations.contains) { return .failure(.negation) }
         return .success(text)
     }
+    // MARK: the lead (0.5.2)
+
+    /// The longest lead shown.
+    public static let maxLeadCharacters = 240
+
+    /// Words that say which way something went, how it compares or how good it was. A lead may use none of
+    /// them, even where the facts hold them: the app's own sentences say that, with the numbers.
+    public static let directionWords: Set<String> = [
+        "more", "less", "fewer", "most", "least", "longer", "shorter", "long", "short", "earlier", "later",
+        "early", "late", "higher", "lower", "high", "low", "better", "worse", "best", "worst", "good", "bad",
+        "well", "poor", "poorly", "same", "different", "differ", "differs", "similar", "above", "below", "up",
+        "down", "over", "under", "increase", "increased", "decrease", "decreased", "rose", "fell", "dropped",
+        "gained", "lost", "extra", "enough", "steady", "regular", "irregular", "improved", "improve", "worsened",
+        "much", "too", "slightly", "barely", "rested", "likely", "seems", "seem", "help", "helps",
+    ]
+
+    /// The lead Apple Intelligence may put before the app's own sentences, trimmed, when it may be shown: one
+    /// or two short sentences with no number of any kind, no word that says which way anything went
+    /// (`directionWords`), no negation, no word in another script and no picture, and every other word from
+    /// `allowedWords` or the facts. The numbers, and every word about how they compare, are only ever the
+    /// app's own sentences (`lines`), shown right after the lead, so the model cannot swap two numbers, put
+    /// a number with the wrong measure or turn "less" into "more" (Codex's review of 0.5.1).
+    public static func checkLead(_ reply: String, lines: [String]) -> Result<String, Failure> {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .failure(.empty) }
+        guard text.count <= maxLeadCharacters else { return .failure(.tooLong) }
+        if text.contains(where: { $0.isNumber }) { return .failure(.newNumber) }
+        let ws = words(text)
+        if ws.contains(where: negations.contains) { return .failure(.negation) }
+        let known = allowedWords.union(lines.flatMap(words)).subtracting(directionWords)
+        if ws.contains(where: { !known.contains($0) }) { return .failure(.newWord) }
+        if !otherWords(text).isEmpty || !symbols(text).isEmpty { return .failure(.newWord) }
+        // One or two sentences.
+        let ends = text.filter { ".!?".contains($0) }.count
+        if ends > 2 { return .failure(.tooLong) }
+        return .success(text)
+    }
+
     /// A run of digits without its leading zeros ("07" -> "7", "0" stays "0").
     static func plain(_ digits: String) -> String {
         let trimmed = digits.drop(while: { $0 == "0" })

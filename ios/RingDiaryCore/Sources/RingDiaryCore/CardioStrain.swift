@@ -262,6 +262,19 @@ public struct DynamicDailyTarget: Equatable, Sendable {
         self.title = title
     }
 
+    /// The day's target, or nil when the day has no Readiness score: the Activity card then shows the count
+    /// and when it was read, with no bar and no made-up target, VoiceOver included (issue 23). `forDay` alone
+    /// would fall back to a fixed 9,000.
+    public static func forDayIfReady(
+        readiness: Int?,
+        flagged: Bool = false,
+        earlyWarning: Bool = false,
+        baselineSteps: Int? = nil
+    ) -> DynamicDailyTarget? {
+        guard readiness != nil else { return nil }
+        return forDay(readiness: readiness, flagged: flagged, earlyWarning: earlyWarning, baselineSteps: baselineSteps)
+    }
+
     /// Computes today's dynamic goal from morning Readiness (0 to 100), whether Readiness had a
     /// normal-range or body-signal flag, whether the early-warning nudge shows, and optional 14-day
     /// step baseline. A flag or the nudge never gives "Push day" (promise S12).
@@ -324,7 +337,24 @@ public enum CardioStrainWording {
     /// it is shown). docs/SCORES.md "Cardio load and daily target".
     public static let howMade = "This app's own rough fitness estimate from the day's heart rate readings, on a scale of 0 to 21; the target follows this morning's Readiness."
 
-    public static func summaryLine(strain: CardioStrainSummary, target: DynamicDailyTarget) -> String {
+    /// How the load is made, for a day with no target (no Readiness score).
+    public static let howMadeNoTarget = "This app's own rough fitness estimate from the day's heart rate readings, on a scale of 0 to 21."
+
+    /// The line for a day with no Readiness score: no target is made up (issue 23).
+    public static let noTargetLine = "No step target yet for this day: the target follows the morning's Readiness score."
+
+    /// The load line; `target` nil (no Readiness score) leaves the target out.
+    public static func summaryLine(strain: CardioStrainSummary, target: DynamicDailyTarget?) -> String {
+        guard let target else {
+            switch strain.samplingCadence {
+            case .dense:
+                let scoreText = DashboardWording.number(strain.score, decimals: 1)
+                let aerobic = strain.cardioMinutes > 0 ? ", \(strain.cardioMinutes)\(Wording.unitGap)m aerobic+" : ""
+                return "Cardio load \(scoreText) / 21 (\(strain.band)\(aerobic)). \(noTargetLine) \(howMadeNoTarget)"
+            case .sparse, .insufficient:
+                return noTargetLine
+            }
+        }
         let targetRange = "\(formatBound(target.strainLow)) to \(formatBound(target.strainHigh))"
         let stepText = Wording.steps(target.stepGoal) ?? "\(target.stepGoal)"
         let targetSuffix = "\(target.title) target: \(stepText) steps, load \(targetRange)."

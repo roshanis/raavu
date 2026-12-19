@@ -18,6 +18,19 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert 'Text("of \\(Wording.steps(target.stepGoal)' in src
     assert "steps * 100 / DashboardWording.stepGoal" not in src
     assert "CardioStrainWording.targetOnlyLine(target: target)" in src
+    # No Readiness score, no target: no bar, no "of 9,000 steps", the no-target line (issue 23, 0.5.2).
+    assert "DynamicDailyTarget.forDayIfReady(" in src and "DynamicDailyTarget.forDay(" not in src
+    assert "guard let target else { return CardioStrainWording.noTargetLine }" in src
+    card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
+    assert "if let target {\n                        PercentBar(" in card
+
+
+def test_trends_calls_10000_the_activity_reference_not_a_goal():
+    dash = (REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Dashboard.swift").read_text()
+    caption = dash[dash.index("public static let stepsTrend"):].split("\n")[0]
+    assert "reference" in caption and "not a personal goal" in caption
+    assert "step goal" not in caption
+    assert 'RuleMark(y: .value("Goal"' not in CARDS.read_text(encoding="utf-8")
 
 
 def test_cardio_strain_tracks_cadence_and_docs_match():
