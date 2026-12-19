@@ -427,12 +427,20 @@ public enum AskRaavu {
     /// Words that ask what to take or use, and how much. With one of `askWords` too ("What should I take to
     /// sleep better?", "How much magnesium should I take?") the question is declined; a look back such as "Do I
     /// sleep better when I take a morning walk?" is not.
-    static let takeWords = [" take ", " use ", " dose ", " doses ", "dosage", " mg "]
+    static let takeWords = [" take ", " taking ", " use ", " dose ", " doses ", "dosage", " mg "]
+    /// Things a person might ask a dose of: "How much magnesium for sleep?" is declined on every route, "Does
+    /// magnesium change my sleep?" is not.
+    static let doseThings = ["magnesium", "caffeine", "coffee", "alcohol", "wine", "beer", "tea", "supplement"]
     static let askWords = [" should ", " what ", "how much", "how many", " which ", " can i ", " do i need "]
 
     /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
     /// days"); any other ("the last 14 days", "90 nights", "two weeks") and any year are declined rather than
     /// shown as seven nights (Codex's review of 0.5.2).
+    static let dateWords: Set<String> = [
+        "january", "february", "march", "april", "june", "july", "august", "september", "october", "november",
+        "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "christmas", "birthday",
+    ]
     static let periodNouns: Set<String> = ["day", "days", "night", "nights", "week", "weeks", "month", "months"]
     static let numberWords: Set<String> = [
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
@@ -441,6 +449,12 @@ public enum AskRaavu {
     static func unsupportedPeriod(_ text: String) -> Bool {
         let tokens = padded(text).split(separator: " ").map(String.init)
         if tokens.contains(where: { ["year", "years", "fortnight", "decade"].contains($0) }) { return true }
+        // A date or a year ("2025", "2026-12-12", "the 12th", "December", "Monday"): Ask's periods have none, so
+        // such a question is declined rather than shown as the last 7 nights (Codex).
+        if tokens.contains(where: { $0.count >= 3 && $0.allSatisfy(\.isNumber) }) { return true }
+        if tokens.contains(where: { t in ["st", "nd", "rd", "th"].contains(where: { t.hasSuffix($0) })
+            && t.dropLast(2).count > 0 && t.dropLast(2).allSatisfy(\.isNumber) }) { return true }
+        if tokens.contains(where: dateWords.contains) { return true }
         for (k, tok) in tokens.enumerated() where k + 1 < tokens.count && periodNouns.contains(tokens[k + 1]) {
             guard tok.allSatisfy(\.isNumber) || numberWords.contains(tok) else { continue }
             let noun = tokens[k + 1]
@@ -456,6 +470,7 @@ public enum AskRaavu {
         let t = padded(text)
         if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains) { return true }
         if takeWords.contains(where: t.contains) && askWords.contains(where: t.contains) { return true }
+        if doseThings.contains(where: { t.contains("how much \($0)") || t.contains("how many \($0)") }) { return true }
         return unsupportedPeriod(text)
     }
 
@@ -532,7 +547,7 @@ public enum AskRaavu {
         let t = padded(text)
         // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
         let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster",
-                       " sleep more ", "should i change"]
+                       " to sleep more ", "should i change"]
             .contains(where: t.contains)
         let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
         for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {

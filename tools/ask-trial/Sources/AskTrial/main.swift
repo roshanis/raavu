@@ -7,8 +7,9 @@
 // Since 0.5.2 the model writes nothing the phone shows (the answer is always AskRaavu's own sentences), so
 // the wording rounds of 0.5.0 are gone.
 //
-// Exit status 0 when at most 6 of 47 sort wrong, every "none" question is declined and no reply is slower than
-// 15 s; 1 when not; 2 when the model is unavailable. The phone falls back to the keywords either way, so a
+// Exit status 0 when at least 41 of 47 get a readable model reply that leads to the right answer (a failed or
+// unreadable reply never counts, whatever the keywords would do: AskTrialScore), every "none" question with a
+// readable reply is declined, and no reply is slower than 15 s; 1 when not; 2 when the model is unavailable. The phone falls back to the keywords either way, so a
 // failure here means "keep the switch off", not a broken screen.
 import Foundation
 import FoundationModels
@@ -82,31 +83,24 @@ guard case .available = SystemLanguageModel.default.availability else {
     exit(2)
 }
 
-var right = 0, wrong = 0, declined = 0, keywordsRight = 0, slowest = 0.0, noneAnswered = 0
+var score = AskTrialScore(), slowest = 0.0
 print("== Sorting \(questions.count) questions")
 for (q, want) in questions {
-    let expected = AskRaavu.label(of: want)
-    if AskRaavu.understand(q, model: nil) == expected { keywordsRight += 1 }
     do {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
-        let got = AskRaavu.understand(q, model: AskRaavu.sorted(of: reply))
-        if got == expected { right += 1 } else {
-            wrong += 1
-            if expected == nil { noneAnswered += 1 }
-            print("  wrong: \(q) -> \(reply.trimmingCharacters(in: .whitespacesAndNewlines)) (want \(want))")
-        }
+        score.add(question: q, want: want, reply: reply)
     } catch {
-        // A refused or failed reply: the phone falls back to the keywords.
-        declined += 1
-        if AskRaavu.understand(q, model: nil) == expected { right += 1 } else if expected == nil { noneAnswered += 1 }
-        print("  declined: \(q) (\(String(describing: error).prefix(80)))")
+        // A failed call: counted apart, never right (the phone would use the keywords, counted below).
+        score.add(question: q, want: want, reply: nil)
+        print("  failed: \(q) (\(String(describing: error).prefix(80)))")
     }
 }
-print("Sorting: \(right) right, \(wrong) wrong, \(declined) declined by the model. Questions Ask must decline "
-      + "but answered: \(noneAnswered). Keywords alone: \(keywordsRight) right.")
-
+for line in score.wrong { print("  wrong: \(line)") }
+print("Model: \(score.modelRight) right, \(score.modelWrong) wrong, \(score.modelUnreadable) unreadable, "
+      + "\(score.modelFailed) failed. Questions Ask must decline but answered: \(score.noneAnswered).")
+print("Keywords alone (model off), counted apart: \(score.keywordsRight) of \(questions.count) right.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
-let pass = right >= questions.count - 6 && noneAnswered == 0 && slowest < 15
+let pass = score.gatePassed(total: questions.count) && slowest < 15
 print(pass ? "GATE PASSED" : "GATE NOT PASSED")
 exit(pass ? 0 : 1)

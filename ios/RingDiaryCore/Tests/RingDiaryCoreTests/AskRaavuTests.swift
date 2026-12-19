@@ -330,6 +330,25 @@ final class AskRaavuTests: XCTestCase {
         }
     }
 
+    func testCodexsFourthRound() {
+        // "sleep more" is a request for tips only when it asks how to.
+        XCTAssertEqual(AskRaavu.understand("Did I sleep more last night?", model: nil), .sleep(.lastNight))
+        XCTAssertEqual(AskRaavu.understand("Did I sleep more after a workout?", model: nil), .tag(.workout))
+        XCTAssertEqual(AskRaavu.understand("What should I change to sleep more?", model: nil), .improveSleep)
+        // Doses: declined on both routes; a look at the tag is not.
+        for q in ["How much magnesium for sleep?", "Should I be taking magnesium for sleep?"] {
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.tag(.magnesium))), q)
+        }
+        XCTAssertEqual(AskRaavu.understand("Does taking magnesium affect my sleep?", model: nil), .tag(.magnesium))
+        // Dates and years: declined, never the last 7 nights.
+        for q in ["How did I sleep in 2025?", "How did I sleep on 2026-12-12?", "How did I sleep on the 12th?",
+                  "How did I sleep in December?", "How did I sleep on Monday?"] {
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last7Days))), q)
+        }
+    }
+
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
         for (q, _) in AskRaavu.readyQuestions {
             for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }
