@@ -258,6 +258,78 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.match("How did I sleep last night."), .sleep(.lastNight))
     }
 
+    /// The Mac trial's supported questions, on the keyword path (model off): Codex counted 30 of 33 right at
+    /// 0.5.1 and 21 at e2fa6fe. Every one must be right now.
+    func testTheTrialsSupportedQuestionsWorkWithoutTheModel() {
+        let supported: [(String, String)] = [
+            ("How was my average sleep last week?", "sleep last_week"),
+            ("Does travel affect my sleep?", "tag travel"),
+            ("And if I drink alcohol, how does it affect my sleep?", "tag alcohol"),
+            ("How can I improve my sleep?", "improve_sleep"),
+            ("How did I sleep last night?", "sleep last_night"),
+            ("Was last night a good night?", "sleep last_night"),
+            ("How much have I slept this week?", "sleep this_week"),
+            ("What was my sleep like the week before this one?", "sleep last_week"),
+            ("Have I been sleeping enough lately?", "sleep last_7_days"),
+            ("How was my sleep over the past few days?", "sleep last_7_days"),
+            ("What does my sleep look like over the last month?", "sleep last_30_days"),
+            ("Average sleep for the past 30 days?", "sleep last_30_days"),
+            ("Do I sleep worse after a glass of wine?", "tag alcohol"),
+            ("Do beers change my nights?", "tag alcohol"),
+            ("Does a late coffee mess with my sleep?", "tag late_caffeine"),
+            ("Is tea in the afternoon a problem for my nights?", "tag late_caffeine"),
+            ("Do I sleep differently after flights?", "tag travel"),
+            ("What happens to my nights when I'm on a trip?", "tag travel"),
+            ("Does going to the gym help my sleep?", "tag workout"),
+            ("Do workouts change how I sleep?", "tag workout"),
+            ("Does eating dinner late change my sleep?", "tag late_meal"),
+            ("Is scrolling my phone in bed bad for my sleep?", "tag late_screen"),
+            ("Does watching TV late affect my nights?", "tag late_screen"),
+            ("Do stressful work days show up in my sleep?", "tag high_stress"),
+            ("Does magnesium do anything for my nights?", "tag magnesium"),
+            ("Do cold showers change my sleep?", "tag cold_shower"),
+            ("Does a morning walk help me sleep?", "tag morning_walk"),
+            ("Are my rest days better nights?", "tag rest_day"),
+            ("How can I sleep better?", "improve_sleep"),
+            ("Any tips for better sleep?", "improve_sleep"),
+            ("What should I change to sleep more?", "improve_sleep"),
+            ("Help me get better rest", "improve_sleep"),
+            ("Do I sleep better when I take a morning walk?", "tag morning_walk"),
+        ]
+        var wrong: [String] = []
+        for (q, want) in supported where AskRaavu.understand(q, model: nil) != AskRaavu.label(of: want) {
+            wrong.append("\(q) -> \(String(describing: AskRaavu.understand(q, model: nil))), want \(want)")
+        }
+        XCTAssertEqual(wrong, [])
+        // With the right label from the model, none of them is declined either.
+        for (q, want) in supported {
+            XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: want)), AskRaavu.label(of: want), q)
+        }
+    }
+
+    func testCodexsThirdRound() {
+        // What to take, or how much: declined on both routes. A look back at a tag stays answered.
+        for q in ["What should I take to sleep better?", "How much magnesium should I take to sleep?",
+                  "To sleep, what should I take.", "Which dose of magnesium is best?"] {
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.improveSleep)), q)
+        }
+        XCTAssertEqual(AskRaavu.understand("Do I sleep better after I take magnesium?", model: nil), .tag(.magnesium))
+        // "going to the gym" is a place, not a forecast.
+        XCTAssertEqual(AskRaavu.understand("Does going to the gym help my sleep?", model: .query(.tag(.workout))),
+                       .tag(.workout))
+        XCTAssertNil(AskRaavu.understand("Am I going to sleep well?", model: .query(.sleep(.last7Days))))
+        // Periods: 7 and 30 days are answered as such, any other number of days is declined.
+        XCTAssertEqual(AskRaavu.understand("How did I sleep in the last thirty days?", model: nil), .sleep(.last30Days))
+        XCTAssertEqual(AskRaavu.understand("How did I sleep in the last 30 days?", model: nil), .sleep(.last30Days))
+        XCTAssertEqual(AskRaavu.understand("How did I sleep in the last 7 days?", model: nil), .sleep(.last7Days))
+        for q in ["How did I sleep in the last 14 days?", "My sleep over the past 90 nights", "Sleep in the last two weeks",
+                  "How was my sleep this year?"] {
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last7Days))), q)
+        }
+    }
+
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
         for (q, _) in AskRaavu.readyQuestions {
             for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }

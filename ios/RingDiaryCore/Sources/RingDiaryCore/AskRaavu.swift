@@ -1,13 +1,13 @@
 import Foundation
 
 // AskRaavu: "Ask Raavu", questions about your own nights. The person taps a ready question or types one.
-// Everything that decides the answer is here, in plain Swift: which question it is (`AskQuery`) and the facts
-// for it from the last 30 days on this phone (`facts`). Apple Intelligence, when the person turns it on, does
-// two small jobs in the app: it sorts a typed question into one of the fixed labels (`label(of:)` reads its
-// reply), and it words the facts as a short answer, shown only when it passes RingKit's `AskCheck` (every
-// number one of the facts' own, every word from the facts or a fixed list). Without it, or when it declines, is slow
-// or fails the check, typed questions go through `match` (fixed keywords) and the answer is the facts
-// themselves. Nothing leaves the phone. It changes no score and no data.
+// Everything that decides the answer is here, in plain Swift: which question it is (`AskQuery`, `understand`)
+// and the facts for it from the last 30 days on this phone (`facts`). Apple Intelligence, when the person turns it
+// on, has one job: it sorts a typed question into one of the fixed labels (`sorted(of:)` reads its reply). It
+// writes nothing the screen shows (0.5.2): the answer is always the facts as written here. Without it, or when
+// it fails or replies with no label, typed questions go through `match` (fixed keywords). A question about
+// something Ask has no numbers for, a time to come, what to take, or a period it doesn't have is declined on
+// every route (`outsideAsk`). Nothing leaves the phone. It changes no score and no data.
 
 /// What a question asks.
 public enum AskTopic: String, CaseIterable, Sendable {
@@ -418,14 +418,45 @@ public enum AskRaavu {
     ]
 
     /// Words that ask about a time to come. Ask only has nights that already happened, so "How much sleep will I
-    /// get tomorrow?" is declined, never answered with last week (Codex's review of 0.5.2).
-    static let futureWords = ["tomorrow", "tonight", "next week", "next month", "next night", " will ", " going to "]
+    /// get tomorrow?" is declined, never answered with last week (Codex's review of 0.5.2). Only phrases that
+    /// predict: "going to the gym" is a place, not a forecast.
+    static let futureWords = ["tomorrow", "tonight", "next week", "next month", "next night", " will i ", " will my ",
+                              " i ll ", " am i going to ", " is it going to ", " are my nights going to ", "predict",
+                              "forecast"]
 
-    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, or a time
-    /// to come.
+    /// Words that ask what to take or use, and how much. With one of `askWords` too ("What should I take to
+    /// sleep better?", "How much magnesium should I take?") the question is declined; a look back such as "Do I
+    /// sleep better when I take a morning walk?" is not.
+    static let takeWords = [" take ", " use ", " dose ", " doses ", "dosage", " mg "]
+    static let askWords = [" should ", " what ", "how much", "how many", " which ", " can i ", " do i need "]
+
+    /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
+    /// days"); any other ("the last 14 days", "90 nights", "two weeks") and any year are declined rather than
+    /// shown as seven nights (Codex's review of 0.5.2).
+    static let periodNouns: Set<String> = ["day", "days", "night", "nights", "week", "weeks", "month", "months"]
+    static let numberWords: Set<String> = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "hundred",
+    ]
+    static func unsupportedPeriod(_ text: String) -> Bool {
+        let tokens = padded(text).split(separator: " ").map(String.init)
+        if tokens.contains(where: { ["year", "years", "fortnight", "decade"].contains($0) }) { return true }
+        for (k, tok) in tokens.enumerated() where k + 1 < tokens.count && periodNouns.contains(tokens[k + 1]) {
+            guard tok.allSatisfy(\.isNumber) || numberWords.contains(tok) else { continue }
+            let noun = tokens[k + 1]
+            let ok = ["7", "seven", "30", "thirty"].contains(tok) && ["day", "days", "night", "nights"].contains(noun)
+            if !ok { return true }
+        }
+        return false
+    }
+
+    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, a time to
+    /// come, what to take or how much, or a period it doesn't have.
     public static func outsideAsk(_ text: String) -> Bool {
         let t = padded(text)
-        return outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains)
+        if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains) { return true }
+        if takeWords.contains(where: t.contains) && askWords.contains(where: t.contains) { return true }
+        return unsupportedPeriod(text)
     }
 
     /// Every word the fixed keywords accept in a question. Without a model nothing reads the meaning, so a
@@ -449,7 +480,9 @@ public enum AskRaavu {
             "they", "thirty", "this", "those", "time", "times", "tip", "tips", "to", "total", "usual", "usually",
             "ve", "wake", "waking", "was", "way", "week", "weeks", "well", "went", "were", "what", "when",
             "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
-            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give",
+            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give", "over", "happen",
+            "happens", "going", "show", "anything", "work", "watching", "eating", "one", "use", "when", "worse",
+            "night", "week", "where", "which", "like",
         ])
         for (tag, keys) in tagWords {
             for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
@@ -457,6 +490,11 @@ public enum AskRaavu {
         }
         return known
     }()
+
+    /// A word the keywords know, or its plural ("workouts", "flights", "showers").
+    static func knownKeyword(_ w: String) -> Bool {
+        keywordVocabulary.contains(w) || (w.hasSuffix("s") && keywordVocabulary.contains(String(w.dropLast())))
+    }
 
     /// `text` lowercased with every mark that is not a letter or digit turned into a space, and a space at each
     /// end, so " rest " finds "Help me get better rest." and "rest!" alike.
@@ -490,10 +528,11 @@ public enum AskRaavu {
     public static func match(_ text: String) -> AskQuery? {
         if outsideAsk(text) { return nil }
         // Any word the keywords don't know: decline rather than guess from the words they do know.
-        guard words(in: text).allSatisfy(keywordVocabulary.contains) else { return nil }
+        guard words(in: text).allSatisfy(knownKeyword) else { return nil }
         let t = padded(text)
         // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
-        let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster"]
+        let improve = ["improve", "better", " tips ", " tip ", "advice", "help me sleep", "fall asleep faster",
+                       " sleep more ", "should i change"]
             .contains(where: t.contains)
         let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
         for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {
@@ -507,9 +546,9 @@ public enum AskRaavu {
         if improve && sleepWord { return .improveSleep }
         guard sleepWord else { return nil }
         if t.contains("last night") || t.contains("yesterday") { return .sleep(.lastNight) }
-        if t.contains("last week") || t.contains("previous week") { return .sleep(.lastWeek) }
+        if t.contains("last week") || t.contains("previous week") || t.contains("week before") { return .sleep(.lastWeek) }
         if t.contains("this week") { return .sleep(.thisWeek) }
-        if t.contains("month") || t.contains("30") { return .sleep(.last30Days) }
+        if t.contains("month") || t.contains(" 30 ") || t.contains("thirty") { return .sleep(.last30Days) }
         return .sleep(.last7Days)
     }
 
