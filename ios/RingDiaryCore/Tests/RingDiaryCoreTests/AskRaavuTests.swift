@@ -225,6 +225,38 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.match("What time do I go to bed?"), .sleep(.last7Days))
     }
 
+    func testCodexsSecondRoundIsDeclinedOrRoutedRight() {
+        // Codex on 2c5c4e0: the keywords sent a treatment request to tips and a question about tomorrow to the
+        // last 7 days, and the blanket "take" rule declined a real tag question.
+        let treat = "How do I treat insomnia to sleep better?"
+        XCTAssertNil(AskRaavu.understand(treat, model: nil))
+        XCTAssertNil(AskRaavu.understand(treat, model: .unreadable))
+        let tomorrow = "How much sleep will I get tomorrow?"
+        XCTAssertNil(AskRaavu.understand(tomorrow, model: nil))
+        XCTAssertNil(AskRaavu.understand(tomorrow, model: AskRaavu.sorted(of: "sleep tomorrow")))
+        XCTAssertNil(AskRaavu.understand(tomorrow, model: .query(.sleep(.last7Days))))
+        XCTAssertNil(AskRaavu.understand("How will I sleep tonight?", model: .query(.sleep(.lastNight))))
+        let walk = "Do I sleep better when I take a morning walk?"
+        XCTAssertEqual(AskRaavu.understand(walk, model: .query(.tag(.morningWalk))), .tag(.morningWalk))
+        XCTAssertEqual(AskRaavu.understand(walk, model: nil), .tag(.morningWalk))
+        // A word the keywords don't know: declined without a model, not matched on "sleep".
+        XCTAssertNil(AskRaavu.match("Is melatonin good for my sleep?"))
+        XCTAssertNil(AskRaavu.match("Should my kids sleep better?"))
+        XCTAssertNil(AskRaavu.match("What does my partner think of my sleep?"))
+    }
+
+    func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
+        for (q, _) in AskRaavu.readyQuestions {
+            for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }
+        }
+        for (_, keys) in AskRaavu.tagWords {
+            for w in keys.flatMap(AskRaavu.words(in:)) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), w) }
+        }
+        for w in ["treat", "insomnia", "tomorrow", "will", "melatonin"] {
+            XCTAssertFalse(AskRaavu.keywordVocabulary.contains(w), w)
+        }
+    }
+
     func testTheModelsNoneDeclinesAndIsNeverRetriedThroughKeywords() {
         let q = "How was my average sleep last week?"   // the keywords would answer this
         XCTAssertEqual(AskRaavu.sorted(of: "none"), .declined)
@@ -270,7 +302,6 @@ final class AskRaavuTests: XCTestCase {
             + [.improveSleep]
         for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(q.label + ":"), q.label) }
         XCTAssertTrue(AskRaavu.sortInstructions.contains("none:"))
-        XCTAssertFalse(AskRaavu.wordInstructions.contains(where: { $0.isNumber }))
     }
 
     // MARK: sample tags
@@ -283,13 +314,6 @@ final class AskRaavuTests: XCTestCase {
                                    locale: en)
             XCTAssertTrue(sp(f.plain).contains("Time in bed was"), "\(tag): \(f.plain)")
         }
-    }
-
-    func testThePromptHoldsTheQuestionAndEveryFact() {
-        let facts = AskFacts(title: "Your sleep", lines: ["Last week: 6 nights recorded.", "Average 6 h 52 m."])
-        let p = AskRaavu.wordPrompt(question: "How was my sleep?", facts: facts)
-        XCTAssertTrue(p.hasPrefix("Question: How was my sleep?"))
-        for line in facts.lines { XCTAssertTrue(p.contains("- " + line)) }
     }
 
     func testSampleNightsShowAlcoholAndTravelAndPassTheirChecks() {

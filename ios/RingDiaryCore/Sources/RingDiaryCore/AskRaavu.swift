@@ -77,8 +77,8 @@ public struct AskNight: Equatable, Sendable {
     }
 }
 
-/// The answer's facts: a short title and the lines, each a whole sentence. Always shown as they are, after
-/// Apple Intelligence's lead when one passes `AskCheck.checkLead`.
+/// The answer's facts: a short title and the lines, each a whole sentence. Always shown as they are: the
+/// model never writes any of the answer (0.5.2).
 public struct AskFacts: Equatable, Sendable {
     public var title: String
     public var lines: [String]
@@ -410,15 +410,55 @@ public enum AskRaavu {
         "heart", "pulse", "bpm", "hrv", "resting", "oxygen", "spo2", "blood", "temperature", "breath",
         "steps", "step count", "calorie", "weight", "readiness", "score",
         "water", "hydrat", "juice", "milk", "soda",
-        "pill", "medicine", "medication", "prescri", "drug", "supplement", " take ", "cure", "disorder",
+        "pill", "medicine", "medication", "prescri", "drug", "supplement", "cure", "disorder",
         "doctor",
     ]
 
-    /// True when the typed text is about something Ask can't answer.
+    /// Words that ask about a time to come. Ask only has nights that already happened, so "How much sleep will I
+    /// get tomorrow?" is declined, never answered with last week (Codex's review of 0.5.2).
+    static let futureWords = ["tomorrow", "tonight", "next week", "next month", "next night", " will ", " going to "]
+
+    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, or a time
+    /// to come.
     public static func outsideAsk(_ text: String) -> Bool {
         let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
             .replacingOccurrences(of: ",", with: " ") + " "
-        return outsideWords.contains(where: t.contains)
+        return outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains)
+    }
+
+    /// Every word the fixed keywords accept in a question. Without a model nothing reads the meaning, so a
+    /// question with any other word is declined rather than matched on the words it shares with a real one
+    /// (a request about something else that also says "sleep better" gets no sleep tips). Joining words,
+    /// question words, words about nights and periods, and every word of the tags' names and keywords.
+    static let keywordVocabulary: Set<String> = {
+        var known = Set<String>([
+            "a", "about", "affect", "affected", "affects", "after", "afternoon", "all", "am", "an", "and", "any",
+            "are", "as", "asleep", "at", "average", "bad", "badly", "be", "bed", "bedtime", "been", "before",
+            "better", "but", "by", "can", "change", "changed", "changes", "could", "d", "day", "days", "deeper",
+            "did", "differ", "difference", "different", "differently", "do", "does", "doing", "during", "early",
+            "earlier", "effect", "effects", "enough", "evening", "evenings", "ever", "fall", "falling", "faster",
+            "few", "for", "from", "get", "getting", "go", "good", "got", "had", "has", "have", "help", "helps",
+            "how", "i", "if", "impact", "improve", "improving", "in", "is", "it", "its", "just", "last", "late",
+            "lately", "later", "less", "like", "ll", "long", "longer", "look", "looks", "lot", "m", "make",
+            "makes", "many", "me", "mess", "month", "more", "morning", "much", "my", "night", "nights", "of",
+            "often", "on", "or", "past", "previous", "problem", "quicker", "quality", "re", "really", "recent",
+            "recently", "rest", "rested", "s", "shorter", "should", "sleep", "sleeping", "slept", "so", "some",
+            "t", "tag", "tagged", "take", "taking", "than", "that", "the", "them", "then", "there", "these",
+            "they", "thirty", "this", "those", "time", "times", "tip", "tips", "to", "total", "usual", "usually",
+            "ve", "wake", "waking", "was", "way", "week", "weeks", "well", "went", "were", "what", "when",
+            "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
+            "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards",
+        ])
+        for (tag, keys) in tagWords {
+            for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
+                + AskRaavu.words(in: tag.rawValue) { known.insert(w) }
+        }
+        return known
+    }()
+
+    /// The ASCII letter runs of `text`, lowercased ("what's" gives "what" and "s").
+    static func words(in text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !($0.isASCII && $0.isLetter) }).map(String.init)
     }
 
     /// Words that name each tag in a typed question.
@@ -438,9 +478,11 @@ public enum AskRaavu {
     ]
 
     /// The question for a typed text by fixed keywords, without any model, or nil. Declines what `outsideAsk`
-    /// names.
+    /// names and any question with a word outside `keywordVocabulary`.
     public static func match(_ text: String) -> AskQuery? {
         if outsideAsk(text) { return nil }
+        // Any word the keywords don't know: decline rather than guess from the words they do know.
+        guard words(in: text).allSatisfy(keywordVocabulary.contains) else { return nil }
         let t = " " + text.lowercased().replacingOccurrences(of: "?", with: " ")
             .replacingOccurrences(of: ",", with: " ") + " "
         // Only words that ask for ways to sleep better; a bare "how do I" can ask for anything.
@@ -493,21 +535,6 @@ public enum AskRaavu {
         + "tag late_screen: whether screens late in the evening line up with their nights\n"
         + "improve_sleep: how they could sleep better\n"
         + "none: anything else\n"
-
-    /// Instructions for the lead: the one or two sentences Apple Intelligence may write before the app's own
-    /// sentences. No numbers and no word about which way anything went (`AskCheck.checkLead`): the facts, shown
-    /// right after, carry both, so the model can't swap or flip them (Codex's review of 0.5.1).
-    public static let wordInstructions = "You write the opening of an answer to a person's question about their "
-        + "own sleep tracker. The app shows its own sentences with every number right after yours, so write no "
-        + "numbers at all and do not say whether anything went up or down, was more or less, longer or shorter, "
-        + "earlier or later, better or worse. In one or two short sentences, speaking to them as you, say what the "
-        + "sentences below look at and that they come from their own nights. Do not start with I. Do not say that "
-        + "one thing brings about another. Do not name any condition and give no health advice. Plain, warm and calm."
-
-    /// The prompt for wording: the question and the facts.
-    public static func wordPrompt(question: String, facts: AskFacts) -> String {
-        "Question: " + question.prefix(300) + "\n\nFacts:\n" + facts.lines.map { "- " + $0 }.joined(separator: "\n")
-    }
 
     // MARK: sample mode
 
