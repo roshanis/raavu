@@ -402,23 +402,73 @@ public enum AskRaavu {
         case .declined: found = nil
         case .unreadable, nil: found = match(text)
         }
-        // A Daily tag's answer always covers the last 30 days, so a tag question that names another period
-        // ("How did I sleep last week after a workout?") is declined rather than answered for the wrong period.
-        if found?.topic == .tag, namesPeriod(text), !namesPeriod(text, only: ["month", "30 day", "30 night",
-                                                                          "thirty day", "thirty night"]) {
-            return nil
-        }
+        guard let found, fits(found, text) else { return nil }
         return found
     }
 
-    /// True when the text names one of Ask's periods (or only one of `only`, when given).
-    static func namesPeriod(_ text: String, only: [String]? = nil) -> Bool {
-        let t = padded(text)
-        let all = ["last night", "yesterday", "last week", "this week", "previous week", "week before", "month",
-                   " 7 day", " 7 night", "seven day", "seven night", " 30 day", " 30 night", "thirty day",
-                   "thirty night"]
-        return (only ?? all).contains(where: t.contains)
+    /// What a typed text names: the Daily tags, the periods, and whether it asks for ways to sleep better.
+    struct Signature: Equatable {
+        var tags: Set<TagKind> = []
+        var periods: Set<AskPeriod> = []
+        var advice = false
+        var sleepWord = false
     }
+
+    /// The phrases that name each period. "past week", "past few days" and "lately" are the last 7 days.
+    static let periodPhrases: [(AskPeriod, [String])] = [
+        (.lastNight, ["last night", "yesterday"]),
+        (.thisWeek, ["this week"]),
+        (.lastWeek, ["last week", "previous week", "week before"]),
+        (.last7Days, [" 7 day", " 7 night", "seven day", "seven night", "past week", "past few days", "lately",
+                      "last few days", "recent days", "recently"]),
+        (.last30Days, ["month", " 30 day", " 30 night", "thirty day", "thirty night"]),
+    ]
+
+    static func signature(_ text: String) -> Signature {
+        // An energy drink is caffeine, not alcohol.
+        let t = padded(text).replacingOccurrences(of: " energy drinks ", with: " caffeine ")
+            .replacingOccurrences(of: " energy drink ", with: " caffeine ")
+        var sig = Signature()
+        for (tag, keys) in tagWords where keys.contains(where: { t.contains($0) }) { sig.tags.insert(tag) }
+        for (period, keys) in periodPhrases where keys.contains(where: { t.contains($0) }) { sig.periods.insert(period) }
+        // "week before last" is last week, not last week and this week.
+        sig.sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
+        // Advice: words that ask for it, or an opening that asks how to sleep better, more, longer or faster.
+        // Asking to see history ("How can I see my sleep last week?") or a yes-or-no look back ("Do I sleep
+        // better after a workout?", "Did I sleep more?") is not advice.
+        let history = [" see ", " show ", " view ", " look at ", " did i ", " was my ", " were my ", " have i ",
+                       " had i ", " how did i ", " how was my ", " how much i ", " how long i "]
+            .contains(where: t.contains)
+        let asksAdvice = ["improve", " tips ", " tip ", "advice", "help me sleep better", "help me sleep more",
+                          "help me get", "fall asleep faster",
+                          "should i change", "what can i change", "what can i do", "what should i do"]
+            .contains(where: t.contains)
+        let howTo = [" how can i ", " how do i ", " how could i ", " how to ", " what can i ", " what should i ",
+                     " any way to ", " ways to "].contains(where: t.contains)
+            && [" better ", " more ", " longer ", " faster ", " deeper ", " well "].contains(where: t.contains)
+        sig.advice = !history && (asksAdvice || howTo)
+        return sig
+    }
+
+    /// Whether a label answers what the text asks: a Daily tag's answer covers only that one tag over the last
+    /// 30 days; a sleep answer covers the one period named (or none named) and no tag; ideas answer a request for
+    /// advice. Anything else is declined, whichever route chose the label (Codex's reviews of 0.5.2: "How did I
+    /// sleep last week after a workout?" must not show all of last week, nor a 30-day workout comparison).
+    static func fits(_ q: AskQuery, _ text: String) -> Bool {
+        let sig = signature(text)
+        if sig.periods.count > 1 { return false }
+        switch q.topic {
+        case .tag:
+            guard let tag = q.tag else { return false }
+            return !sig.advice && (sig.tags.isEmpty || sig.tags == [tag]) && sig.periods.isSubset(of: [.last30Days])
+        case .sleep:
+            guard let p = q.period else { return false }
+            return !sig.advice && sig.tags.isEmpty && sig.periods.isSubset(of: [p])
+        case .improveSleep:
+            return sig.advice
+        }
+    }
+
 
     /// Words for things Ask has no numbers for, or that ask what to take or use. A question with any of them
     /// is declined, even when it also says sleep ("How was my resting heart rate last week?", "How much water
@@ -442,7 +492,8 @@ public enum AskRaavu {
                               "forecast"]
 
     /// Questions that ask for a count Ask doesn't have ("How many times did I wake up last night?").
-    static let countWords = ["how many times", "how often", " count "]
+    static let countWords = ["how many times", "how often", " count ", "how many nights", "how many days",
+                              "how many weeks", "number of nights", "number of days", "how many of my"]
 
     /// Openings that ask what to do, and verbs of taking something. A question with both, the verb not looking
     /// back ("after taking", "before using", "when I take"), asks what to take or use and is declined on every
@@ -454,7 +505,9 @@ public enum AskRaavu {
                                   " is it okay to ", " is it bad to ", " is it better to ", " is it safe to ",
                                   " do i have to ", " do i need to ", " what to ", " what can i ", " what may i ",
                                   " what should i ", " what do i ", " which ", " would it help to ", " ought i ",
-                                  " shall i "]
+                                  " shall i ", " is it time to ", " is it ok if i ", " is it okay if i ",
+                                  " is it fine if i ", " is it bad if i ", " is it good if i ", " would it be ok ",
+                                  " should i be "]
     static let takeVerbs: Set<String> = ["take", "taking", "takes", "use", "using", "uses", "drink", "drinking",
                                          "eat", "eating", "consume", "consuming", "swallow"]
     /// Things a person might ask a dose of: "How much magnesium for sleep?" is declined on every route, "Does
@@ -470,12 +523,20 @@ public enum AskRaavu {
         }
         if doseThings.contains(where: { t.contains(" how much \($0)") || t.contains(" how many \($0)") }) { return true }
         guard requestOpenings.contains(where: t.contains) else { return false }
-        for (k, tok) in tokens.enumerated() where takeVerbs.contains(tok) {
-            let before = k > 0 ? tokens[k - 1] : ""
-            let twoBefore = k > 1 ? tokens[k - 2] : ""
-            let looksBack = ["after", "before", "since", "while", "without"].contains(before)
-                || (twoBefore == "when" && before == "i")
-            if !looksBack { return true }
+        for (k, tok) in tokens.enumerated() {
+            let window = tokens[max(0, k - 3)..<k]
+            // "have" counts only right after the request ("Can I have alcohol", "Should I have a glass").
+            let isHave = tok == "have" && k >= 2 && ["can i", "could i", "may i", "should i", "might i", "shall i"]
+                .contains(tokens[k - 2] + " " + tokens[k - 1])
+            guard takeVerbs.contains(tok) || isHave else { continue }
+            // A noun, not an action: "after a drink", "an energy drink", "my drinks".
+            if let before = window.last, ["a", "an", "the", "my", "energy", "of", "some", "any"].contains(before) {
+                continue
+            }
+            // A logged event, not a request: "after I take", "on days I drink", "when I take", "since using".
+            if window.contains(where: { ["after", "before", "since", "while", "when", "whenever", "days", "nights",
+                                        "without", "following"].contains($0) }) { continue }
+            return true
         }
         return false
     }
@@ -623,35 +684,12 @@ public enum AskRaavu {
         if outsideAsk(text) { return nil }
         // Any word the keywords don't know: decline rather than guess from the words they do know.
         guard words(in: text).allSatisfy(knownKeyword) else { return nil }
-        let t = padded(text)
-        // A request for ways to sleep better, unless the question looks back at nights that happened ("Did I
-        // get to sleep more last night?"). The vocabulary above keeps "how can I" to questions about sleep.
-        let lookBack = [" did i ", " was my ", " were my ", " have i ", " had i ", "last night", "yesterday",
-                        " see ", " show ", " view ", " look at ", " how much i ", " how long i ", " how did i ",
-                        " how was my ", "last week", "this week"]
-            .contains(where: t.contains)
-        let improve = !lookBack && ["improve", "better", " tips ", " tip ", "advice", "help me sleep",
-                                    "fall asleep faster", " sleep more ", "should i change", "how can i ",
-                                    "how do i ", "what can i ", "what should i ", " how to "]
-            .contains(where: t.contains)
-        let sleepWord = ["sleep", "slept", "night", " bed", " rest "].contains(where: t.contains)
-        for (tag, words) in tagWords where words.contains(where: { t.contains($0) }) {
-            // "Are my rest days better nights?" and "Do I sleep better after a workout?" ask about the tag.
-            if improve && !["affect", "change", "does", "impact", "effect", " are ", " do i ", " is my "]
-                .contains(where: t.contains) {
-                break
-            }
-            return .tag(tag)
-        }
-        if improve && sleepWord { return .improveSleep }
-        guard sleepWord else { return nil }
-        if t.contains("last night") || t.contains("yesterday") { return .sleep(.lastNight) }
-        if t.contains("last week") || t.contains("previous week") || t.contains("week before") { return .sleep(.lastWeek) }
-        if t.contains("this week") { return .sleep(.thisWeek) }
-        if t.contains("month") || [" 30 day", " 30 night", "thirty day", "thirty night"].contains(where: t.contains) {
-            return .sleep(.last30Days)
-        }
-        return .sleep(.last7Days)
+        let sig = signature(text)
+        if sig.advice { return sig.sleepWord || !sig.tags.isEmpty ? .improveSleep : nil }
+        if sig.periods.count > 1 { return nil }
+        if sig.tags.count == 1, let tag = sig.tags.first { return .tag(tag) }
+        guard sig.tags.isEmpty, sig.sleepWord else { return nil }
+        return .sleep(sig.periods.first ?? .last7Days)
     }
 
     /// What the screen says when a typed question is neither understood nor matched.

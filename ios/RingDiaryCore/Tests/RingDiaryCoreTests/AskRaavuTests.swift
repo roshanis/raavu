@@ -492,6 +492,84 @@ final class AskRaavuTests: XCTestCase {
                        .tag(.workout))
     }
 
+    /// Codex's eighth round. The routes: no model, an unreadable reply, and every kind of label.
+    static let routes: [AskRaavu.Sorted?] = [nil, .unreadable, .query(.improveSleep)]
+        + AskPeriod.allCases.map { .query(.sleep($0)) } + TagKind.allCases.map { .query(.tag($0)) }
+
+    func testATagAndAPeriodAreCheckedTogetherOnEveryRoute() {
+        let tagPhrases: [(TagKind, String)] = [
+            (.workout, "a workout"), (.alcohol, "alcohol"), (.travel, "travel"), (.lateCaffeine, "late coffee"),
+            (.lateMeal, "a late dinner"), (.lateScreen, "late TV"), (.highStress, "a stressful day"),
+            (.magnesium, "magnesium"), (.coldShower, "a cold shower"), (.morningWalk, "a morning walk"),
+            (.restDay, "a rest day"),
+        ]
+        let shortPeriods = ["last night", "this week", "last week", "in the past week", "over the past few days",
+                            "in the last 7 days"]
+        for (_, phrase) in tagPhrases {
+            for period in shortPeriods {
+                let q = "How did I sleep \(period) after \(phrase)?"
+                for route in Self.routes { XCTAssertNil(AskRaavu.understand(q, model: route), "\(q) \(String(describing: route))") }
+            }
+        }
+        // Two periods at once.
+        for q in ["Does travel affect my sleep this week or last month?", "How did I sleep this week and last week?",
+                  "How was my sleep last night and this week?"] {
+            for route in Self.routes { XCTAssertNil(AskRaavu.understand(q, model: route), q) }
+        }
+        // A tag over its own 30 days, and a period with no tag, are answered only by the label that fits.
+        let q = "Does a workout change my sleep over the last month?"
+        XCTAssertEqual(AskRaavu.understand(q, model: nil), .tag(.workout))
+        XCTAssertEqual(AskRaavu.understand(q, model: .query(.tag(.workout))), .tag(.workout))
+        XCTAssertNil(AskRaavu.understand(q, model: .query(.tag(.alcohol))))
+        XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last30Days))))
+        XCTAssertNil(AskRaavu.understand(q, model: .query(.improveSleep)))
+        let w = "How did I sleep last week?"
+        for route in Self.routes {
+            let got = AskRaavu.understand(w, model: route)
+            XCTAssertTrue(got == nil || got == .sleep(.lastWeek), "\(String(describing: route)) -> \(String(describing: got))")
+        }
+        XCTAssertEqual(AskRaavu.understand(w, model: nil), .sleep(.lastWeek))
+    }
+
+    func testRequestsToTakeAreNotLoggedEvents() {
+        let requests = ["Can I have alcohol before bed?", "Should I have a glass of wine to sleep better?",
+                        "Is it time to take magnesium for sleep?", "Is it OK if I take magnesium before bed?",
+                        "May I take magnesium to sleep?", "How do I take magnesium to sleep?",
+                        "Do I have to use magnesium to sleep?", "Is it good to drink alcohol to sleep?"]
+        for q in requests {
+            for route in Self.routes { XCTAssertNil(AskRaavu.understand(q, model: route), q) }
+        }
+        let logged: [(String, AskQuery)] = [
+            ("How do I sleep after a drink?", .tag(.alcohol)),
+            ("How do I sleep after an energy drink?", .tag(.lateCaffeine)),
+            ("How do I sleep after I take magnesium?", .tag(.magnesium)),
+            ("How do I sleep on days I drink?", .tag(.alcohol)),
+            ("How much sleep did I get after taking magnesium?", .tag(.magnesium)),
+            ("Do I sleep better when I take a morning walk?", .tag(.morningWalk)),
+            ("Does a morning walk help me sleep?", .tag(.morningWalk)),
+        ]
+        for (q, want) in logged {
+            XCTAssertEqual(AskRaavu.understand(q, model: nil), want, q)
+            XCTAssertEqual(AskRaavu.understand(q, model: .query(want)), want, q)
+        }
+    }
+
+    func testAdviceIsNotOverriddenByAPeriodAndCountsAreDeclined() {
+        for q in ["How do I improve my sleep this week?", "Any tips to improve my sleep this week?",
+                  "How can I sleep better last week?" ] {
+            XCTAssertEqual(AskRaavu.understand(q, model: nil), .improveSleep, q)
+            XCTAssertEqual(AskRaavu.understand(q, model: .query(.improveSleep)), .improveSleep, q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.thisWeek))), q)
+        }
+        for q in ["How many nights did I get enough sleep this week?", "How many nights did I sleep better after a workout?",
+                  "How many days did I sleep well?", "How often do I wake up?"] {
+            for route in Self.routes { XCTAssertNil(AskRaavu.understand(q, model: route), q) }
+        }
+        XCTAssertEqual(AskRaavu.understand("How many hours did I sleep last night?", model: nil), .sleep(.lastNight))
+        XCTAssertEqual(AskRaavu.understand("How many hours did I sleep last night?", model: .query(.sleep(.lastNight))),
+                       .sleep(.lastNight))
+    }
+
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
         for (q, _) in AskRaavu.readyQuestions {
             for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }
@@ -512,8 +590,12 @@ final class AskRaavuTests: XCTestCase {
         // A missing model or an unreadable reply falls back to the keywords.
         XCTAssertEqual(AskRaavu.understand(q, model: nil), .sleep(.lastWeek))
         XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: "I think it's about sleep")), .sleep(.lastWeek))
-        // The model's label wins over the keywords when it is readable.
-        XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: "sleep last_30_days")), .sleep(.last30Days))
+        // The model's label is used when it fits what the text names; a label for another period than the one
+        // named is declined, not shown (Codex, round 8).
+        XCTAssertEqual(AskRaavu.understand(q, model: AskRaavu.sorted(of: "sleep last_week")), .sleep(.lastWeek))
+        XCTAssertNil(AskRaavu.understand(q, model: AskRaavu.sorted(of: "sleep last_30_days")))
+        XCTAssertEqual(AskRaavu.understand("How have I been sleeping?", model: AskRaavu.sorted(of: "sleep last_30_days")),
+                       .sleep(.last30Days))
     }
 
     func testAPeriodOrTagThatDoesNotExistIsUnreadableNotTheNearestLabel() {
