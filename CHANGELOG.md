@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Fixed
+
+- Trends on 30 days drew every day's date under the charts, one on top of the other, so the dates read as a grey smudge. The date axis now draws text only for the 4 days it picks (first, last and two between), even where Swift Charts places a mark at every day (`dayAxis`). A new screenshot, `08d-trends-30`, shows Trends on 30 days.
+
 ## 0.5.1 - 2026-12-19
 
 The seventh tagged release: your own sleep need with the last 14 nights as a picture, two Ask Raavu fixes from the chaos loop's third round, and Today without the "This phone / Your Mac" menu. App version 0.5.1 (`MARKETING_VERSION`).
@@ -20,7 +24,6 @@ The seventh tagged release: your own sleep need with the last 14 nights as a pic
 
 ### Fixed
 
-- Trends on 30 days drew every day's date under the charts, one on top of the other, so the dates read as a grey smudge. The date axis now draws text only for the 4 days it picks (first, last and two between), even where Swift Charts places a mark at every day (`dayAxis`). A new screenshot, `08d-trends-30`, shows Trends on 30 days.
 - The Moderate sleep debt line said "a few early nights would pay it back", but long nights never take debt off. It now says "Moderate: 2 to 5 hours short over the last 7 nights. Earlier nights keep it from growing." The High line names the nights the same way. With nights missing, Sleep debt, Regularity and their VoiceOver sentence say "the 4 recorded nights of the last 7" instead of "the last 4 nights", and a met need reads "Time in bed reached your sleep need" (time in bed, not time asleep).
 - Ask Raavu no longer shows a worded answer that carries a word in another script or alphabet ("бессонница", "失眠", a word in Malayalam, full-width "ｉｎｓｏｍｎｉａ") or a picture such as 💊, "‼️" or "#️⃣" that the facts do not hold. The check read only ASCII letters as words, so such words passed. A word or symbol outside ASCII now passes only when the facts hold it whole (a month in the phone's language), otherwise the plain facts show (`AskCheck.otherWords`, `AskCheck.symbols`). Found by the chaos loop's third round (docs/CHAOS.md finding 3). Tests: `AskCheckChaosTests`.
 - Ask Raavu leaves out a night with more time asleep than in bed from every answer (sleep figures, Daily tag comparisons and the ideas for sleeping better), so an answer never reads "9 h asleep, out of 6 h in bed" or compares a tag on such nights. A night with time in bed but no time asleep still counts for the tag comparisons. When every night after a tag's days is left out, the answer says "No Late meal days have a usable night afterward in the last 30 days" instead of claiming the tag was never tapped, and the steady answer names the nights it used ("Your 14 usable nights in the last 30 days look steady"). Such a night stays saved; other screens are unchanged (finding 4). Tests: `AskRibbonChaosTests.test_finding4_aNightLongerAsleepThanInBedIsLeftOut`, `test_finding4_damagedNightsDriveNoTagComparisonOrIdea`.
