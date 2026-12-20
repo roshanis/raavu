@@ -69,11 +69,11 @@ jobs:
       - run: swift test --package-path ios/RingDiaryCore
       - run: swift test --package-path ios/RingKit
 
-  # Build the Raavu app for the iOS Simulator, unsigned, and build and test RingKit for iOS
-  # (`swift test` on the runner covers macOS only). macOS minutes cost more, so this runs with the
-  # macOS job: on push to main and on manual start.
+  # Build the Raavu app for the iOS Simulator, unsigned, in Debug and in Release (the configuration
+  # TestFlight uses), and build and test RingKit for iOS (`swift test` on the runner covers macOS
+  # only). Runs on every pull request too, so an app that doesn't build never reaches main.
   ios:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -107,8 +107,13 @@ jobs:
           print(max(phones)[1])')
           echo "scheme $scheme, simulator $udid"
           xcodebuild test -scheme "$scheme" -destination "id=$udid" CODE_SIGNING_ALLOWED=NO
-      - run: >-
-          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary
+      - name: Build the app (Debug)
+        run: >-
+          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Debug
+          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Build the app (Release, as TestFlight builds it)
+        run: >-
+          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Release
           -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
   # Screenshots of the iPhone app in the Simulator, with sample data only (never a real ring).

@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Added
+
+- Release safety checks (0.6.0 pilot plan, issue 178): tests that the app uses only local Swift packages, logs nothing outside `#if DEBUG` and never marks a log value public, and that Release builds and the TestFlight upload add no test flags. CI now builds the app on every pull request, in Debug and in Release.
+
 ## 0.5.2 - 2026-12-20
 
 The eighth tagged release, a bug-fix release: Ask Raavu answers only questions on a fixed list and writes every answer itself, the Activity card no longer makes up a step target or calls 10,000 a goal, and Trends on 30 days draws only the dates that fit. App version 0.5.2 (`MARKETING_VERSION`).

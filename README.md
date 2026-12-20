@@ -91,7 +91,7 @@ flowchart LR
     Tables --> Backups["Verified Backups\nEncrypted iOS / Gzipped Mac"]
 ```
 
-Both the Swift packages (`ios/RingKit`, `ios/RingDiaryCore`) and the Python modules are checked continuously on Linux and macOS CI against shared synthetic golden vectors. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Both the Swift packages (`ios/RingKit`, `ios/RingDiaryCore`) and the Python modules are checked continuously on Linux and macOS CI against shared synthetic golden vectors, and the app itself is built in Debug and Release on every pull request. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 

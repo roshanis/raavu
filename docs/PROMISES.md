@@ -139,7 +139,7 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 | N10 | — | `DriftNoticeTests` (waking hours, date changes, failed submissions and capped runs) |
 | R1 to R3 | `tests/test_promises_safety.py` (random packets, a stand-in ring, the pin) | `PromiseGuardTests` (random packets), `PromiseSyncTests` (FakeRing, the pin) |
 | D1 to D7 | `tests/test_promises_safety.py` (D1) | `PromiseIngestTests` (D1), `PromiseRestoreTests` (D2, D7), `PhoneBackupSaveTests.test_D3_…`, `PromiseDataTests` (D4 incl. the read-back, D5 incl. a restore's copies, D7 wording), `PromiseExportTests` (D6, incl. 0 and below left empty) |
-| P1, P3, P4 | `tests/test_promises_safety.py` and `test_repo_privacy.py` (P3 text patterns and exact binary assets) | `HealthExporterTests.test_P1_…` (production writer, mid-run changes, correction retries and explicit removal) |
+| P1, P3, P4 | `tests/test_promises_safety.py`, `test_repo_privacy.py` (P3 text patterns and exact binary assets) and `test_release_safety.py` (P1 local packages only; P3 no logging outside `#if DEBUG`, nothing logged as public; Release builds carry no test flags) | `HealthExporterTests.test_P1_…` (production writer, mid-run changes, correction retries and explicit removal) |
 | P2 | `tests/test_privacy_mode_switch.py` (Today, Trends and the report preview draw the cover, not the readings) | `PromiseDisplayTests.test_P2_…` (the cover has no number; the widget's entry holds no score; a refused write removes the old scores) |
 | V1, V2, V4, V5 | Display wiring tests | `PromiseDisplayTests` (comparison words, skip during loading and day changes, all nine card keys) |
 | V3 | `test_ambient_look.py` (four tints, two appearances, 101 opacity samples) | Check rendered text separately |
