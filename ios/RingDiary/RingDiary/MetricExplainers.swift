@@ -233,7 +233,7 @@ enum ExplainerText {
         ],
         howSure: [
             .text("Steps are counted by the ring on your finger, so some hand movements may count as steps and some walking with still hands may be missed."),
-            .text("The 10,000 step goal and the 10 active hours are fixed lines for everyone, not personal targets."),
+            .text("The 10,000 steps and the 10 active hours are fixed references for everyone, not personal goals."),
         ])
 
     static let stepsCalories = ExplainerContent(
@@ -245,7 +245,7 @@ enum ExplainerText {
             .text("Steps are the simplest picture of how much you moved. They make up most of your Activity score."),
         ],
         howToRead: [
-            .bullet("The bar fills toward the day's step target (6,000, 9,000 or 11,000 steps), the same number as \"of 9,000 steps\" above it."),
+            .bullet("The bar fills toward the day's step target (6,000, 9,000 or 11,000 steps), the same number as \"of 9,000 steps\" above it. The target follows the morning's Readiness score, so on a day with no Readiness score there is no target and no bar, only your steps."),
             .bullet("Compare with your own usual days in Trends. A quiet day after a busy one is normal."),
             .bullet("Calories are shown as \"about ... kcal (estimate)\". Use them to compare your own days, not as an exact count."),
             .bullet("Today's numbers are what the ring had counted when the app last synced it, and they update when the ring syncs. The card says \"As of\" that time. On the steps-per-hour chart the hours since then are shaded: not synced yet, not hours without steps. Opening the app tries to sync again when that time is more than half an hour old; pull down on Today to sync at once."),

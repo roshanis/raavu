@@ -572,7 +572,7 @@ Rules in `docs/SCORES.md` "Daily tags".
 - **Vitals:** a `DashCard("Vitals", trailing: "vs your 14-day average")` with five `VitalRow`s (3.9). The grid, the tile fills and the orphan
   Stress tile go. The bottom caption stays.
 - **Activity:**
-  - Steps line: "5,816" in `DashFont.statNumber`, then " of 10,000 steps" in `DashFont.body`/`Ink.secondary`.
+  - Steps line: "5,816" in `DashFont.statNumber`, then " of 9,000 steps" (the day's own target from Readiness; just " steps" and no bar on a day with no Readiness score, 0.5.2) in `DashFont.body`/`Ink.secondary`.
   - The `ProgressView` is replaced by `PercentBar(value: min(steps*100/goal, 100), color: Metric.activity)` at 8pt.
   - Details ("4.86 km · about 162 kcal (estimate) · 8 active hours") in `footnote`/`Ink.secondary`. The wording is unchanged.
   - **Steps per hour** module: hours plotted as numbers (`BarMark(x: .value("Hour", h), y: …, width: .ratio(0.7))`, `.chartXScale(domain: 0...24)`,

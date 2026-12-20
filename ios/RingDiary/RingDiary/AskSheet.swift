@@ -2,11 +2,12 @@ import RingDiaryCore
 import SwiftUI
 
 /// "Ask Raavu": questions about your own nights, opened from Today's toolbar. The ready questions always
-/// work. A typed question is sorted by Apple Intelligence when its switch is on (off until the phone's owner
-/// turns it on) and by fixed keywords otherwise. The answer is always `AskRaavu`'s own sentences, worked out in
-/// plain Swift: Apple Intelligence only picks which answer fits (0.5.2; Codex showed that any text the model
-/// writes can carry a number or advice the facts don't). Nothing leaves the phone, nothing is kept, and nothing
-/// here changes any data.
+/// work. A typed question is answered only when it is on Ask's fixed list (`AskQuestions`, 0.5.2); otherwise the
+/// card says so and shows questions from the list as buttons. When "Suggest questions with Apple Intelligence" is
+/// on (off until the phone's owner turns it on), the model may add one "Did you mean ...?" button with the
+/// closest question on the list; nothing is answered until it is tapped. The answer is always `AskRaavu`'s own
+/// sentences, worked out in plain Swift. Nothing leaves the phone, nothing is kept, and nothing here changes any
+/// data.
 struct AskSheet: View {
     let nights: [AskNight]
     let tags: DayTagLog
@@ -28,7 +29,8 @@ struct AskSheet: View {
     struct Answer: Equatable {
         var question: String
         var facts: AskFacts?
-        var note: String?
+        /// For a question not on the list: the closest one Apple Intelligence suggests, shown as a button.
+        var suggestion: AskQuery?
         var sample = false
     }
 
@@ -114,17 +116,38 @@ struct AskSheet: View {
                         }
                     }
                     .textSelection(.enabled)
-                    if let note = a.note {
-                        ChartCaption(note)
-                    }
                 } else {
-                    Text(AskRaavu.notUnderstood)
+                    Text(AskQuestions.notOnList)
                         .font(DashFont.body)
                         .foregroundStyle(Ink.primary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let s = a.suggestion {
+                        // A suggestion, never an answer: tapping it asks the question as written on the button.
+                        questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)
+                        ChartCaption(AskTexts.byApple)
+                    }
+                    ForEach(AskQuestions.examples.filter { $0 != a.suggestion }, id: \.label) { q in
+                        questionButton(AskQuestions.written(q), asks: q)
+                    }
                 }
             }
         }
+    }
+
+    /// A question from the list as a button: tapping it asks exactly that question.
+    @ViewBuilder private func questionButton(_ title: String, asks q: AskQuery) -> some View {
+        Button {
+            text = ""
+            ask(AskQuestions.written(q), query: q)
+        } label: {
+            Text(title)
+                .font(DashFont.body)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, Space.m)
+                .frame(minHeight: 44)
+                .background(Surface.page, in: Capsule())
+        }
+        .disabled(busy)
     }
 
     @ViewBuilder private var appleSwitch: some View {
@@ -161,22 +184,22 @@ struct AskSheet: View {
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in
+            // Only a question on the list (or tapped from it) is answered; the model is asked nothing for those.
+            let found = query ?? AskQuestions.answer(q)
             var sorted: AskRaavu.Sorted? = nil
-            if query == nil, apple {
+            if found == nil, apple {
                 sorted = await AskWriter.sort(q).sorted
             }
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
             guard requests.isCurrent(id), !Task.isCancelled else { return }
-            // The model's "none" declines; only a missing or unreadable reply falls back to the keywords.
-            guard let found = query ?? AskRaavu.understand(q, model: sorted) else {
-                answer = Answer(question: q, facts: nil, note: nil, sample: sample)
+            guard let found else {
+                answer = Answer(question: q, facts: nil, suggestion: AskQuestions.suggestion(for: q, model: sorted),
+                                sample: sample)
                 busy = false
                 return
             }
             let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today, lastNightIn: lastNightIn)
-            var note: String? = nil
-            if case .query? = sorted { note = AskTexts.byApple }
-            answer = Answer(question: q, facts: facts, note: note, sample: sample)
+            answer = Answer(question: q, facts: facts, suggestion: nil, sample: sample)
             busy = false
         }
     }
@@ -187,13 +210,14 @@ enum AskTexts {
     static let intro = "Ask about your own nights. Answers come from the last 30 days on this iPhone."
     static let placeholder = "Ask about your sleep"
     static let thinking = "Looking at your nights…"
-    static let thinkingApple = "Apple Intelligence is reading your question…"
-    static let byApple = "Apple Intelligence picked this answer for your question on this iPhone. The answer is Raavu's own."
-    static let toggle = "Read questions with Apple Intelligence"
-    static let toggleFooter = "Apple Intelligence reads your typed question on this iPhone and picks which of "
-        + "Raavu's answers fits. The answer itself is always Raavu's own sentences."
-    static let notAvailable = "Apple Intelligence isn't available on this iPhone right now, so typed questions "
-        + "are matched by keywords."
+    static let thinkingApple = "Looking for the closest question Raavu answers…"
+    static let didYouMean = "Did you mean: "
+    static let byApple = "Suggested by Apple Intelligence on this iPhone. Tap it to ask; the answer is Raavu's own."
+    static let toggle = "Suggest questions with Apple Intelligence"
+    static let toggleFooter = "Raavu answers a fixed set of questions. When you type one it doesn't answer, Apple "
+        + "Intelligence on this iPhone may suggest the closest one it does. Nothing is answered until you tap it."
+    static let notAvailable = "Apple Intelligence isn't available on this iPhone right now. Typed questions are "
+        + "answered when they are ones Raavu answers."
     static let sampleToggle = "Try with sample nights"
     static let samplePrefix = "Sample: "
     static let footer = "Nothing you ask leaves this iPhone or is kept. These answers only describe your own "

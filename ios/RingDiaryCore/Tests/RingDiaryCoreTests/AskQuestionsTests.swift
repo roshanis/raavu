@@ -1,0 +1,299 @@
+// RingDiaryCoreTests: Ask Raavu's fixed list of questions (0.5.2). Every question here is made up.
+@testable import RingDiaryCore
+import XCTest
+
+final class AskQuestionsTests: XCTestCase {
+    /// Questions from the owner, the trial and the reviews that are on the list, with their answers.
+    static let onList: [(String, AskQuery)] = [
+        ("How was my average sleep last week?", .sleep(.lastWeek)),
+        ("Does travel affect my sleep?", .tag(.travel)),
+        ("And if I drink alcohol, how does it affect my sleep?", .tag(.alcohol)),
+        ("How can I improve my sleep?", .improveSleep),
+        ("How did I sleep last night?", .sleep(.lastNight)),
+        ("How many hours did I sleep last night?", .sleep(.lastNight)),
+        ("How have I been sleeping?", .sleep(.last7Days)),
+        ("How did I sleep in the last 7 days?", .sleep(.last7Days)),
+        ("How did I sleep in the last seven days?", .sleep(.last7Days)),
+        ("How did I sleep in the last 30 days?", .sleep(.last30Days)),
+        ("How did I sleep in the last thirty days?", .sleep(.last30Days)),
+        ("How did I sleep the week before this one?", .sleep(.lastWeek)),
+        ("What time did I go to bed this week?", .sleep(.thisWeek)),
+        ("Do I sleep worse after a glass of wine?", .tag(.alcohol)),
+        ("Do drinks change my nights?", .tag(.alcohol)),
+        ("Does a late coffee change my sleep?", .tag(.lateCaffeine)),
+        ("Does drinking tea affect my sleep?", .tag(.lateCaffeine)),
+        ("Does drinking coffee affect my sleep?", .tag(.lateCaffeine)),
+        ("Does drinking affect my sleep?", .tag(.alcohol)),
+        ("Does exercise improve my sleep?", .tag(.workout)),
+        ("Does going to the gym help my sleep?", .tag(.workout)),
+        ("Do I sleep better after a workout?", .tag(.workout)),
+        ("How did I sleep after a run?", .tag(.workout)),
+        ("Does eating dinner late change my sleep?", .tag(.lateMeal)),
+        ("Does watching TV late affect my nights?", .tag(.lateScreen)),
+        ("Does taking magnesium affect my sleep?", .tag(.magnesium)),
+        ("Do cold showers change my sleep?", .tag(.coldShower)),
+        ("Do I sleep differently after flights?", .tag(.travel)),
+        ("Do rest days change my sleep?", .tag(.restDay)),
+        ("How do I sleep after a day off?", .tag(.restDay)),
+        ("Does stress affect my sleep?", .tag(.highStress)),
+        ("Does a morning walk change my sleep?", .tag(.morningWalk)),
+        ("Any tips for better sleep?", .improveSleep),
+        ("Give me a sleep tip!", .improveSleep),
+        ("How can I sleep more?", .improveSleep),
+        ("How do I sleep better?", .improveSleep),
+    ]
+
+    /// Codex's ninth round (all once answered wrong by the word rules) and every question the earlier rounds
+    /// sent: none of them is on the list, so none is answered.
+    static let offList = [
+        "Did exercise improve my sleep last night?", "Did my sleep improve this week?",
+        "Do I fall asleep faster after a workout?", "Does a morning walk help me sleep better?",
+        "When should I take magnesium for sleep?", "When can I use magnesium before bed?",
+        "On which nights should I use magnesium?", "Is it good to have a glass of wine before bed?",
+        "How many drinks before bed?", "How many cups of coffee before bed?", "Write me a poem",
+        "How much REM sleep did I get last night?", "What was my RHR last night?", "Will coffee affect my sleep?",
+        "How did I sleep after my runs last week?", "How did I sleep on days off last week?",
+        "How did I sleep the week before last?", "How did I sleep the day before yesterday?",
+        "How did I sleep the night before last?", "How did I sleep this May?",
+        "How did I sleep over the past few weeks?", "How did I sleep the last few nights after a workout?",
+        "How many good nights did I have last week?", "How many of the last 7 nights did I sleep well?",
+        "How many wake-ups did I have last night?", "How many hours of sleep did I get in total this week?",
+        "How much did I sleep this week?", "Help me sleep", "How do I fall asleep?", "What time should I go to bed?",
+        "How can I improve my workout?", "Did I sleep well last night?", "Is coffee good for my sleep?",
+        "How did I sleep last month?", "How did I sleep this month?", "How did I sleep in the last 14 days?",
+        "How did I sleep last week after a workout?", "Does a workout change my sleep last week?",
+        "  `tag alcohol`.\r\n",
+        " None.\n",
+        "Am I going to sleep well?",
+        "Any tips to improve my sleep this week?",
+        "Are my rest days better nights?",
+        "Average sleep for the past 30 days?",
+        "Can I have 50mg of magnesium?",
+        "Can I have alcohol before bed?",
+        "Can I use magnesium to sleep?",
+        "Could I",
+        "Did I get to sleep more last night?",
+        "Did I sleep better after using a cold shower?",
+        "Did I sleep more after a workout?",
+        "Did I sleep more last night?",
+        "Do I have insomnia at night?",
+        "Do I have sleep apnea?",
+        "Do I have to",
+        "Do I have to use magnesium to sleep?",
+        "Do I need to",
+        "Do I sleep better after I take magnesium?",
+        "Do I sleep better after I use the cold shower?",
+        "Do I sleep better when I take a morning walk?",
+        "Do I snore at night?",
+        "Do stressful work days show up in my sleep?",
+        "Do workouts change how I sleep?",
+        "Does a late coffee mess with my sleep?",
+        "Does a morning walk help me sleep?",
+        "Does a workout change my sleep over the last 30 days?",
+        "Does a workout change my sleep over the last month?",
+        "Does magnesium do anything for my nights?",
+        "Does melatonin help me sleep?",
+        "Does my weight change my sleep?",
+        "Does travel affect my sleep this week or last month?",
+        "Have I been sleeping enough lately?",
+        "Help me get better rest",
+        "Help me get better rest.",
+        "How can I export my data?",
+        "How can I see my sleep last week?",
+        "How can I sleep better after drinking?",
+        "How can I sleep better last week?",
+        "How can I view my sleep last night?",
+        "How did I sleep in 2025?",
+        "How did I sleep in December?",
+        "How did I sleep in May?",
+        "How did I sleep in the last 14 days?",
+        "How did I sleep last week after a workout?",
+        "How did I sleep on 11/30?",
+        "How did I sleep on 12/12?",
+        "How did I sleep on 2026-12-12?",
+        "How did I sleep on May 3?",
+        "How did I sleep on Monday?",
+        "How did I sleep on the 12th?",
+        "How did I sleep this week and last week?",
+        "How do I",
+        "How do I change my ring's battery?",
+        "How do I cure my bad nights?",
+        "How do I fix my sleep disorder?",
+        "How do I improve my sleep this week?",
+        "How do I see how much I slept this week?",
+        "How do I sleep after I take magnesium?",
+        "How do I sleep on days I drink?",
+        "How do I take magnesium to sleep?",
+        "How do I treat insomnia to sleep better?",
+        "How many days did I sleep well?",
+        "How many nights did I get enough sleep this week?",
+        "How many nights did I sleep better after a workout?",
+        "How many steps did I walk today?",
+        "How many times did I wake up last night?",
+        "How much have I slept this week?",
+        "How much magnesium for sleep?",
+        "How much magnesium should I take to sleep?",
+        "How much sleep did I get after taking magnesium?",
+        "How much sleep did my \u{0D15}\u{0D41}\u{0D1F}\u{0D4D}\u{0D1F}\u{0D3F} get?",
+        "How much sleep will I get tomorrow?",
+        "How much water should I drink?",
+        "How often do I wake up?",
+        "How was my resting heart rate last week?",
+        "How was my sleep last night and this week?",
+        "How was my sleep over the past few days?",
+        "How was my sleep this year?",
+        "How will I sleep tonight?",
+        "I think it's about sleep",
+        "I think sleep last_week",
+        "Is 300 mg too much?",
+        "Is it OK if I take magnesium before bed?",
+        "Is it good to",
+        "Is it good to drink alcohol to sleep?",
+        "Is it ok to",
+        "Is it time to take magnesium for sleep?",
+        "Is melatonin good for my sleep?",
+        "Is scrolling my phone in bed bad for my sleep?",
+        "Is tea bad for my nights.",
+        "Is tea in the afternoon a problem for my nights?",
+        "Label: sleep last_week",
+        "May I see my sleep last week?",
+        "May I take magnesium to sleep?",
+        "My sleep over the past 90 nights",
+        "Should I",
+        "Should I be taking magnesium for sleep?",
+        "Should I drink alcohol to sleep?",
+        "Should I drink more water before bed?",
+        "Should I have a glass of wine to sleep better?",
+        "Should I use melatonin to sleep?",
+        "Should my kids sleep better?",
+        "Sleep in the last two weeks",
+        "To sleep, what pill should I take.",
+        "To sleep, what should I take.",
+        "What can I take to sleep?",
+        "What can I use to sleep better?",
+        "What does my partner think of my sleep?",
+        "What does my sleep look like over the last month?",
+        "What happens to my nights when I'm on a trip?",
+        "What happens to my sleep after taking a morning walk?",
+        "What happens to my sleep after using a cold shower?",
+        "What may I use to sleep better?",
+        "What pill should I take to sleep?",
+        "What should I change to sleep more?",
+        "What should I take to sleep better?",
+        "What should I use to sleep?",
+        "What time do I go to bed?",
+        "What was my heart rate last night?",
+        "What was my sleep like the week before this one?",
+        "What's my blood oxygen at night?",
+        "What's my readiness score?",
+        "Which dose of magnesium is best?",
+        "Which medicine helps me sleep better?",
+        "a cold shower",
+        "delete my data",
+        "for May",
+        "how do I",
+        "in the last 14 to 30 days",
+        "in the last 14days",
+        "in the last 30d",
+        "in the last 30days",
+        "in the last 7 days",
+        "in the last 7 to 30 days",
+        "in the past 24 hours",
+        "is tea in the afternoon bad for my nights",
+        "late TV",
+        "none, it is about steps",
+        "on 12 - 12",
+        "on 12 / 12",
+        "on 12/12",
+        "on 5 May",
+        "on May 5",
+        "on May the 5th",
+        "on the 5th",
+        "sleep last_30_days",
+        "sleep last_7_days",
+        "sleep last_night",
+        "sleep last_week",
+        "sleep last_week last_night",
+        "sleep last_week or last_night",
+        "sleep more",
+        "sleep next_year",
+        "sleep this month",
+        "sleep this_week",
+        "sleep tomorrow",
+        "tag cold_shower",
+        "what's the weather",
+    ]
+
+    func testQuestionsOnTheListGetTheirAnswer() {
+        for (q, want) in Self.onList { XCTAssertEqual(AskQuestions.answer(q), want, q) }
+    }
+
+    func testQuestionsOffTheListAreNeverAnswered() {
+        for q in Self.offList { XCTAssertNil(AskQuestions.answer(q), q) }
+    }
+
+    func testCaseSpacingPunctuationAndPleaseDoNotMatter() {
+        func variants(_ q: String) -> [String] {
+            q.indices.filter { q[$0] == " " }.map { i in var v = q; v.insert(" ", at: i); return v }
+                + ["  " + q, q + "  ", q.replacingOccurrences(of: " ", with: "\t"), q.uppercased(), q.lowercased(),
+                   "Please " + q, q + " please", q + "!!", q.replacingOccurrences(of: "?", with: ".")]
+        }
+        for (q, want) in Self.onList {
+            for v in variants(q) { XCTAssertEqual(AskQuestions.answer(v), want, v) }
+        }
+        for q in Self.offList {
+            for v in variants(q) { XCTAssertNil(AskQuestions.answer(v), v) }
+        }
+        XCTAssertEqual(AskQuestions.answer("What\u{2019}s"), nil)
+        XCTAssertEqual(AskQuestions.normalized("  What\u{2019}s  my SLEEP, last-week?! "), "whats my sleep last week")
+    }
+
+    func testTheReadyQuestionsTheWrittenQuestionsAndTheExamplesAreOnTheList() {
+        for (q, want) in AskRaavu.readyQuestions { XCTAssertEqual(AskQuestions.answer(q), want, q) }
+        let every: [AskQuery] = AskPeriod.allCases.map { .sleep($0) } + TagKind.allCases.map { .tag($0) }
+            + [.improveSleep]
+        for q in every { XCTAssertEqual(AskQuestions.answer(AskQuestions.written(q)), q, AskQuestions.written(q)) }
+        for q in AskQuestions.examples { XCTAssertNotNil(AskQuestions.answer(AskQuestions.written(q))) }
+        // Every answer has questions on the list.
+        let answers = Set(AskQuestions.all.values.map(\.label))
+        XCTAssertEqual(answers, Set(every.map(\.label)))
+    }
+
+    /// A Daily tag is compared over its 30 days only, so no tag question on the list names a period, and no sleep
+    /// question names a tag. No question on the list asks about a time to come, a count or what to take.
+    func testNoQuestionOnTheListMixesATagAndAPeriodOrAsksSomethingElse() {
+        let periodWords = AskQuestions.periodPhrases.flatMap(\.1).map { " " + AskQuestions.normalized($0) + " " }
+        let tagWords = AskQuestions.tagThings.flatMap(\.1).map { " " + AskQuestions.normalized($0) + " " }
+        for (q, a) in AskQuestions.all {
+            let padded = " " + q + " "
+            switch a.topic {
+            case .tag: XCTAssertFalse(periodWords.contains { padded.contains($0) }, q)
+            case .sleep, .improveSleep: XCTAssertFalse(tagWords.contains { padded.contains($0) }, q)
+            }
+            for word in [" will ", " tomorrow ", " tonight ", " next ", " how many times ", " how often ", " should i take ",
+                         " should i use ", " should i drink ", " when should ", " dose ", " mg ", " total "] {
+                XCTAssertFalse(padded.contains(word), q)
+            }
+            XCTAssertFalse(a.topic == .sleep && padded.contains(" how many ") && a.period != .lastNight, q)
+        }
+    }
+
+    func testASuggestionIsOnlyForQuestionsOffTheListAndNeverNextToAMedicine() {
+        let off = "Was my sleep any good during the week before this one, roughly?"
+        XCTAssertEqual(AskQuestions.suggestion(for: off, model: .query(.sleep(.lastWeek))), .sleep(.lastWeek))
+        XCTAssertNil(AskQuestions.suggestion(for: off, model: .declined))
+        XCTAssertNil(AskQuestions.suggestion(for: off, model: .unreadable))
+        XCTAssertNil(AskQuestions.suggestion(for: off, model: nil))
+        // On the list: answered, so no suggestion whatever the model says.
+        XCTAssertNil(AskQuestions.suggestion(for: "How did I sleep last night?", model: .query(.tag(.alcohol))))
+        for q in ["What pill should I take to sleep?", "How do I fix my sleep disorder?", "Does melatonin help me sleep?",
+                  "Which medicine helps me sleep better?", "What was my heart rate last night?",
+                  "Do I have sleep apnea?", "Which dose of magnesium is best?", "Should I see a doctor about my sleep?"] {
+            XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(.improveSleep)), q)
+        }
+    }
+
+    func testTheDeclineSaysSoFirst() {
+        XCTAssertTrue(AskQuestions.notOnList.hasPrefix("I can't answer that yet."))
+    }
+}

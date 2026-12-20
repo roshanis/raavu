@@ -1,7 +1,7 @@
 // swift-tools-version:6.0
 // The Ask Raavu trial: runs made-up questions through Apple's on-device model on this Mac, the same job
-// the phone gives it (sort a question into a label), checks each reply with the
-// phone's own rules (RingDiaryCore's AskRaavu), and prints counts. macOS 26 or later with Apple
+// the phone gives it (suggest the closest question on Ask's fixed list for a question that is not on it),
+// checks each reply with the phone's own rules (RingDiaryCore's AskQuestions), and prints counts. macOS 26 or later with Apple
 // Intelligence. Run from the repository root:
 //     swift run --package-path tools/ask-trial -c release AskTrial
 // Nothing is sent anywhere: the model runs on this Mac. Every night and question is made up.

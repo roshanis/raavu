@@ -1,16 +1,14 @@
 // The Ask Raavu trial (see Package.swift).
 //
-// 1. Sorting: 47 made-up questions, each with the label it should get ("none" for questions Ask does not
-//    answer). Scores what the phone would do with the model's reply (AskRaavu.understand: a "none" declines,
-//    words Ask has no numbers for decline). Counts right, wrong and declined, and how many the fixed keywords
-//    get right on their own, since the phone falls back to them when the model is off.
-// Since 0.5.2 the model writes nothing the phone shows (the answer is always AskRaavu's own sentences), so
-// the wording rounds of 0.5.0 are gone.
+// 47 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
+// 0.5.2 a typed question is answered only when it is on Ask's fixed list (AskQuestions); for one that is not,
+// Apple Intelligence may only suggest the closest question on the list, as a button the person taps. The trial
+// counts the questions on the list (answered with no model) and the model's suggestions for the rest
+// (AskTrialScore): a failed, unreadable or late reply (over the phone's 12 s) never counts right.
 //
-// Exit status 0 when at least 41 of 47 get a readable model reply that leads to the right answer (a failed or
-// unreadable reply never counts, whatever the keywords would do: AskTrialScore), every "none" question with a
-// readable reply is declined, and no reply is slower than 15 s; 1 when not; 2 when the model is unavailable. The phone falls back to the keywords either way, so a
-// failure here means "keep the switch off", not a broken screen.
+// Exit status 0 when at least 41 of 47 are right, no question on the list is answered wrong and no "none"
+// question gets a suggestion; 1 when not; 2 when the model is unavailable. The phone shows the list either way,
+// so a failure here means "keep the switch off", not a broken screen.
 import Foundation
 import FoundationModels
 import RingDiaryCore
@@ -84,23 +82,23 @@ guard case .available = SystemLanguageModel.default.availability else {
 }
 
 var score = AskTrialScore(), slowest = 0.0
-print("== Sorting \(questions.count) questions")
+print("== \(questions.count) questions")
 for (q, want) in questions {
     do {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
-        score.add(question: q, want: want, reply: reply)
+        score.add(question: q, want: want, reply: reply, seconds: s)
     } catch {
-        // A failed call: counted apart, never right (the phone would use the keywords, counted below).
+        // A failed call: counted apart, never right.
         score.add(question: q, want: want, reply: nil)
         print("  failed: \(q) (\(String(describing: error).prefix(80)))")
     }
 }
 for line in score.wrong { print("  wrong: \(line)") }
-print("Model: \(score.modelRight) right, \(score.modelWrong) wrong, \(score.modelUnreadable) unreadable, "
-      + "\(score.modelFailed) failed. Questions Ask must decline but answered: \(score.noneAnswered).")
-print("Keywords alone (model off), counted apart: \(score.keywordsRight) of \(questions.count) right.")
+print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
+print("Suggestions: \(score.modelRight) right, \(score.modelWrong) wrong, \(score.modelUnreadable) unreadable, "
+      + "\(score.modelFailed) failed or late. \"none\" questions that got a suggestion: \(score.noneSuggested).")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
-let pass = score.gatePassed(total: questions.count) && slowest < 15
+let pass = score.gatePassed(total: questions.count)
 print(pass ? "GATE PASSED" : "GATE NOT PASSED")
 exit(pass ? 0 : 1)

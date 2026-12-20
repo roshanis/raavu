@@ -1,6 +1,8 @@
-// AskCheck: the check every answer Apple Intelligence words for Ask Raavu must pass before the iPhone shows it
-// (the facts come from RingDiaryCore's AskRaavu; the model may only word them). It lives here, next to the
-// morning note's own checks (NoteWording), and works the same way: a list of the words an answer may use.
+// AskCheck: the check an answer worded by Apple Intelligence for Ask Raavu had to pass before 0.5.2. Since
+// 0.5.2 the app shows no model-written text in Ask (the answer is always RingDiaryCore's AskRaavu facts as
+// written, for a question on its fixed list), so the app no longer calls this; it stays for the chaos rules.
+// It lives here, next to the morning note's own checks (NoteWording), and works the same way: a list of the
+// words an answer may use.
 import Foundation
 
 public enum AskCheck {
@@ -17,8 +19,8 @@ public enum AskCheck {
     /// "more" with a word of its own. A word outside both fails the check, as the morning note's own check
     /// does (`NoteWording.allowedWords`), so the model cannot bring in a word about health either.
     /// Not caught: an answer that keeps the facts' own words and numbers but puts two numbers in each
-    /// other's places, or uses "more" and "less" the wrong way round where the facts hold both; "Show the
-    /// numbers" sits under every worded answer for that reason.
+    /// other's places, or uses "more" and "less" the wrong way round where the facts hold both (the reason
+    /// 0.5.2 stopped showing worded answers).
     public static let allowedWords: Set<String> = [
         "a", "about", "across", "again", "against", "all", "also", "am", "an", "and", "any", "are", "around", "as",
         "at", "asleep", "average", "averaged", "bed", "bedtime", "be", "been", "being", "between", "both", "by",

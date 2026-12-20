@@ -35,3 +35,15 @@ def test_the_ask_button_follows_todays_check_in_not_the_shown_page():
     offered = src[src.index("func askOffered("):src.index("/// The check-in card's report")]
     assert "checkInWaits(day: index.today, isToday: true" in offered
     assert "dash.shownPage != nil" in offered and "!privacyMode" in offered and "!shown.nightPage" in offered
+
+
+def test_only_a_question_on_the_list_is_answered():
+    # 0.5.2: a typed question is answered only when it is on AskQuestions' list; the model may only suggest one.
+    sheet = (APP / "AskSheet.swift").read_text()
+    job = sheet[sheet.index("let id = requests.start()"):sheet.index("/// Ask Raavu's fixed texts.")]
+    assert "let found = query ?? AskQuestions.answer(q)" in job
+    assert "if found == nil, apple {" in job
+    assert "AskQuestions.suggestion(for: q, model: sorted)" in job
+    assert "AskRaavu.understand" not in sheet and "AskRaavu.match" not in sheet
+    # A suggestion is a button that asks the written question; it is never answered on its own.
+    assert "questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)" in sheet

@@ -5,12 +5,12 @@ import RingKit
 import FoundationModels
 #endif
 
-/// Ask Raavu's one job for Apple's on-device model (Apple Intelligence, iOS 26 and later): sort a typed
-/// question into one of `AskRaavu`'s fixed labels. The model writes nothing the screen shows: the answer is
-/// always `AskRaavu`'s own sentences (0.5.2). The model runs on the phone; nothing is sent anywhere. One fresh
-/// session, plain text (never guided generation, which makes refusals more likely), greedy, with a time limit.
-/// A failure returns nil and the caller falls back to the fixed keywords (`AskRaavu.understand`). A "none" from
-/// the model is not a failure: Ask declines.
+/// Ask Raavu's one job for Apple's on-device model (Apple Intelligence, iOS 26 and later): for a typed question
+/// that is not on Ask's fixed list, sort it into one of `AskRaavu`'s labels so the sheet can suggest the closest
+/// question on the list (`AskQuestions.suggestion`). The model answers nothing and writes nothing the screen
+/// shows (0.5.2). The model runs on the phone; nothing is sent anywhere. One fresh session, plain text (never
+/// guided generation, which makes refusals more likely), greedy, with a time limit. A failure or a "none" means
+/// no suggestion.
 enum AskWriter {
     static let sortSeconds = 12.0
 
