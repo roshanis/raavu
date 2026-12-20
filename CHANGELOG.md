@@ -4,11 +4,19 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-19
+
+The seventh tagged release: your own sleep need with the last 14 nights as a picture, two Ask Raavu fixes from the chaos loop's third round, and Today without the "This phone / Your Mac" menu. App version 0.5.1 (`MARKETING_VERSION`).
+
 ### Added
 
 - **Your own sleep need.** Ring tab > Mornings > "Your sleep need": Automatic (as before) or 7 h to 9 h 30 m in 15-minute steps. Your usual night is not always what your body needs: in sleep lab studies, people given room to sleep slept about an hour more than their habit. A need you set replaces the automatic one for Sleep debt, Tonight's bedtime and the time Today turns to night (30 minutes after bedtime; evening still starts at 18:00); the line under Sleep debt says it is your own. While the need is Automatic and your usual night of the 4 weeks before the last 7 days is under 7 hours, a line under the Last night card's sleep modules says your usual may be less than your body needs and where to set your own. No score changes (`SleepBalance.ownNeed`, `SleepBalance.showsShortUsualHint`, `PhoneRingStore.ownSleepNeed`).
 - **The last 14 nights as a picture.** Under Sleep debt and Regularity on the Last night card: one bar per night (time in bed) against a dashed line at your sleep need, all in the same colour, so a short night is a shorter bar and never a red one. A night with no record has no bar. Shows once 4 of the 14 nights have a record. VoiceOver reads one sentence ("Last 14 nights: 12 recorded, 5 shorter than your sleep need of 8 h. Shortest 5 h 50 m, longest 8 h 40 m."). Display only (`SleepBalance.pictureNights`, `SleepNightsPicture`). Tests: `SleepBalanceTests`, `SleepBalanceWordingTests`.
 - Chaos loop round 3 (docs/CHAOS.md, rules C8 to C11): the sync loop now runs every kind of sync the phone runs (full, today-only, today and yesterday, steps only) and checks the 0.5.0 progress count (never goes back, "today stored" once and only in a full pull, Today shown early only with today's whole steps); new seeded loops attack Ask Raavu's answer check (`AskCheckChaosTests`), Ask Raavu's facts and the day ribbon (`AskRibbonChaosTests`). Tests only; no app change beyond the two fixes above.
+
+### Changed
+
+- App version 0.5.1 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
 
 ### Fixed
 

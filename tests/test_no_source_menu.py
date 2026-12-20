@@ -24,8 +24,9 @@ def test_today_still_picks_the_phone_first_and_falls_back_to_the_mac():
 
 
 def test_the_changelog_says_the_menu_was_removed():
-    unreleased = (HERE / "CHANGELOG.md").read_text().split("## Unreleased", 1)[1].split("\n## ", 1)[0]
-    assert '"This phone / Your Mac" menu' in unreleased
+    # Released in 0.5.1: its section holds the line (it sat under Unreleased until that release).
+    release = (HERE / "CHANGELOG.md").read_text().split("## 0.5.1 - ", 1)[1].split("\n## ", 1)[0]
+    assert '"This phone / Your Mac" menu' in release
 
 
 def test_the_readme_says_today_picks_the_phone_first():
