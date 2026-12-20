@@ -1,4 +1,5 @@
 import Charts
+import CoreText
 import RingDiaryCore
 import SwiftUI
 import UIKit
@@ -658,8 +659,8 @@ func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
 
 /// The trend charts' x axis: one category per day, a few dates, and no vertical lines (they would fall
 /// between days). `DayAxis.labels` picks the dates: every day up to 6 days, 4 from 7 days, fewer when
-/// they would not fit at the current text size, always today, the end dates moved inwards to stay inside
-/// the card. Picking 4 of 5 by count alone once left a wide gap where a day seemed to be missing.
+/// they would not fit at the current text size, always today, the first date moved inwards to stay inside
+/// the card and the last to end before the y axis column (a large "Dec 20" touched its "0"). Picking 4 of 5 by count alone once left a wide gap where a day seemed to be missing.
 ///
 /// The picked dates are checked again inside the label, which draws text only for them: on an iPhone the
 /// 30-day charts drew all 30 dates on top of each other, because Swift Charts placed a label at every day
@@ -667,25 +668,35 @@ func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
 func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize) -> some AxisContent {
     let font = axisDateFont(typeSize)
     let placed = DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset,
-                                leadingRoom: Double(Space.l), trailingRoom: NightAxis.plotInset,
                                 width: { axisDateWidth($0, font: font) })
-    let shift = Dictionary(placed.map { ($0.label, $0.shift) }, uniquingKeysWith: { first, _ in first })
+    let byLabel = Dictionary(placed.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
     return AxisMarks(values: placed.map(\.label)) { value in
         AxisValueLabel(centered: true, collisionResolution: .disabled) {
-            if let label = value.as(String.self), let dx = shift[label] {
+            if let label = value.as(String.self), let p = byLabel[label] {
+                // The width DayAxis gave it: the measured width, or less when today alone is wider than
+                // the whole room (the largest text sizes, a long month name), and then the text shrinks.
                 Text(label).font(DashFont.axis).foregroundStyle(Ink.secondary)
-                    .lineLimit(1).fixedSize()
-                    .offset(x: dx)
+                    .lineLimit(1).minimumScaleFactor(0.3)
+                    .frame(width: CGFloat(p.width.rounded(.up)) + 2)
+                    .offset(x: p.shift)
             }
         }
     }
 }
 
-/// `DashFont.axis` (caption2, digits of equal width) as a UIKit font at `typeSize`, to measure dates.
+/// `DashFont.axis` (caption2, digits of equal width) as a UIKit font at `typeSize`, to measure dates. With
+/// Bold Text on, the bold weight the system draws: a bold date is wider than a regular one.
 func axisDateFont(_ typeSize: DynamicTypeSize) -> UIFont {
-    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+    let traits = UITraitCollection(traitsFrom: [
+        UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize)),
+        UITraitCollection(legibilityWeight: UIAccessibility.isBoldTextEnabled ? .bold : .regular),
+    ])
     let base = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
-    return UIFont.monospacedDigitSystemFont(ofSize: base.pointSize, weight: .regular)
+    let digits = base.fontDescriptor.addingAttributes([
+        .featureSettings: [[UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                            UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]],
+    ])
+    return UIFont(descriptor: digits, size: base.pointSize)
 }
 
 /// A date's width in `font`, in points, rounded up.

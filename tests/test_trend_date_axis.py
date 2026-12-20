@@ -21,12 +21,25 @@ def _day_axis() -> str:
 
 def test_day_axis_asks_core_for_the_dates_that_fit_and_draws_only_those():
     body = _day_axis()
-    assert "DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset," in body
+    assert "DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset,\n" in body
+    # The rooms are DayAxis's defaults (16 into the card padding, none under the y axis column).
+    assert "leadingRoom" not in body and "trailingRoom" not in body
     assert "width: { axisDateWidth($0, font: font) }" in body
     assert "AxisMarks(values: placed.map(\\.label))" in body
     # The guard against Charts drawing a label at every day: text only for a picked date.
-    assert "if let label = value.as(String.self), let dx = shift[label] {" in body
-    assert ".offset(x: dx)" in body
+    assert "if let label = value.as(String.self), let p = byLabel[label] {" in body
+    assert ".offset(x: p.shift)" in body
+    # Today alone wider than the room shrinks to the width DayAxis gave it instead of running off screen.
+    assert ".lineLimit(1).minimumScaleFactor(0.3)" in body
+    assert ".frame(width: CGFloat(p.width.rounded(.up)) + 2)" in body
+
+
+def test_dates_are_measured_in_the_weight_the_system_draws():
+    code = (APP / "DesignSystem.swift").read_text()
+    start = code.index("func axisDateFont(_ typeSize: DynamicTypeSize) -> UIFont {")
+    body = code[start:code.index("\n}\n", start)]
+    assert "UIAccessibility.isBoldTextEnabled ? .bold : .regular" in body
+    assert "kMonospacedNumbersSelector" in body
 
 
 def test_every_day_axis_knows_its_chart_width_and_text_size():
@@ -44,12 +57,14 @@ def test_the_fitting_has_swift_tests():
     tests = (CORE / "Tests" / "RingDiaryCoreTests" / "DayAxisTests.swift").read_text()
     for name in ("testThirtyDaysWithRoomGiveFourDates", "testLargeTextDropsTheMiddleDatesButKeepsBothEnds",
                  "testAShortHistoryLabelsEveryDayOnlyWhenTheyFit", "testTheEndDatesMoveInsideTheCard",
-                 "testEveryWidthAndPlotGivesLabelsThatDoNotOverlap"):
+                 "testTheLastDateNeverReachesTheYAxisColumn", "testTodayWiderThanTheWholeRoomIsShrunkToIt",
+                 "testEveryWidthAndPlotGivesLabelsThatFit"):
         assert f"func {name}()" in tests, name
 
 
 def test_the_30_day_trends_have_a_screenshot():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text()
     assert 'shot "08d-trends-30-$look" trends-30 ' in shots
+    assert 'shot "08e-trends-30-largest-$look" trends-30\n' in shots
     trends = (APP / "TrendsScreen.swift").read_text()
     assert 'if screen == "trends-30" { range = 30 }' in trends
