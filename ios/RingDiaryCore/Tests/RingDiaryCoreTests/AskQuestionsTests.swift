@@ -395,6 +395,8 @@ final class AskQuestionsTests: XCTestCase {
                        "11,860 steps: the Activity score's steps part is full.")
         XCTAssertEqual(DashboardWording.activityInsight("No activity data for this day."), "No activity data for this day.")
         XCTAssertNil(DashboardWording.activityInsight(nil))
+        let always: String = DashboardWording.activityInsight("1,000 steps, 9,000 to go for 10,000.")
+        XCTAssertEqual(always, "1,000 steps. The Activity score's steps part is full at 10,000.")
         let new = "5,816 steps. The Activity score's steps part is full at 10,000."
         XCTAssertEqual(DashboardWording.activityInsight(new), new)
     }

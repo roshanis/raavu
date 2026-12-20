@@ -19,6 +19,11 @@ public enum DashboardWording {
             : count + " steps. The Activity score's steps part is full at 10,000."
     }
 
+    /// The same for a line that is always there.
+    public static func activityInsight(_ stored: String) -> String {
+        activityInsight(Optional(stored)) ?? stored
+    }
+
     // MARK: the day picker
 
     /// "Today", "Yesterday", or the day as "Sat 14 Nov" in the order of `locale`.
