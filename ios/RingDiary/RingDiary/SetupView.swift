@@ -1,14 +1,11 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// First start, two ways in. "Set up with my ring" (the main button): the phone finds and reads its own
-/// ring, with no Mac at all; the right way for a second person's phone, which must never be pointed at
-/// someone else's Mac backups. "Use my Mac's backups folder": pick iCloud Drive > Colmi Ring Backups,
-/// the folder the Mac already backs up to.
+/// First start, one way in: "Set up with my ring". The phone finds and reads its own ring, with no Mac at
+/// all. There is no "Use my Mac's backups folder" button any more (0.6.0): a new person has no Mac that
+/// syncs a ring. A phone that already chose a Mac folder keeps it under Ring > Your Mac.
 struct SetupView: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
-    @State var picking = false
     @ScaledMetric(relativeTo: .footnote) var badge: CGFloat = 26
 
     var body: some View {
@@ -56,29 +53,11 @@ struct SetupView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Surface.prominent)
                 .controlSize(.large)
-                Button {
-                    picking = true
-                } label: {
-                    Text("Use my Mac's backups folder")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                Label("Only if your own Mac syncs your ring. Raavu only reads that folder and never changes it.",
-                      systemImage: "lock")
-                    .font(.footnote)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, Space.xxl)
             .padding(.top, Space.m)
             .padding(.bottom, Space.s)
             .background(Surface.page)
-        }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                model.usePickedFolder(url)
-            }
         }
     }
 

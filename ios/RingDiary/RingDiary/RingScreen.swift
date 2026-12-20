@@ -81,21 +81,25 @@ struct RingScreen: View {
                     .listRowBackground(Surface.card)
 #endif
 
-                    Section {
-                        MacImportRows()
-                        ValueRow("Backups folder", value: model.folderName ?? "Not checked yet")
-                        Button {
-                            picking = true
-                        } label: {
-                            Label("Choose the folder again", systemImage: "folder")
+                    // Only on a phone that already chose a Mac folder (before 0.6.0). A new install has no Mac
+                    // and never sees this section.
+                    if model.hasFolder {
+                        Section {
+                            MacImportRows()
+                            ValueRow("Backups folder", value: model.folderName ?? "Not checked yet")
+                            Button {
+                                picking = true
+                            } label: {
+                                Label("Choose the folder again", systemImage: "folder")
+                            }
+                        } header: {
+                            Text("Your Mac").foregroundStyle(Ink.secondary)
+                        } footer: {
+                            Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed. Today can also show the summary your Mac writes from this folder.")
+                                .foregroundStyle(Ink.secondary)
                         }
-                    } header: {
-                        Text("Your Mac").foregroundStyle(Ink.secondary)
-                    } footer: {
-                        Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed. Today can also show the summary your Mac writes from this folder.")
-                            .foregroundStyle(Ink.secondary)
+                        .listRowBackground(Surface.card)
                     }
-                    .listRowBackground(Surface.card)
 
                     BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)
 
@@ -147,9 +151,9 @@ struct RingScreen: View {
                                 Image(systemName: "clock").foregroundStyle(Ink.secondary)
                             }
                         }
-                        Text("Raavu reads your ring over Bluetooth and works out your scores on this phone. It changes two things on the ring: its clock, once a day, after reading your data, and the ring's logging settings (how often it records heart rate, and whether it records blood oxygen and stress), when overnight logging is off or you change them here. It can also show the summary from a Mac folder. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)")
+                        Text("Raavu reads your ring over Bluetooth and works out your scores on this phone. It changes two things on the ring: its clock, once a day, after reading your data, and the ring's logging settings (how often it records heart rate, and whether it records blood oxygen and stress), when overnight logging is off or you change them here. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)")
                         Text("Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.")
-                        Text("Deleting this app deletes everything stored inside it: folder backups save your ring history (ring.db, locked with a key in iCloud Keychain), not tags, check-ins, experiments or settings. Updating in place through TestFlight keeps your data; a free-Apple-ID build from Xcode stops opening after 7 days until Xcode installs it again over the existing app.")
+                        Text("Deleting this app deletes everything stored inside it: folder backups save your ring history (ring.db, locked with a key in iCloud Keychain), not tags, check-ins, experiments or settings. Updating Raavu keeps your data.")
                         Text(Wording.notMedical)
                     } header: {
                         Text("About").foregroundStyle(Ink.secondary)

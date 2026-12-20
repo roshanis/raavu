@@ -9,6 +9,10 @@ All notable changes to this project are recorded in this file. The layout follow
 - Release safety checks (0.6.0 pilot plan, issue 178): tests that the app uses only local Swift packages, logs nothing outside `#if DEBUG` and never marks a log value public, and that Release builds and the TestFlight upload add no test flags. CI now builds the app on every pull request, in Debug and in Release.
 - The ring database has a format number (`PRAGMA user_version` = 1, in `RingSchema.formatVersion` and `store.py`). Older files are numbered when opened. A file or backup from a newer version is refused with nothing changed, and the app says "Your ring history was saved by a newer version of Raavu. Update Raavu to open it."
 
+### Removed
+
+- The first screen no longer offers "Use my Mac's backups folder": "Set up with my ring" is the only way in, since a new person has no Mac that syncs a ring (0.6.0 pilot plan, issue 178). The Ring tab shows "Your Mac" only on a phone that chose a Mac folder before, and About no longer mentions a Mac folder or free-Apple-ID builds from Xcode. Tests: `tests/test_no_mac_for_new_users.py`.
+
 ## 0.5.2 - 2026-12-20
 
 The eighth tagged release, a bug-fix release: Ask Raavu answers only questions on a fixed list and writes every answer itself, the Activity card no longer makes up a step target or calls 10,000 a goal, and Trends on 30 days draws only the dates that fit. App version 0.5.2 (`MARKETING_VERSION`).
