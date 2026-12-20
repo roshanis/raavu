@@ -656,25 +656,41 @@ func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
                         plotWidth: Double(chartWidth) - NightAxis.plotInset)
 }
 
-/// The trend charts' x axis: one category per day, a few labels, and no vertical lines (they would fall
-/// between days). Up to 6 days every day is labelled: picking 4 of 5 left a wide gap where a labelled day
-/// seemed to be missing ("Nov 14 … Nov 16"). From 7 days, 4 labels (every other day for a week).
+/// The trend charts' x axis: one category per day, a few dates, and no vertical lines (they would fall
+/// between days). `DayAxis.labels` picks the dates: every day up to 6 days, 4 from 7 days, fewer when
+/// they would not fit at the current text size, always today, the end dates moved inwards to stay inside
+/// the card. Picking 4 of 5 by count alone once left a wide gap where a day seemed to be missing.
 ///
-/// The labels to show are picked twice: as the marks' values, and again inside the label, which draws
-/// text only for a picked day. On an iPhone the 30-day charts drew every day's date on top of each other
-/// (all 30 dates in one smudge): Swift Charts placed a mark at every category although the values named
-/// only 4. With the second check a day that is not picked has an empty label wherever Charts puts it.
-func dayAxis(_ labels: [String]) -> some AxisContent {
-    let shown = DashboardWording.axisLabels(labels, count: labels.count <= 6 ? labels.count : 4)
-    let keep = Set(shown)
-    return AxisMarks(values: shown) { value in
+/// The picked dates are checked again inside the label, which draws text only for them: on an iPhone the
+/// 30-day charts drew all 30 dates on top of each other, because Swift Charts placed a label at every day
+/// although the values named only 4. `chartWidth` is the whole chart's width, its y axis column included.
+func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize) -> some AxisContent {
+    let font = axisDateFont(typeSize)
+    let placed = DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset,
+                                leadingRoom: Double(Space.l), trailingRoom: NightAxis.plotInset,
+                                width: { axisDateWidth($0, font: font) })
+    let shift = Dictionary(placed.map { ($0.label, $0.shift) }, uniquingKeysWith: { first, _ in first })
+    return AxisMarks(values: placed.map(\.label)) { value in
         AxisValueLabel(centered: true, collisionResolution: .disabled) {
-            if let label = value.as(String.self), keep.contains(label) {
+            if let label = value.as(String.self), let dx = shift[label] {
                 Text(label).font(DashFont.axis).foregroundStyle(Ink.secondary)
                     .lineLimit(1).fixedSize()
+                    .offset(x: dx)
             }
         }
     }
+}
+
+/// `DashFont.axis` (caption2, digits of equal width) as a UIKit font at `typeSize`, to measure dates.
+func axisDateFont(_ typeSize: DynamicTypeSize) -> UIFont {
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+    let base = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+    return UIFont.monospacedDigitSystemFont(ofSize: base.pointSize, weight: .regular)
+}
+
+/// A date's width in `font`, in points, rounded up.
+func axisDateWidth(_ text: String, font: UIFont) -> Double {
+    Double((text as NSString).size(withAttributes: [.font: font]).width.rounded(.up))
 }
 
 /// The smallest step-aligned range that holds the values (and bands), at least `minSpan` wide, with an

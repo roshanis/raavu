@@ -6,7 +6,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Fixed
 
-- Trends on 30 days drew every day's date under the charts, one on top of the other, so the dates read as a grey smudge. The date axis now draws text only for the 4 days it picks (first, last and two between), even where Swift Charts places a mark at every day (`dayAxis`). A new screenshot, `08d-trends-30`, shows Trends on 30 days.
+- Trends on 30 days drew every day's date under the charts, one on top of the other, so the dates read as a grey smudge. Each chart now draws only the dates that fit: at most 4 (every day up to 6 days), evenly spaced, always today, fewer at large text sizes or with longer dates in another language, and the first and last moved inwards to stay inside the card. The app measures each date at the current text size and `DayAxis.labels` picks them; the label draws text only for a picked date, even where Swift Charts places a mark at every day (`dayAxis`, also Today's week strip). Tests: `DayAxisTests`. A new screenshot, `08d-trends-30`, shows Trends on 30 days.
 
 ## 0.5.1 - 2026-12-19
 

@@ -1,39 +1,55 @@
-"""The trend charts' date axis draws only the days it picks.
+"""The trend charts' date axis draws only the dates that fit.
 
 On an iPhone the 30-day Trends charts drew all 30 dates on top of each other: Swift Charts placed a
-label at every day although `AxisMarks(values:)` named only 4. `dayAxis` now checks the picked days
-again inside the label, so a day that is not picked has no text wherever Charts puts it.
+label at every day although `AxisMarks(values:)` named only 4. Which dates fit, and where the end ones
+sit, is decided in RingDiaryCore (`DayAxis.labels`) and tested in Swift (`DayAxisTests`: 30 days give
+days 1, 11, 20 and 30 when there is room, large text and long dates give fewer, today always stays, and
+no two dates overlap). These checks keep the app wired to it.
 """
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DESIGN = ROOT / "ios" / "RingDiary" / "RingDiary" / "DesignSystem.swift"
+APP = ROOT / "ios" / "RingDiary" / "RingDiary"
+CORE = ROOT / "ios" / "RingDiaryCore"
 
 
 def _day_axis() -> str:
-    code = DESIGN.read_text()
-    start = code.index("func dayAxis(_ labels: [String]) -> some AxisContent {")
+    code = (APP / "DesignSystem.swift").read_text()
+    start = code.index("func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize)")
     return code[start:code.index("\n}\n", start) + 3]
 
 
-def test_day_axis_draws_text_only_for_picked_days():
+def test_day_axis_asks_core_for_the_dates_that_fit_and_draws_only_those():
     body = _day_axis()
-    assert "let shown = DashboardWording.axisLabels(labels, count: labels.count <= 6 ? labels.count : 4)" in body
-    assert "let keep = Set(shown)" in body
-    assert "AxisMarks(values: shown)" in body
-    assert "if let label = value.as(String.self), keep.contains(label) {" in body
-    # One date stays on one line; it never wraps into the next date.
-    assert ".lineLimit(1).fixedSize()" in body
+    assert "DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset," in body
+    assert "width: { axisDateWidth($0, font: font) }" in body
+    assert "AxisMarks(values: placed.map(\\.label))" in body
+    # The guard against Charts drawing a label at every day: text only for a picked date.
+    assert "if let label = value.as(String.self), let dx = shift[label] {" in body
+    assert ".offset(x: dx)" in body
 
 
-def test_every_trend_chart_uses_the_day_axis():
-    cards = (ROOT / "ios" / "RingDiary" / "RingDiary" / "DashboardCards.swift").read_text()
-    # The score rows, the recovery charts and the steps bars: each sets its x axis with dayAxis.
-    assert cards.count(".chartXAxis { dayAxis(days.map(\\.label)) }") == 3
+def test_every_day_axis_knows_its_chart_width_and_text_size():
+    calls = 0
+    for name in ("DashboardCards.swift", "TodayView.swift"):
+        code = (APP / name).read_text()
+        n = code.count("dayAxis(")
+        calls += n
+        assert code.count("chartWidth: chartWidth, typeSize: typeSize)") == n, name
+        assert code.count("action: { chartWidth = $0 }") == n, name
+    assert calls == 4   # the score rows, the recovery charts, the steps bars and Today's week strip
+
+
+def test_the_fitting_has_swift_tests():
+    tests = (CORE / "Tests" / "RingDiaryCoreTests" / "DayAxisTests.swift").read_text()
+    for name in ("testThirtyDaysWithRoomGiveFourDates", "testLargeTextDropsTheMiddleDatesButKeepsBothEnds",
+                 "testAShortHistoryLabelsEveryDayOnlyWhenTheyFit", "testTheEndDatesMoveInsideTheCard",
+                 "testEveryWidthAndPlotGivesLabelsThatDoNotOverlap"):
+        assert f"func {name}()" in tests, name
 
 
 def test_the_30_day_trends_have_a_screenshot():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text()
     assert 'shot "08d-trends-30-$look" trends-30 ' in shots
-    trends = (ROOT / "ios" / "RingDiary" / "RingDiary" / "TrendsScreen.swift").read_text()
+    trends = (APP / "TrendsScreen.swift").read_text()
     assert 'if screen == "trends-30" { range = 30 }' in trends

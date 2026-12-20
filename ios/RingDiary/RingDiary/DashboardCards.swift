@@ -2092,6 +2092,9 @@ struct ScoreTrendRow: View {
     /// The explainer card behind the info button next to the title.
     var info: Explainer? = nil
     @State var scrub: String? = nil
+    /// The chart's width, for the dates that fit under it (`dayAxis`).
+    @State var chartWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) var typeSize
     @ScaledMetric(relativeTo: .body) var rowHeight: CGFloat = 56
 
     private var points: [LinePoint<String>] { trendPoints(days) { d in value(d).map { Double($0) } } }
@@ -2167,7 +2170,8 @@ struct ScoreTrendRow: View {
                     + (open ? ". Today's Activity is still in progress." : ""))
                 if showsAxis {
                     chart
-                        .chartXAxis { dayAxis(days.map(\.label)) }
+                        .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                         .frame(height: rowHeight + 18)
                 } else {
                     chart
@@ -2223,6 +2227,9 @@ struct TrendChart: View {
     /// The explainer card behind the info button next to the title.
     var info: Explainer? = nil
     @State var scrub: String? = nil
+    /// The chart's width, for the dates that fit under it (`dayAxis`).
+    @State var chartWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) var typeSize
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     private var unitSuffix: String { unit.isEmpty ? "" : (unit == "%" ? "%" : " " + unit) }
@@ -2259,7 +2266,8 @@ struct TrendChart: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: axis.domain)
-                .chartXAxis { dayAxis(days.map(\.label)) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                 .chartYAxis { dashYAxis(axis.ticks) { DashboardWording.number($0, decimals: decimals) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
@@ -2279,6 +2287,9 @@ struct StepsTrend: View {
     var inProgress = false
     @Environment(\.colorScheme) var colorScheme
     @State var scrub: String? = nil
+    /// The chart's width, for the dates that fit under it (`dayAxis`).
+    @State var chartWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) var typeSize
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     private struct Bar: Identifiable {
@@ -2324,7 +2335,8 @@ struct StepsTrend: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: 0...hi)
-                .chartXAxis { dayAxis(days.map(\.label)) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                 .chartYAxis { dashYAxis(ticks) { compactCount($0) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
