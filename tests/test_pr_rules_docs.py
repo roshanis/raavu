@@ -33,7 +33,6 @@ def test_the_readme_names_what_the_ring_tab_offers():
     ring_screen = (ROOT / "ios" / "RingDiary" / "RingDiary" / "RingScreen.swift").read_text(encoding="utf-8")
     # A section in the Ring tab and its line in the README go together.
     for section, words in [("DoctorReportSection()", "report for your doctor"),
-                           ("AppleNoteSection()", "on-device"),
                            ("BackupSection(", "phone backups")]:
         assert section in ring_screen, section
         assert words in readme, words

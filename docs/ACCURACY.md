@@ -46,7 +46,7 @@ All times are the ring's own clock, which the iPhone app sets to the phone's loc
 
 ## The morning note
 
-The morning note is made from a few facts that `NoteFacts` (and the reference `reference/note_facts.py`) computes. When optional on-device Apple Intelligence wording is turned on in the iPhone app (`AppleNoteWriter`), the model only joins fixed phrases into sentences. Every number and every comparison is worked out by this project's code.
+The morning note is made from a few facts that `NoteFacts` (and the reference `reference/note_facts.py`) computes, and the iPhone app shows it in fixed wording. (Apple Intelligence wording of the note was retired in 0.6.0.) Every number and every comparison is worked out by this project's code.
 
 - **Sleep record** in the note is the ring's sleep record from start to end, including any time awake inside it, so the note calls it a sleep record and not time asleep. It is not the "Asleep" total on the dashboard, which adds up the firmware's sleep stages. The note does not use sleep stages, because they may be unreliable.
 - **A valid night** is a sleep record of 3 to 16 hours.

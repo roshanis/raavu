@@ -230,15 +230,6 @@ final class HealthWordingTests: XCTestCase {
                   CheckInFirst.waitingLine, CheckInFirst.spokenCovered, CheckInFirst.skip,
                   WeekReviewWording.waiting, WeekReviewWording.caption, WeekReminder.body]
         for n in 0..<WeekReview.minWeekDays { lines.append(WeekReviewWording.notEnough(daysWithData: n)) }
-        for availability in [AppleModelAvailability.needsNewerSystem, .deviceNotEligible, .notEnabled,
-                             .notReady, .unknown, .available] {
-            for reason in AppleNoteState.modelReasons.union(["unknown_reason", "ok"]) {
-                let text = try XCTUnwrap(AppleNoteTexts.status(availability: availability, switchOn: true,
-                                                               lastReason: reason))
-                XCTAssertFalse(text.contains("unknown_reason"))
-                lines.append(text)
-            }
-        }
         let readings = [nil, 1.0, 2.0, 3.0, 4.0, 5.0].map {
             OvernightChange.Reading(value: $0, usual: 2.0...4.0)
         }

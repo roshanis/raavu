@@ -63,7 +63,8 @@ public struct TodaySummary: Codable, Equatable, Sendable {
         /// The author of a note Claude worded from this phone's facts (the phone's note ledger). Not
         /// `writtenByClaude`, which means the Mac's note.
         public static let phoneClaudeAuthor = "phone-claude"
-        /// The author of a note Apple's on-device model worded on this phone from its facts (`AppleNoteState`).
+        /// The author of a note Apple's on-device model worded on this phone (0.5.x and older). No longer
+        /// written since 0.6.0; kept so an older summary still names its author.
         public static let phoneAppleAuthor = "phone-apple"
     }
 

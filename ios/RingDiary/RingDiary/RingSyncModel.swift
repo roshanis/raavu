@@ -199,6 +199,8 @@ final class RingSyncModel: ObservableObject {
         static let log = "ringsync.log"
         static let lastSync = "ringsync.last-sync"
         static let ringName = "ringsync.ring-name"
+        /// The retired Apple-worded morning note's switch and tries (AppleNoteModel, 0.5.x).
+        static let retiredAppleNote = ["appleNote.on", "appleNote.state"]
         static let reminders = "ringsync.morning-reminder"
         static let holdMeaning = "ringsync.hold-meaning"
         static let phoneHasData = "ringsync.phone-has-data"
@@ -232,6 +234,9 @@ final class RingSyncModel: ObservableObject {
             defaults.set(PhoneSyncLog.holdMeaningVersion, forKey: Key.holdMeaning)
         }
         log = loaded
+        // The retired Apple-worded morning note (0.5.x) kept its switch and its tries (with the model's
+        // words) here: removed once, so nothing of it stays on the phone.
+        for retired in Key.retiredAppleNote { defaults.removeObject(forKey: retired) }
         remindersOn = defaults.bool(forKey: Key.reminders)
         weekReminderOn = defaults.bool(forKey: Key.weekReminder)
         driftNoticeOn = defaults.bool(forKey: Key.driftNotice)
@@ -1191,35 +1196,16 @@ final class RingSyncModel: ObservableObject {
             return
         }
         phoneSummary = snap.summary
-        // Only a note Apple's model worded replaces the snapshot's note: with the switch off, or before
-        // the model answered, the note stays as the store made it (plain, or worded with the owner's key).
-        if let appleToday = snap.appleNoteToday, phoneSummary?.note != nil {
-            let shown = AppleNoteModel.shared.shownNote(appleToday)
-            if shown.author == TodaySummary.Note.phoneAppleAuthor { phoneSummary?.note = shown }
-        }
         phoneHasToday = snap.hasToday
         phoneHasData = snap.hasData || snap.summary != nil
         if !isDemo { defaults.set(phoneHasData, forKey: Key.phoneHasData) }
         night = snap.night
-        AppleNoteModel.shared.evaluate(today: snap.appleNoteToday, bundle: snap.todayNote, sampleMode: isDemo)
         // Never from the early look at today during the morning's full pull: the older days are not in
         // yet, so the drift could be judged on part of the history. The read when the sync ends decides.
         if !isSyncing { postDriftNoticeIfDue(snap) }
         lastPhoneSnapshot = snap
         phoneDataVersion += 1
         publishWidget()
-    }
-
-    /// Puts the note `AppleNoteModel` says into Today's summary again, after the model answered or the switch
-    /// changed. Reads no store: the last snapshot holds today's facts.
-    func applyAppleNote() {
-        guard let today = lastPhoneSnapshot?.appleNoteToday, phoneSummary?.note?.day == today.day else { return }
-        let shown = AppleNoteModel.shared.shownNote(today)
-        if shown.author == TodaySummary.Note.phoneAppleAuthor {
-            phoneSummary?.note = shown
-        } else if phoneSummary?.note?.author == TodaySummary.Note.phoneAppleAuthor {
-            phoneSummary?.note = lastPhoneSnapshot?.summary?.note ?? shown
-        }
     }
 
     // MARK: the home screen widget

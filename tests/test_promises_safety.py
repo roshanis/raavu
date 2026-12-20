@@ -322,10 +322,9 @@ def test_P4_every_optional_extra_starts_off():
     # Ask Raavu's Apple Intelligence switch.
     assert _default(app / "AskSheet.swift", r"@AppStorage\(AskSheet\.appleKey\) private var useApple = (\w+)") == "false"
     # Switches read with UserDefaults.bool(forKey:), which is false until set: reminders, the week
-    # reminder, the early-warning notice, the Apple wording, the Health copy and backups.
+    # reminder, the early-warning notice, the Health copy and backups.
     for name, key in (("RingSyncModel.swift", "Key.reminders"), ("RingSyncModel.swift", "Key.weekReminder"),
-                      ("RingSyncModel.swift", "Key.driftNotice"),
-                      ("AppleNoteModel.swift", "Key.on")):
+                      ("RingSyncModel.swift", "Key.driftNotice")):
         assert re.search(rf"= defaults\.bool\(forKey: {re.escape(key)}\)", (app / name).read_text(encoding="utf-8")), key
     # Apple Health copies nothing while its switch is off, whatever else holds.
     policy = (IOS / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "HealthExportPolicy.swift").read_text(encoding="utf-8")

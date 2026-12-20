@@ -55,8 +55,8 @@ These rules apply to every AI feature in the Raavu iPhone app.
 3. **No recurring AI inference costs.** Running AI must incur no per-request or subscription fees.
 4. **AI never generates or changes numerical scores.** Raavu calculates each score using the [scoring rules](SCORES.md). AI may explain the result.
 5. **No medical diagnoses.** All wording follows the [general wellness rules](PROMISES.md#wording).
-6. **Fall back automatically.** If Apple Intelligence is unavailable, disabled or fails, Raavu uses its built-in rules. For the morning note, you get the plain version. For Ask Raavu, nothing changes but the "Did you mean" button: a typed question is answered only when it is on the fixed list, with or without AI.
-7. **Show the dashboard without waiting for AI.** Today displays the available data and plain note immediately. AI wording can arrive later.
+6. **Fall back automatically.** If Apple Intelligence is unavailable, disabled or fails, Raavu uses its built-in rules. The morning note is always the plain version (its Apple Intelligence wording was retired in 0.6.0). For Ask Raavu, nothing changes but the "Did you mean" button: a typed question is answered only when it is on the fixed list, with or without AI.
+7. **Show the dashboard without waiting for AI.** Today displays the available data and plain note immediately.
 8. **Protect [human autonomy and psychological well-being](#core-design-principles).** A morning note must never use worry or suspense to get someone to check again.
 
 The iPhone app never runs `reference/note_ai.py`, a Mac reference module that can send phrases to Claude. The unused request builder in `ClaudeNote.swift` is a candidate for removal. Connecting it to an external API would violate these principles.

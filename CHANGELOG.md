@@ -12,6 +12,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Removed
 
 - The first screen no longer offers "Use my Mac's backups folder": "Set up with my ring" is the only way in, since a new person has no Mac that syncs a ring (0.6.0 pilot plan, issue 178). The Ring tab shows "Your Mac" only on a phone that chose a Mac folder before, and About no longer mentions a Mac folder or free-Apple-ID builds from Xcode. Tests: `tests/test_no_mac_for_new_users.py`.
+- The Apple Intelligence morning note is retired (0.6.0 pilot plan, issue 178, E4): the Ring tab's "Morning note" card and its switch "Word my note with Apple Intelligence" are gone, and Today always shows the plain note written by fixed rules. A phone that had the switch on forgets it, and the tries it kept, at the first start. Ask Raavu's optional question suggestions still use Apple Intelligence (`AppleModel`, off by default). The note's wording rules in RingScores (`NoteWording`, `AppleNoteWording`) and the Mac trial stay, unused by the app. Tests: `tests/test_morning_note_plain_only.py`.
 
 ## 0.5.2 - 2026-12-20
 

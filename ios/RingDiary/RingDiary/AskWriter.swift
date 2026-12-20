@@ -14,7 +14,7 @@ import FoundationModels
 enum AskWriter {
     static let sortSeconds = 12.0
 
-    static var available: Bool { AppleNoteWriter.availability() == .available }
+    static var available: Bool { AppleModel.availability() == .available }
 
     /// What the model made of `text`, or nil when the model is unavailable or fails. A "none" reply comes back as
     /// `.declined`, so the caller can tell a refusal from a missing model.
@@ -22,14 +22,14 @@ enum AskWriter {
 #if canImport(FoundationModels)
         guard #available(iOS 26.0, *), available else { return (nil, "model_unavailable") }
         do {
-            let reply = try await AppleNoteWriter.withTimeout(sortSeconds) {
+            let reply = try await AppleModel.withTimeout(sortSeconds) {
                 try await ask(instructions: AskRaavu.sortInstructions, prompt: String(text.prefix(300)), tokens: 16)
             }
             return (AskRaavu.sorted(of: reply), "ok")
-        } catch is AppleNoteWriter.TimedOut {
+        } catch is AppleModel.TimedOut {
             return (nil, "timeout")
         } catch {
-            return (nil, AppleNoteWriter.reasonCode(error))
+            return (nil, AppleModel.reasonCode(error))
         }
 #else
         return (nil, "model_unavailable")
