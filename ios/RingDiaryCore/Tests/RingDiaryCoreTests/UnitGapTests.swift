@@ -150,7 +150,7 @@ final class UnitGapTests: XCTestCase {
     func testNothingElseInAWordedTextChanges() {
         for text in [
             "Good to go. Weakest contributor: HRV balance (85).",
-            "11,860 steps, goal reached.", "5,816 steps, 4,184 to go for 10,000.",
+            "11,860 steps: the Activity score's steps part is full.", "5,816 steps. The Activity score's steps part is full at 10,000.",
             "From 23:10 to 07:02.", "low REM (45 min)", "Resting heart rate 52 bpm, HRV 42 ms, 36.4 °C, 97%.",
             "Calibrating: 2 of 3 nights of baseline so far; resting HR, HRV and temperature join once it's complete.",
             "6.5 thousand", "the 14-day average", "7hours", "7hrs", "h7h", "a7h 05m", "1.5.7h", "23:30h", "7h05m",

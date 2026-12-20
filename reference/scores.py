@@ -490,6 +490,8 @@ def insights(day: dict, body_signals: bool = False) -> dict:
         out["activity"] = "No activity data for this day."
     else:
         left = max(0, 10000 - steps)
-        out["activity"] = f"{steps:,} steps" + (f", {left:,} to go for 10,000." if left else ", goal reached.")
+        # 10,000 is the Activity score's fixed reference, not the day's target (0.5.2, issue 23).
+        out["activity"] = f"{steps:,} steps" + (". The Activity score's steps part is full at 10,000." if left
+                                                else ": the Activity score's steps part is full.")
     return out
 

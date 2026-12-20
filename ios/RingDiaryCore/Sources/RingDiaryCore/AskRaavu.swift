@@ -136,6 +136,9 @@ public enum AskRaavu {
         return out
     }
 
+    /// Said when last night belongs in the period asked about but has not reached this iPhone yet.
+    public static let pendingLine = "Last night isn't on this iPhone yet: it comes in with the next sync."
+
     /// The day numbers a period covers, and its name with dates.
     static func range(_ period: AskPeriod, today: String, lastNightIn: Bool,
                       locale: Locale) -> (days: ClosedRange<Int>, name: String)? {
@@ -161,12 +164,17 @@ public enum AskRaavu {
         }
     }
 
-    /// The mean of minutes of day around midnight: an evening 23:30 and a 00:30 average to 00:00, not noon.
-    /// Minutes before noon count as the next day. Nil for none.
+    /// The mean of minutes of day on the 24-hour clock face, so times on both sides of any hour average to
+    /// that hour: 23:30 and 00:30 to 00:00, and 11:50 and 12:10 to 12:00 (Codex: the old way, which moved only
+    /// times before noon past midnight, gave 00:00 for the second pair). Nil for none, or when the times are
+    /// spread so evenly round the clock that no average means anything.
     static func meanClock(_ minutes: [Int]) -> Int? {
         guard !minutes.isEmpty else { return nil }
-        let shifted = minutes.map { Double($0 < 720 ? $0 + 1440 : $0) }
-        let m = Int(WeekReview.mean(shifted).rounded())
+        let angles = minutes.map { Double($0) / 1440 * 2 * Double.pi }
+        let s = angles.map(sin).reduce(0, +) / Double(angles.count)
+        let c = angles.map(cos).reduce(0, +) / Double(angles.count)
+        guard (s * s + c * c).squareRoot() >= 0.3 else { return nil }
+        let m = Int((atan2(s, c) / (2 * Double.pi) * 1440).rounded())
         return ((m % 1440) + 1440) % 1440
     }
 
@@ -209,14 +217,19 @@ public enum AskRaavu {
             return AskFacts(title: title, lines: ["There are no nights recorded on this iPhone yet."])
         }
         let these = all.filter { r.days.contains($0.key) }.sorted { $0.key < $1.key }.map(\.value)
+        // Last night belongs in this period but has not reached this iPhone yet: say so, rather than "no nights"
+        // (Codex: before the morning sync, last night and Monday's "this week" read as if nothing was recorded).
+        // Every period but last week ends with last night.
+        let pending = !lastNightIn && period != .lastWeek
         guard !these.isEmpty else {
-            return AskFacts(title: title, lines: ["\(r.name): no nights were recorded."])
+            return AskFacts(title: title, lines: [pending ? "\(r.name): " + pendingLine
+                                                          : "\(r.name): no nights were recorded."])
         }
         let asleep = average(these.compactMap(\.asleepMinutes))
         let inBed = average(these.compactMap(\.inBedMinutes))
         var lines: [String] = []
         let count = these.count == 1 ? "1 night recorded" : "\(these.count) nights recorded"
-        lines.append("\(r.name): \(count).")
+        lines.append("\(r.name): \(count)." + (pending ? " " + pendingLine : ""))
         lines.append((these.count == 1 ? "Time asleep: " : "Average time asleep: ")
                      + DashboardWording.shortDuration(asleep) + ", out of "
                      + DashboardWording.shortDuration(inBed) + " in bed.")
@@ -366,7 +379,7 @@ public enum AskRaavu {
         if first == "none" { return .declined }
         switch (first, words.count) {
         case ("sleep", 1):
-            return .query(.sleep(.last7Days))
+            return .unreadable   // no period: not a label, and no period is made up for it (Codex)
         case ("sleep", 2):
             return AskPeriod(rawValue: words[1]).map { .query(.sleep($0)) } ?? .unreadable
         case ("tag", 2):

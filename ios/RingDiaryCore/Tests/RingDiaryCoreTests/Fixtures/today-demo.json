@@ -25,7 +25,7 @@
    "insights": {
     "sleep": "7h 08m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (84).",
-    "activity": "12,899 steps, goal reached."
+    "activity": "12,899 steps: the Activity score's steps part is full."
    }
   },
   {
@@ -43,7 +43,7 @@
    "insights": {
     "sleep": "6h 55m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: resting heart rate (74).",
-    "activity": "12,349 steps, goal reached."
+    "activity": "12,349 steps: the Activity score's steps part is full."
    }
   },
   {
@@ -61,7 +61,7 @@
    "insights": {
     "sleep": "6h 50m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (81).",
-    "activity": "9,938 steps, 62 to go for 10,000."
+    "activity": "9,938 steps. The Activity score's steps part is full at 10,000."
    }
   },
   {
@@ -79,7 +79,7 @@
    "insights": {
     "sleep": "7h 37m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (83).",
-    "activity": "10,224 steps, goal reached."
+    "activity": "10,224 steps: the Activity score's steps part is full."
    }
   },
   {
@@ -97,7 +97,7 @@
    "insights": {
     "sleep": "7h 11m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (77).",
-    "activity": "10,516 steps, goal reached."
+    "activity": "10,516 steps: the Activity score's steps part is full."
    }
   },
   {
@@ -115,7 +115,7 @@
    "insights": {
     "sleep": "7h 13m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (85).",
-    "activity": "11,860 steps, goal reached."
+    "activity": "11,860 steps: the Activity score's steps part is full."
    }
   },
   {
@@ -133,7 +133,7 @@
    "insights": {
     "sleep": "6h 29m asleep. Solid on every contributor.",
     "readiness": "Good to go. Weakest contributor: HRV balance (85).",
-    "activity": "5,816 steps, 4,184 to go for 10,000."
+    "activity": "5,816 steps. The Activity score's steps part is full at 10,000."
    }
   }
  ]

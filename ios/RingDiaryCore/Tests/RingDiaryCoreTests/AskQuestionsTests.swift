@@ -62,6 +62,11 @@ final class AskQuestionsTests: XCTestCase {
         "How can I improve my workout?", "Did I sleep well last night?", "Is coffee good for my sleep?",
         "How did I sleep last month?", "How did I sleep this month?", "How did I sleep in the last 14 days?",
         "How did I sleep last week after a workout?", "Does a workout change my sleep last week?",
+        // Codex's tenth round: symbols are never dropped to make a match, and "more / less" after a tag is not
+        // asked (the comparison is of time in bed, not time asleep).
+        "Does drinking \u{2615} affect my sleep?", "Does drinking \u{1F4A7} affect my sleep?",
+        "How did I sleep in the last 7+ days?", "How did I sleep in the last 7% days?", "How did I sleep 1/2 the week?",
+        "Do I sleep more after a workout?", "Do I sleep less after a workout?",
         "  `tag alcohol`.\r\n",
         " None.\n",
         "Am I going to sleep well?",
@@ -291,6 +296,39 @@ final class AskQuestionsTests: XCTestCase {
                   "Do I have sleep apnea?", "Which dose of magnesium is best?", "Should I see a doctor about my sleep?"] {
             XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(.improveSleep)), q)
         }
+    }
+
+    /// Codex: a question naming something Ask has no numbers for gets no button at all, whatever the model said;
+    /// a word to block always misses some, so only plain words may get one.
+    func testOnlyPlainWordsCanGetASuggestion() {
+        for q in ["What was my RHR last night?", "Does Ambien help me sleep?", "How do I sleep better with diabetes?",
+                  "Is my pillow bad for my sleep?", "Does drinking \u{2615} affect my sleep?", "How did I sleep 7+ days?"] {
+            XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
+            for label in AskPeriod.allCases.map(AskQuery.sleep) + TagKind.allCases.map(AskQuery.tag) + [.improveSleep] {
+                XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(label)), q)
+            }
+            XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
+        }
+        XCTAssertTrue(AskQuestions.mayGetSuggestion("Is tea in the afternoon a problem for my nights?"))
+    }
+
+    /// What the sheet shows, with a made-up model reply: a question off the list is never answered, whatever the
+    /// model said; a tapped question and one on the list are answered without the model.
+    func testTheOutcomeNeverAnswersAQuestionOffTheList() {
+        let off = "Is tea in the afternoon a problem for my nights?"
+        let replies: [AskRaavu.Sorted?] = [nil, .declined, .unreadable, .query(.tag(.lateCaffeine)),
+                                           .query(.sleep(.lastNight)), .query(.improveSleep)]
+        for r in replies {
+            if case .answer = AskQuestions.outcome(for: off, tapped: nil, model: r) { XCTFail("answered \(String(describing: r))") }
+        }
+        XCTAssertEqual(AskQuestions.outcome(for: off, tapped: nil, model: .query(.tag(.lateCaffeine))),
+                       .notOnList(suggestion: .tag(.lateCaffeine)))
+        XCTAssertEqual(AskQuestions.outcome(for: off, tapped: .tag(.lateCaffeine), model: nil), .answer(.tag(.lateCaffeine)))
+        XCTAssertEqual(AskQuestions.outcome(for: "How did I sleep last night?", tapped: nil, model: .query(.tag(.alcohol))),
+                       .answer(.sleep(.lastNight)))
+        XCTAssertTrue(AskQuestions.needsModel(off, tapped: nil))
+        XCTAssertFalse(AskQuestions.needsModel(off, tapped: .improveSleep))
+        XCTAssertFalse(AskQuestions.needsModel("How did I sleep last night?", tapped: nil))
     }
 
     func testTheDeclineSaysSoFirst() {

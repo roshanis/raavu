@@ -89,8 +89,9 @@ public enum AskQuestions {
         "how do i sleep after %@", "how did i sleep after %@", "how is my sleep after %@",
         "how was my sleep after %@", "my sleep after %@",
         "do i sleep better after %@", "do i sleep worse after %@", "do i sleep differently after %@",
-        "do i sleep less after %@", "do i sleep more after %@",
     ]
+    // Not "Do I sleep more / less after ___?": the comparison looks at time in bed and resting heart rate, not
+    // time asleep, so it could answer "more" with time in bed while time asleep went down (Codex).
 
     /// Said only one way, from the owner's first questions (2026-12-16).
     static let tagWhole: [(String, TagKind)] = [
@@ -144,9 +145,21 @@ public enum AskQuestions {
         return out
     }()
 
-    /// The answer for a typed question, or nil when it is not on the list. Only an exact match is answered.
+    /// The answer for a typed question, or nil when it is not on the list. Only an exact match is answered, and
+    /// a question with any mark besides plain punctuation (an emoji, "+", "%", "/") is never on it, so "Does
+    /// drinking ☕ affect my sleep?" is not read as "Does drinking affect my sleep?" (Codex).
     public static func answer(_ text: String) -> AskQuery? {
-        all[normalized(text)]
+        guard plainMarksOnly(text) else { return nil }
+        return all[normalized(text)]
+    }
+
+    /// The marks a question on the list may carry besides letters, digits and spaces.
+    static let plainMarks: Set<Character> = [".", ",", "?", "!", "'", "\u{2019}", "\u{2018}", "\"", "\u{201C}",
+                                             "\u{201D}", ":", ";", "-", "\u{2013}", "\u{2014}", "(", ")"]
+
+    /// True when every character is a letter, a digit, a space or one of `plainMarks`.
+    static func plainMarksOnly(_ text: String) -> Bool {
+        text.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || plainMarks.contains($0) }
     }
 
     /// `text` lowercased, apostrophes dropped ("what's" is "whats"), every other mark a space, one space between
@@ -185,20 +198,64 @@ public enum AskQuestions {
         }
     }
 
-    /// Word stems after which no question is suggested: Ask has nothing to say about medicines, named conditions
-    /// or the heart, and a suggestion next to them could read as if it had.
-    static let noSuggestionStems = ["insomn", "apne", "apnoe", "narcolep", "diagno", "sympt", "disorder", "medic",
-                                    "pill", "prescri", "drug", "dose", "dosag", "melaton", "supplement", "doctor",
-                                    "cure", "heart", "pulse", "blood", "oxygen", "pregnan"]
+    /// Plain words a question may use, besides those of the questions on the list, and still get a suggestion.
+    /// Deliberately short: no names of medicines, conditions, body readings or anything else Ask has no numbers
+    /// for, so a question that names one ("RHR", a sleeping pill's brand, a condition, even "pillow") gets no
+    /// suggestion at all (Codex: a list of words to block always misses some).
+    static let everydayWords: Set<String> = [
+        "a", "an", "the", "any", "some", "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did",
+        "have", "has", "had", "i", "im", "ive", "me", "my", "it", "its", "this", "that", "these", "those", "of", "in",
+        "on", "at", "for", "to", "from", "with", "about", "during", "over", "after", "before", "when", "whenever",
+        "while", "if", "and", "or", "but", "so", "than", "then", "very", "really", "much", "more", "less", "good",
+        "bad", "well", "enough", "how", "what", "whats", "which", "why", "night", "nights", "day", "days", "week",
+        "weeks", "month", "usually", "usual", "normal", "compared", "problem", "afternoon", "evening", "morning",
+        "bed", "bedtime", "asleep", "awake", "wake", "woke", "up", "late", "early", "long", "hours", "quality",
+        "tired", "rested", "rest", "mess", "difference", "different", "change", "affect", "effect", "impact", "help",
+        "hurt", "worse", "better", "tip", "tips", "idea", "ideas", "advice", "improve", "like", "look", "looks",
+        "sleeping", "slept", "sleep", "go", "went", "get", "got", "can", "could", "should", "would", "will", "you",
+        "tell", "show", "see", "your", "average", "roughly", "around", "past", "last", "previous", "away", "home",
+        "trip", "work", "workday", "workdays", "glass", "cup", "cups", "watching", "tv", "eating", "dinner",
+        "scrolling", "phone", "anything", "happen", "happens",
+    ]
+
+    /// Every word the questions on the list use.
+    static let listWords: Set<String> = Set(all.keys.flatMap { $0.split(separator: " ").map(String.init) })
+
+    /// True when a typed question off the list may get a suggestion: plain marks only, and every word either on
+    /// the list's questions or in `everydayWords`.
+    public static func mayGetSuggestion(_ text: String) -> Bool {
+        guard plainMarksOnly(text) else { return false }
+        let words = normalized(text).split(separator: " ").map(String.init)
+        return !words.isEmpty && words.allSatisfy { listWords.contains($0) || everydayWords.contains($0) }
+    }
 
     /// The question to suggest for a typed text that is not on the list: the model's label written out, or nil
-    /// (the text is on the list, the model said none, gave no label, failed, or the text names a medicine,
-    /// condition or the heart). Never an answer: the person taps it to ask it.
+    /// (the text is on the list, the model said none, gave no label or failed, or the text has a word outside the
+    /// list's and `everydayWords`). Never an answer: the person taps it to ask it.
     public static func suggestion(for text: String, model: AskRaavu.Sorted?) -> AskQuery? {
-        guard answer(text) == nil, case .query(let q)? = model else { return nil }
-        let n = normalized(text)
-        if noSuggestionStems.contains(where: { n.contains($0) }) { return nil }
+        guard answer(text) == nil, mayGetSuggestion(text), case .query(let q)? = model else { return nil }
         return q
+    }
+
+    /// Whether the sheet should ask the model at all: only for a typed question off the list that could get a
+    /// suggestion.
+    public static func needsModel(_ text: String, tapped: AskQuery?) -> Bool {
+        tapped == nil && answer(text) == nil && mayGetSuggestion(text)
+    }
+
+    /// What the sheet shows for a question.
+    public enum Outcome: Equatable, Sendable {
+        /// The facts for this question.
+        case answer(AskQuery)
+        /// "I can't answer that yet", with questions from the list as buttons and maybe one suggestion.
+        case notOnList(suggestion: AskQuery?)
+    }
+
+    /// The outcome for `text`: a tapped question (a ready one, an example or a suggestion) or a question on the
+    /// list is answered; anything else is not, whatever the model said.
+    public static func outcome(for text: String, tapped: AskQuery?, model: AskRaavu.Sorted?) -> Outcome {
+        if let q = tapped ?? answer(text) { return .answer(q) }
+        return .notOnList(suggestion: suggestion(for: text, model: model))
     }
 
     /// What the screen says when a typed question is not on the list.

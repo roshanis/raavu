@@ -41,9 +41,12 @@ def test_only_a_question_on_the_list_is_answered():
     # 0.5.2: a typed question is answered only when it is on AskQuestions' list; the model may only suggest one.
     sheet = (APP / "AskSheet.swift").read_text()
     job = sheet[sheet.index("let id = requests.start()"):sheet.index("/// Ask Raavu's fixed texts.")]
-    assert "let found = query ?? AskQuestions.answer(q)" in job
-    assert "if found == nil, apple {" in job
-    assert "AskQuestions.suggestion(for: q, model: sorted)" in job
+    assert "if apple, AskQuestions.needsModel(q, tapped: query) {" in job
+    assert "switch AskQuestions.outcome(for: q, tapped: query, model: sorted) {" in job
+    # The facts are worked out only for an answer, never for a question off the list.
+    answer_case = job[job.index("case .answer(let found):"):job.index("case .notOnList(let suggestion):")]
+    other_case = job[job.index("case .notOnList(let suggestion):"):]
+    assert "AskRaavu.facts(" in answer_case and "AskRaavu.facts(" not in other_case
     assert "AskRaavu.understand" not in sheet and "AskRaavu.match" not in sheet
     # A suggestion is a button that asks the written question; it is never answered on its own.
     assert "questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)" in sheet

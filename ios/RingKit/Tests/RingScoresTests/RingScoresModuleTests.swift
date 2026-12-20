@@ -82,7 +82,7 @@ final class RingScoresModuleTests: XCTestCase {
         // 10 hours asleep: no "Aim for an earlier bedtime tonight." after a night over 9 hours.
         XCTAssertEqual(ins.sleep, "10h 00m asleep. Held back by little deep sleep (0 min) and low REM (0 min).")
         XCTAssertEqual(ins.readiness, "Take it a bit easier today. Weakest contributor: skin temperature (0).")
-        XCTAssertEqual(ins.activity, "12,345 steps, goal reached.")
+        XCTAssertEqual(ins.activity, "12,345 steps: the Activity score's steps part is full.")
     }
 
     func testNoStagesNoScore() {

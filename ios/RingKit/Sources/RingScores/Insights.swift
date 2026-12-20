@@ -244,8 +244,11 @@ extension Scores {
         let activityLine: String
         if day.activity.score != nil, let steps = day.metrics.steps {
             let left = max(0, 10000 - steps)
+            // 10,000 is the Activity score's fixed reference, not the day's target (that follows Readiness,
+            // 0.5.2, issue 23), so this line names it as the score's and sets no goal of its own.
             activityLine = "\(Py.grouped(steps)) steps"
-                + (left != 0 ? ", \(Py.grouped(left)) to go for 10,000." : ", goal reached.")
+                + (left != 0 ? ". The Activity score's steps part is full at 10,000."
+                             : ": the Activity score's steps part is full.")
         } else {
             activityLine = "No activity data for this day."
         }

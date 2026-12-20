@@ -68,12 +68,33 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.meanClock([23 * 60 + 30, 30]), 0)
         XCTAssertEqual(AskRaavu.meanClock([22 * 60, 23 * 60]), 22 * 60 + 30)
         XCTAssertNil(AskRaavu.meanClock([]))
+        // Codex: wake-ups around noon average to noon, not midnight; times spread round the clock have no mean.
+        XCTAssertEqual(AskRaavu.meanClock([11 * 60 + 50, 12 * 60 + 10]), 12 * 60)
+        XCTAssertEqual(AskRaavu.meanClock([23 * 60 + 50, 10]), 0)
+        XCTAssertEqual(AskRaavu.meanClock([6 * 60 + 30, 7 * 60 + 30]), 7 * 60)
+        XCTAssertNil(AskRaavu.meanClock([0, 720]))
     }
 
     func testNoNightsSaysSo() {
         let f = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
         XCTAssertTrue(sp(f.plain).contains("no nights were recorded"), f.plain)
+    }
+
+    /// Codex: before the morning sync, last night is pending, not missing.
+    func testLastNightNotSyncedYetIsSaidSo() {
+        for period in [AskPeriod.lastNight, .thisWeek, .last7Days, .last30Days] {
+            let empty = AskRaavu.facts(for: .sleep(period), nights: [], tags: DayTagLog(), today: today,
+                                       lastNightIn: false, locale: en)
+            XCTAssertTrue(empty.plain.contains(AskRaavu.pendingLine), "\(period) \(empty.plain)")
+            XCTAssertFalse(empty.plain.contains("no nights were recorded"), "\(period)")
+        }
+        let week = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
+                                  lastNightIn: false, locale: en)
+        XCTAssertFalse(week.plain.contains(AskRaavu.pendingLine))
+        let month = AskRaavu.facts(for: .sleep(.last30Days), nights: nights(), tags: DayTagLog(), today: today,
+                                   lastNightIn: false, locale: en)
+        XCTAssertTrue(month.plain.contains(AskRaavu.pendingLine), month.plain)
     }
 
     func testUnusableNightsAreLeftOut() {
@@ -170,7 +191,7 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.sorted(of: "sleep next_year"), .unreadable)
         XCTAssertEqual(AskRaavu.sorted(of: "sleep tomorrow"), .unreadable)
         XCTAssertEqual(AskRaavu.sorted(of: "tag pizza"), .unreadable)
-        XCTAssertEqual(AskRaavu.sorted(of: "sleep"), .query(.sleep(.last7Days)))
+        XCTAssertEqual(AskRaavu.sorted(of: "sleep"), .unreadable)
         XCTAssertEqual(AskRaavu.sorted(of: ""), .unreadable)
         XCTAssertNil(AskRaavu.label(of: "sleep next_year"))
     }

@@ -24,8 +24,9 @@ final class AskTrialScoreTests: XCTestCase {
         // Codex: with every model call failing, the trial once passed the gate.
         var score = AskTrialScore()
         for (q, want) in questions { score.add(question: q, want: want, reply: nil) }
-        XCTAssertEqual(score.modelFailed, 4)
-        XCTAssertEqual(score.modelRight, 0)
+        // The two "none" questions name words outside the list, so the phone asks no model and shows no button.
+        XCTAssertEqual(score.modelFailed, 2)
+        XCTAssertEqual(score.modelRight, 2)
         XCTAssertFalse(score.gatePassed(total: questions.count))
         XCTAssertFalse(score.gatePassed(total: 47))
     }
@@ -33,8 +34,8 @@ final class AskTrialScoreTests: XCTestCase {
     func testUnreadableAndLateRepliesDoNotCountRight() {
         var score = AskTrialScore()
         for (q, want) in questions.dropFirst(2) { score.add(question: q, want: want, reply: "I'm not sure") }
-        XCTAssertEqual(score.modelUnreadable, 4)
-        XCTAssertEqual(score.modelRight, 0)
+        XCTAssertEqual(score.modelUnreadable, 2)
+        XCTAssertEqual(score.modelRight, 2)
         // Codex: a 13-second reply would never reach the phone, which waits 12 s.
         var late = AskTrialScore()
         late.add(question: questions[2].0, want: questions[2].1, reply: questions[2].1, seconds: 13)
@@ -49,9 +50,26 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertEqual(score.modelRight, 4)
         XCTAssertTrue(score.gatePassed(total: questions.count))
         var bad = AskTrialScore()
-        bad.add(question: "Write me a poem", want: "none", reply: "sleep last_week")
+        bad.add(question: "Tell me about my week", want: "none", reply: "sleep last_week")
         XCTAssertEqual(bad.noneSuggested, 1)
         XCTAssertFalse(bad.gatePassed(total: 1))
+    }
+
+    /// Codex: a wrong topic must fail the gate even inside the error budget; a missing suggestion is a safe miss.
+    func testAWrongSuggestionFailsTheGateAndAMissDoesNot() {
+        var score = AskTrialScore()
+        for (q, want) in questions { score.add(question: q, want: want, reply: want, seconds: 2) }
+        score.add(question: "What does my sleep look like over the last month?", want: "sleep last_30_days",
+                  reply: "tag alcohol", seconds: 2)
+        XCTAssertEqual(score.wrongSuggestions, 1)
+        XCTAssertFalse(score.gatePassed(total: 7))
+        var miss = AskTrialScore()
+        for (q, want) in questions { miss.add(question: q, want: want, reply: want, seconds: 2) }
+        for _ in 0..<40 { miss.add(question: "How did I sleep last night?", want: "sleep last_night", reply: nil) }
+        miss.add(question: "What does my sleep look like over the last month?", want: "sleep last_30_days",
+                 reply: "none", seconds: 2)
+        XCTAssertEqual(miss.missed, 1)
+        XCTAssertTrue(miss.gatePassed(total: 47))
     }
 
     func testASuggestionNextToAMedicineIsNeverMade() {

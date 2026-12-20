@@ -184,22 +184,23 @@ struct AskSheet: View {
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in
-            // Only a question on the list (or tapped from it) is answered; the model is asked nothing for those.
-            let found = query ?? AskQuestions.answer(q)
+            // Only a question on the list (or tapped from it) is answered; the model is asked only about a typed
+            // question off the list that may get a suggestion (`AskQuestions.needsModel`), and its reply can only
+            // become a suggestion button (`AskQuestions.outcome`, tested in AskQuestionsTests).
             var sorted: AskRaavu.Sorted? = nil
-            if found == nil, apple {
+            if apple, AskQuestions.needsModel(q, tapped: query) {
                 sorted = await AskWriter.sort(q).sorted
             }
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
             guard requests.isCurrent(id), !Task.isCancelled else { return }
-            guard let found else {
-                answer = Answer(question: q, facts: nil, suggestion: AskQuestions.suggestion(for: q, model: sorted),
-                                sample: sample)
-                busy = false
-                return
+            switch AskQuestions.outcome(for: q, tapped: query, model: sorted) {
+            case .answer(let found):
+                let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today,
+                                           lastNightIn: lastNightIn)
+                answer = Answer(question: q, facts: facts, suggestion: nil, sample: sample)
+            case .notOnList(let suggestion):
+                answer = Answer(question: q, facts: nil, suggestion: suggestion, sample: sample)
             }
-            let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today, lastNightIn: lastNightIn)
-            answer = Answer(question: q, facts: facts, suggestion: nil, sample: sample)
             busy = false
         }
     }

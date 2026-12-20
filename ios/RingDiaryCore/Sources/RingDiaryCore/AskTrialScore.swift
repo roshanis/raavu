@@ -17,8 +17,11 @@ public struct AskTrialScore: Equatable, Sendable {
     public var listWrong = 0
     /// Questions off the list whose model reply leads to the right suggestion (or to none, for a "none" question).
     public var modelRight = 0
-    /// Questions off the list whose model reply leads to a wrong suggestion, or none where one was wanted.
-    public var modelWrong = 0
+    /// Questions off the list that got a suggestion button for the wrong question (or any, for a "none"
+    /// question). Must be 0: a wrong button is shown to the person.
+    public var wrongSuggestions = 0
+    /// Questions off the list that got no suggestion where one was wanted: a safe miss, within the error budget.
+    public var missed = 0
     /// Model calls that failed, timed out or came later than the phone waits.
     public var modelFailed = 0
     /// Model replies with no label in them.
@@ -41,22 +44,31 @@ public struct AskTrialScore: Equatable, Sendable {
             }
             return
         }
-        guard let reply, seconds <= Self.phoneSeconds else { modelFailed += 1; return }
-        let sorted = AskRaavu.sorted(of: reply)
-        if sorted == .unreadable { modelUnreadable += 1; return }
+        // A question that can't get a suggestion: the phone asks no model, and shows no button.
+        let sorted: AskRaavu.Sorted?
+        if AskQuestions.needsModel(question, tapped: nil) {
+            guard let reply, seconds <= Self.phoneSeconds else { modelFailed += 1; return }
+            sorted = AskRaavu.sorted(of: reply)
+            if sorted == .unreadable { modelUnreadable += 1; return }
+        } else {
+            sorted = nil
+        }
         let suggested = AskQuestions.suggestion(for: question, model: sorted)
         if suggested == expected {
             modelRight += 1
+        } else if suggested == nil {
+            missed += 1
         } else {
-            modelWrong += 1
+            wrongSuggestions += 1
             if expected == nil { noneSuggested += 1 }
-            wrong.append("\(question) -> \(reply.trimmingCharacters(in: .whitespacesAndNewlines)) (want \(want))")
+            wrong.append("\(question) -> \(reply ?? "-") (want \(want))")
         }
     }
 
-    /// The Apple Intelligence gate: right for at least 41 of every 47 questions (on the list or by a right model
-    /// suggestion), no question on the list answered wrong, and no suggestion for a question Ask has no answer for.
+    /// The Apple Intelligence gate: right for at least 41 of every 47 questions (on the list, a right suggestion,
+    /// or rightly none), no question on the list answered wrong, and no wrong suggestion button at all (Codex: a
+    /// wrong topic must fail the gate, while a missing suggestion is a safe miss).
     public func gatePassed(total: Int) -> Bool {
-        total > 0 && (listRight + modelRight) * 47 >= total * 41 && listWrong == 0 && noneSuggested == 0
+        total > 0 && (listRight + modelRight) * 47 >= total * 41 && listWrong == 0 && wrongSuggestions == 0
     }
 }

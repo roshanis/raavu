@@ -6,8 +6,8 @@
 // counts the questions on the list (answered with no model) and the model's suggestions for the rest
 // (AskTrialScore): a failed, unreadable or late reply (over the phone's 12 s) never counts right.
 //
-// Exit status 0 when at least 41 of 47 are right, no question on the list is answered wrong and no "none"
-// question gets a suggestion; 1 when not; 2 when the model is unavailable. The phone shows the list either way,
+// Exit status 0 when at least 41 of 47 are right, no question on the list is answered wrong and no wrong
+// suggestion is made (a missing one is a safe miss); 1 when not; 2 when the model is unavailable. The phone shows the list either way,
 // so a failure here means "keep the switch off", not a broken screen.
 import Foundation
 import FoundationModels
@@ -84,6 +84,12 @@ guard case .available = SystemLanguageModel.default.availability else {
 var score = AskTrialScore(), slowest = 0.0
 print("== \(questions.count) questions")
 for (q, want) in questions {
+    // The phone asks the model only about a typed question off the list that may get a suggestion; so does the
+    // trial, so the timing is the model's own (Codex).
+    guard AskQuestions.needsModel(q, tapped: nil) else {
+        score.add(question: q, want: want, reply: nil)
+        continue
+    }
     do {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
@@ -96,8 +102,9 @@ for (q, want) in questions {
 }
 for line in score.wrong { print("  wrong: \(line)") }
 print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
-print("Suggestions: \(score.modelRight) right, \(score.modelWrong) wrong, \(score.modelUnreadable) unreadable, "
-      + "\(score.modelFailed) failed or late. \"none\" questions that got a suggestion: \(score.noneSuggested).")
+print("Off the list: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
+      + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
+      + "\(score.modelFailed) failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
 let pass = score.gatePassed(total: questions.count)
 print(pass ? "GATE PASSED" : "GATE NOT PASSED")

@@ -327,7 +327,7 @@ func niceDomain(_ values: [Double], band: [ClosedRange<Double>] = [], minSpan: D
 | Blood oxygen | `min(90, floor5(lowest−2))…100` (the Mac keeps 85…100) | 2 (bottom, 100) | `%.0f` |
 | Steps per hour | 0…max(1000, ceil500(max)) | 3 | `%.0f` with grouping |
 | Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out | bottom labelled; an unlabelled gridline at 100 | `%.0f` |
-| Steps (trend) | `0…ceil5000(max(10,000, highest))` | 0, 10k, top (or 0, 5k, 10k), so the goal line has its label | `5k` style |
+| Steps (trend) | `0…ceil5000(max(10,000, highest))` | 0, 10k, top (or 0, 5k, 10k), so the Activity score's 10,000 reference line has its label | `5k` style |
 | Battery level | 0…100 | 0, 50, 100 | `%.0f%%` |
 
   This changes only the view, never a value.
@@ -608,7 +608,7 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
    Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): the last segment is dashed `[3,3]`, the end dot is hollow (stroke only), and there is an
    annotation "so far". One caption under the card: "Your three scores each day. Look for the direction, not a single day."
 2. **Recovery**: resting heart rate, HRV, skin temperature, blood oxygen. Each is a `TrendChart` module with a neutral usual band.
-3. **Day**: stress and steps per day (the goal stays as the dashed `RuleMark`).
+3. **Day**: stress and steps per day (the Activity score's 10,000 reference stays as the dashed `RuleMark`).
 
 PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair (3.7) runs per chart.
 
@@ -685,7 +685,7 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
 - `PercentBar` and the contributor bar's switch to fair or low colour for weak parts.
 - The lowest-heart-rate dot and its "Lowest 50 bpm at 02:29" line.
 - The usual-range bands on trend charts (now neutral).
-- The step goal as a dashed rule, and the fixed 0–100 baselines where they are honest.
+- The Activity score's 10,000-step reference as a dashed rule (not a personal goal), and the fixed 0–100 baselines where they are honest.
 - Swipe between days, and the title naming the chosen day (acb1457).
 - The honest words: "estimate", "Calibrating", "In progress", "Look for the direction, not a single day", the read-only reassurance, and
   `Wording.notMedical`.
