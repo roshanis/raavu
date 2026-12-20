@@ -114,13 +114,16 @@ struct TrendsScreen: View {
                     // last week, so a card that arrives in that time does not move the anchor down; the
                     // limit keeps the shot working when there is no week.
                     guard model.isDemo, let screen = model.demoScreen,
-                          screen == "trends-day" || screen == "trends-recovery" || screen == "trends-week-more"
+                          screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30"
+                            || screen == "trends-week-more"
                     else { return }
+                    // "trends-30": the 30-day charts, for the shot that checks their date labels.
+                    if screen == "trends-30" { range = 30 }
                     for _ in 0..<30 where dash.index == nil || dash.week == nil {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                     try? await Task.sleep(for: .milliseconds(400))
-                    proxy.scrollTo(screen, anchor: .top)
+                    proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
                 }
             }
             .navigationTitle(scrolled ? "Trends" : "")
