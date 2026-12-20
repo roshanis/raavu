@@ -187,13 +187,12 @@ struct AskSheet: View {
             // Only a question on the list (or tapped from it) is answered; the model is asked only about a typed
             // question off the list that may get a suggestion (`AskQuestions.needsModel`), and its reply can only
             // become a suggestion button (`AskQuestions.outcome`, tested in AskQuestionsTests).
-            var sorted: AskRaavu.Sorted? = nil
-            if apple, AskQuestions.needsModel(q, tapped: query) {
-                sorted = await AskWriter.sort(q).sorted
-            }
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
-            guard requests.isCurrent(id), !Task.isCancelled else { return }
-            switch AskQuestions.outcome(for: q, tapped: query, model: sorted) {
+            guard let outcome = await AskQuestions.resolve(
+                q, tapped: query, apple: apple,
+                sort: { await AskWriter.sort($0).sorted },
+                stillWanted: { requests.isCurrent(id) && !Task.isCancelled }) else { return }
+            switch outcome {
             case .answer(let found):
                 let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today,
                                            lastNightIn: lastNightIn)

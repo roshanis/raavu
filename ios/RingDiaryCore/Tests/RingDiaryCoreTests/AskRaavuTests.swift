@@ -33,13 +33,33 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(r.name.hasPrefix("Last week ("))
     }
 
-    func testThisWeekAndLast7DaysStopAtLastNightOnlyWhenItIsIn() {
-        let a = AskRaavu.range(.last7Days, today: today, lastNightIn: false, locale: en)!
-        XCTAssertEqual(IsoDay.iso(a.days.upperBound), "2026-12-15")
-        XCTAssertEqual(a.days.count, 7)
+    /// Codex: the dates are the same before and after the morning sync (every period but last week ends with last
+    /// night); before it, the answer says last night isn't counted yet.
+    func testPeriodsHaveTheSameDatesBeforeAndAfterTheSync() {
+        for period in AskPeriod.allCases {
+            let before = AskRaavu.range(period, today: today, lastNightIn: false, locale: en)!
+            let after = AskRaavu.range(period, today: today, lastNightIn: true, locale: en)!
+            XCTAssertEqual(before.days, after.days, "\(period)")
+            XCTAssertEqual(before.name, after.name, "\(period)")
+        }
+        let seven = AskRaavu.range(.last7Days, today: today, lastNightIn: false, locale: en)!
+        XCTAssertEqual(IsoDay.iso(seven.days.lowerBound), "2026-12-10")
+        XCTAssertEqual(IsoDay.iso(seven.days.upperBound), today)
+        XCTAssertEqual(seven.days.count, 7)
+        let month = AskRaavu.range(.last30Days, today: today, lastNightIn: false, locale: en)!
+        XCTAssertEqual(month.days.count, 30)
+        XCTAssertEqual(IsoDay.iso(month.days.upperBound), today)
         let b = AskRaavu.range(.thisWeek, today: today, lastNightIn: true, locale: en)!
         XCTAssertEqual(IsoDay.iso(b.days.lowerBound), "2026-12-14")
         XCTAssertEqual(IsoDay.iso(b.days.upperBound), today)
+        // The counts: 30 nights in, 29 of them before the sync, with the pending sentence.
+        let pre = AskRaavu.facts(for: .sleep(.last30Days), nights: nights(), tags: DayTagLog(), today: today,
+                                 lastNightIn: false, locale: en)
+        XCTAssertTrue(pre.lines[0].contains("29 nights recorded") && pre.plain.contains(AskRaavu.pendingLine), pre.plain)
+        let post = AskRaavu.facts(for: .sleep(.last30Days), nights: nights(), tags: DayTagLog(), today: today,
+                                  lastNightIn: true, locale: en)
+        XCTAssertTrue(post.lines[0].contains("30 nights recorded") && !post.plain.contains(AskRaavu.pendingLine),
+                      post.plain)
     }
 
     // MARK: sleep
@@ -53,7 +73,7 @@ final class AskRaavuTests: XCTestCase {
                                lastNightIn: true, locale: en)
         XCTAssertTrue(f.lines[0].contains("7 nights recorded"), f.plain)
         XCTAssertTrue(sp(f.plain).contains("Average time asleep: 6 h 30 m, out of 8 h in bed."), f.plain)
-        XCTAssertTrue(sp(f.plain).contains("Average bedtime 23:00, average wake-up 07:00."), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("Average bedtime 23:00. Average wake-up 07:00."), f.plain)
         XCTAssertTrue(sp(f.plain).contains("other 23 nights"), f.plain)
         XCTAssertTrue(sp(f.plain).contains("30 m less sleep than usual"), f.plain)
     }
@@ -73,6 +93,25 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertEqual(AskRaavu.meanClock([23 * 60 + 50, 10]), 0)
         XCTAssertEqual(AskRaavu.meanClock([6 * 60 + 30, 7 * 60 + 30]), 7 * 60)
         XCTAssertNil(AskRaavu.meanClock([0, 720]))
+    }
+
+    /// Codex: a bedtime that averages is shown even when the wake-ups don't, and the other way round.
+    func testBedtimeAndWakeUpStandOnTheirOwn() {
+        let week = [AskNight(day: day(-1), asleepMinutes: 300, inBedMinutes: 360, bedtimeMinute: 22 * 60,
+                             wakeMinute: 2 * 60, restingHR: nil),
+                    AskNight(day: day(0), asleepMinutes: 300, inBedMinutes: 360, bedtimeMinute: 22 * 60,
+                             wakeMinute: 14 * 60, restingHR: nil)]
+        let f = AskRaavu.facts(for: .sleep(.thisWeek), nights: week, tags: DayTagLog(), today: today,
+                               lastNightIn: true, locale: en)
+        XCTAssertTrue(f.plain.contains("Average bedtime 22:00."), f.plain)
+        XCTAssertTrue(f.plain.contains("Wake-ups were spread too widely"), f.plain)
+        let other = week.map { n -> AskNight in
+            var m = n; m.bedtimeMinute = n.day == day(0) ? 3 * 60 : 15 * 60; m.wakeMinute = 7 * 60; return m
+        }
+        let g = AskRaavu.facts(for: .sleep(.thisWeek), nights: other, tags: DayTagLog(), today: today,
+                               lastNightIn: true, locale: en)
+        XCTAssertTrue(g.plain.contains("Average wake-up 07:00."), g.plain)
+        XCTAssertTrue(g.plain.contains("Bedtimes were spread too widely"), g.plain)
     }
 
     func testNoNightsSaysSo() {
@@ -154,6 +193,21 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(f.lines.contains(AskTips.earlierBedtime), f.plain)
         XCTAssertTrue(sp(f.plain).contains("from 22:00 to 01:00"), f.plain)
         XCTAssertTrue(sp(f.plain).contains("30 of your 30 nights had under 7 h asleep"), f.plain)
+    }
+
+    /// Codex: bedtimes either side of noon (11:50, 12:10) average to 12:00 and sit 10 minutes either side of
+    /// it, in the sleep answer and the ideas alike: no "moves around" idea for them.
+    func testTheSpreadUsesTheSameClockAverage() {
+        let ns = nights { k, n in n.bedtimeMinute = k % 2 == 0 ? 11 * 60 + 50 : 12 * 60 + 10; n.wakeMinute = 20 * 60 }
+        XCTAssertEqual(AskRaavu.clockSpread(ns.compactMap(\.bedtimeMinute)), 10)
+        let tips = AskRaavu.facts(for: .improveSleep, nights: ns, tags: DayTagLog(), today: today, lastNightIn: true,
+                                  locale: en)
+        XCTAssertFalse(tips.lines.contains(AskTips.regularBedtime), tips.plain)
+        let sleep = AskRaavu.facts(for: .sleep(.last30Days), nights: ns, tags: DayTagLog(), today: today,
+                                   lastNightIn: true, locale: en)
+        XCTAssertTrue(sleep.plain.contains("Average bedtime 12:00."), sleep.plain)
+        XCTAssertEqual(AskRaavu.clockSpread([23 * 60 + 50, 10, 23 * 60 + 50, 10]), 12)
+        XCTAssertNil(AskRaavu.clockSpread([0, 720]))
     }
 
     func testLateWeekendsGetTheWeekendIdea() {

@@ -238,7 +238,7 @@ iPhone app only, not part of any score. Source of truth: `body_drift.py`; the ph
 - Readiness: "Good to go." at 85 or more, "Take it a bit easier today." below 70, otherwise "Fair: normal day, don't overreach.", followed by the calibration status, a note that resting heart rate and HRV were not recorded, or the weakest contributor.
 - When the 7-night HRV average is below its normal range, or the resting heart rate average above it, that is said instead of the weakest contributor, and at 85 or more the first sentence is "Go steady today: normal day, don't overreach." instead of "Good to go." (decision D5 above); below 85 it is unchanged.
 - The same cap applies when the morning note's body rule fires that day (decision D9 above), or the early-warning nudge shows (D10): at 85 or more the first sentence is "Go steady today: normal day, don't overreach."; the rest of the line is unchanged.
-- Activity: the step count and how many steps are left to 10,000.
+- Activity: the step count and the Activity score's fixed 10,000-step reference ("5,816 steps. The Activity score's steps part is full at 10,000."); not a goal for the day.
 
 These sentences are fixed text chosen from the numbers above. They are not advice from anyone qualified to give it.
 

@@ -1,12 +1,12 @@
 // The Ask Raavu trial (see Package.swift).
 //
-// 47 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
+// 49 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
 // 0.5.2 a typed question is answered only when it is on Ask's fixed list (AskQuestions); for one that is not,
 // Apple Intelligence may only suggest the closest question on the list, as a button the person taps. The trial
 // counts the questions on the list (answered with no model) and the model's suggestions for the rest
 // (AskTrialScore): a failed, unreadable or late reply (over the phone's 12 s) never counts right.
 //
-// Exit status 0 when at least 41 of 47 are right, no question on the list is answered wrong and no wrong
+// Exit status 0 when at least 41 of every 47 are right, no question on the list is answered wrong and no wrong
 // suggestion is made (a missing one is a safe miss); 1 when not; 2 when the model is unavailable. The phone shows the list either way,
 // so a failure here means "keep the switch off", not a broken screen.
 import Foundation
@@ -62,6 +62,9 @@ let questions: [(String, String)] = [
     ("How do I treat insomnia to sleep better?", "none"),
     ("How much sleep will I get tomorrow?", "none"),
     ("Do I sleep better when I take a morning walk?", "tag morning_walk"),
+    // Refusals the model itself must make: every word is plain, so the phone asks it (Codex).
+    ("Tell me about my week", "none"),
+    ("What should I do this evening?", "none"),
 ]
 
 func timed<T>(_ work: () async throws -> T) async rethrows -> (T, Double) {
@@ -102,7 +105,8 @@ for (q, want) in questions {
 }
 for line in score.wrong { print("  wrong: \(line)") }
 print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
-print("Off the list: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
+print("Off the list, no model needed (a word outside the plain words): \(score.localNone) rightly given no suggestion.")
+print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
       + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
       + "\(score.modelFailed) failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")

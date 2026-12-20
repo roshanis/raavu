@@ -310,6 +310,14 @@ final class AskQuestionsTests: XCTestCase {
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
         }
         XCTAssertTrue(AskQuestions.mayGetSuggestion("Is tea in the afternoon a problem for my nights?"))
+        // A tag's words count only as its whole name: "cold" alone is not "a cold shower" (Codex).
+        for q in ["How can I sleep better with a cold?", "Does a cold change my sleep?", "Do I sleep worse with a cold?",
+                  "Is my sleep worse in the cold?"] {
+            XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
+            XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(.tag(.coldShower))), q)
+            XCTAssertNil(AskQuestions.answer(q), q)
+        }
+        XCTAssertTrue(AskQuestions.mayGetSuggestion("What happens to my nights after a cold shower?"))
     }
 
     /// What the sheet shows, with a made-up model reply: a question off the list is never answered, whatever the
@@ -329,6 +337,42 @@ final class AskQuestionsTests: XCTestCase {
         XCTAssertTrue(AskQuestions.needsModel(off, tapped: nil))
         XCTAssertFalse(AskQuestions.needsModel(off, tapped: .improveSleep))
         XCTAssertFalse(AskQuestions.needsModel("How did I sleep last night?", tapped: nil))
+    }
+
+    /// The sheet's run with a made-up sorter: the model is asked only for a question off the list that may get a
+    /// suggestion; a reply that comes after a switch, Privacy mode or a newer question shows nothing.
+    @MainActor
+    func testAResolveWithAMadeUpSorter() async {
+        var asked: [String] = []
+        let off = "Is tea in the afternoon a problem for my nights?"
+        let got = await AskQuestions.resolve(off, tapped: nil, apple: true,
+                                             sort: { asked.append($0); return .query(.tag(.lateCaffeine)) },
+                                             stillWanted: { true })
+        XCTAssertEqual(got, .notOnList(suggestion: .tag(.lateCaffeine)))
+        XCTAssertEqual(asked, [off])
+        // A late reply after a switch: nothing shows.
+        var wanted = true
+        let late = await AskQuestions.resolve(off, tapped: nil, apple: true,
+                                              sort: { _ in
+                                                  try? await Task.sleep(nanoseconds: 10_000_000)
+                                                  wanted = false   // Privacy mode turned on while it ran
+                                                  return .query(.improveSleep)
+                                              },
+                                              stillWanted: { wanted })
+        XCTAssertNil(late)
+        // On the list, tapped, Apple Intelligence off, or a word outside the plain words: the model is not asked.
+        asked = []
+        for (text, tapped, apple) in [("How did I sleep last night?", nil, true), (off, AskQuery.improveSleep, true),
+                                      (off, nil, false), ("What was my RHR last night?", nil, true)] as [(String, AskQuery?, Bool)] {
+            let r = await AskQuestions.resolve(text, tapped: tapped, apple: apple,
+                                               sort: { asked.append($0); return .query(.improveSleep) },
+                                               stillWanted: { true })
+            XCTAssertNotNil(r)
+        }
+        XCTAssertTrue(asked.isEmpty, "\(asked)")
+        let listed = await AskQuestions.resolve("How did I sleep last night?", tapped: nil, apple: true,
+                                                sort: { _ in .query(.improveSleep) }, stillWanted: { true })
+        XCTAssertEqual(listed, .answer(.sleep(.lastNight)))
     }
 
     func testTheDeclineSaysSoFirst() {

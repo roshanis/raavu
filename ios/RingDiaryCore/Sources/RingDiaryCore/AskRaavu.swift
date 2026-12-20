@@ -137,13 +137,16 @@ public enum AskRaavu {
     }
 
     /// Said when last night belongs in the period asked about but has not reached this iPhone yet.
-    public static let pendingLine = "Last night isn't on this iPhone yet: it comes in with the next sync."
+    public static let pendingLine = "Last night isn't counted yet: Raavu waits for the morning's full sync before "
+        + "using it."
 
-    /// The day numbers a period covers, and its name with dates.
+    /// The day numbers a period covers, and its name with dates. Every period but last week ends with last night,
+    /// synced or not, so the dates are the same before and after the morning sync; before it, the answer says last
+    /// night isn't counted yet (`pendingLine`).
     static func range(_ period: AskPeriod, today: String, lastNightIn: Bool,
                       locale: Locale) -> (days: ClosedRange<Int>, name: String)? {
         guard let t = IsoDay.days(today) else { return nil }
-        let last = lastNightIn ? t : t - 1
+        let last = t
         let monday = t - IsoDay.weekday(days: t)
         func span(_ a: Int, _ b: Int) -> String {
             guard let x = IsoDay.iso(a), let y = IsoDay.iso(b) else { return "" }
@@ -178,10 +181,19 @@ public enum AskRaavu {
         return ((m % 1440) + 1440) % 1440
     }
 
-    /// The sample standard deviation of bedtimes around midnight, in whole minutes.
-    static func clockSpread(_ minutes: [Int]) -> Int {
-        let shifted = minutes.map { Double($0 < 720 ? $0 + 1440 : $0) }
-        return WeekReview.wholeNumber(WeekReview.sampleSD(shifted).rounded())
+    /// How far each time sits from `center` on the clock face, in minutes, -720 to 719 (a 23:50 is -10 from
+    /// 00:00, an 00:10 is +10).
+    static func offsets(_ minutes: [Int], from center: Int) -> [Int] {
+        minutes.map { (($0 - center) % 1440 + 1440 + 720) % 1440 - 720 }
+    }
+
+    /// The sample standard deviation of times around their own clock-face average (`meanClock`), in whole
+    /// minutes, so 11:50 and 12:10 are 10 minutes either side of 12:00 and 23:50 and 00:10 either side of 00:00
+    /// (Codex: the old way moved only times before noon to the next day). Nil when the times have no average.
+    static func clockSpread(_ minutes: [Int]) -> Int? {
+        guard let c = meanClock(minutes) else { return nil }
+        let d = offsets(minutes, from: c).map(Double.init)
+        return WeekReview.wholeNumber(WeekReview.sampleSD(d).rounded())
     }
 
     static func clock(_ minute: Int) -> String {
@@ -233,10 +245,19 @@ public enum AskRaavu {
         lines.append((these.count == 1 ? "Time asleep: " : "Average time asleep: ")
                      + DashboardWording.shortDuration(asleep) + ", out of "
                      + DashboardWording.shortDuration(inBed) + " in bed.")
-        if let bed = meanClock(these.compactMap(\.bedtimeMinute)),
-           let wake = meanClock(these.compactMap(\.wakeMinute)) {
-            lines.append((these.count == 1 ? "Bedtime " : "Average bedtime ") + clock(bed)
-                         + (these.count == 1 ? ", wake-up " : ", average wake-up ") + clock(wake) + ".")
+        // Bedtime and wake-up each on their own, so one spread too widely to average never hides the other
+        // (Codex).
+        let one = these.count == 1
+        let beds = these.compactMap(\.bedtimeMinute), wakes = these.compactMap(\.wakeMinute)
+        if let bed = meanClock(beds) {
+            lines.append((one ? "Bedtime " : "Average bedtime ") + clock(bed) + ".")
+        } else if !beds.isEmpty {
+            lines.append("Bedtimes were spread too widely around the clock to give an average.")
+        }
+        if let wake = meanClock(wakes) {
+            lines.append((one ? "Wake-up " : "Average wake-up ") + clock(wake) + ".")
+        } else if !wakes.isEmpty {
+            lines.append("Wake-ups were spread too widely around the clock to give an average.")
         }
         // The usual: every other usable night of the last 30 days.
         let others = all.filter { !r.days.contains($0.key) }.map(\.value)
@@ -310,11 +331,12 @@ public enum AskRaavu {
         let avg = average(asleep)
         // 1. Bedtimes that move around.
         let beds = all.compactMap(\.value.bedtimeMinute)
-        let spread = beds.count >= 7 ? clockSpread(beds) : 0
-        if spread >= 45, let earliest = beds.map({ $0 < 720 ? $0 + 1440 : $0 }).min(),
-           let latest = beds.map({ $0 < 720 ? $0 + 1440 : $0 }).max() {
-            lines.append("Your bedtime moves around: it ranged from \(clock(earliest % 1440)) to "
-                         + "\(clock(latest % 1440)) over \(beds.count) nights, about \(spread) minutes either side "
+        // The spread, the earliest and the latest all around the same clock-face average.
+        if beds.count >= 7, let center = meanClock(beds), let spread = clockSpread(beds), spread >= 45,
+           let lo = offsets(beds, from: center).min(), let hi = offsets(beds, from: center).max() {
+            let earliest = ((center + lo) % 1440 + 1440) % 1440, latest = ((center + hi) % 1440 + 1440) % 1440
+            lines.append("Your bedtime moves around: it ranged from \(clock(earliest)) to "
+                         + "\(clock(latest)) over \(beds.count) nights, about \(spread) minutes either side "
                          + "of your average.")
             lines.append(AskTips.regularBedtime)
         }

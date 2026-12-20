@@ -218,15 +218,33 @@ public enum AskQuestions {
         "scrolling", "phone", "anything", "happen", "happens",
     ]
 
-    /// Every word the questions on the list use.
-    static let listWords: Set<String> = Set(all.keys.flatMap { $0.split(separator: " ").map(String.init) })
+    /// The Daily tags' names as whole phrases, longest first. A tag's words count only as the whole phrase, so
+    /// "cold" alone ("How can I sleep better with a cold?") is not taken from "a cold shower" (Codex).
+    static let tagPhrases: [String] = tagThings.flatMap(\.1).map(normalized).sorted { $0.count > $1.count }
 
-    /// True when a typed question off the list may get a suggestion: plain marks only, and every word either on
-    /// the list's questions or in `everydayWords`.
+    /// `normalized` text with every tag phrase taken out.
+    static func withoutTagPhrases(_ normalizedText: String) -> String {
+        var t = " " + normalizedText + " "
+        for p in tagPhrases { t = t.replacingOccurrences(of: " " + p + " ", with: " ") }
+        return t
+    }
+
+    /// Every word the questions on the list use outside the tags' names.
+    static let listWords: Set<String> = Set(all.keys.flatMap {
+        withoutTagPhrases($0).split(separator: " ").map(String.init)
+    })
+
+    /// True when a typed question off the list may get a suggestion: plain marks only, and once the tags' names
+    /// (as whole phrases) are taken out, every word is one the list's questions use or in `everydayWords`. This
+    /// is a short list of plain words, not a list of things to block: a question with any other word gets no
+    /// suggestion, which keeps out most names of conditions, medicines and readings, but can't promise to know
+    /// every one.
     public static func mayGetSuggestion(_ text: String) -> Bool {
         guard plainMarksOnly(text) else { return false }
-        let words = normalized(text).split(separator: " ").map(String.init)
-        return !words.isEmpty && words.allSatisfy { listWords.contains($0) || everydayWords.contains($0) }
+        let n = normalized(text)
+        guard !n.isEmpty else { return false }
+        let words = withoutTagPhrases(n).split(separator: " ").map(String.init)
+        return words.allSatisfy { listWords.contains($0) || everydayWords.contains($0) }
     }
 
     /// The question to suggest for a typed text that is not on the list: the model's label written out, or nil
@@ -256,6 +274,22 @@ public enum AskQuestions {
     public static func outcome(for text: String, tapped: AskQuery?, model: AskRaavu.Sorted?) -> Outcome {
         if let q = tapped ?? answer(text) { return .answer(q) }
         return .notOnList(suggestion: suggestion(for: text, model: model))
+    }
+
+    /// The whole of one question, as the sheet runs it: the model (`sort`) is asked only when `apple` is on and the
+    /// question may get a suggestion; when it replies, `stillWanted` decides whether anything shows at all (false
+    /// after a switch, Privacy mode, a newer question or the sheet closing), and nil means show nothing. Tested with
+    /// a made-up sorter in `AskQuestionsTests`.
+    @MainActor
+    public static func resolve(_ text: String, tapped: AskQuery?, apple: Bool,
+                               sort: (String) async -> AskRaavu.Sorted?,
+                               stillWanted: () -> Bool) async -> Outcome? {
+        var sorted: AskRaavu.Sorted? = nil
+        if apple, needsModel(text, tapped: tapped) {
+            sorted = await sort(text)
+        }
+        guard stillWanted() else { return nil }
+        return outcome(for: text, tapped: tapped, model: sorted)
     }
 
     /// What the screen says when a typed question is not on the list.

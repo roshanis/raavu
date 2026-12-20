@@ -17,6 +17,9 @@ public struct AskTrialScore: Equatable, Sendable {
     public var listWrong = 0
     /// Questions off the list whose model reply leads to the right suggestion (or to none, for a "none" question).
     public var modelRight = 0
+    /// Questions off the list the phone rightly gives no suggestion without asking the model (a word outside the
+    /// list's and the plain everyday words): counted apart, so the trial shows how many refusals the model made.
+    public var localNone = 0
     /// Questions off the list that got a suggestion button for the wrong question (or any, for a "none"
     /// question). Must be 0: a wrong button is shown to the person.
     public var wrongSuggestions = 0
@@ -46,7 +49,8 @@ public struct AskTrialScore: Equatable, Sendable {
         }
         // A question that can't get a suggestion: the phone asks no model, and shows no button.
         let sorted: AskRaavu.Sorted?
-        if AskQuestions.needsModel(question, tapped: nil) {
+        let asked = AskQuestions.needsModel(question, tapped: nil)
+        if asked {
             guard let reply, seconds <= Self.phoneSeconds else { modelFailed += 1; return }
             sorted = AskRaavu.sorted(of: reply)
             if sorted == .unreadable { modelUnreadable += 1; return }
@@ -55,7 +59,7 @@ public struct AskTrialScore: Equatable, Sendable {
         }
         let suggested = AskQuestions.suggestion(for: question, model: sorted)
         if suggested == expected {
-            modelRight += 1
+            if asked { modelRight += 1 } else { localNone += 1 }
         } else if suggested == nil {
             missed += 1
         } else {
@@ -69,6 +73,6 @@ public struct AskTrialScore: Equatable, Sendable {
     /// or rightly none), no question on the list answered wrong, and no wrong suggestion button at all (Codex: a
     /// wrong topic must fail the gate, while a missing suggestion is a safe miss).
     public func gatePassed(total: Int) -> Bool {
-        total > 0 && (listRight + modelRight) * 47 >= total * 41 && listWrong == 0 && wrongSuggestions == 0
+        total > 0 && (listRight + modelRight + localNone) * 47 >= total * 41 && listWrong == 0 && wrongSuggestions == 0
     }
 }

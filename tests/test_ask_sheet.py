@@ -15,10 +15,10 @@ def test_a_switch_ends_the_running_question():
     stop = src[src.index("private func stopAsking()"):src.index("private func ask(")]
     assert "requests.invalidate()" in stop and "answer = nil" in stop and "job?.cancel()" in stop
     job = src[src.index("let id = requests.start()"):src.index("/// Ask Raavu's fixed texts.")]
-    # Every await is followed by the same guard before anything is shown (one since 0.5.2: sorting).
-    awaits = job.count("await ")
-    assert awaits >= 1
-    assert job.count("guard requests.isCurrent(id), !Task.isCancelled else { return }") == awaits
+    # The one await (AskQuestions.resolve, tested in Swift with a made-up sorter) checks the request is still
+    # current before anything is shown.
+    assert "guard let outcome = await AskQuestions.resolve(" in job
+    assert "stillWanted: { requests.isCurrent(id) && !Task.isCancelled }) else { return }" in job
 
 
 def test_the_answer_shows_no_model_written_text():
@@ -41,8 +41,7 @@ def test_only_a_question_on_the_list_is_answered():
     # 0.5.2: a typed question is answered only when it is on AskQuestions' list; the model may only suggest one.
     sheet = (APP / "AskSheet.swift").read_text()
     job = sheet[sheet.index("let id = requests.start()"):sheet.index("/// Ask Raavu's fixed texts.")]
-    assert "if apple, AskQuestions.needsModel(q, tapped: query) {" in job
-    assert "switch AskQuestions.outcome(for: q, tapped: query, model: sorted) {" in job
+    assert "switch outcome {" in job
     # The facts are worked out only for an answer, never for a question off the list.
     answer_case = job[job.index("case .answer(let found):"):job.index("case .notOnList(let suggestion):")]
     other_case = job[job.index("case .notOnList(let suggestion):"):]

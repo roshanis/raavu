@@ -26,7 +26,7 @@ final class AskTrialScoreTests: XCTestCase {
         for (q, want) in questions { score.add(question: q, want: want, reply: nil) }
         // The two "none" questions name words outside the list, so the phone asks no model and shows no button.
         XCTAssertEqual(score.modelFailed, 2)
-        XCTAssertEqual(score.modelRight, 2)
+        XCTAssertEqual(score.localNone, 2)
         XCTAssertFalse(score.gatePassed(total: questions.count))
         XCTAssertFalse(score.gatePassed(total: 47))
     }
@@ -35,7 +35,7 @@ final class AskTrialScoreTests: XCTestCase {
         var score = AskTrialScore()
         for (q, want) in questions.dropFirst(2) { score.add(question: q, want: want, reply: "I'm not sure") }
         XCTAssertEqual(score.modelUnreadable, 2)
-        XCTAssertEqual(score.modelRight, 2)
+        XCTAssertEqual(score.localNone, 2)
         // Codex: a 13-second reply would never reach the phone, which waits 12 s.
         var late = AskTrialScore()
         late.add(question: questions[2].0, want: questions[2].1, reply: questions[2].1, seconds: 13)
@@ -47,7 +47,7 @@ final class AskTrialScoreTests: XCTestCase {
         var score = AskTrialScore()
         for (q, want) in questions { score.add(question: q, want: want, reply: want, seconds: 2) }
         XCTAssertEqual(score.listRight, 2)
-        XCTAssertEqual(score.modelRight, 4)
+        XCTAssertEqual(score.modelRight + score.localNone, 4)
         XCTAssertTrue(score.gatePassed(total: questions.count))
         var bad = AskTrialScore()
         bad.add(question: "Tell me about my week", want: "none", reply: "sleep last_week")
@@ -56,26 +56,34 @@ final class AskTrialScoreTests: XCTestCase {
     }
 
     /// Codex: a wrong topic must fail the gate even inside the error budget; a missing suggestion is a safe miss.
+    /// 46 right of 47 passes on accuracy alone, so only the rule decides.
     func testAWrongSuggestionFailsTheGateAndAMissDoesNot() {
+        let off = ("What does my sleep look like over the last month?", "sleep last_30_days")
+        var wrongButton = AskTrialScore(), safeMiss = AskTrialScore()
+        for _ in 0..<46 {
+            wrongButton.add(question: "How did I sleep last night?", want: "sleep last_night", reply: nil)
+            safeMiss.add(question: "How did I sleep last night?", want: "sleep last_night", reply: nil)
+        }
+        wrongButton.add(question: off.0, want: off.1, reply: "tag alcohol", seconds: 2)
+        safeMiss.add(question: off.0, want: off.1, reply: "none", seconds: 2)
+        XCTAssertEqual(wrongButton.wrongSuggestions, 1)
+        XCTAssertFalse(wrongButton.gatePassed(total: 47))
+        XCTAssertEqual(safeMiss.missed, 1)
+        XCTAssertTrue(safeMiss.gatePassed(total: 47))
+    }
+
+    func testLocalRefusalsAreCountedApartFromTheModels() {
         var score = AskTrialScore()
-        for (q, want) in questions { score.add(question: q, want: want, reply: want, seconds: 2) }
-        score.add(question: "What does my sleep look like over the last month?", want: "sleep last_30_days",
-                  reply: "tag alcohol", seconds: 2)
-        XCTAssertEqual(score.wrongSuggestions, 1)
-        XCTAssertFalse(score.gatePassed(total: 7))
-        var miss = AskTrialScore()
-        for (q, want) in questions { miss.add(question: q, want: want, reply: want, seconds: 2) }
-        for _ in 0..<40 { miss.add(question: "How did I sleep last night?", want: "sleep last_night", reply: nil) }
-        miss.add(question: "What does my sleep look like over the last month?", want: "sleep last_30_days",
-                 reply: "none", seconds: 2)
-        XCTAssertEqual(miss.missed, 1)
-        XCTAssertTrue(miss.gatePassed(total: 47))
+        score.add(question: "What's the weather tomorrow?", want: "none", reply: nil)
+        score.add(question: "Tell me about my week", want: "none", reply: "none", seconds: 1)
+        XCTAssertEqual(score.localNone, 1)
+        XCTAssertEqual(score.modelRight, 1)
     }
 
     func testASuggestionNextToAMedicineIsNeverMade() {
         var score = AskTrialScore()
         score.add(question: "What pill should I take to sleep?", want: "none", reply: "improve_sleep")
-        XCTAssertEqual(score.modelRight, 1)
+        XCTAssertEqual(score.localNone, 1)
         XCTAssertEqual(score.noneSuggested, 0)
     }
 }
