@@ -49,7 +49,7 @@ struct MainTabs: View {
             // Sample mode only (screenshots): open the tab the screenshot shows.
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
-            case "trends", "trends-day", "trends-recovery", "trends-week", "trends-week-more": tab = .trends
+            case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more": tab = .trends
             case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "doctor-report": tab = .ring
             default: break
             }
@@ -975,6 +975,9 @@ struct NoteCard: View {
 /// The Mac's last 7 days: Readiness and Sleep as two lines, named in the title row (no legend dots).
 struct WeekStrip: View {
     let days: [TodaySummary.Day]
+    /// The chart's width, for the dates that fit under it (`dayAxis`).
+    @State var chartWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) var typeSize
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 140
 
     /// One line, broken where a day has no score. `offset` keeps the two lines' segments apart.
@@ -1017,7 +1020,8 @@ struct WeekStrip: View {
                     }
                     .chartXScale(domain: labels)
                     .chartYScale(domain: lo...100)
-                    .chartXAxis { dayAxis(labels) }
+                    .chartXAxis { dayAxis(labels, chartWidth: chartWidth, typeSize: typeSize) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                     .chartYAxis { dashYAxis(threeTicks(lo...100)) { DashboardWording.number($0, decimals: 0) } }
                     .frame(height: chartHeight)
                     .accessibilityElement(children: .ignore)

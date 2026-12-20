@@ -498,7 +498,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - **Scrolled header:** on every tab ScrollView, add `.toolbarBackground(Surface.page, for: .navigationBar)` and
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
-- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-week` and `trends-week-more` select the Trends tab
+- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week` and `trends-week-more` select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac` and `ring-backups` select the Ring tab
   (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
