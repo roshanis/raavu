@@ -331,7 +331,14 @@ public enum AskRaavu {
         let avg = average(asleep)
         // 1. Bedtimes that move around.
         let beds = all.compactMap(\.value.bedtimeMinute)
-        // The spread, the earliest and the latest all around the same clock-face average.
+        // The spread, the earliest and the latest all around the same clock-face average. Bedtimes count as
+        // regular only when there are 7 or more and their spread is measured under 45 minutes; with no average
+        // (spread right round the clock) they are said to be too spread out to measure (Codex).
+        let bedsRegular = beds.count >= 7 && (clockSpread(beds).map { $0 < 45 } ?? false)
+        if beds.count >= 7, meanClock(beds) == nil {
+            lines.append("Your bedtimes over \(beds.count) nights were spread too widely around the clock to say "
+                         + "how regular they are.")
+        }
         if beds.count >= 7, let center = meanClock(beds), let spread = clockSpread(beds), spread >= 45,
            let lo = offsets(beds, from: center).min(), let hi = offsets(beds, from: center).max() {
             let earliest = ((center + lo) % 1440 + 1440) % 1440, latest = ((center + hi) % 1440 + 1440) % 1440
@@ -373,7 +380,8 @@ public enum AskRaavu {
         }
         if lines.isEmpty {
             lines.append("Your \(all.count) usable nights in the last \(windowDays) days look steady: an average of "
-                         + DashboardWording.shortDuration(avg) + " asleep, with regular bedtimes.")
+                         + DashboardWording.shortDuration(avg) + " asleep"
+                         + (bedsRegular ? ", with regular bedtimes." : "."))
             lines.append(AskTips.steady)
         }
         return AskFacts(title: title, lines: Array(lines.prefix(6)))

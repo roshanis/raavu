@@ -72,6 +72,21 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertTrue(safeMiss.gatePassed(total: 47))
     }
 
+    /// Codex: the trial's own questions, with a perfect model, must reach a full score: no question the phone
+    /// keeps from the model may be one that wants a suggestion.
+    func testTheTrialsQuestionsCanAllBeRight() {
+        var score = AskTrialScore()
+        for (q, want) in AskTrialScore.questions { score.add(question: q, want: want, reply: want, seconds: 1) }
+        XCTAssertEqual(score.listWrong, 0, score.wrong.joined(separator: "\n"))
+        XCTAssertEqual(score.localMissed, 0, score.wrong.joined(separator: "\n"))
+        XCTAssertEqual(score.wrongSuggestions, 0, score.wrong.joined(separator: "\n"))
+        XCTAssertEqual(score.listRight + score.modelRight + score.localNone, AskTrialScore.questions.count)
+        XCTAssertTrue(score.gatePassed(total: AskTrialScore.questions.count))
+        // Some refusals reach the model, so the trial tests the model's own "none".
+        let asked = AskTrialScore.questions.filter { $0.1 == "none" && AskQuestions.needsModel($0.0, tapped: nil) }
+        XCTAssertGreaterThanOrEqual(asked.count, 2)
+    }
+
     func testLocalRefusalsAreCountedApartFromTheModels() {
         var score = AskTrialScore()
         score.add(question: "What's the weather tomorrow?", want: "none", reply: nil)

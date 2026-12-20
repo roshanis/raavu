@@ -360,6 +360,13 @@ final class AskQuestionsTests: XCTestCase {
                                               },
                                               stillWanted: { wanted })
         XCTAssertNil(late)
+        // Already cancelled before it starts: the model is never asked (Codex).
+        var calls = 0
+        let gone = await AskQuestions.resolve(off, tapped: nil, apple: true,
+                                              sort: { _ in calls += 1; return .query(.improveSleep) },
+                                              stillWanted: { false })
+        XCTAssertNil(gone)
+        XCTAssertEqual(calls, 0)
         // On the list, tapped, Apple Intelligence off, or a word outside the plain words: the model is not asked.
         asked = []
         for (text, tapped, apple) in [("How did I sleep last night?", nil, true), (off, AskQuery.improveSleep, true),
@@ -377,5 +384,18 @@ final class AskQuestionsTests: XCTestCase {
 
     func testTheDeclineSaysSoFirst() {
         XCTAssertTrue(AskQuestions.notOnList.hasPrefix("I can't answer that yet."))
+    }
+
+    /// Older Mac summaries stored the Activity line with "to go for 10,000" / "goal reached": shown in 0.5.2's
+    /// words (Codex).
+    func testOldActivityLinesAreShownInTheNewWords() {
+        XCTAssertEqual(DashboardWording.activityInsight("5,816 steps, 4,184 to go for 10,000."),
+                       "5,816 steps. The Activity score's steps part is full at 10,000.")
+        XCTAssertEqual(DashboardWording.activityInsight("11,860 steps, goal reached."),
+                       "11,860 steps: the Activity score's steps part is full.")
+        XCTAssertEqual(DashboardWording.activityInsight("No activity data for this day."), "No activity data for this day.")
+        XCTAssertNil(DashboardWording.activityInsight(nil))
+        let new = "5,816 steps. The Activity score's steps part is full at 10,000."
+        XCTAssertEqual(DashboardWording.activityInsight(new), new)
     }
 }

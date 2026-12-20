@@ -210,6 +210,27 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertNil(AskRaavu.clockSpread([0, 720]))
     }
 
+    /// Codex: bedtimes alternating 22:00 and 10:00 have no clock average; neither answer may call them regular.
+    func testBedtimesRoundTheClockAreNeverCalledRegular() {
+        let ns = (-13...0).map { k in
+            AskNight(day: day(k), asleepMinutes: 450, inBedMinutes: 480,
+                     bedtimeMinute: k % 2 == 0 ? 22 * 60 : 10 * 60, wakeMinute: k % 2 == 0 ? 6 * 60 : 18 * 60,
+                     restingHR: nil)
+        }
+        let tips = AskRaavu.facts(for: .improveSleep, nights: ns, tags: DayTagLog(), today: today, lastNightIn: true,
+                                  locale: en)
+        XCTAssertFalse(tips.plain.contains("regular bedtimes"), tips.plain)
+        XCTAssertTrue(tips.plain.contains("too widely around the clock to say how regular"), tips.plain)
+        let sleep = AskRaavu.facts(for: .sleep(.last30Days), nights: ns, tags: DayTagLog(), today: today,
+                                   lastNightIn: true, locale: en)
+        XCTAssertTrue(sleep.plain.contains("Bedtimes were spread too widely"), sleep.plain)
+        // Close pairs either side of midnight are regular and say so.
+        let close = nights { k, n in n.bedtimeMinute = k % 2 == 0 ? 23 * 60 + 50 : 10 }
+        let steady = AskRaavu.facts(for: .improveSleep, nights: close, tags: DayTagLog(), today: today,
+                                    lastNightIn: true, locale: en)
+        XCTAssertTrue(steady.plain.contains("with regular bedtimes"), steady.plain)
+    }
+
     func testLateWeekendsGetTheWeekendIdea() {
         let ns = nights { k, n in
             if IsoDay.weekday(days: IsoDay.days(self.day(k))!) >= 5 { n.wakeMinute = 9 * 60 + 30 }

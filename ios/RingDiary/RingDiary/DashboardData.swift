@@ -163,7 +163,7 @@ struct DayPage: Sendable, Equatable {
                                confidence: ScoreConfidence.readiness(score: s.readiness.score,
                                                                      parts: s.readiness.parts,
                                                                      calibrating: s.readiness.calibrating))
-        activity = ScoreBlock(score: s.activity.score, parts: s.activity.parts, insight: d.insights.activity)
+        activity = ScoreBlock(score: s.activity.score, parts: s.activity.parts, insight: DashboardWording.activityInsight(d.insights.activity))
         calibrating = s.readiness.calibrating
         nights = s.readiness.nights
         if let n = d.night, let start = DashboardDates.date(n.start), let end = DashboardDates.date(n.end) {

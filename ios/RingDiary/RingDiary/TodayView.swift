@@ -745,7 +745,7 @@ struct TodayView: View {
                       reason: day.insights.sleep, footnote: sleepLine(day))
                 .id("Sleep")
             ScoreCard(title: "Activity", score: day.activity, ink: Metric.activityInk, label: activityLabel.text,
-                      reason: day.insights.activity, footnote: nil)
+                      reason: DashboardWording.activityInsight(day.insights.activity), footnote: nil)
                 .id("Activity")
         } else if let note = s.note {
             NoteCard(note: note)

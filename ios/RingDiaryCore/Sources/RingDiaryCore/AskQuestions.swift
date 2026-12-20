@@ -215,7 +215,7 @@ public enum AskQuestions {
         "sleeping", "slept", "sleep", "go", "went", "get", "got", "can", "could", "should", "would", "will", "you",
         "tell", "show", "see", "your", "average", "roughly", "around", "past", "last", "previous", "away", "home",
         "trip", "work", "workday", "workdays", "glass", "cup", "cups", "watching", "tv", "eating", "dinner",
-        "scrolling", "phone", "anything", "happen", "happens",
+        "scrolling", "phone", "anything", "happen", "happens", "few", "stressful", "take", "taking",
     ]
 
     /// The Daily tags' names as whole phrases, longest first. A tag's words count only as the whole phrase, so
@@ -229,10 +229,14 @@ public enum AskQuestions {
         return t
     }
 
-    /// Every word the questions on the list use outside the tags' names.
-    static let listWords: Set<String> = Set(all.keys.flatMap {
-        withoutTagPhrases($0).split(separator: " ").map(String.init)
-    })
+    /// Every word the questions on the list use outside the tags' names, from the templates themselves (fast:
+    /// the first question off the list builds this, Codex measured the old way at about 70 ms).
+    static let listWords: Set<String> = {
+        let parts = sleepOpenings + oneNightOpenings + sleepNoPeriod + periodPhrases.flatMap(\.1) + improve
+            + tagAbout.map { $0.replacingOccurrences(of: "%@", with: " ") } + tagWhole.map(\.0)
+            + AskRaavu.readyQuestions.map(\.question)
+        return Set(parts.flatMap { withoutTagPhrases(normalized($0)).split(separator: " ").map(String.init) })
+    }()
 
     /// True when a typed question off the list may get a suggestion: plain marks only, and once the tags' names
     /// (as whole phrases) are taken out, every word is one the list's questions use or in `everydayWords`. This
@@ -251,7 +255,8 @@ public enum AskQuestions {
     /// (the text is on the list, the model said none, gave no label or failed, or the text has a word outside the
     /// list's and `everydayWords`). Never an answer: the person taps it to ask it.
     public static func suggestion(for text: String, model: AskRaavu.Sorted?) -> AskQuery? {
-        guard answer(text) == nil, mayGetSuggestion(text), case .query(let q)? = model else { return nil }
+        // The model's reply first: with Apple Intelligence off there is none, and nothing else is worked out.
+        guard case .query(let q)? = model, answer(text) == nil, mayGetSuggestion(text) else { return nil }
         return q
     }
 
@@ -285,6 +290,8 @@ public enum AskQuestions {
                                sort: (String) async -> AskRaavu.Sorted?,
                                stillWanted: () -> Bool) async -> Outcome? {
         var sorted: AskRaavu.Sorted? = nil
+        // Checked before the model is asked as well as after: a question already cancelled never reaches it.
+        guard stillWanted() else { return nil }
         if apple, needsModel(text, tapped: tapped) {
             sorted = await sort(text)
         }

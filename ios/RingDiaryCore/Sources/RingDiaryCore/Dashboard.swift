@@ -3,6 +3,22 @@ import Foundation
 /// Wording and small rules for the phone's dashboard (the Today screen's cards), the same choices as
 /// the Mac's dashboard_template.html. Wellness wording only: every number says what it is and why.
 public enum DashboardWording {
+    // MARK: the Activity score's line
+
+    /// The Activity score card's line as stored by an older Mac summary ("5,816 steps, 4,184 to go for 10,000.",
+    /// "12,345 steps, goal reached.") rewritten in 0.5.2's words, which name 10,000 as the score's reference,
+    /// not a goal (issue 23). Any other line, and nil, pass through unchanged.
+    public static func activityInsight(_ stored: String?) -> String? {
+        guard let s = stored, s.hasSuffix(" to go for 10,000.") || s.hasSuffix(" steps, goal reached.") else {
+            return stored
+        }
+        guard let count = s.components(separatedBy: " steps").first,
+              !count.isEmpty, count.allSatisfy({ $0.isNumber || $0 == "," }) else { return stored }
+        return s.hasSuffix("goal reached.")
+            ? count + " steps: the Activity score's steps part is full."
+            : count + " steps. The Activity score's steps part is full at 10,000."
+    }
+
     // MARK: the day picker
 
     /// "Today", "Yesterday", or the day as "Sat 14 Nov" in the order of `locale`.
