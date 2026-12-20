@@ -22,7 +22,8 @@ struct AskSheet: View {
     @State private var answer: Answer?
     @State private var job: Task<Void, Never>?
     @State private var requests = AskRequests()
-    /// "Try with sample nights": made-up nights and tags instead of this phone's, for showing Ask. Never kept.
+    /// "Try with sample nights" (Debug builds only): made-up nights and tags instead of this phone's, for
+    /// showing Ask. Never kept. In a Release build there is no switch, so this stays false.
     @State private var sample = false
     @FocusState private var typing: Bool
 
@@ -82,11 +83,15 @@ struct AskSheet: View {
                         answerCard(answer)
                     }
                     appleSwitch
+#if DEBUG
+                    // Debug builds only (0.6.0 pilot plan, issue 178 F.4): a tester's TestFlight build answers
+                    // from their own nights, never from made-up ones.
                     Toggle(AskTexts.sampleToggle, isOn: $sample)
                         .tint(Status.good)
                         .padding(Space.m)
                         .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                         .onChange(of: sample) { _, _ in stopAsking() }
+#endif
                     ChartCaption(AskTexts.footer)
                 }
                 .padding(Space.xl)

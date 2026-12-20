@@ -234,3 +234,15 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
     assert "github.event_name == 'pull_request'" in ios_job
     assert re.search(r"-scheme RingDiary\s*-configuration Release", ios_job)
     assert re.search(r"-scheme RingDiary\s*-configuration Debug", ios_job)
+
+
+def test_ask_sample_nights_switch_is_debug_only():
+    """F.4: a tester's TestFlight build answers Ask from their own nights only. The "Try with sample nights"
+    switch is compiled only into Debug builds, so `sample` can never turn on in Release."""
+    sheet = (IOS / "RingDiary" / "RingDiary" / "AskSheet.swift").read_text(encoding="utf-8")
+    assert "Toggle(AskTexts.sampleToggle" in sheet
+    release = "\n".join(line for _, line in lines_outside_debug(sheet))
+    assert "AskTexts.sampleToggle" not in release
+    assert "$sample" not in release
+    # Nothing else in the app turns it on.
+    assert not re.search(r"\bsample\s*=\s*true", release)
