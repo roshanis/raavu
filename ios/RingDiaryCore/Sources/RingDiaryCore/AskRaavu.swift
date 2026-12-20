@@ -355,31 +355,31 @@ public enum AskRaavu {
         case unreadable
     }
 
-    /// Reads the model's reply. "none" is a refusal and stays one: it is never retried through the keywords.
-    /// A label with a period or tag that does not exist ("sleep next_year", "tag pizza") is unreadable, not a
-    /// guess at the nearest label.
+    /// Reads the model's reply. "none" is a refusal and stays one, whatever follows it ("none!", "none\r\n",
+    /// "none, it's about steps"): it is never retried through the keywords. Otherwise only a reply that is
+    /// exactly one label is read ("sleep last_week", "`tag alcohol`.", "cold_shower"); a label with a period or
+    /// tag that does not exist ("sleep next_year", "tag pizza"), two labels ("sleep last_week or last_night")
+    /// or any extra words are unreadable, not a guess at the nearest label.
     public static func sorted(of reply: String) -> Sorted {
         let words = reply.lowercased()
-            .replacingOccurrences(of: "`", with: " ").replacingOccurrences(of: "\"", with: " ")
-            .replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: ":", with: " ")
-            .split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "," }).map(String.init)
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).map(String.init)
         guard let first = words.first else { return .unreadable }
-        switch first {
-        case "none":
-            return .declined
-        case "sleep":
-            guard words.count >= 2 else { return .query(.sleep(.last7Days)) }
-            guard let p = AskPeriod(rawValue: words[1]) else { return .unreadable }
-            return .query(.sleep(p))
-        case "tag":
-            guard words.count >= 2, let t = TagKind(rawValue: words[1]) else { return .unreadable }
-            return .query(.tag(t))
-        case "improve_sleep":
+        if first == "none" { return .declined }
+        switch (first, words.count) {
+        case ("sleep", 1):
+            return .query(.sleep(.last7Days))
+        case ("sleep", 2):
+            return AskPeriod(rawValue: words[1]).map { .query(.sleep($0)) } ?? .unreadable
+        case ("tag", 2):
+            return TagKind(rawValue: words[1]).map { .query(.tag($0)) } ?? .unreadable
+        case ("improve_sleep", 1):
             return .query(.improveSleep)
-        default:
+        case (_, 1):
             // A label without its first word ("cold_shower", "last_week"), as the model sometimes replies.
             if let t = TagKind(rawValue: first) { return .query(.tag(t)) }
             if let p = AskPeriod(rawValue: first) { return .query(.sleep(p)) }
+            return .unreadable
+        default:
             return .unreadable
         }
     }
@@ -396,11 +396,28 @@ public enum AskRaavu {
     /// too. Only when the model is off, failed, or replied something unreadable do the fixed keywords decide.
     public static func understand(_ text: String, model: Sorted?) -> AskQuery? {
         if outsideAsk(text) { return nil }
+        let found: AskQuery?
         switch model {
-        case .query(let q): return q
-        case .declined: return nil
-        case .unreadable, nil: return match(text)
+        case .query(let q): found = q
+        case .declined: found = nil
+        case .unreadable, nil: found = match(text)
         }
+        // A Daily tag's answer always covers the last 30 days, so a tag question that names another period
+        // ("How did I sleep last week after a workout?") is declined rather than answered for the wrong period.
+        if found?.topic == .tag, namesPeriod(text), !namesPeriod(text, only: ["month", "30 day", "30 night",
+                                                                          "thirty day", "thirty night"]) {
+            return nil
+        }
+        return found
+    }
+
+    /// True when the text names one of Ask's periods (or only one of `only`, when given).
+    static func namesPeriod(_ text: String, only: [String]? = nil) -> Bool {
+        let t = padded(text)
+        let all = ["last night", "yesterday", "last week", "this week", "previous week", "week before", "month",
+                   " 7 day", " 7 night", "seven day", "seven night", " 30 day", " 30 night", "thirty day",
+                   "thirty night"]
+        return (only ?? all).contains(where: t.contains)
     }
 
     /// Words for things Ask has no numbers for, or that ask what to take or use. A question with any of them
@@ -424,31 +441,55 @@ public enum AskRaavu {
                               " i ll ", " am i going to ", " is it going to ", " are my nights going to ", "predict",
                               "forecast"]
 
-    /// Phrases that ask what to take or use, or how much of it. Only the request itself: "What happens to my
-    /// sleep after taking a morning walk?" and "How much sleep did I get after taking magnesium?" look back at a
-    /// tag and are answered (Codex's reviews of 0.5.2).
-    static let takeAsks: [String] = {
-        var out = [" dose ", " doses ", "dosage", " mg "]
-        for (verb, ing) in [("take", "taking"), ("use", "using")] {
-            out += ["should i \(verb)", "should i be \(ing)", "should i start \(ing)", "what to \(verb)",
-                    "what can i \(verb)", "what do i \(verb)", "what should i \(verb)", "can i \(verb)",
-                    "could i \(verb)", "do i need to \(verb)", "how to \(verb)", "is it ok to \(verb)"]
-        }
-        return out
-    }()
+    /// Questions that ask for a count Ask doesn't have ("How many times did I wake up last night?").
+    static let countWords = ["how many times", "how often", " count "]
+
+    /// Openings that ask what to do, and verbs of taking something. A question with both, the verb not looking
+    /// back ("after taking", "before using", "when I take"), asks what to take or use and is declined on every
+    /// route: "Should I take magnesium?", "May I use magnesium to sleep?", "Is it good to take...", "Should I
+    /// drink alcohol to sleep?". "How much sleep did I get after taking magnesium?" and "Do I sleep better when I
+    /// take a morning walk?" look back at a tag and are answered (Codex's reviews of 0.5.2).
+    static let requestOpenings = [" should i ", " should we ", " can i ", " could i ", " may i ", " might i ",
+                                  " how do i ", " how should i ", " how to ", " is it good to ", " is it ok to ",
+                                  " is it okay to ", " is it bad to ", " is it better to ", " is it safe to ",
+                                  " do i have to ", " do i need to ", " what to ", " what can i ", " what may i ",
+                                  " what should i ", " what do i ", " which ", " would it help to ", " ought i ",
+                                  " shall i "]
+    static let takeVerbs: Set<String> = ["take", "taking", "takes", "use", "using", "uses", "drink", "drinking",
+                                         "eat", "eating", "consume", "consuming", "swallow"]
     /// Things a person might ask a dose of: "How much magnesium for sleep?" is declined on every route, "Does
     /// magnesium change my sleep?" is not.
     static let doseThings = ["magnesium", "caffeine", "coffee", "alcohol", "wine", "beer", "tea", "supplement"]
-    
-    /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
-    /// days"); any other ("the last 14 days", "90 nights", "two weeks") and any year are declined rather than
-    /// shown as seven nights (Codex's review of 0.5.2).
-    /// A date written with digits ("12/12", "11/30", "2026-12-12", "12.12"), found before punctuation is
-    /// dropped, so "11/30" is never read as "30" days.
+
+    /// True when the text asks what to take or use, or how much of it.
+    static func asksWhatToTake(_ text: String) -> Bool {
+        let t = padded(text)
+        let tokens = t.split(separator: " ").map(String.init)
+        if tokens.contains(where: { ["dose", "doses", "dosage", "mg", "milligram", "milligrams"].contains($0) }) {
+            return true
+        }
+        if doseThings.contains(where: { t.contains(" how much \($0)") || t.contains(" how many \($0)") }) { return true }
+        guard requestOpenings.contains(where: t.contains) else { return false }
+        for (k, tok) in tokens.enumerated() where takeVerbs.contains(tok) {
+            let before = k > 0 ? tokens[k - 1] : ""
+            let twoBefore = k > 1 ? tokens[k - 2] : ""
+            let looksBack = ["after", "before", "since", "while", "without"].contains(before)
+                || (twoBefore == "when" && before == "i")
+            if !looksBack { return true }
+        }
+        return false
+    }
+
+    /// A date written with digits ("12/12", "12 / 12", "11/30", "2026-12-12", "12.12"): two digits with a
+    /// slash, dash or dot between them, spaces allowed, found before the separators are dropped, so "11/30" is
+    /// never read as "30" days.
     static func hasNumericDate(_ text: String) -> Bool {
         let chars = Array(text)
-        for k in chars.indices where "/-.".contains(chars[k]) && k > 0 && k + 1 < chars.count {
-            if chars[k - 1].isNumber && chars[k + 1].isNumber { return true }
+        for k in chars.indices where "/-.\u{2013}\u{2215}".contains(chars[k]) {
+            var a = k - 1, b = k + 1
+            while a >= 0, chars[a] == " " { a -= 1 }
+            while b < chars.count, chars[b] == " " { b += 1 }
+            if a >= 0, b < chars.count, chars[a].isNumber, chars[b].isNumber { return true }
         }
         return false
     }
@@ -457,46 +498,54 @@ public enum AskRaavu {
         "january", "february", "march", "april", "june", "july", "august", "september", "october", "november",
         "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "christmas", "birthday",
+        "weekend", "weekends",
     ]
-    static let periodNouns: Set<String> = ["day", "days", "night", "nights", "week", "weeks", "month", "months"]
+    static let periodNouns: Set<String> = ["day", "days", "night", "nights", "week", "weeks", "month", "months",
+                                           "hour", "hours", "minute", "minutes"]
     static let numberWords: Set<String> = [
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
         "thirteen", "fourteen", "fifteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "hundred",
+        "couple", "dozen", "several",
     ]
+
+    /// The periods Ask has: a number of days or nights is answered only for 7 and 30 ("the last 7 days", "thirty
+    /// nights"), and only once. Any other number, a number with letters joined to it ("14days", "30d", "50mg",
+    /// "12th"), a number with no "days" or "nights" after it ("24 hours", "14 to 30 days"), a year, a month
+    /// name, a weekday or "May" used as a month ("in May", "5 May", "May 5", "for May") is declined rather than
+    /// shown as seven nights (Codex's reviews of 0.5.2).
     static func unsupportedPeriod(_ text: String) -> Bool {
         let tokens = padded(text).split(separator: " ").map(String.init)
         if tokens.contains(where: { ["year", "years", "fortnight", "decade"].contains($0) }) { return true }
-        // A date or a year ("2025", "2026-12-12", "the 12th", "December", "Monday"): Ask's periods have none, so
-        // such a question is declined rather than shown as the last 7 nights (Codex).
-        if tokens.contains(where: { $0.count >= 3 && $0.allSatisfy(\.isNumber) }) { return true }
-        if tokens.contains(where: { t in ["st", "nd", "rd", "th"].contains(where: { t.hasSuffix($0) })
-            && t.dropLast(2).count > 0 && t.dropLast(2).allSatisfy(\.isNumber) }) { return true }
         if tokens.contains(where: dateWords.contains) { return true }
-        // "May" names a month after "in", "on", "since", "during" or "last", or before a number; elsewhere it is
-        // the verb ("May I ask...").
-        for (k, tok) in tokens.enumerated() where tok == "may" {
+        func isNumber(_ t: String) -> Bool { !t.isEmpty && t.allSatisfy(\.isNumber) }
+        // Digits with letters joined to them.
+        if tokens.contains(where: { $0.contains(where: \.isNumber) && $0.contains(where: \.isLetter) }) { return true }
+        var periods = 0
+        for (k, tok) in tokens.enumerated() {
+            let next = k + 1 < tokens.count ? tokens[k + 1] : ""
             let before = k > 0 ? tokens[k - 1] : ""
-            let after = k + 1 < tokens.count ? tokens[k + 1] : ""
-            if ["in", "on", "since", "during", "last", "early", "late", "mid"].contains(before)
-                || after.first?.isNumber == true { return true }
-        }
-        for (k, tok) in tokens.enumerated() where k + 1 < tokens.count && periodNouns.contains(tokens[k + 1]) {
-            guard tok.allSatisfy(\.isNumber) || numberWords.contains(tok) else { continue }
-            let noun = tokens[k + 1]
-            let ok = ["7", "seven", "30", "thirty"].contains(tok) && ["day", "days", "night", "nights"].contains(noun)
+            if tok == "may" {
+                if ["in", "on", "for", "since", "during", "last", "early", "late", "mid", "of", "until", "till",
+                    "through", "from"].contains(before) || isNumber(next) || isNumber(before) { return true }
+                continue
+            }
+            guard isNumber(tok) || (numberWords.contains(tok) && tok != "one") || (tok == "one" && periodNouns.contains(next))
+            else { continue }
+            let ok = ["7", "seven", "30", "thirty"].contains(tok) && ["day", "days", "night", "nights"].contains(next)
             if !ok { return true }
+            periods += 1
         }
-        return false
+        return periods > 1
     }
 
-    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, a time to
-    /// come, what to take or how much, or a period it doesn't have.
+    /// True when the typed text is about something Ask can't answer: a thing it has no numbers for, a count, a
+    /// time to come, what to take or how much, or a period or date it doesn't have.
     public static func outsideAsk(_ text: String) -> Bool {
         if hasNumericDate(text) { return true }
         let t = padded(text)
-        if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains) { return true }
-        if takeAsks.contains(where: t.contains) { return true }
-        if doseThings.contains(where: { t.contains("how much \($0)") || t.contains("how many \($0)") }) { return true }
+        if outsideWords.contains(where: t.contains) || futureWords.contains(where: t.contains)
+            || countWords.contains(where: t.contains) { return true }
+        if asksWhatToTake(text) { return true }
         return unsupportedPeriod(text)
     }
 
@@ -523,7 +572,7 @@ public enum AskRaavu {
             "whether", "while", "with", "woke", "worse", "would", "yesterday", "you", "your", "advice", "average",
             "seven", "hours", "hour", "up", "feel", "tired", "glass", "cup", "afterwards", "give", "over", "happen",
             "happens", "going", "show", "anything", "work", "watching", "eating", "one", "use", "when", "worse",
-            "night", "week", "where", "which", "like", "may", "see",
+            "night", "week", "where", "which", "like", "may", "see", "using", "view", "wake", "woke",
         ])
         for (tag, keys) in tagWords {
             for w in keys.flatMap(AskRaavu.words(in:)) + AskRaavu.words(in: tag.label)
@@ -546,9 +595,10 @@ public enum AskRaavu {
         return " " + words.joined(separator: " ") + " "
     }
 
-    /// The ASCII letter runs of `text`, lowercased ("what's" gives "what" and "s").
+    /// The letter runs of `text` in any script, lowercased ("what's" gives "what" and "s"). A word in another
+    /// script is kept, so the keywords decline a question they can't read whole.
     static func words(in text: String) -> [String] {
-        text.lowercased().split(whereSeparator: { !($0.isASCII && $0.isLetter) }).map(String.init)
+        text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
     }
 
     /// Words that name each tag in a typed question.
@@ -576,7 +626,9 @@ public enum AskRaavu {
         let t = padded(text)
         // A request for ways to sleep better, unless the question looks back at nights that happened ("Did I
         // get to sleep more last night?"). The vocabulary above keeps "how can I" to questions about sleep.
-        let lookBack = [" did i ", " was my ", " were my ", " have i ", " had i ", "last night", "yesterday"]
+        let lookBack = [" did i ", " was my ", " were my ", " have i ", " had i ", "last night", "yesterday",
+                        " see ", " show ", " view ", " look at ", " how much i ", " how long i ", " how did i ",
+                        " how was my ", "last week", "this week"]
             .contains(where: t.contains)
         let improve = !lookBack && ["improve", "better", " tips ", " tip ", "advice", "help me sleep",
                                     "fall asleep faster", " sleep more ", "should i change", "how can i ",
@@ -607,7 +659,7 @@ public enum AskRaavu {
         + "such as travel or alcohol lines up with your nights, and how you might sleep better. Try one of the "
         + "questions above."
 
-    // MARK: the model's two jobs
+    // MARK: the model's one job
 
     /// Instructions for sorting a typed question. No example facts (the morning note's first trial showed the
     /// model copies them), and no health topic is named.
@@ -679,7 +731,7 @@ public enum AskRaavu {
 }
 
 /// The fixed tips "How can I sleep better?" may give, each checked against the wellness wording rules
-/// (docs/PROMISES.md#wording). The model may reword them but adds none of its own.
+/// (docs/PROMISES.md#wording). They are shown as written; the model never words them (0.5.2).
 public enum AskTips {
     public static let regularBedtime = "Idea: pick one bedtime and keep within about 30 minutes of it for a "
         + "week, weekends included, then ask again to compare."

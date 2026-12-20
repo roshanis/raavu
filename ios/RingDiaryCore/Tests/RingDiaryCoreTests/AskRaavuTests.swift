@@ -420,6 +420,78 @@ final class AskRaavuTests: XCTestCase {
         }
     }
 
+    /// Codex's seventh round as combinations: every opening with every verb of taking, every way of writing a
+    /// date or a period Ask doesn't have, history versus tips, and the model's refusals. Both routes.
+    func testCodexsSeventhRoundAsCombinations() {
+        let openings = ["Should I", "Can I", "May I", "Could I", "How do I", "Do I have to", "Do I need to",
+                        "Is it good to", "Is it ok to"]
+        for opening in openings {
+            for verb in ["take", "use", "drink"] {
+                for thing in ["magnesium", "alcohol", "something"] {
+                    let q = "\(opening) \(verb) \(thing) to sleep?"
+                    XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+                    XCTAssertNil(AskRaavu.understand(q, model: .query(.tag(.magnesium))), q)
+                    XCTAssertNil(AskRaavu.understand(q, model: .query(.improveSleep)), q)
+                }
+            }
+        }
+        for q in ["What can I take to sleep?", "What may I use to sleep better?", "What should I use to sleep?",
+                  "Should I drink alcohol to sleep?", "Can I have 50mg of magnesium?", "Is 300 mg too much?"] {
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.tag(.magnesium))), q)
+        }
+        // Looking back at a tag stays answered.
+        let lookBacks: [(String, AskQuery)] = [
+            ("How much sleep did I get after taking magnesium?", .tag(.magnesium)),
+            ("What happens to my sleep after using a cold shower?", .tag(.coldShower)),
+            ("Did I sleep better after using a cold shower?", .tag(.coldShower)),
+            ("How do I sleep after drinking alcohol?", .tag(.alcohol)),
+            ("Do I sleep better when I take a morning walk?", .tag(.morningWalk)),
+            ("Does taking magnesium affect my sleep?", .tag(.magnesium)),
+        ]
+        for (q, want) in lookBacks {
+            XCTAssertEqual(AskRaavu.understand(q, model: nil), want, q)
+            XCTAssertEqual(AskRaavu.understand(q, model: .query(want)), want, q)
+        }
+        // Dates and periods in every order: declined, never seven nights.
+        for when in ["on 5 May", "on May 5", "for May", "in May", "on 12 / 12", "on 12/12", "on 12 - 12",
+                     "in the last 14days", "in the last 30days", "in the last 30d", "in the past 24 hours",
+                     "in the last 14 to 30 days", "in the last 7 to 30 days", "on the 5th", "on May the 5th",
+                     "over the last couple of weeks", "in the last one week"] {
+            let q = "How did I sleep \(when)?"
+            XCTAssertNil(AskRaavu.understand(q, model: nil), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last7Days))), q)
+            XCTAssertNil(AskRaavu.understand(q, model: .query(.sleep(.last30Days))), q)
+        }
+        // Asking to see history is not a request for tips.
+        let history: [(String, AskQuery)] = [
+            ("How can I see my sleep last week?", .sleep(.lastWeek)),
+            ("How do I see how much I slept this week?", .sleep(.thisWeek)),
+            ("How can I view my sleep last night?", .sleep(.lastNight)),
+            ("How can I sleep more?", .improveSleep),
+            ("How do I sleep better?", .improveSleep),
+        ]
+        for (q, want) in history { XCTAssertEqual(AskRaavu.understand(q, model: nil), want, q) }
+        // The model's refusals, however written; two labels are unreadable.
+        for reply in ["none", "none\r\n", "none!", " None.", "NONE", "none, it is about steps", "\u{00A0}none\u{2029}"] {
+            XCTAssertEqual(AskRaavu.sorted(of: reply), .declined, reply)
+            XCTAssertNil(AskRaavu.understand("How did I sleep last night?", model: AskRaavu.sorted(of: reply)), reply)
+        }
+        for reply in ["sleep last_week or last_night", "tag alcohol tag travel", "sleep last_week last_night",
+                      "Label: sleep last_week", "I think sleep last_week"] {
+            XCTAssertEqual(AskRaavu.sorted(of: reply), .unreadable, reply)
+        }
+        XCTAssertEqual(AskRaavu.sorted(of: "  `tag alcohol`.\r\n"), .query(.tag(.alcohol)))
+        // Other findings: a word in another script, a count, a tag with another period.
+        XCTAssertNil(AskRaavu.understand("How much sleep did my \u{0D15}\u{0D41}\u{0D1F}\u{0D4D}\u{0D1F}\u{0D3F} get?", model: nil))
+        XCTAssertNil(AskRaavu.understand("How many times did I wake up last night?", model: nil))
+        XCTAssertNil(AskRaavu.understand("How many times did I wake up last night?", model: .query(.sleep(.lastNight))))
+        XCTAssertNil(AskRaavu.understand("How did I sleep last week after a workout?", model: nil))
+        XCTAssertNil(AskRaavu.understand("How did I sleep last week after a workout?", model: .query(.tag(.workout))))
+        XCTAssertEqual(AskRaavu.understand("Does a workout change my sleep over the last 30 days?", model: nil),
+                       .tag(.workout))
+    }
+
     func testEveryReadyQuestionAndTagKeywordIsInTheVocabulary() {
         for (q, _) in AskRaavu.readyQuestions {
             for w in AskRaavu.words(in: q) { XCTAssertTrue(AskRaavu.keywordVocabulary.contains(w), "\(q): \(w)") }
