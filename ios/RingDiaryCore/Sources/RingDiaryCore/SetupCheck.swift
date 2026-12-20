@@ -97,7 +97,7 @@ public enum SetupCheck {
             return Line(.check, "Ring link", "the last sync stopped early")
         case .partial?:
             return Line(.check, "Ring link", "some replies were missing in the last sync")
-        case .noRingChosen?, .cannotOpenData?, nil:
+        case .noRingChosen?, .cannotOpenData?, .dataFromNewerVersion?, nil:
             break
         }
         guard let good = f.log.lastGoodSync else {
@@ -114,6 +114,9 @@ public enum SetupCheck {
     }
 
     static func database(_ f: Facts) -> Line {
+        if f.problem == .dataFromNewerVersion {
+            return Line(.problem, "Database", "saved by a newer version of Raavu; update Raavu to open it")
+        }
         guard f.databaseOpened, f.problem != .cannotOpenData else {
             return Line(.problem, "Database", "the ring data on this iPhone could not be opened")
         }

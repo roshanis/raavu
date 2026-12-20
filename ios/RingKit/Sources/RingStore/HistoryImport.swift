@@ -87,6 +87,9 @@ public enum HistoryImportError: Error, Hashable, Sendable, CustomStringConvertib
     case notRingDatabase(missing: [String])
     /// The file is the phone's own database.
     case sameDatabase
+    /// The file was saved by a newer version of the app, in a format this version does not know
+    /// (`RingSchema.formatVersion`). Nothing was read into this database.
+    case newerFormat(found: Int, supported: Int)
 
     public var description: String {
         switch self {
@@ -100,6 +103,8 @@ public enum HistoryImportError: Error, Hashable, Sendable, CustomStringConvertib
         case .notRingDatabase(let missing):
             return "The file is not a ring history backup (missing: \(missing.joined(separator: ", ")))."
         case .sameDatabase: return "The file is the app's own history."
+        case .newerFormat(let found, let supported):
+            return "The backup was saved by a newer version of the app (format \(found); this version reads up to \(supported))."
         }
     }
 }
@@ -164,6 +169,10 @@ public enum HistoryImport {
         do {
             let first = try src.scalar("PRAGMA integrity_check")?.string ?? ""
             guard first == "ok" else { throw HistoryImportError.damaged(first) }
+            let format = try RingSchema.storedFormat(src)
+            guard format <= RingSchema.formatVersion else {
+                throw HistoryImportError.newerFormat(found: format, supported: RingSchema.formatVersion)
+            }
             for table in tables {
                 let names = try src.query("SELECT name FROM pragma_table_info(?)", [.text(table)])
                     .compactMap { $0.first?.string }

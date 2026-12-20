@@ -1,0 +1,133 @@
+// RingStoreTests: the database format number (PRAGMA user_version, `RingSchema.formatVersion`).
+// A new or older file is brought to the current format; a file from a newer version of the app is refused,
+// opened directly or imported as a backup, and nothing is changed. Synthetic values only.
+import Foundation
+import XCTest
+import RingTime
+@testable import RingStore
+
+final class FormatVersionTests: XCTestCase {
+    private var dir: URL!
+    private let now = WallMinute(iso: "2026-12-20T07:30")!
+
+    override func setUpWithError() throws {
+        dir = try ImportFixtures.tempDirectory()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
+
+    private func format(of path: String) throws -> Int {
+        let db = try SQLiteConnection(path: path)
+        return try RingSchema.storedFormat(db)
+    }
+
+    private func setFormat(_ value: Int, at path: String) throws {
+        let db = try SQLiteConnection(path: path)
+        try db.execute(SQL(trusted: "PRAGMA user_version = \(value)"))
+    }
+
+    /// A ring database with a few heart-rate readings.
+    private func makeRingFile(_ name: String) throws -> String {
+        let p = path(name)
+        let db = try RingDatabase(path: p)
+        let t0 = try XCTUnwrap(WallMinute(iso: "2026-01-01T00:00"))
+        try db.upsertSeries(kind: "hr", rows: (0..<5).map {
+            SeriesPoint(ts: t0.adding(minutes: 30 * $0)!, value: Double(55 + $0))
+        })
+        return p
+    }
+
+    func testTheFormatIsOne() {
+        XCTAssertEqual(RingSchema.formatVersion, 1)
+    }
+
+    func testANewDatabaseIsNumbered() throws {
+        let memory = try RingDatabase.inMemory()
+        XCTAssertEqual(try RingSchema.storedFormat(memory.connection), RingSchema.formatVersion)
+        let p = try makeRingFile("new.db")
+        XCTAssertEqual(try format(of: p), RingSchema.formatVersion)
+    }
+
+    func testAnUnnumberedFileIsNumberedAndKeepsItsReadings() throws {
+        let p = try makeRingFile("old.db")
+        try setFormat(0, at: p)
+        XCTAssertEqual(try format(of: p), 0)
+        let reopened = try RingDatabase(path: p)
+        XCTAssertEqual(try RingSchema.storedFormat(reopened.connection), RingSchema.formatVersion)
+        XCTAssertEqual(try reopened.connection.scalar("SELECT COUNT(*) FROM samples WHERE kind = 'hr'")?.int, 5)
+    }
+
+    func testTheOldestTableShapesAreMigratedAndNumbered() throws {
+        let p = path("oldest.db")
+        do {
+            let db = try SQLiteConnection(path: p)
+            try db.executeScript("""
+                CREATE TABLE samples (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts));
+                CREATE TABLE sleep_stages (session TEXT, ts TEXT, stage TEXT, minutes INTEGER);
+                CREATE TABLE sync_runs (synced_at TEXT PRIMARY KEY, battery INTEGER, notes TEXT);
+                INSERT INTO samples VALUES ('hr', '2026-01-01T00:00', 60);
+                """)
+        }
+        let db = try RingDatabase(path: p)
+        XCTAssertEqual(try RingSchema.storedFormat(db.connection), RingSchema.formatVersion)
+        XCTAssertEqual(try db.connection.scalar("SELECT value FROM samples WHERE kind = 'hr'")?.double, 60)
+    }
+
+    func testReopeningKeepsTheFormat() throws {
+        let p = try makeRingFile("again.db")
+        _ = try RingDatabase(path: p)
+        _ = try RingDatabase(path: p)
+        XCTAssertEqual(try format(of: p), RingSchema.formatVersion)
+    }
+
+    func testAFileFromANewerVersionIsRefusedAndLeftAsItIs() throws {
+        let p = try makeRingFile("newer.db")
+        try setFormat(RingSchema.formatVersion + 1, at: p)
+        let before = try ImportFixtures.bytes(p)
+        XCTAssertThrowsError(try RingDatabase(path: p)) { error in
+            XCTAssertEqual(error as? RingSchemaError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+            XCTAssertTrue(String(describing: error).contains("Nothing was changed"))
+        }
+        XCTAssertEqual(try ImportFixtures.bytes(p), before)
+        XCTAssertEqual(try format(of: p), RingSchema.formatVersion + 1)
+    }
+
+    func testCheckFormatAcceptsCurrentAndOlder() throws {
+        let db = try SQLiteConnection(path: ":memory:")
+        for value in [0, RingSchema.formatVersion] {
+            try db.execute(SQL(trusted: "PRAGMA user_version = \(value)"))
+            XCTAssertNoThrow(try RingSchema.checkFormat(db))
+        }
+        try db.execute(SQL(trusted: "PRAGMA user_version = 99"))
+        XCTAssertThrowsError(try RingSchema.checkFormat(db))
+    }
+
+    func testABackupFromANewerVersionIsNotImportedAndNothingChanges() throws {
+        let backup = try makeRingFile("ring-2026-12-19.db")
+        try setFormat(RingSchema.formatVersion + 1, at: backup)
+        let backupBefore = try ImportFixtures.bytes(backup)
+        let phonePath = path("phone.db")
+        let phone = try RingDatabase(path: phonePath)
+        let phoneRowsBefore = try phone.connection.scalar("SELECT COUNT(*) FROM samples")?.int
+        XCTAssertThrowsError(try phone.importHistory(fromBackupAt: backup, now: now)) { error in
+            XCTAssertEqual(error as? HistoryImportError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        XCTAssertEqual(try ImportFixtures.bytes(backup), backupBefore)
+        XCTAssertEqual(try phone.connection.scalar("SELECT COUNT(*) FROM samples")?.int, phoneRowsBefore)
+        XCTAssertEqual(try phone.historyImports().count, 0)
+    }
+
+    func testAnUnnumberedBackupStillImports() throws {
+        let backup = try makeRingFile("ring-2026-12-18.db")
+        try setFormat(0, at: backup)
+        let phone = try RingDatabase(path: path("phone2.db"))
+        let report = try phone.importHistory(fromBackupAt: backup, now: now)
+        XCTAssertEqual(report.tables["samples"]?.added, 5)
+    }
+}

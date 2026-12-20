@@ -313,7 +313,10 @@ final class RingSyncModel: ObservableObject {
         guard store == nil else { return }
         do {
             store = try PhoneRingStore.open()
-            if syncProblem == .cannotOpenData { syncProblem = nil }
+            if syncProblem == .cannotOpenData || syncProblem == .dataFromNewerVersion { syncProblem = nil }
+        } catch is RingSchemaError {
+            // An older build installed over a newer one: the file is left exactly as it is.
+            syncProblem = .dataFromNewerVersion
         } catch {
             syncProblem = .cannotOpenData
         }
@@ -646,7 +649,7 @@ final class RingSyncModel: ObservableObject {
 #endif
         openStoreIfNeeded()
         guard let store else {
-            syncProblem = .cannotOpenData
+            if syncProblem != .dataFromNewerVersion { syncProblem = .cannotOpenData }
             return false
         }
         guard pinStore.load() != nil else {
@@ -1406,6 +1409,7 @@ final class RingSyncModel: ObservableObject {
         case .tooLarge: return PhoneBackupRestoreWording.tooLarge
         case .cannotRead: return PhoneBackupRestoreWording.copyFailed
         case .sameDatabase: return text(for: error)
+        case .newerFormat: return PhoneBackupRestoreWording.newerVersion
         }
     }
 
@@ -1462,6 +1466,8 @@ final class RingSyncModel: ObservableObject {
             return MacBackupCopy.notCopied
         case .sameDatabase:
             return "That is this phone's own data. Nothing was changed."
+        case .newerFormat:
+            return PhoneBackupRestoreWording.newerVersion
         }
     }
 

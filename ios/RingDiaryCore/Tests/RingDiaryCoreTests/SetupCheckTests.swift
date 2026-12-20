@@ -61,6 +61,16 @@ final class SetupCheckTests: XCTestCase {
         XCTAssertEqual(statuses(facts(db: nil))["Database"], .check)
         XCTAssertEqual(statuses(facts(db: nil, opened: false))["Database"], .problem)
         XCTAssertEqual(statuses(facts(problem: .cannotOpenData))["Database"], .problem)
+        XCTAssertEqual(statuses(facts(problem: .dataFromNewerVersion))["Database"], .problem)
+        XCTAssertEqual(statuses(facts(problem: .dataFromNewerVersion))["Last sync"], .ok)
+    }
+
+    func testDataFromANewerVersionNamesTheFix() throws {
+        let line = try XCTUnwrap(SetupCheck.lines(facts(problem: .dataFromNewerVersion), now: now)
+            .first { $0.name == "Database" })
+        XCTAssertEqual(line.status, .problem)
+        XCTAssertTrue(line.detail.contains("newer version of Raavu"))
+        XCTAssertTrue(line.detail.contains("update Raavu"))
     }
 
     func testBackups() {

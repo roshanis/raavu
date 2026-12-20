@@ -9,7 +9,37 @@ import CSQLite
 #endif
 import Foundation
 
+/// Why a ring database could not be opened.
+public enum RingSchemaError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// The file was written by a newer version of the app, in a format this version does not know
+    /// (`PRAGMA user_version` above `RingSchema.formatVersion`). Nothing in the file was changed.
+    case newerFormat(found: Int, supported: Int)
+
+    public var description: String {
+        switch self {
+        case .newerFormat(let found, let supported):
+            return "The ring history was saved by a newer version of the app (format \(found); this version reads up to \(supported)). Update the app to open it. Nothing was changed."
+        }
+    }
+}
+
 public enum RingSchema {
+    /// The database format this code writes and reads, kept in `PRAGMA user_version` (store.py's
+    /// FORMAT_VERSION). 0 is every file from before formats were numbered; `migrate` brings those to 1.
+    /// Raise it, here and in store.py together, only with a migration that an older version could
+    /// misread, so the older version refuses the file instead of misreading it.
+    public static let formatVersion = 1
+
+    /// The format number in `db`'s header (`PRAGMA user_version`).
+    public static func storedFormat(_ db: SQLiteConnection) throws -> Int {
+        try db.scalar("PRAGMA user_version")?.int ?? 0
+    }
+
+    /// Throws `RingSchemaError.newerFormat` when `db` was written in a format newer than this code knows.
+    public static func checkFormat(_ db: SQLiteConnection) throws {
+        let found = try storedFormat(db)
+        if found > formatVersion { throw RingSchemaError.newerFormat(found: found, supported: formatVersion) }
+    }
     /// The linked SQLite library's version, e.g. "3.45.1".
     public static var sqliteVersion: String { SQLiteConnection.libraryVersion }
 
@@ -87,10 +117,13 @@ CREATE INDEX IF NOT EXISTS idx_raw_batch ON raw_packets(batch);
     /// 2. a legacy rowid samples table is migrated in-transaction into WITHOUT ROWID;
     /// 3. every CREATE TABLE IF NOT EXISTS;
     /// 4. the additive columns;
-    /// 5. the indexes.
-    /// Runs in one transaction.
+    /// 5. the indexes;
+    /// 6. the format number (`formatVersion`).
+    /// Runs in one transaction. A file in a newer format (`checkFormat`) is refused before any change.
     static func migrate(_ db: SQLiteConnection) throws {
+        try checkFormat(db)
         try db.transaction {
+            try checkFormat(db)   // again inside the lock: another connection may have written meanwhile
             if let old = try db.scalar("SELECT sql FROM sqlite_master WHERE name='sleep_stages'")?.string,
                !old.contains("PRIMARY KEY (session, ts)") {
                 try db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
@@ -105,6 +138,9 @@ CREATE INDEX IF NOT EXISTS idx_raw_batch ON raw_packets(batch);
                 }
             }
             try db.executeScript(indexes)
+            if try storedFormat(db) != formatVersion {
+                try db.execute(SQL(trusted: "PRAGMA user_version = \(formatVersion)"))
+            }
         }
     }
 

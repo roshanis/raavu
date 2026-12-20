@@ -98,7 +98,8 @@ def test_trends_shows_loading_cards_while_reading_existing_phone_data():
         'LoadingCards(text: (dash.busy || ring.isSyncing) ? "Your ring is syncing…" : "Reading your ring data…")'
         in trends
     )
-    fail_branch = "else if dash.failed || ring.syncProblem == .cannotOpenData {"
+    fail_branch = ("else if dash.failed || ring.syncProblem == .cannotOpenData"
+                   " || ring.syncProblem == .dataFromNewerVersion {")
     load_branch = "else if ring.phoneHasData || ring.isSyncing || dash.busy {"
     assert fail_branch in trends and load_branch in trends
     assert trends.index(fail_branch) < trends.index(load_branch)

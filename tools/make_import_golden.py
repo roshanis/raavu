@@ -403,10 +403,11 @@ def make_demo_plus(path: Path, demo: Path) -> None:
 
 
 def make_same_rows(path: Path, demo: Path) -> None:
-    """The same rows as demo in a file with other bytes (another user_version)."""
+    """The same rows as demo in a file with other bytes: an unnumbered copy (user_version 0, from before
+    formats were numbered), which the import still reads."""
     shutil.copyfile(demo, path)
     db = sqlite3.connect(path)
-    db.execute("PRAGMA user_version = 3")
+    db.execute("PRAGMA user_version = 0")
     db.commit()
     db.close()
 
@@ -595,7 +596,7 @@ def build() -> dict:
         sources = {k: full[k] for k in ("demo", "older", "empty", "recovered_battery")}
         sources["demo_plus"] = derived(full["demo_plus"], full["demo"])
         sources["demo_same_rows"] = derived(full["demo_same_rows"], full["demo"])
-        assert sources["demo_same_rows"]["extra"] == [] and sources["demo_same_rows"]["user_version"] == 3
+        assert sources["demo_same_rows"]["extra"] == [] and sources["demo_same_rows"]["user_version"] == 0
 
         def run(name: str, phone_setup, steps) -> dict:
             phone = tmp / f"phone-{name}.db"

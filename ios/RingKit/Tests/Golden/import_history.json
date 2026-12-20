@@ -4360,7 +4360,7 @@
      "rows": []
     }
    ],
-   "user_version": 0
+   "user_version": 1
   },
   "demo_plus": {
    "extra": [
@@ -4453,13 +4453,13 @@
    ],
    "file_name": "ring-2026-11-11.db",
    "from": "demo",
-   "user_version": 0
+   "user_version": 1
   },
   "demo_same_rows": {
    "extra": [],
    "file_name": "ring-2026-11-10-copy.db",
    "from": "demo",
-   "user_version": 3
+   "user_version": 0
   },
   "empty": {
    "ddl": ["CREATE TABLE samples (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts)) WITHOUT ROWID", "CREATE TABLE sleep_sessions (start TEXT PRIMARY KEY, end TEXT, wake_day TEXT)", "CREATE TABLE sleep_stages (session TEXT, ts TEXT, stage TEXT, minutes INTEGER, PRIMARY KEY (session, ts))", "CREATE TABLE raw_packets (id INTEGER PRIMARY KEY, synced_at TEXT, label TEXT, hex TEXT, batch INTEGER)", "CREATE TABLE sync_runs (synced_at TEXT PRIMARY KEY, battery INTEGER, notes TEXT, status TEXT DEFAULT 'ok')", "CREATE TABLE battery_log (ts TEXT, percent INTEGER, charging INTEGER, source TEXT,\n                                        PRIMARY KEY (ts, source))", "CREATE TABLE link_log (ts TEXT PRIMARY KEY, linked INTEGER, hid_devices INTEGER)", "CREATE TABLE morning_notes (\n  day TEXT PRIMARY KEY,                -- wake day, YYYY-MM-DD\n  created_at TEXT NOT NULL,            -- local time of the last write, YYYY-MM-DDTHH:MM\n  facts TEXT NOT NULL,                 -- JSON: the \"facts\" part of the bundle\n  note_values TEXT NOT NULL,           -- JSON: {\"values\": ..., \"local\": ...}\n  plain TEXT NOT NULL,                 -- plain_text(bundle)\n  fixed TEXT NOT NULL DEFAULT '',      -- fixed_sentence(bundle), shown under either note\n  source TEXT NOT NULL CHECK (source IN ('plain','ai')),\n  ai_text TEXT,                        -- accepted reply with values put in; NULL unless source = 'ai'\n  reason TEXT NOT NULL,                -- reason code; 'ok' when source = 'ai'\n  sent TEXT,                           -- exact stdin handed to the tool, written right BEFORE the child starts\n  sent_instructions TEXT,              -- exact note_prompt.txt content handed with it; NULL if none\n  sent_at TEXT                         -- local time the child was started, YYYY-MM-DDTHH:MM; NULL if none\n)", "CREATE TABLE past_samples (\n  kind TEXT, ts TEXT, value REAL,      -- a reading that is no longer the one shown for (kind, ts)\n  why TEXT NOT NULL,                   -- 'replaced' (a later sync), 'rebuild' (a re-parse)\n  PRIMARY KEY (kind, ts, value)        -- each value once; rows are only ever added\n)", "CREATE TABLE past_sleep (\n  start TEXT, end TEXT, wake_day TEXT, -- a night that is no longer the one shown\n  stages TEXT NOT NULL,                -- its stages as ts|stage|minutes, joined by ';'\n  why TEXT NOT NULL,                   -- 'replaced', 'refused' (worse than the stored night), 'rebuild'\n  PRIMARY KEY (start, end, stages)\n)", "CREATE INDEX idx_sleep_wake_day ON sleep_sessions(wake_day)", "CREATE INDEX idx_raw_batch ON raw_packets(batch)"],
@@ -4573,7 +4573,7 @@
      "rows": []
     }
    ],
-   "user_version": 0
+   "user_version": 1
   },
   "older": {
    "ddl": ["CREATE TABLE samples (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts))", "CREATE TABLE sleep_sessions (start TEXT PRIMARY KEY, end TEXT, wake_day TEXT)", "CREATE TABLE sleep_stages (session TEXT, ts TEXT, stage TEXT, minutes INTEGER)", "CREATE TABLE raw_packets (id INTEGER PRIMARY KEY, synced_at TEXT, label TEXT, hex TEXT)", "CREATE TABLE sync_runs (synced_at TEXT PRIMARY KEY, battery INTEGER, notes TEXT)", "CREATE TABLE link_log (ts TEXT PRIMARY KEY, linked INTEGER)"],
@@ -4781,7 +4781,7 @@
      "rows": []
     }
    ],
-   "user_version": 0
+   "user_version": 1
   }
  },
  "tables": ["samples", "sleep_sessions", "sleep_stages", "raw_packets", "sync_runs", "battery_log", "link_log", "morning_notes"]

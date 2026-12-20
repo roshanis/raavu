@@ -40,8 +40,7 @@ with synthetic golden files, never from anything else.
 **Not yet implemented** (waiting for shared schema migrations so the Mac and the
 phone stay one schema): `raw_packets.source` and `batch_uid`, re-parse grouped by `batch_uid` and
 ordered by `(synced_at, id)`, chronological replay for imports and its protected window, the
-`clock_sets` and `samples_overlap` tables, the guard's `tx_log`, `sync_runs.host`,
-`PRAGMA user_version`, and the raw-row rules in CI (no `REPLACE`/`UPDATE` on `raw_packets`).
+`clock_sets` and `samples_overlap` tables, the guard's `tx_log`, `sync_runs.host`, and the raw-row rules in CI (no `REPLACE`/`UPDATE` on `raw_packets`).
 `phone_imports` exists on the phone only for now (see "History import" below).
 
 Dependencies: `RingProtocol` → `RingTime`; `RingGuard` → `RingProtocol`, `RingTime`; `RingDecode` →

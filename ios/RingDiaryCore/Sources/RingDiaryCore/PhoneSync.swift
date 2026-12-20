@@ -636,6 +636,9 @@ public enum SyncProblem: Equatable, Sendable {
     case interrupted
     /// The phone's ring database could not be opened.
     case cannotOpenData
+    /// The phone's ring database was saved by a newer version of the app (an older build was installed
+    /// over it). It was left as it is.
+    case dataFromNewerVersion
 }
 
 /// Short lines for the Ring part of the app. Wellness wording only.
@@ -743,6 +746,8 @@ extension RingWording {
     public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
     public static let interrupted = "The sync stopped early. What arrived is saved."
     public static let cannotOpenData = "Raavu couldn't open its ring data on this phone. The Mac's summary still works."
+    public static let dataFromNewerVersion =
+        "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
 
     /// The line for a sync that did not finish, or nil when there is nothing to say.
     public static func text(for problem: SyncProblem?) -> String? {
@@ -756,6 +761,7 @@ extension RingWording {
         case .partial?: return partial
         case .interrupted?: return interrupted
         case .cannotOpenData?: return cannotOpenData
+        case .dataFromNewerVersion?: return dataFromNewerVersion
         }
     }
     public static let nothingFound =

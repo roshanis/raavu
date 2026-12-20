@@ -72,9 +72,11 @@ struct TrendsScreen: View {
                             .pickerStyle(.segmented)
                             content(index)
                                 .privacyCover(privacyMode)
-                        } else if dash.failed || ring.syncProblem == .cannotOpenData {
+                        } else if dash.failed || ring.syncProblem == .cannotOpenData || ring.syncProblem == .dataFromNewerVersion {
                             DashCard(title: "Trends") {
-                                EmptyState(TodayView.readFailed, symbol: "chart.line.uptrend.xyaxis")
+                                EmptyState(ring.syncProblem == .dataFromNewerVersion ? RingWording.dataFromNewerVersion
+                                                                                     : TodayView.readFailed,
+                                           symbol: "chart.line.uptrend.xyaxis")
                             }
                         } else if ring.phoneHasData || ring.isSyncing || dash.busy {
                             LoadingCards(text: (dash.busy || ring.isSyncing) ? "Your ring is syncing…" : "Reading your ring data…")

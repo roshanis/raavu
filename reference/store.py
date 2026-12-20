@@ -51,8 +51,31 @@ CREATE INDEX IF NOT EXISTS idx_raw_batch ON raw_packets(batch);
 LOG_BATTERY_FILE = Path(__file__).resolve().parent.parent / "archive" / "battery-history.json"
 
 
+# The database format this code writes and reads, kept in PRAGMA user_version (the phone's
+# RingSchema.formatVersion). 0 is every file from before formats were numbered; connect() brings those
+# to 1. Raise it here and in Schema.swift together, only with a migration an older version could misread.
+FORMAT_VERSION = 1
+
+
+class NewerFormatError(sqlite3.DatabaseError):
+    """The file was saved by a newer version, in a format this code does not know. It was not changed."""
+
+    def __init__(self, found: int):
+        super().__init__(f"the ring history was saved by a newer version (format {found}; this version "
+                         f"reads up to {FORMAT_VERSION}); nothing was changed")
+        self.found = found
+
+
+def stored_format(db) -> int:
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
 def connect(path) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=30.0)
+    found = stored_format(db)
+    if found > FORMAT_VERSION:
+        db.close()
+        raise NewerFormatError(found)
     old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
     if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
         db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
@@ -66,6 +89,9 @@ def connect(path) -> sqlite3.Connection:
     if "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]:
         db.execute("ALTER TABLE raw_packets ADD COLUMN batch INTEGER")  # NULL for pre-2026-11-15 rows
     db.executescript(INDEXES)
+    if stored_format(db) != FORMAT_VERSION:
+        db.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
+        db.commit()
     return db
 
 
