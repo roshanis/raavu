@@ -165,9 +165,9 @@ random, truncated and sliced inputs and check that nothing traps.
   kept as `sleep_stages_v1`; `sync_runs.status`, `link_log.hid_devices` and `raw_packets.batch` are added
   when missing). Nothing is ever dropped. The file carries a format number (`PRAGMA user_version`,
   `RingSchema.formatVersion` = 1; an older file is numbered under the write lock). A file in a newer format
-  throws `RingSchemaError.newerFormat(found:supported:)`: first from a read-only look, before any
-  read/write connection exists (so a -wal file the newer version left is never checkpointed or removed),
-  then again under the write lock. `RingDatabase.openConcurrentReader(path:)` refuses it too.
+  throws `RingSchemaError.newerFormat(found:supported:)`: the format is read inside the migration's
+  `BEGIN IMMEDIATE`, before any change, and the connection is closed (SQLite's usual upkeep, a rollback of
+  a half-done write or a -wal folded into the file, keeps every committed row). `RingDatabase.openConcurrentReader(path:)` refuses it too.
 - `SQLiteConnection` is the thin SQLite wrapper: prepared statements, one statement per call, values only
   as `SQLValue` bindings. SQL text is a `SQL` value that only a string literal can make (no interpolation),
   so no code can build SQL out of runtime values. `transaction {}` uses `BEGIN IMMEDIATE`, and a savepoint

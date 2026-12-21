@@ -369,6 +369,9 @@ def test_the_scanner_leaves_out_debug_branches_only():
     ('internal import OSLog\nlet x = 1\n', []),
     ('@_implementationOnly import os.log\n', []),
     ('import struct os.Logger\n', []),
+    ('import Foundation; import OSLog\n#if DEBUG\nlet log = Logger()\n#endif\n', []),
+    ('import Foundation;import OSLog; print("leak")\n', [1]),
+    ('import Foundation; import OSLog; let log = Logger()\n', [1]),
 ])
 def test_qualified_logging_split_over_lines_is_found_on_its_line(text, lines):
     assert log_hits(text) == lines
@@ -617,8 +620,8 @@ def test_settings_files_are_found_anywhere_in_git_and_never_outside_it(tmp_path)
     (tmp_path / "ios").mkdir()
     (tmp_path / "ios" / "Shared.xcconfig").write_text("\n")
     (tmp_path / "ios" / "Local.xcconfig.bak").write_text("DEVELOPMENT_TEAM = ZZTEAM0001\n")
+    # Staged is enough for git ls-files (no commit: commit signing may be on and its signer missing).
     subprocess.run(["git", "add", "ReleaseProbe.xcconfig", "ios/Shared.xcconfig"], cwd=tmp_path, check=True, env=env)
-    subprocess.run(["git", "commit", "-q", "-m", "x"], cwd=tmp_path, check=True, env=env)
     found = tracked_settings_files(tmp_path)
     # Fixed messages: a plain assert would print the test folder's full path.
     check(tmp_path / "ReleaseProbe.xcconfig" in found, "a tracked settings file at the repository root was missed")
@@ -630,8 +633,8 @@ def test_no_settings_file_adds_flags():
     """Every tracked .xcconfig, so a new one can't bring flags in either. A failure names the file and the
     setting only, never a line of it (the person's team or bundle id must not reach a log)."""
     files = tracked_settings_files()
-    assert IOS / "RingDiary" / "Config" / "Shared.xcconfig" in files
-    assert IOS / "RingDiary" / "Config" / "Local.xcconfig" not in files
+    check(IOS / "RingDiary" / "Config" / "Shared.xcconfig" in files, "Shared.xcconfig is not tracked")
+    check(IOS / "RingDiary" / "Config" / "Local.xcconfig" not in files, "the person's Local.xcconfig is tracked")
     problems = []
     # Shared.xcconfig brings in only the person's own Local.xcconfig (team and bundle id, not in git).
     shared = (IOS / "RingDiary" / "Config" / "Shared.xcconfig").read_text(encoding="utf-8")
@@ -752,7 +755,8 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
 
 def test_a_ci_build_split_by_a_missing_backslash_fails():
     """Codex: with a line-continuation backslash deleted, bash runs `-destination ...` as a second command,
-    and the joined check still passed."""
+    and the joined check still passed. The broken steps are made here, whatever the workflow's own wrapping:
+    the build written on one line passes, and the same build split by a line end with no backslash fails."""
     import copy
 
     import yaml
@@ -760,11 +764,17 @@ def test_a_ci_build_split_by_a_missing_backslash_fails():
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     assert ci_problems(data) == []
     for config in ("Debug", "Release"):
-        broken = copy.deepcopy(data)
-        step = next(st for st in broken["jobs"]["ios"]["steps"] if f"-configuration {config}" in str(st.get("run", "")))
-        assert "\\\n" in step["run"]
-        step["run"] = step["run"].replace("\\\n", "\n", 1)
-        assert ci_problems(broken) == [f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build"]
+        build = CI_BUILD.format(config=config)
+        head, tail = build.split(" -destination ", 1)
+        for run, ok in ((f"unset XCODE_XCCONFIG_FILE\n{build}\n", True),
+                        (f"unset XCODE_XCCONFIG_FILE\n{head} \\\n  -destination {tail}\n", True),
+                        (f"unset XCODE_XCCONFIG_FILE\n{head}\n  -destination {tail}\n", False)):
+            changed = copy.deepcopy(data)
+            step = next(st for st in changed["jobs"]["ios"]["steps"]
+                        if f"-configuration {config}" in str(st.get("run", "")))
+            step["run"] = run
+            want = [] if ok else [f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build"]
+            assert ci_problems(changed) == want
 
 
 def test_failures_never_print_a_value_or_a_path(tmp_path):
@@ -797,29 +807,93 @@ def test_failures_never_print_a_value_or_a_path(tmp_path):
         assert marker not in text and str(tmp_path) not in text
 
 
+def ask_switch_problems(sheet: str, app_files, model: str):
+    """What is wrong with the Ask sample switch, as fixed sentences or a file and line number only (never
+    a line of source, which pytest would otherwise print when an assertion fails)."""
+    problems = []
+    code = strip_comments(sheet).splitlines()
+    toggles = [i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line]
+    if len(toggles) != 1:
+        return problems + ["AskSheet.swift: expected one sample-nights switch"]
+    toggle = toggles[0]
+    if "isOn: $sample)" not in code[toggle]:
+        problems.append("AskSheet.swift: the switch is not bound to `sample`")
+    openers = [code[i].strip() for i in range(toggle, -1, -1) if code[i].strip().startswith("#if")]
+    if not openers or openers[0] != "#if DEBUG":
+        problems.append("AskSheet.swift: the switch is not directly under #if DEBUG")
+    if any(re.match(r"#if\s+(?:false|0)\b", line.strip()) for line in code):
+        problems.append("AskSheet.swift: an #if false block")
+    release = "\n".join(line for _, line in lines_outside_debug(sheet))
+    if "AskTexts.sampleToggle" in release or "$sample" in release:
+        problems.append("AskSheet.swift: the switch reaches Release builds")
+    if re.search(r"\bsample\s*=\s*true|\bsample\.toggle\(", release):
+        problems.append("AskSheet.swift: sample can turn on in Release")
+    if not re.search(r"@State private var sample = false\b", release):
+        problems.append("AskSheet.swift: sample does not start off")
+    if "AskRaavu.inputs(sample: sample," not in release:
+        problems.append("AskSheet.swift: Ask does not read its inputs through AskRaavu.inputs(sample:)")
+    # Nothing in the app reaches the made-up data any other way, except sample mode's own line on Today
+    # (`ring.isDemo ? ...`): isDemo is set only in a Debug Simulator build.
+    for path, text in app_files:
+        if path.name == "AskRaavu.swift":
+            continue
+        for number, line in lines_outside_debug(text):
+            if any(name in line for name in ("sampleNights(", "sampleTags(", "sampleDays(")):
+                if not re.search(r"\bring\.isDemo\s*\?", line):
+                    problems.append(f"{where(path, number)}: made-up data outside sample mode")
+    if re.search(r"\bisDemo\s*=\s*true", "\n".join(l for _, l in lines_outside_debug(model))):
+        problems.append("RingSyncModel.swift: isDemo can turn on in Release")
+    return problems
+
+
+def _ask_inputs():
+    sheet = (IOS / "RingDiary" / "RingDiary" / "AskSheet.swift").read_text(encoding="utf-8")
+    files = [(path, path.read_text(encoding="utf-8")) for path in app_swift_files()]
+    model = (IOS / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
+    return sheet, files, model
+
+
 def test_ask_sample_nights_switch_is_debug_only():
     """F.4: a tester's TestFlight build answers Ask from their own nights only. The "Try with sample nights"
     switch is compiled only into Debug builds (under exactly `#if DEBUG`, so Debug keeps it), `sample` can
     never turn on in Release, and the only way to the made-up data is `AskRaavu.inputs(sample:)`, whose
     behaviour AskRaavuTests checks both ways."""
-    sheet = (IOS / "RingDiary" / "RingDiary" / "AskSheet.swift").read_text(encoding="utf-8")
-    code = strip_comments(sheet).splitlines()
-    toggle = next(i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line)
-    opener = next(code[i].strip() for i in range(toggle, -1, -1) if code[i].strip().startswith("#if"))
-    assert opener == "#if DEBUG", opener
-    release = "\n".join(line for _, line in lines_outside_debug(sheet))
-    assert "AskTexts.sampleToggle" not in release
-    assert "$sample" not in release
-    assert not re.search(r"\bsample\s*=\s*true|\bsample\.toggle\(", release)
-    assert re.search(r"@State private var sample = false\b", release)
-    assert "AskRaavu.inputs(sample: sample," in release
-    # Nothing in the app reaches the made-up data any other way, except sample mode's own line on Today
-    # (`ring.isDemo ? ...`): isDemo is set only in a Debug Simulator build.
-    for path in app_swift_files():
-        if path.name == "AskRaavu.swift":
-            continue
-        for number, line in lines_outside_debug(path.read_text(encoding="utf-8")):
-            if any(name in line for name in ("sampleNights(", "sampleTags(", "sampleDays(")):
-                assert re.search(r"\bring\.isDemo\s*\?", line), f"{path.name}:{number}"
-    model = (IOS / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
-    assert not re.search(r"\bisDemo\s*=\s*true", "\n".join(l for _, l in lines_outside_debug(model)))
+    problems = ask_switch_problems(*_ask_inputs())
+    check(not problems, "\n".join(problems))
+
+
+ASK_MUTANTS = (
+    ("@State private var sample = false", "@State private var sample = false\n    let ZZMARKER0042 = AskRaavu.sampleNights(); var x = sample = true"),
+    ("#if DEBUG\n                    // Debug builds only", "#if RELEASE_ZZMARKER0042\n                    // Debug builds only"),
+    ("isOn: $sample)", "isOn: .constant(false)) // ZZMARKER0042"),
+)
+
+
+def test_ask_switch_failures_print_no_source(tmp_path):
+    """Codex: assertion rewriting printed the Swift line (with whatever it held) when the Ask check failed.
+    Each mutant fails the check in a real pytest run, and the run's whole output holds no marker."""
+    import subprocess
+    import sys
+
+    sheet, files, model = _ask_inputs()
+    for old, new in ASK_MUTANTS:
+        assert old in sheet
+        mutant = tmp_path / "mutant_AskSheet.swift"
+        mutant.write_text(sheet.replace(old, new, 1), encoding="utf-8")
+        probe = tmp_path / "test_ask_probe.py"
+        probe.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+            "from pathlib import Path\n"
+            "import test_release_safety as t\n"
+            "def test_probe():\n"
+            f"    sheet = Path({str(mutant)!r}).read_text(encoding='utf-8')\n"
+            "    _, files, model = t._ask_inputs()\n"
+            "    files = [(p, sheet if p.name == 'AskSheet.swift' else x) for p, x in files]\n"
+            "    problems = t.ask_switch_problems(sheet, files, model)\n"
+            "    t.check(not problems, '\\n'.join(problems))\n", encoding="utf-8")
+        out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
+                             cwd=tmp_path, capture_output=True, text=True)
+        assert out.returncode != 0, "the mutant passed the Ask check"
+        assert "ZZMARKER0042" not in out.stdout + out.stderr, "a failure printed source"
+

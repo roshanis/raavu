@@ -911,6 +911,7 @@ struct LastNightCard: View {
                 Module(title: "Sleep stages", info: .sleepStages) {
                     hypnogram(night)
                 }
+                .id("chart-stages")   // the sample screen "chart-stages" scrolls here
                 VStack(alignment: .leading, spacing: Space.l) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                         Text("Asleep").font(DashFont.body).foregroundStyle(Ink.secondary)
@@ -1130,8 +1131,10 @@ struct LastNightCard: View {
                         RuleMark(y: .value("14-day average", usual))
                             .foregroundStyle(Ink.secondary.opacity(0.6))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .annotation(position: .top, alignment: .leading) {
-                                Text("14-day avg \(DashboardWording.number(usual, decimals: 0))")
+                            // Kept inside the plot, so at large text sizes it never runs over the y axis numbers.
+                            .annotation(position: .top, alignment: .leading,
+                                        overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))) {
+                                Text("14-day avg\u{00A0}\(DashboardWording.number(usual, decimals: 0))")
                                     .font(DashFont.axis).foregroundStyle(Ink.secondary)
                             }
                     }
@@ -1165,6 +1168,7 @@ struct LastNightCard: View {
             .frame(height: hrHeight)
             ChartCaption(DashboardWording.Caption.overnightHR)
         }
+        .id("chart-overnight-hr")   // the sample screen "chart-overnight-hr" scrolls here
     }
 }
 
@@ -1583,6 +1587,7 @@ struct ActivityCard: View {
                            ink: Metric.activityInk, info: .stepsCalories) {
                         stepsChart(hourly)
                     }
+                    .id("chart-steps")   // the sample screen "chart-steps" scrolls here
                 }
             } else {
                 EmptyState("No step data for this day.", symbol: "figure.walk")
@@ -1670,9 +1675,10 @@ struct ActivityCard: View {
                     RuleMark(x: .value("Now", now))
                         .foregroundStyle(Ink.secondary.opacity(0.4))
                         .lineStyle(StrokeStyle(lineWidth: 1))
-                        // Kept inside the chart's frame, so it never runs into the module's title above.
+                        // Kept inside the plot across (never over the y axis numbers) and inside the chart's frame
+                        // up and down (never into the module's title above).
                         .annotation(position: .top, alignment: .center, spacing: 2,
-                                    overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                                    overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))) {
                             Text("now").font(DashFont.axis).foregroundStyle(Ink.secondary)
                         }
                 }
@@ -1687,9 +1693,10 @@ struct ActivityCard: View {
                 }
                 AxisMarks(values: thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],
                                                 names: ["00:00"], chartWidth: chartWidth, text: axisText)) { value in
-                    AxisValueLabel(centered: false, anchor: .top) {
+                    AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled) {
                         if let h = value.as(Double.self) {
                             Text(String(format: "%02d:00", Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
+                                .fixedSize()
                         }
                     }
                 }
@@ -2418,7 +2425,7 @@ struct BatteryHistory: View {
             if !battery.drain.isEmpty {
                 DisclosureGroup(isExpanded: $showDrain) {
                     Module(title: "Drain",
-                           value: battery.rate.map { "recent " + DashboardWording.number($0, decimals: 1) + " %/h" },
+                           value: battery.rate.map { "recent " + DashboardWording.number($0, decimals: 1) + "\u{00A0}%/h" },
                            ink: Metric.batteryInk) {
                         drainChart
                     }
@@ -2581,17 +2588,19 @@ struct BatteryNightRow: View {
 @AxisContentBuilder
 func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText) -> some AxisContent {
     let weeks = weeksBefore(span).filter { $0.timeIntervalSince(span.lowerBound) > 2 * 86_400 }
+    // Each date is written once, and the same text is measured and shown (formatting the date again in the
+    // view could give another day in another time zone).
     let names = weeks.map { $0.formatted(DashboardDates.dayMonth) }
     let labels = thinnedLabels(weeks, positions: weeks.map { AxisThinning.position($0, in: span) },
-                               names: names, chartWidth: chartWidth, text: text)
+                               names: names, chartWidth: chartWidth, text: text, placement: .centred)
     AxisMarks(values: weeks) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
     }
     AxisMarks(values: labels) { value in
-        AxisValueLabel(centered: false, anchor: .top) {
-            if let date = value.as(Date.self) {
-                Text(date, format: DashboardDates.dayMonth).font(DashFont.axis).foregroundStyle(Ink.secondary)
+        AxisValueLabel(centered: false, anchor: .top, collisionResolution: .disabled) {
+            if let date = value.as(Date.self), let i = weeks.firstIndex(of: date) {
+                Text(names[i]).font(DashFont.axis).foregroundStyle(Ink.secondary).fixedSize()
             }
         }
     }
