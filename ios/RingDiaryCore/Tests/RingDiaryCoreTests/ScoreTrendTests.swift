@@ -95,6 +95,7 @@ final class ScoreTrendTests: XCTestCase {
         XCTAssertEqual(StepsTrendDays(steps: [4000, 9000, 1, 0], labels: labels, inProgress: true).title(chosen: nil), "0 so far")
         let none = StepsTrendDays(steps: [nil, nil], labels: ["1 Nov", "2 Nov"], inProgress: true)
         XCTAssertNil(none.title(chosen: nil))
+        XCTAssertEqual(StepsTrendDays(steps: [120], labels: [], inProgress: false).title(chosen: nil), "latest 120")
         XCTAssertEqual(none.spoken, "No readings")
     }
 

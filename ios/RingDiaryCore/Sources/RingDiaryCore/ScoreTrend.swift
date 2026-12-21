@@ -99,7 +99,7 @@ public struct StepsTrendDays: Equatable, Sendable {
         }
         if let today { return count(today) + " so far" }
         guard let k = finished.lastIndex(where: { $0 != nil }), let steps = finished[k] else { return nil }
-        return k == labels.count - 1 ? "latest " + count(steps) : labels[k] + " · " + count(steps)
+        return k < labels.count - 1 ? labels[k] + " · " + count(steps) : "latest " + count(steps)
     }
 
     /// VoiceOver's value for the chart.
