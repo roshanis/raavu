@@ -85,7 +85,7 @@ one-file shapes are also imported as a backup into a phone with readings of its 
 refused as a backup. Every open starts from its own copy of the files as they were made. The files hold
 heart-rate and stress readings and a raw reply. After the reader, a backup import, a file that could not be
 opened and a damaged file that opened, the bytes are compared once that connection is closed; after a
-refused newer file, its content is compared instead (format, every sample, every raw reply, integrity),
+refused newer file, its content is compared instead (format, every sample, every raw reply row whole as typed values, integrity),
 since SQLite's own upkeep may change its bytes. A sound file that opens must answer every query. `tests/test_chaos_format.py` opens the same ten
 shapes with `store.connect` only, 200 files per run.
 

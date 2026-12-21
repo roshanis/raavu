@@ -19,7 +19,7 @@ import RingTime
 final class FormatChaosTests: XCTestCase {
     private var dir: URL!
     /// The raw reply rows of the file `base` made last.
-    private var lastRaw: [String] = []
+    private var lastRaw: [[SQLValue]] = []
     private let now = WallMinute(iso: "2026-12-21T07:30")!
     private var rounds: Int { (Int(ProcessInfo.processInfo.environment["CHAOS_ROUNDS"] ?? "") ?? 40) * 10 }
     private var seed: UInt64 { UInt64(ProcessInfo.processInfo.environment["CHAOS_SEED"] ?? "") ?? 20_261_221 }
@@ -58,7 +58,7 @@ final class FormatChaosTests: XCTestCase {
         var shape: Shape
         var committedFormat: Int?        // nil: not a database
         var readings: [String: Double]   // "kind ts" -> value, every committed sample (heart rate and stress)
-        var raw: [String] = []           // every committed raw reply row, whole, in id order
+        var raw: [[SQLValue]] = []       // every committed raw reply row, whole and typed, in id order
     }
 
     func test_C12_formatChaos() throws {
@@ -111,7 +111,8 @@ final class FormatChaosTests: XCTestCase {
             lastRaw = try content(db.connection).raw
             // The one reply really went in, whole and typed: id 1, its time and label as text, its bytes as a
             // blob, batch 1.
-            XCTAssertEqual(lastRaw, ["1|'\(ts(0))'|'hr:2026-01-01'|X'" + String(format: "15%02X", count % 256) + "'|1"],
+            XCTAssertEqual(lastRaw, [[.integer(1), .text(ts(0)), .text("hr:2026-01-01"),
+                                      .blob([0x15, UInt8(count % 256)]), .integer(1)]],
                            "the fixture's raw reply")
         }
         return (p, readings)
@@ -317,29 +318,25 @@ final class FormatChaosTests: XCTestCase {
     struct Content: Equatable {
         var format: Int
         var readings: [String: Double]
-        var raw: [String]
+        var raw: [[SQLValue]]
         var integrity: String?
     }
 
     struct Undecodable: Error { var row: String }
 
-    /// Every sample ("kind ts" -> value), every raw reply row whole in id order, each field quoted by its type ("id|'synced_at'|'label'|X'hex'|batch":
-    /// a replay reads them by id, time and batch, so a renumbered, re-timed or doubled reply is a change),
-    /// the format and the integrity check. Throws when a query fails (a missing table is not an empty one)
-    /// or a sample or raw row can't be read as written (a NULL or wrong-typed field, a second copy of a key).
+    /// Every sample ("kind ts" -> value), every raw reply row whole in id order as the typed values
+    /// themselves (id, synced_at, label, hex, batch), compared whole: a replay reads them by id, time and
+    /// batch, so a renumbered, re-timed, retyped or doubled reply is a change, and so is a byte after a NUL
+    /// (SQLite's quote() stops there; the app reads the whole text). Then the format and the integrity
+    /// check. Throws when a query fails (a missing table is not an empty one) or a sample can't be read as
+    /// written (a NULL or wrong-typed field, a second copy of a key).
     private func content(_ db: SQLiteConnection) throws -> Content {
         var readings: [String: Double] = [:]
         for row in try db.query("SELECT kind, ts, value FROM samples") {
             guard let k = row[0].string, let t = row[1].string, let v = row[2].double,
                   readings.updateValue(v, forKey: "\(k) \(t)") == nil else { throw Undecodable(row: "\(row)") }
         }
-        let raw = try db.query("""
-            SELECT quote(id) || '|' || quote(synced_at) || '|' || quote(label) || '|' || quote(hex) || '|' || quote(batch)
-            FROM raw_packets ORDER BY id
-            """).map { row -> String in
-            guard let text = row[0].string else { throw Undecodable(row: "\(row)") }
-            return text
-        }
+        let raw = try db.query("SELECT id, synced_at, label, hex, batch FROM raw_packets ORDER BY id")
         return Content(format: try RingSchema.storedFormat(db), readings: readings, raw: raw,
                        integrity: try db.scalar("PRAGMA integrity_check")?.string)
     }
@@ -460,11 +457,10 @@ final class FormatChaosTests: XCTestCase {
 
     private func allRows(_ db: RingDatabase) throws -> [String: Double] { try content(db.connection).readings }
 
-    /// A raw row without its id and batch ("'synced_at'|'label'|X'hex'", each quoted by type), which an
-    /// import numbers anew.
-    private static func timeLabelBytes(_ row: String) -> String {
-        let parts = row.split(separator: "|", omittingEmptySubsequences: false)
-        return parts.count == 5 ? parts[1...3].joined(separator: "|") : "?" + row
+    /// A raw row's synced_at, label and hex, typed and in that order, without the id and batch an import
+    /// numbers anew.
+    private static func timeLabelBytes(_ row: [SQLValue]) -> [SQLValue] {
+        row.count == 5 ? Array(row[1...3]) : [.text("not five columns")] + row
     }
 
     private func checkImport(_ made: Made, label: String) throws {
