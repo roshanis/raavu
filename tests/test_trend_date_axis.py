@@ -6,6 +6,7 @@ sit, is decided in RingDiaryCore (`DayAxis.labels`) and tested in Swift (`DayAxi
 days 1, 11, 20 and 30 when there is room, large text and long dates give fewer, today always stays, and
 no two dates overlap). These checks keep the app wired to it.
 """
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,8 +53,8 @@ def test_every_day_axis_knows_its_chart_width_and_text_size():
         code = (APP / name).read_text()
         n = code.count("dayAxis(")
         calls += n
-        assert code.count("chartWidth: chartWidth, text: axisText) }") == n, name
-        assert code.count("action: { chartWidth = $0 }") == n, name
+        assert code.count("dayAxis(") == len(re.findall(r"dayAxis\([^\n]*chartWidth: chartWidth, text: axisText\) \}", code)), name
+        assert code.count("action: { chartWidth = $0 }") >= n, name   # time axes read the width too
     assert calls == 4   # the score rows, the recovery charts, the steps bars and Today's week strip
 
 

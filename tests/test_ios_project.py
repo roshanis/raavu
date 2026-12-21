@@ -761,7 +761,7 @@ def test_screenshot_build_signs_without_entitlements():
     build = next(i for i, ln in enumerate(lines) if "CODE_SIGNING_ALLOWED=NO" in ln)
     # The widget's gallery pages: every page of WidgetSamples (3 small, 4 medium, 4 Lock Screen, pinned by its
     # Linux test).
-    pages = re.search(r"for page in ([\w \\\n-]+); do", text).group(1).replace("\\", " ").split()
+    pages = re.search(r"for page in (widget [\w \\\n-]+); do", text).group(1).replace("\\", " ").split()
     assert pages == ["widget", "widget-2", "widget-3", "widget-medium", "widget-medium-2", "widget-medium-3",
                      "widget-medium-4", "widget-lock", "widget-lock-2", "widget-lock-3", "widget-lock-4"]
     tests = (HERE / "ios" / "RingDiaryCore" / "Tests" / "RingDiaryCoreTests" / "WidgetFaceRulesTests.swift").read_text()

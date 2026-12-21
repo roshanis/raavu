@@ -1065,7 +1065,8 @@ struct LastNightCard: View {
                 .chartXScale(domain: nightDomain ?? night.start...night.end)
                 .chartXAxis {
                     nightClockAxis(every: 2, domain: nightDomain ?? night.start...night.end,
-                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText))
+                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText),
+                                   chartWidth: geo.size.width, text: axisText)
                 }
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
@@ -1152,7 +1153,8 @@ struct LastNightCard: View {
                 .chartYAxis { dashYAxis(threeTicks(lo...hi), text: axisText) { DashboardWording.number($0, decimals: 0) } }
                 .chartXAxis {
                     nightClockAxis(every: 2, domain: xDomain,
-                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText))
+                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText),
+                                   chartWidth: geo.size.width, text: axisText)
                 }
                 .frame(height: hrHeight)
                 .accessibilityElement(children: .ignore)
@@ -1509,6 +1511,7 @@ struct VitalStrip: View {
 // MARK: - Activity
 
 struct ActivityCard: View {
+    @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.legibilityWeight) var legibilityWeight
     /// The axis labels' text size and Bold Text, from this view's environment.
@@ -1677,9 +1680,13 @@ struct ActivityCard: View {
             .chartXScale(domain: 0.0...24.0)
             .chartYScale(domain: 0...hi)
             .chartXAxis {
-                AxisMarks(values: [0.0, 6.0, 12.0, 18.0]) { value in
+                // A line every 6 hours; at large text sizes only the labels that fit (`thinnedLabels`).
+                AxisMarks(values: [0.0, 6.0, 12.0, 18.0]) { _ in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                         .foregroundStyle(Surface.hairline)
+                }
+                AxisMarks(values: thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],
+                                                names: ["00:00"], chartWidth: chartWidth, text: axisText)) { value in
                     AxisValueLabel(centered: false, anchor: .top) {
                         if let h = value.as(Double.self) {
                             Text(String(format: "%02d:00", Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
@@ -1687,6 +1694,7 @@ struct ActivityCard: View {
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
             .chartYAxis { dashYAxis(threeTicks(0...hi), text: axisText) { Wording.steps(Int($0)) ?? "0" } }
             .frame(height: chartHeight)
             .accessibilityElement(children: .ignore)
@@ -1997,6 +2005,7 @@ struct TagFlow: Layout {
 /// One series through time, in the module pattern: title and latest value (or the crosshair's reading),
 /// the line, its caption, and a VoiceOver summary. Draws nothing when the series is empty.
 struct SeriesChart: View {
+    @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.legibilityWeight) var legibilityWeight
     /// The axis labels' text size and Bold Text, from this view's environment.
@@ -2017,7 +2026,8 @@ struct SeriesChart: View {
     var info: Explainer? = nil
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
-    private var unitSuffix: String { unit.isEmpty ? "" : " " + unit }
+    // A no-break space: at large text sizes "°C" never wraps onto a line of its own.
+    private var unitSuffix: String { unit.isEmpty ? "" : "\u{00A0}" + unit }
 
     /// The reading nearest the crosshair, if one is within the gap that would break the line.
     private var selected: ChartPoint? {
@@ -2046,7 +2056,8 @@ struct SeriesChart: View {
                 }
                 .chartXScale(domain: start...end)
                 .chartYScale(domain: domain)
-                .chartXAxis { clockAxis(every: 6) }
+                .chartXAxis { clockAxis(every: 6, domain: start...end, chartWidth: chartWidth, text: axisText) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                 .chartYAxis { dashYAxis(threeTicks(domain), text: axisText) { DashboardWording.number($0, decimals: decimals) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
@@ -2258,7 +2269,7 @@ struct TrendChart: View {
     @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
-    private var unitSuffix: String { unit.isEmpty ? "" : (unit == "%" ? "%" : " " + unit) }
+    private var unitSuffix: String { unit.isEmpty ? "" : (unit == "%" ? "%" : "\u{00A0}" + unit) }
 
     private func titleValue(_ pts: [LinePoint<String>]) -> String? {
         if let scrub {
@@ -2383,6 +2394,7 @@ struct StepsTrend: View {
 /// The Ring tab's battery history: the level line, the Nights list, and the drain dots behind "Drain
 /// details".
 struct BatteryHistory: View {
+    @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.legibilityWeight) var legibilityWeight
     /// The axis labels' text size and Bold Text, from this view's environment.
@@ -2433,7 +2445,8 @@ struct BatteryHistory: View {
             }
             .chartYScale(domain: 0...100)
             .chartXScale(domain: battery.span)
-            .chartXAxis { batteryAxis(battery.span) }
+            .chartXAxis { batteryAxis(battery.span, chartWidth: chartWidth, text: axisText) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
             .chartYAxis { dashYAxis([0, 50, 100], text: axisText) { DashboardWording.number($0, decimals: 0) + "%" } }
             .frame(height: levelHeight)
             .accessibilityElement(children: .ignore)
@@ -2463,7 +2476,8 @@ struct BatteryHistory: View {
             }
             .chartYScale(domain: 0...hi)
             .chartXScale(domain: battery.span)
-            .chartXAxis { batteryAxis(battery.span) }
+            .chartXAxis { batteryAxis(battery.span, chartWidth: chartWidth, text: axisText) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
             .chartYAxis { dashYAxis(threeTicks(0...hi), text: axisText) { DashboardWording.number($0, decimals: 1) } }
             .frame(height: drainHeight)
             .accessibilityElement(children: .ignore)
@@ -2562,10 +2576,19 @@ struct BatteryNightRow: View {
 /// last reading's day, each centred under its line. The last day itself gets no label: it sits at the
 /// chart's right edge, next to the level labels, where it would be cut off ("N…"). Nor does a week
 /// within 2 days of the first reading: its centred label would hang off the left edge.
-func batteryAxis(_ span: ClosedRange<Date>) -> some AxisContent {
-    AxisMarks(values: weeksBefore(span).filter { $0.timeIntervalSince(span.lowerBound) > 2 * 86_400 }) { value in
+/// At large text sizes only the dates that fit are labelled (`thinnedLabels`, measured on the widest
+/// date shown); every week keeps its line.
+@AxisContentBuilder
+func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText) -> some AxisContent {
+    let weeks = weeksBefore(span).filter { $0.timeIntervalSince(span.lowerBound) > 2 * 86_400 }
+    let names = weeks.map { $0.formatted(DashboardDates.dayMonth) }
+    let labels = thinnedLabels(weeks, positions: weeks.map { AxisThinning.position($0, in: span) },
+                               names: names, chartWidth: chartWidth, text: text)
+    AxisMarks(values: weeks) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
+    }
+    AxisMarks(values: labels) { value in
         AxisValueLabel(centered: false, anchor: .top) {
             if let date = value.as(Date.self) {
                 Text(date, format: DashboardDates.dayMonth).font(DashFont.axis).foregroundStyle(Ink.secondary)

@@ -50,7 +50,8 @@ def test_the_axis_is_measured_from_the_views_environment():
 
 
 def test_every_chart_view_passes_its_own_text_size_and_weight():
-    uses = ("dashYAxis(", "dayAxis(", "nightLabelRoom(", "axisText.columnWidth")
+    uses = ("dashYAxis(", "dayAxis(", "nightLabelRoom(", "axisText.columnWidth", "clockAxis(", "batteryAxis(",
+            "thinnedLabels(")
     views = []
     for path in sorted(APP.glob("*.swift")):
         if path.name == "DesignSystem.swift":
@@ -62,7 +63,7 @@ def test_every_chart_view_passes_its_own_text_size_and_weight():
             assert "@Environment(\\.dynamicTypeSize) var typeSize" in body, name
             assert "@Environment(\\.legibilityWeight) var legibilityWeight" in body, name
             assert "private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }" in body, name
-            calls = len(re.findall(r"\b(?:dashYAxis|dayAxis|nightLabelRoom)\(", body))
+            calls = len(re.findall(r"\b(?:dashYAxis|dayAxis|nightLabelRoom|clockAxis|nightClockAxis|batteryAxis|thinnedLabels)\(", body))
             assert calls == len(re.findall(r"text: axisText\)", body)), name
     assert set(views) >= {"LastNightCard", "ActivityCard", "SeriesChart", "ScoreTrendRow", "TrendChart",
                           "StepsTrend", "BatteryHistory", "SleepNightsPicture", "WeekStrip"}, views
@@ -85,3 +86,38 @@ def test_a_chart_title_value_moves_under_the_title_instead_of_being_cut():
     assert ".lineLimit(1)" not in title and "minimumScaleFactor" not in title
     # Neither line is cut vertically when the card is given a fixed height.
     assert title.count(".fixedSize(horizontal: false, vertical: true)") == 2
+
+
+def test_time_axis_labels_thin_out_instead_of_running_together():
+    """Codex: with the wider column, "00:00" (79 pt at AX3) ran into "06:00" 71 pt away. Every time axis
+    keeps all its lines and labels only what fits (`AxisThinning`, Swift tests in AxisThinningTests),
+    measured in the view's own font on the chart's real width."""
+    thin = _function(DESIGN, "func thinnedLabels<T>(")
+    assert "names.map { axisDateWidth($0, font: font) }.max()" in thin
+    assert "plotWidth: Double(chartWidth) - text.plotInset" in thin
+    assert "AxisThinning.kept(values, step: step)" in thin
+    for opener in ("func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)",
+                   "func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double, chartWidth: CGFloat,"):
+        body = _function(DESIGN, opener)
+        assert "thinnedLabels(" in body and "AxisMarks(values: labels)" in body, opener
+        assert body.count("AxisGridLine(") == 1 and "AxisMarks(values: lines)" in body or "NightAxis.lines(" in body
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    battery = _function(cards, "func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
+    assert "thinnedLabels(weeks," in battery and "AxisMarks(values: labels)" in battery and "AxisMarks(values: weeks)" in battery
+    assert "clockAxis(every: 6, domain: start...end, chartWidth: chartWidth, text: axisText)" in cards
+    assert cards.count("chartWidth: geo.size.width, text: axisText)") == 2   # both night charts
+    assert 'thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],' in cards
+    assert "clockAxis(every: 6)" not in cards and ".stride(by: .hour" not in DESIGN
+
+
+def test_a_unit_stays_with_its_number():
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    assert cards.count('"\\u{00A0}" + unit') == 2
+    assert 'unit.isEmpty ? "" : " " + unit' not in cards
+
+
+def test_the_other_charts_have_largest_text_screenshots():
+    shots = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
+    assert 'for page in night sleep-need activity day battery-nights; do\n    shot "08f-$page-largest-$look" "$page"' in shots
+    start = shots.index('content_size accessibility-extra-extra-extra-large')
+    assert start < shots.index('shot "08f-') < shots.index('content_size large', start)

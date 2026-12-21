@@ -228,6 +228,11 @@ for look in light dark; do
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
+  # The other charts at the same size (issue 182): y numbers whole, clock and date labels thinned, never
+  # running together, the sleep need ("7 h 30 m") shrunk to fit its column.
+  for page in night sleep-need activity day battery-nights; do
+    shot "08f-$page-largest-$look" "$page"
+  done
   xcrun simctl ui "$UDID" content_size large
   # Ring tab
   shot "09-battery-$look" battery           # the ring's status, battery level, drain and time left
