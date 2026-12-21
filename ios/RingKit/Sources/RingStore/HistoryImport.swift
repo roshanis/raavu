@@ -52,7 +52,8 @@ public struct HistoryImportReport: Hashable, Sendable {
     public var sourceName: String
     /// SHA-256 of the backup file, lower-case hex: its key in `phone_imports`.
     public var sha256: String
-    /// True when this file was imported before: nothing was read from it or written.
+    /// True when this file was imported before: it was checked again (format and integrity), but no rows
+    /// were merged and nothing was written.
     public var alreadyImported: Bool
     /// Rows per table (`HistoryImport.tables`); empty when `alreadyImported`.
     public var tables: [String: ImportCounts]

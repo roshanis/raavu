@@ -68,6 +68,14 @@ class NewerFormatError(sqlite3.DatabaseError):
         self.found = found
 
 
+class FormatUnknownError(sqlite3.DatabaseError):
+    """The file needs recovery and its format could not be read from a private copy (no room for the
+    copy, say). It was not opened for writing, so nothing was changed."""
+
+    def __init__(self, reason: str):
+        super().__init__(f"the ring history's format could not be read ({reason}); nothing was changed")
+
+
 def stored_format(db) -> int:
     return db.execute("PRAGMA user_version").fetchone()[0]
 
@@ -113,10 +121,30 @@ def _open(path) -> sqlite3.Connection:
         except BaseException:
             db.rollback()
             raise
+    except NewerFormatError:
+        _close_without_checkpoint(path, db)
+        raise
     except BaseException:
         db.close()
         raise
     return db
+
+
+def _close_without_checkpoint(path, db) -> None:
+    """Close a read/write connection that refused a newer file without checkpointing into the main file or
+    removing the -wal file a newer version left (Codex: one that switched the file to WAL after this
+    version's look). A read-only connection is opened first, so the read/write one is never the last to
+    close; the read-only one can't checkpoint or remove anything when it closes."""
+    guard = None
+    try:
+        guard = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30.0)
+        guard.execute("PRAGMA user_version").fetchone()
+    except sqlite3.Error:
+        pass
+    finally:
+        db.close()
+        if guard is not None:
+            guard.close()
 
 
 def _run_script(db, script: str) -> None:
@@ -138,6 +166,23 @@ def _preflight(path):
     read/write one never checkpoints or removes a -wal file (a newer version may commit one meanwhile)."""
     if str(path) == ":memory:" or not os.path.exists(path):
         return None
+    real = os.path.realpath(path)  # SQLite names the -wal and -journal after the file a link points to
+    if not os.path.exists(f"{real}-wal") and not os.path.exists(f"{real}-journal"):
+        # Cleanly closed: whole on its own, so read in place with an immutable open, which creates no -wal
+        # or -shm. A newer file is refused here with nothing new beside it.
+        try:
+            whole = sqlite3.connect(f"file:{urllib.parse.quote(real)}?mode=ro&immutable=1", uri=True)
+        except sqlite3.Error:
+            whole = None
+        if whole is not None:
+            try:
+                _check_format(whole)
+            except NewerFormatError:
+                raise
+            except sqlite3.Error:
+                pass  # not readable this way: the steps below decide
+            finally:
+                whole.close()
     try:
         look = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30.0)
     except sqlite3.OperationalError:
@@ -151,32 +196,37 @@ def _preflight(path):
     except sqlite3.Error:
         # The read-only look can't read the file as it stands: it needs recovery (a hot rollback journal
         # or a WAL that needs its -shm). Recover a private copy, never the original, and read the format
-        # there: a newer file is refused untouched; anything else goes on to the read/write open.
+        # there: a newer file is refused untouched, and so is one whose format the copy can't give.
         look.close()
         _probe_copy(path)
         return None
 
 
 def _probe_copy(path) -> None:
+    """The format of a file that needs recovery, read from a recovered private copy of it and its -wal or
+    -journal (regular files, copied by content, so a link never leads back to the original). Raises
+    NewerFormatError, or FormatUnknownError when the copy can't be made, opened or read: the original is
+    then never opened for writing."""
     import shutil
     import tempfile
 
+    real = os.path.realpath(path)
     with tempfile.TemporaryDirectory(prefix="ring-format-probe-") as tmp:
         copy = os.path.join(tmp, "probe.db")
         try:
-            shutil.copyfile(path, copy)
+            shutil.copyfile(real, copy)
             for side in ("-wal", "-journal"):
-                if os.path.exists(f"{path}{side}"):
-                    shutil.copyfile(f"{path}{side}", f"{copy}{side}")
+                if os.path.exists(f"{real}{side}"):
+                    shutil.copyfile(f"{real}{side}", f"{copy}{side}")
             probe = sqlite3.connect(copy, timeout=30.0)
-        except (OSError, sqlite3.Error):
-            return
+        except (OSError, sqlite3.Error) as e:
+            raise FormatUnknownError(type(e).__name__) from e
         try:
             _check_format(probe)
         except NewerFormatError:
             raise
-        except sqlite3.Error:
-            return
+        except sqlite3.Error as e:
+            raise FormatUnknownError(type(e).__name__) from e
         finally:
             probe.close()
 

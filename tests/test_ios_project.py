@@ -1503,6 +1503,15 @@ def test_no_backup_from_the_background():
     choose = {p.name: _code(p).count("chooseBackupFolder(") for p in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in choose.items() if n} == {"RingScreen.swift": 1, "RingSyncModel.swift": 1}
     assert "UIApplication.shared.applicationState == .active" in _code(APP / "PhoneBackupModel.swift")
+    # A history that can't be used (newer version, can't open): the buttons are off and a backup that can't
+    # run says why instead of doing nothing (rules and tests in StoreAvailability, RingDiaryCore).
+    assert "!StoreAvailability.canBackUp(ring.syncProblem)" in _code(APP / "BackupSection.swift")
+    assert "StoreAvailability.canSync(ring.syncProblem)" in _code(APP / "RingScreen.swift")
+    assert "switch TodaySource.shown(source, problem: ring.syncProblem) {" in _code(APP / "TodayView.swift")
+    backup = _function(model, "backUpNow")
+    assert "guard let store else {\n            problem = unavailable ?? StoreAvailability.backupBlockedLine(nil)" in backup
+    assert "unavailable: now.unavailable" in _function(model, "chooseFolder")
+    assert "unavailable: backupUnavailableLine" in _function(sync, "backUpNow")
 
 
 def test_backups_add_no_entitlement_or_extension():

@@ -617,6 +617,32 @@ public enum TodaySource: String, Codable, Equatable, Sendable {
         if hasMacSummary { return .mac }
         return .none
     }
+
+    /// What Today draws for `source`: nothing but the header and the line that says to update while the
+    /// phone's history is from a newer version, whatever the source (a Mac summary would suggest a sync).
+    public static func shown(_ source: TodaySource, problem: SyncProblem?) -> TodaySource {
+        problem == .dataFromNewerVersion ? .none : source
+    }
+}
+
+/// Which actions on the ring's data the Ring tab offers while the phone's ring history can't be used.
+public enum StoreAvailability {
+    /// Sync now: off while the history was saved by a newer version (a sync could only be refused). After a
+    /// failed open it stays on, because a sync opens the history again first.
+    public static func canSync(_ problem: SyncProblem?) -> Bool {
+        problem != .dataFromNewerVersion
+    }
+
+    /// Back up now: off while the history is from a newer version or can't be opened.
+    public static func canBackUp(_ problem: SyncProblem?) -> Bool {
+        problem != .dataFromNewerVersion && problem != .cannotOpenData
+    }
+
+    /// The line a backup shows when it can't run because the history isn't open (after a folder was just
+    /// chosen, say): the problem's own line, or "can't open" when there is none.
+    public static func backupBlockedLine(_ problem: SyncProblem?) -> String {
+        RingWording.text(for: problem) ?? RingWording.cannotOpenData
+    }
 }
 
 /// Why the last sync did not finish, in the terms the person can act on. The app maps the engine's
