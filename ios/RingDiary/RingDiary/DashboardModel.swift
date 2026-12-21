@@ -174,7 +174,7 @@ final class DashboardModel: ObservableObject {
             remMinutes: page.night?.totals["rem"],
             deepMinutes: page.night?.totals["deep"],
             inBedMinutes: page.night.map { Int($0.end.timeIntervalSince($0.start) / 60) },
-            recordedAt: RingWording.hourMinute(Date()),
+            recordedAt: String(WallClock.isoMinute(Date()).suffix(5)),
             build: Self.installedBuild
         )
         let result = log.record(snap)

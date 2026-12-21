@@ -26,7 +26,7 @@ public enum TimelineEventKind: String, Equatable, Sendable {
 public struct TimelineEvent: Equatable, Identifiable, Sendable {
     public var id: String { "\(kind.rawValue)-\(minuteOfDay)" }
     public let minuteOfDay: Int
-    /// 24-hour wall clock time ("06:42").
+    /// The time as shown ("06:42").
     public let timeLabel: String
     public let kind: TimelineEventKind
     public let title: String
@@ -35,7 +35,7 @@ public struct TimelineEvent: Equatable, Identifiable, Sendable {
     public init(minuteOfDay: Int, kind: TimelineEventKind, title: String, detail: String? = nil) {
         let clamped = max(0, min(1439, minuteOfDay))
         self.minuteOfDay = clamped
-        self.timeLabel = String(format: "%02d:%02d", clamped / 60, clamped % 60)
+        self.timeLabel = ClockText.minute(clamped)
         self.kind = kind
         self.title = title
         self.detail = detail
@@ -76,7 +76,7 @@ public struct DailyTimeline: Equatable, Sendable {
     /// Returns the nearest readings around `minuteOfDay` (within 35 minutes for HR/stress, plus the clock hour's steps).
     public func reading(at minuteOfDay: Int) -> TimelineReading {
         let m = max(0, min(1439, minuteOfDay))
-        let timeLabel = String(format: "%02d:%02d", m / 60, m % 60)
+        let timeLabel = ClockText.minute(m)
         let hr = nearest(in: hrPoints, to: m, maxDistance: 35).map { Int($0.value.rounded()) }
         let stressVal = nearest(in: stressPoints, to: m, maxDistance: 35).map { Int($0.value.rounded()) }
         let hour = m / 60
@@ -87,7 +87,7 @@ public struct DailyTimeline: Equatable, Sendable {
         if let stressVal { parts.append("Stress \(stressVal)") }
         if let hourSteps {
             let s = Wording.steps(hourSteps) ?? "\(hourSteps)"
-            parts.append("\(s) steps in \(String(format: "%02d:00", hour)) hour")
+            parts.append("\(s) steps in \(ClockText.hour(hour)) hour")
         }
         if parts.count == 1 {
             parts.append("No readings around this time")

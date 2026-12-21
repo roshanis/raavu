@@ -311,7 +311,7 @@ This was the first pass. Since 0.6.0 (issue 182) the label width is the shared c
 - **Grid:** horizontal hairlines at the y ticks only, and always 3 ticks. Vertical lines: intraday and overnight charts keep a dashed 0.5pt
   `Surface.hairline` line every 6h (every 2h overnight). Day-category charts (Trends) have **no vertical lines**, which fixes the off-by-half-a-day
   gridlines.
-- **X labels:** `DashFont.axis`, `Ink.secondary`, with the 24-hour labels from acb1457 and no ticks.
+- **X labels:** `DashFont.axis`, `Ink.secondary`, with the clock labels of `ClockText` ("06:00", or "6 AM" on a 12-hour phone, 0.6.0) and no ticks.
 - **Y domains:** add one helper so normal wobble does not look dramatic:
 
 ```swift
@@ -584,7 +584,7 @@ Rules in `docs/SCORES.md` "Daily tags".
     `hourly` array `busiestHour` reads), in `activityInk`. On today, add a `RuleMark(x: nowHour)` in `Ink.secondary.opacity(0.4)` with a "now"
     annotation, so the empty future is not read as zero steps. The y axis uses `dashYAxis` with 3 ticks.
   - **As of** (today only): under the details, "As of 07:42" in `footnote`/`Ink.secondary`, the time today's steps were read
-    (`RingSyncModel.stepsReadAt`, 24-hour like every other time in the app, via `RingWording.hourMinute`). On the steps chart, a `RectangleMark` from that time to now,
+    (`RingSyncModel.stepsReadAt`, in the phone's clock like every other time in the app, via `RingWording.hourMinute`). On the steps chart, a `RectangleMark` from that time to now,
     full height, in `Surface.band` (the neutral band colour, light and dark), drawn under the columns
     (`DashboardWording.unsyncedSpan`). While it shows, the chart's caption ends "Shaded: not synced yet."
     (`stepsPerHourShaded`), so the band is never read as a usual range, and the chart's VoiceOver value adds "Not synced

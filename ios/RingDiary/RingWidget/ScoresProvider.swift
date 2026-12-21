@@ -32,6 +32,7 @@ struct ScoresProvider: TimelineProvider {
     /// The gallery preview shows the made-up example, headed "Example", and never reads the entry. Otherwise
     /// the state now, or the placeholder while the keychain refuses the read.
     func getSnapshot(in context: Context, completion: @escaping (ScoresEntry) -> Void) {
+        ClockText.followPhone()
         let now = Date()
         if context.isPreview {
             completion(ScoresEntry(WidgetDisplay.previewMoment(now: now, calendar: .current)))
@@ -47,6 +48,7 @@ struct ScoresProvider: TimelineProvider {
     /// refuses the read (the phone not unlocked since it restarted), only the placeholder, and a new try in 15
     /// minutes.
     func getTimeline(in context: Context, completion: @escaping (Timeline<ScoresEntry>) -> Void) {
+        ClockText.followPhone()
         let now = Date()
         let read = Self.readSnapshot()
         // Privacy mode in the app: the placeholder, until the app writes the entry again (P2).

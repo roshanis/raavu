@@ -176,7 +176,7 @@ public enum DashboardWording {
         return hour < dayEndHour
     }
 
-    /// The Activity card's line under today's steps: "As of 07:42" (24-hour, as every time in the app).
+    /// The Activity card's line under today's steps: "As of 07:42".
     public static func stepsAsOf(_ time: String) -> String {
         "As of " + time
     }
@@ -314,13 +314,13 @@ public enum DashboardWording {
 
     /// "23:10 → 07:02"
     public static func sleepWindow(start: String, end: String) -> String? {
-        guard let a = WallClock.clock(start), let b = WallClock.clock(end) else { return nil }
+        guard let a = WallClock.shown(start), let b = WallClock.shown(end) else { return nil }
         return "\(a) → \(b)"
     }
 
     /// "Lowest 52 bpm at 03:10"
     public static func lowestHeartRate(_ bpm: Double, at iso: String) -> String {
-        "Lowest \(number(bpm, decimals: 0))\u{00A0}bpm" + (WallClock.clock(iso).map { " at \($0)" } ?? "")
+        "Lowest \(number(bpm, decimals: 0))\u{00A0}bpm" + (WallClock.shown(iso).map { " at \($0)" } ?? "")
     }
 
     // MARK: activity
@@ -341,14 +341,14 @@ public enum DashboardWording {
     public static func busiestHour(_ hourly: [Int]) -> String {
         guard let top = hourly.max(), top > 0, let h = hourly.firstIndex(of: top) else { return "No steps recorded" }
         let total = hourly.reduce(0, +)
-        return "\(Wording.steps(total) ?? "0") steps. Most in the hour from \(String(format: "%02d:00", h)): \(Wording.steps(top) ?? "0")"
+        return "\(Wording.steps(total) ?? "0") steps. Most in the hour from \(ClockText.hour(h)): \(Wording.steps(top) ?? "0")"
     }
 
     /// The steps-per-hour chart's title value: "busiest 10:00 · 962", from the same hours as
     /// `busiestHour`. Nil when no steps were recorded.
     public static func busiestTitle(_ hourly: [Int]) -> String? {
         guard let top = hourly.max(), top > 0, let h = hourly.firstIndex(of: top) else { return nil }
-        return "busiest \(String(format: "%02d:00", h)) · \(Wording.steps(top) ?? "0")"
+        return "busiest \(ClockText.hour(h)) · \(Wording.steps(top) ?? "0")"
     }
 
     // MARK: numbers

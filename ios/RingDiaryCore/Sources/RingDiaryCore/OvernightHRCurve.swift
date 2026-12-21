@@ -86,7 +86,7 @@ public enum OvernightHRCurve {
         if high - low <= steadySpreadBPM { return .steady(low: low, high: high) }
         // The first reading of the night, by time, within 2 bpm of the lowest.
         guard let first = inside.first(where: { $0.bpm <= low + nearLowestBPM }),
-              let clock = WallClock.clock(first.iso) else { return nil }
+              let clock = WallClock.shown(first.iso) else { return nil }
         return .nearLowest(clock: clock, third: third(first))
     }
 
@@ -119,7 +119,7 @@ public enum OvernightHRCurve {
               let low = readingsInside(readings, start: record.start, end: record.end).map(\.bpm).min(),
               low == chartLowest.bpm,
               let shape = shape(readings, start: record.start, end: record.end),
-              let from = WallClock.clock(record.startISO), let to = WallClock.clock(record.endISO)
+              let from = WallClock.shown(record.startISO), let to = WallClock.shown(record.endISO)
         else { return nil }
         if case .steady = shape, readings.contains(where: {
             $0.time >= record.start && $0.time <= record.end && !bpmRange.contains($0.bpm)

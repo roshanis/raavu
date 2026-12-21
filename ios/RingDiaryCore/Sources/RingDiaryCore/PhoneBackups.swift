@@ -159,7 +159,7 @@ public enum PhoneBackupPolicy {
     }
 }
 
-/// Every text of Ring tab > Your backups. Wellness wording only, 24-hour times.
+/// Every text of Ring tab > Your backups. Wellness wording only.
 public enum PhoneBackupWording {
     public static let sectionHeader = "Your backups"
 
@@ -203,13 +203,13 @@ public enum PhoneBackupWording {
         "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy, and only if this phone made it. Raavu never deletes anything in this folder. The copies are locked: only Raavu, with the key in your iCloud Keychain, can open them."
 
     /// "Not yet"; "Today 07:45"; "Yesterday 07:45"; otherwise "17 Nov 07:45" (the day in the order of
-    /// `locale`, always a 24-hour time). Days are those of `calendar`.
+    /// `locale`, the time as `ClockText` shows it). Days are those of `calendar`.
     public static func lastBackup(_ at: Date?, now: Date, calendar: Calendar = .current,
                                   locale: Locale = .current) -> String {
         guard let at else { return notYet }
         let zone = calendar.timeZone
         let iso = WallClock.isoMinute(at, timeZone: zone)
-        let clock = WallClock.clock(iso) ?? ""
+        let clock = WallClock.shown(iso) ?? ""
         let day = String(iso.prefix(10))
         if day == String(WallClock.isoMinute(now, timeZone: zone).prefix(10)) { return "Today \(clock)" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),

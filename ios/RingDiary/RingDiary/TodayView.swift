@@ -700,7 +700,7 @@ struct TodayView: View {
     @ViewBuilder func macContent(_ s: TodaySummary, proxy: ScrollViewProxy) -> some View {
         let title = macTitle(s)
         PageHeader(title: title,
-                   subtitle: "From your Mac" + (WallClock.clock(s.generatedAt).map { " · \($0)" } ?? ""),
+                   subtitle: "From your Mac" + (WallClock.shown(s.generatedAt).map { " · \($0)" } ?? ""),
                    updating: model.state == .loading)
         banners
         if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
@@ -762,7 +762,7 @@ struct TodayView: View {
 
     func sleepLine(_ d: TodaySummary.Day) -> String? {
         guard let w = d.sleepWindow, w.count == 2,
-              let a = WallClock.clock(w[0]), let b = WallClock.clock(w[1]) else { return nil }
+              let a = WallClock.shown(w[0]), let b = WallClock.shown(w[1]) else { return nil }
         return "In bed \(a) to \(b)"
     }
 
@@ -1120,7 +1120,7 @@ private struct ScoreRevisionSheet: View {
                         }
                     }
                     .dashCard()
-                    ChartCaption("Recorded at \(revision.previous.recordedAt), updated at \(revision.updatedAt). Stored only on this iPhone.")
+                    ChartCaption("Recorded at \(ClockText.shown(revision.previous.recordedAt)), updated at \(ClockText.shown(revision.updatedAt)). Stored only on this iPhone.")
                 }
                 .padding(Space.l)
             }
@@ -1250,7 +1250,7 @@ private struct DailyTimelineCard: View {
                         AxisMarks(values: [0, 6, 12, 18, 24]) { val in
                             AxisValueLabel {
                                 if let h = val.as(Int.self) {
-                                    Text(String(format: "%02d:00", h == 24 ? 0 : h))
+                                    Text(ClockText.hour(h == 24 ? 0 : h))
                                         .font(DashFont.axis)
                                         .foregroundStyle(Ink.secondary)
                                 }
@@ -1284,7 +1284,8 @@ private struct DailyTimelineCard: View {
                                     Text(ev.timeLabel)
                                         .font(DashFont.caption.monospacedDigit())
                                         .foregroundStyle(Ink.secondary)
-                                        .frame(width: 44, alignment: .leading)
+                                        .fixedSize()
+                                        .frame(minWidth: ClockText.style == .hours12 ? 62 : 44, alignment: .leading)
                                     Image(systemName: ev.kind.symbol)
                                         .font(DashFont.caption)
                                         .foregroundStyle(Ink.secondary)

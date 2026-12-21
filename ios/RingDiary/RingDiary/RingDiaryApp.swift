@@ -13,6 +13,7 @@ struct RingDiaryApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        ClockText.followPhone()
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
         // early so iOS can hand back a pending connect (state restoration).
         RingSyncModel.shared.start()
@@ -26,6 +27,7 @@ struct RingDiaryApp: App {
                 .environmentObject(health)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        ClockText.followPhone()   // the 24-Hour Time switch may have changed
                         model.reload()
                         ring.appBecameActive()
                     }

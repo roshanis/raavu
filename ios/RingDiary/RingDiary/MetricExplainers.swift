@@ -223,7 +223,7 @@ enum ExplainerText {
         ],
         howToRead: [
             .bullet(bands),
-            .bullet("Today's score reads \"In progress\" until the app has read your steps at or after 21:00, because until then it has only part of the day. A morning score is not a verdict."),
+            .bullet("Today's score reads \"In progress\" until the app has read your steps at or after \(ClockText.minute(21 * 60)), because until then it has only part of the day. A morning score is not a verdict."),
             .bullet("The steps-per-hour chart shows where your quiet hours were."),
         ],
         whatFeedsIt: [
@@ -273,7 +273,7 @@ enum ExplainerText {
             .bullet("A small difference, inside your typical night-to-night wobble, is shown in plain grey with no arrow, so it does not look like news. Bigger differences get an arrow."),
         ],
         whatFeedsIt: [
-            .text("The ring's heart rate readings between the start and end of your night. If there is no sleep record, 00:00 to 07:00 is used."),
+            .text("The ring's heart rate readings between the start and end of your night. If there is no sleep record, \(ClockText.minute(0)) to \(ClockText.minute(7 * 60)) is used."),
             .text("It feeds Readiness (25 out of 100) through its 7-night average."),
         ],
         howSure: [

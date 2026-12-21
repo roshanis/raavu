@@ -425,10 +425,10 @@ enum DashboardDates {
         return c
     }()
 
-    /// "03:00", the ring's clock: an axis label in the 24-hour style of every other time on the screen
+    /// "03:00", the ring's clock: an axis label in the style of every other time on the screen
     /// ("22:59 → 05:35", "Lowest 50 bpm at 02:29").
     static func clock(_ date: Date) -> String {
-        String(format: "%02d:00", calendar.component(.hour, from: date))
+        ClockText.hour(calendar.component(.hour, from: date))
     }
     /// "9 Nov", the ring's calendar day.
     static let dayMonth = Date.FormatStyle(timeZone: utc).day().month(.abbreviated)

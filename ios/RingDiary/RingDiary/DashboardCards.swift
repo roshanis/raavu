@@ -1555,7 +1555,7 @@ struct ActivityCard: View {
     /// `stepsReadAt`, on today's card only.
     private var asOf: Date? { isToday ? stepsReadAt : nil }
 
-    /// "As of 07:42", 24-hour like every other time in the app: the steps are what the ring had counted then.
+    /// "As of 07:42": the steps are what the ring had counted then.
     private func asOfLine(_ read: Date) -> some View {
         Text(DashboardWording.stepsAsOf(RingWording.hourMinute(read)))
             .font(.footnote).foregroundStyle(Ink.secondary)
@@ -1712,10 +1712,10 @@ struct ActivityCard: View {
                         .foregroundStyle(Surface.hairline)
                 }
                 AxisMarks(values: thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],
-                                                names: ["00:00"], chartWidth: chartWidth, text: axisText)) { value in
+                                                names: [0, 6, 12, 18].map { ClockText.hour($0) }, chartWidth: chartWidth, text: axisText)) { value in
                     AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled) {
                         if let h = value.as(Double.self) {
-                            Text(String(format: "%02d:00", Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
+                            Text(ClockText.hour(Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
                                 .fixedSize()
                         }
                     }
@@ -2532,8 +2532,8 @@ struct BatteryNightRow: View {
         .padding(.vertical, Space.s)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(BatteryWording.nightSpoken(day: BatteryWording.nightTitle(night.id),
-                                                       start: WallClock.clock(night.start),
-                                                       end: WallClock.clock(night.end),
+                                                       start: WallClock.shown(night.start),
+                                                       end: WallClock.shown(night.end),
                                                        startPercent: night.startPercent, endPercent: night.endPercent,
                                                        rate: night.rate, reason: night.reason))
     }

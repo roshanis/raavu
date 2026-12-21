@@ -4,7 +4,7 @@ import Foundation
 // records on-device:
 // 1. DataCoverageCalendar: 7-day measurement quality matrix (Sleep, HR, HRV, Steps, Temp) with tap details.
 // 2. StepPaceComparison: time-of-day step pace vs. usual weekday/weekend pace + end-of-day estimate.
-// 3. WeekendSleepComparison: weekday vs. weekend bedtime, wake time (24-hour), and sleep length.
+// 3. WeekendSleepComparison: weekday vs. weekend bedtime, wake time, and sleep length.
 // Pure wellness arithmetic; no network, no Bluetooth, no score changes, no medical claims.
 
 // MARK: - 1. Data coverage calendar
@@ -436,7 +436,7 @@ public enum WeekendSleepComparison {
 
     private static func clock(_ minuteOfDay: Int) -> String {
         let m = ((minuteOfDay % 1440) + 1440) % 1440
-        return String(format: "%02d:%02d", m / 60, m % 60)
+        return ClockText.minute(m)
     }
 
     private static func buildSummary(durShift: Int, wakeShift: Int, bedShift: Int) -> String {

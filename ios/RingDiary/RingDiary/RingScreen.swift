@@ -255,7 +255,7 @@ struct RingStatusHeader: View {
 
     /// "at 05:00" today, "at 15 Nov 05:00" on another day.
     func whenLine(_ iso: String) -> String? {
-        guard let clock = WallClock.clock(iso) else { return nil }
+        guard let clock = WallClock.shown(iso) else { return nil }
         let day = String(iso.prefix(10))
         if day == String(WallClock.isoMinute(Date()).prefix(10)) { return "at " + clock }
         return "at \(DashboardWording.shortDate(day)) \(clock)"

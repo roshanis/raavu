@@ -1,0 +1,76 @@
+import Foundation
+import XCTest
+@testable import RingDiaryCore
+
+final class ClockTextTests: XCTestCase {
+    override func tearDown() { ClockText.style = .hours24 }
+
+    func testThePhonesClockDecides() {
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_US")), .hours12)
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_GB")), .hours24)
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "de_DE")), .hours24)
+        // The person's own "24-Hour Time" switch, as iOS writes it into the locale.
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_US@hours=h23")), .hours24)
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_GB@hours=h12")), .hours12)
+    }
+
+    func testTwelveHours() {
+        let gap = "\u{00A0}"
+        for (minute, text) in [(0, "12:00 AM"), (5, "12:05 AM"), (7 * 60 + 42, "7:42 AM"), (12 * 60, "12:00 PM"),
+                               (13 * 60 + 1, "1:01 PM"), (23 * 60 + 59, "11:59 PM"), (1440, "12:00 AM")] {
+            XCTAssertEqual(ClockText.minute(minute, style: .hours12), text.replacingOccurrences(of: " ", with: gap))
+        }
+        XCTAssertEqual([0, 6, 12, 18, 24].map { ClockText.hour($0, style: .hours12) },
+                       ["12 AM", "6 AM", "12 PM", "6 PM", "12 AM"].map { $0.replacingOccurrences(of: " ", with: gap) })
+    }
+
+    func testTwentyFourHoursIsAsBefore() {
+        XCTAssertEqual(ClockText.minute(7 * 60 + 5, style: .hours24), "07:05")
+        XCTAssertEqual(ClockText.minute(1440, style: .hours24), "24:00")
+        XCTAssertEqual(ClockText.hour(6, style: .hours24), "06:00")
+    }
+
+    func testAStoredTimeIsShownAndAnythingElseIsLeftAlone() {
+        XCTAssertEqual(ClockText.shown("22:41", style: .hours12), "10:41\u{00A0}PM")
+        XCTAssertEqual(ClockText.shown("22:41", style: .hours24), "22:41")
+        for other in ["", "24:00", "7:42", "07:60", "07:42:10", "ab:cd", "–"] {
+            XCTAssertEqual(ClockText.shown(other, style: .hours12), other)
+        }
+    }
+
+    /// The sentences the screens show, on a 12-hour phone. What is calculated from stored times is the same.
+    func testTheAppsSentencesFollowTheClock() {
+        ClockText.style = .hours12
+        func plain(_ s: String?) -> String? { s?.replacingOccurrences(of: "\u{00A0}", with: " ") }
+        XCTAssertEqual(plain(DashboardWording.sleepWindow(start: "2026-11-16T22:59", end: "2026-11-17T05:35")),
+                       "10:59 PM → 5:35 AM")
+        XCTAssertEqual(plain(DashboardWording.lowestHeartRate(50, at: "2026-11-17T02:29")), "Lowest 50 bpm at 2:29 AM")
+        XCTAssertEqual(plain(AutoSyncPolicy.clock(6 * 60 + 30)), "6:30 AM")
+        var hourly = [Int](repeating: 0, count: 24)
+        hourly[14] = 962
+        XCTAssertEqual(plain(DashboardWording.busiestTitle(hourly)), "busiest 2 PM · 962")
+        XCTAssertEqual(plain(DailyTimeline(events: [], hrPoints: [], stressPoints: [], hourlySteps: hourly, loggedTags: [])
+            .reading(at: 14 * 60 + 5).summaryLine), "2:05 PM · 962 steps in 2 PM hour")
+        let utc = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(plain(RingWording.fromRing(syncedAt: Date(timeIntervalSince1970: 0), timeZone: utc)),
+                       "From your ring · 12:00 AM")
+        // Stored and calculated: untouched.
+        XCTAssertEqual(WallClock.clock("2026-11-16T22:59"), "22:59")
+        XCTAssertEqual(WallClock.isoMinute(Date(timeIntervalSince1970: 0), timeZone: utc), "1970-01-01T00:00")
+        XCTAssertEqual(TonightBedtime.clockMinute("2026-11-16T22:59"), 22 * 60 + 59)
+    }
+
+    func testTheExpiryLineFollowsAChangeOfTheClock() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let expiry = Date(timeIntervalSince1970: 1_795_000_000)   // 2026-11-18T11:06:40Z
+        func body() -> String {
+            AppExpiry.warnings(expiration: expiry, now: expiry.addingTimeInterval(-3 * 86400), calendar: calendar)
+                .map(\.body).joined()
+        }
+        XCTAssertTrue(body().contains("11:06"))
+        XCTAssertFalse(body().contains("AM"))
+        ClockText.style = .hours12
+        XCTAssertTrue(body().contains("11:06\u{00A0}AM"), body())
+    }
+}

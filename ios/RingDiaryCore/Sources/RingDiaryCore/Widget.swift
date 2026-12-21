@@ -371,7 +371,7 @@ public enum WidgetDisplay {
     }
 }
 
-/// The widget's texts, shown and spoken. Wellness wording only, times on the 24-hour clock.
+/// The widget's texts, shown and spoken. Wellness wording only, times as `ClockText` shows them.
 public enum WidgetWording {
     public static let galleryName = "Readiness and Sleep"
     public static let galleryDescription = "Today's Readiness and Sleep from your ring."
