@@ -43,3 +43,11 @@ def test_the_app_and_the_widget_follow_the_phone_before_they_draw():
 def test_the_score_history_keeps_storing_24_hour_times():
     model = (IOS / "RingDiary" / "RingDiary" / "DashboardModel.swift").read_text(encoding="utf-8")
     assert "recordedAt: String(WallClock.isoMinute(Date()).suffix(5))," in model
+
+
+def test_every_app_file_that_uses_the_clock_imports_it():
+    """The app is built only by the ios check, so a missing import is caught here first."""
+    for path in (IOS / "RingDiary").rglob("*.swift"):
+        text = path.read_text(encoding="utf-8")
+        if "ClockText." in text or "WallClock." in text:
+            assert "\nimport RingDiaryCore\n" in "\n" + text, path.name
