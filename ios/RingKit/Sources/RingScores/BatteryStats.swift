@@ -219,6 +219,14 @@ public enum BatteryStats {
         return out
     }
 
+    /// The reading the projection and "Charge soon" go by: max(readings, key=time), the first of the latest
+    /// when two sources stored one at the same second.
+    static func newest(_ readings: [BatteryReading]) -> BatteryReading? {
+        var last: BatteryReading?
+        for r in readings where last == nil || r.second > last!.second { last = r }
+        return last
+    }
+
     /// `battery_stats.projection`: readings after `now` are left out, so a page for an earlier day
     /// does not use them.
     public static func projection(_ readings: [BatteryReading], now: WallMinute) -> BatteryProjection {
@@ -226,9 +234,7 @@ public enum BatteryStats {
         let known = readings.filter { $0.second <= nowSecond }
         let nowSeconds = now.minutesSince1970 * 60
         let recent = intervals(known).filter { nowSeconds - $0.midSeconds <= windowSeconds }
-        // max(readings, key=time): the first of the latest
-        var last: BatteryReading?
-        for r in known where last == nil || r.second > last!.second { last = r }
+        let last = newest(known)
         guard !recent.isEmpty, let lastPercent = last?.percent else {
             // No estimate, but a low last reading still says "Charge soon".
             return BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,

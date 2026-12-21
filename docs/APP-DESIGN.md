@@ -631,11 +631,11 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
    - **One battery number:** the Level shows the newest of `ring.lastSync.battery` and `battery.levels.last`, by time. When it is the history
      reading, add "at 05:00". The 68% / 76% mismatch goes away without any change to the data.
 2. **Battery history**: the Level chart module, with a linear line, gradient area, no per-reading dots (only a lone reading gets one), a ringed
-   endpoint labelled "68%", and its caption. Line and area break after a whole day without a reading. The title value adds "charge soon" when
-   `battery.warn` is true and the ring was not charging. Under it, a **Nights** list (when there are nights): the title "Nights" in `DashFont.moduleTitle` as a VoiceOver
+   endpoint, and its caption. The number is in the title ("latest 68%"). Line and area break after a whole day without a reading. The title
+   and VoiceOver add "charge soon" when the warning is about that very reading and the ring was not charging (`chargeSoonAtLastLevel`). Under it, a **Nights** list (when there are nights): the title "Nights" in `DashFont.moduleTitle` as a VoiceOver
    heading, then up to 7 `BatteryNightRow`s, newest first, between hairlines: the night, named by its morning ("Night to Tue 17 Nov"), over the two times ("22:41 → 07:35")
    on the left, the result ("4.2 %/h" in `Ink.primary`, or a reason such as "On the charger that night" in `Ink.secondary`) over the levels
-   ("92% → 55%") on the right; at accessibility sizes the right half moves under the left. Each row is one VoiceOver element. Then
+   ("92% → 55%") on the right; from XXXL on the right half moves under the left. Each row is one VoiceOver element. Then
    the caption `DashboardWording.Caption.batteryNights`. Under that, `DisclosureGroup("Drain details")` holds the Drain chart: dots in `Metric.battery.opacity(0.5)` at `symbolSize(12)`, a
    domain of 0…2, and a dashed `RuleMark(y: battery.rate)` labelled "recent 1.0 %/h". Its existing caption stays.
 3. **Ring**: the `RingSettingsSection` rows. "Paired to this iPhone" uses `checkmark.circle.fill` in `Status.good`. The button labels get symbols

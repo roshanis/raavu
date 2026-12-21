@@ -4,7 +4,7 @@ import argparse
 import sqlite3
 import subprocess
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -49,6 +49,12 @@ def test_the_phone_sample_fills_every_card(tmp_path):
         assert all(p[0][:16] <= f"{DAY.isoformat()}T07:42" for p in today["intraday"][k]), k
     # The battery: a log every 3 hours, the latest not a charge, and a time-left estimate.
     assert len(data["battery"]) > 200
+    # Two breaks around one lone reading, for the picture of the line stopping at missing days.
+    days_read = sorted({p[0][:10] for p in data["battery"]})
+    lone = (DAY - timedelta(days=18)).isoformat()
+    for back, present in ((21, True), (20, False), (19, False), (17, False), (16, True)):
+        assert ((DAY - timedelta(days=back)).isoformat() in days_read) is present, back
+    assert sum(1 for p in data["battery"] if p[0].startswith(lone)) == 1
     assert data["battery_rates"]
     # The Ring tab's battery screenshot (09-battery) shows a 3-digit level next to a fast drain, so a
     # level that wraps ("10" over "0") or a "Charge soon" on a full ring shows in the screenshots.
