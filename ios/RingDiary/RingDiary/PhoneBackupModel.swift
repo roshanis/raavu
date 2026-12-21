@@ -112,8 +112,9 @@ final class PhoneBackupModel: ObservableObject {
     /// is refused, and nothing is written there). Then the first backup runs at once, with whether the phone
     /// has ring data and whether a sync runs read by `current` after the check (which can take a while), not
     /// when the folder was picked; when it cannot run, the line says why (`PhoneBackupPolicy.backUpNow`).
-    func chooseFolder(_ url: URL, store: PhoneRingStore?,
-                      current: @escaping @MainActor () -> (hasData: Bool, busy: Bool, unavailable: String?)) {
+    func chooseFolder(_ url: URL,
+                      current: @escaping @MainActor () -> (store: PhoneRingStore?, hasData: Bool, busy: Bool,
+                                                           unavailable: String?)) {
         guard !isDemo, !isSaving else { return }
         guard let bookmark = PhoneBackupFiles.bookmark(forPicked: url) else {
             problem = Self.text(.noAccess, folderInUse: false)
@@ -143,8 +144,9 @@ final class PhoneBackupModel: ObservableObject {
                 problem = Self.text(p, folderInUse: true)
                 return
             }
+            // The store too is read now, after the folder check: a retry may have opened it meanwhile.
             let now = current()
-            backUpNow(store: store, hasData: now.hasData, busy: now.busy, unavailable: now.unavailable)
+            backUpNow(store: now.store, hasData: now.hasData, busy: now.busy, unavailable: now.unavailable)
         }
     }
 
