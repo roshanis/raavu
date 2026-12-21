@@ -46,9 +46,25 @@ public final class RingDatabase {
     /// it stands (it needs recovery: a hot rollback journal, or a WAL that needs its -shm), the format is
     /// read from a recovered private copy, never by recovering the original. Anything else that goes wrong
     /// (no file yet, not a database) is left to the read/write open, which reports it as before.
+    ///
+    /// A file with no -wal and no -journal beside it (a cleanly closed one, the usual case at launch) is
+    /// whole on its own, so its format is read with an immutable read-only open first. Apple's SQLite can't
+    /// open a WAL-mode file read-only without its -shm, and without this every launch would copy the whole
+    /// ring.db to read one number.
     @discardableResult
     static func refuseNewerFormat(path: String) throws -> SQLiteConnection? {
-        guard path != ":memory:", FileManager.default.fileExists(atPath: path) else { return nil }
+        let fm = FileManager.default
+        guard path != ":memory:", fm.fileExists(atPath: path) else { return nil }
+        let clean = !fm.fileExists(atPath: path + "-wal") && !fm.fileExists(atPath: path + "-journal")
+        if clean, let whole = try? SQLiteConnection.openReadOnly(path: path) {
+            do {
+                try RingSchema.checkFormat(whole)
+            } catch let refused as RingSchemaError {
+                throw refused
+            } catch {
+                // Not readable this way: the steps below decide.
+            }
+        }
         let look: SQLiteConnection
         do {
             look = try SQLiteConnection.openConcurrentReader(path: path)
@@ -61,15 +77,19 @@ public final class RingDatabase {
         } catch let refused as RingSchemaError {
             throw refused
         } catch {
-            try probeCopy(path: path)
+            if !clean { try probeCopy(path: path) }
             return nil
         }
     }
 
+    /// The private copy's folder in the app's temporary folder: this and a random id. One left behind by an
+    /// app stopped midway is removed at the next launch (`TempCopies.probePrefix`, promise D5).
+    public static let probeFolderPrefix = "ring-format-probe-"
+
     /// Reads the format from a private copy of the file and its -wal or -journal, recovered there.
     static func probeCopy(path: String) throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("ring-format-probe-\(UUID().uuidString)")
+        let dir = fm.temporaryDirectory.appendingPathComponent("\(probeFolderPrefix)\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         let copy = dir.appendingPathComponent("probe.db").path
         do {
