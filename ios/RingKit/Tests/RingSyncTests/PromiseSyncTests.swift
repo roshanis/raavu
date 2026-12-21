@@ -121,6 +121,19 @@ final class PromiseSyncTests: XCTestCase {
         XCTAssertEqual(PinnedSearch(pin: pin).timeoutError(hold: .none), .ringNotFound)
     }
 
+    func test_R3_anAdvertisementAfterYourRingIsJudgedOnItsOwn() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        let others: [(String, RingAddress?, UUID)] = [("a copy", address(7), uuid(8)), ("another ring", address(8), uuid(9)),
+                                                      ("no address", nil, uuid(9))]
+        for (name, otherAddress, id) in others {
+            var search = PinnedSearch(pin: pin)
+            XCTAssertTrue(search.take(address: address(7), peripheralID: uuid(7)), name)
+            XCTAssertFalse(search.take(address: otherAddress, peripheralID: id), name)
+            XCTAssertTrue(search.foundPinned, name)
+            XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound, name)
+        }
+    }
+
     func test_R3_aRingThatCannotBeShownToBeYoursIsNeverPinnedSilently() {
         let pin = RingPin(address: address(7), peripheralID: uuid(7))
         // Advertising with no address and not paired: nothing could prove it later.
