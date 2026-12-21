@@ -211,7 +211,11 @@ def _probe_copy(path) -> None:
     import tempfile
 
     real = os.path.realpath(path)
-    with tempfile.TemporaryDirectory(prefix="ring-format-probe-") as tmp:
+    try:
+        folder = tempfile.TemporaryDirectory(prefix="ring-format-probe-")
+    except OSError as e:   # no temporary folder (full, or not a folder)
+        raise FormatUnknownError(type(e).__name__) from e
+    with folder as tmp:
         copy = os.path.join(tmp, "probe.db")
         try:
             shutil.copyfile(real, copy)

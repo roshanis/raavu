@@ -349,6 +349,20 @@ def test_when_the_private_copy_fails_the_original_is_never_opened_for_writing(tm
     assert path.read_bytes() == main_before and journal.read_bytes() == journal_before
 
 
+def test_when_there_is_no_temporary_folder_the_original_is_never_opened_for_writing(tmp_path, monkeypatch):
+    import tempfile
+
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION + 1)
+    journal = path.with_name("ring.db-journal")
+    main_before, journal_before = path.read_bytes(), journal.read_bytes()
+    not_a_folder = tmp_path / "not-a-folder"
+    not_a_folder.write_text("x")
+    monkeypatch.setattr(tempfile, "tempdir", str(not_a_folder))
+    with pytest.raises(store.FormatUnknownError):
+        store.connect(path)
+    assert path.read_bytes() == main_before and journal.read_bytes() == journal_before
+
+
 def test_when_the_private_copy_cant_be_read_the_original_is_never_opened_for_writing(tmp_path, monkeypatch):
     path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION)
     journal = path.with_name("ring.db-journal")
