@@ -55,15 +55,33 @@ def _snapshot(path) -> dict:
 
 
 def _base(path, rng, count):
+    """A sound file with `count` heart-rate and stress readings and one raw reply. Returns {"kind ts": value}."""
     db = store.connect(path)
     readings = {}
     for i in range(count):
         ts = f"2026-01-{1 + i // 96:02d}T{(i % 96) // 4:02d}:{15 * (i % 4):02d}"
-        readings[ts] = float(40 + rng.randrange(120))
-        db.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, ?)", (ts, readings[ts]))
+        readings[f"hr {ts}"] = float(40 + rng.randrange(120))
+        readings[f"stress {ts}"] = float(1 + rng.randrange(99))
+        db.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, ?)", (ts, readings[f"hr {ts}"]))
+        db.execute("INSERT INTO samples (kind, ts, value) VALUES ('stress', ?, ?)", (ts, readings[f"stress {ts}"]))
+    db.execute("INSERT INTO raw_packets (synced_at, label, hex, batch) VALUES ('2026-01-01T00:00', 'hr:2026-01-01', ?, 1)",
+               (f"15{count % 256:02x}",))
     db.commit()
     db.close()
     return readings
+
+
+def _content(db):
+    """Every sample {"kind ts": value}, every raw reply row and the format. A failed query raises."""
+    samples = {f"{k} {t}": v for k, t, v in db.execute("SELECT kind, ts, value FROM samples")}
+    raw = set(db.execute("SELECT label, hex FROM raw_packets"))
+    return samples, raw, db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _base_raw(readings) -> set:
+    """The raw reply row `_base` wrote, from its stress readings' count (an empty file has none)."""
+    count = sum(1 for k in readings if k.startswith("stress "))
+    return {("hr:2026-01-01", f"15{count % 256:02x}")} if count else set()
 
 
 def _raw(path):
@@ -107,7 +125,7 @@ def _make(tmp, shape, fmt, i, rng):
         w.execute("PRAGMA wal_autocheckpoint = 0")
         w.execute(f"PRAGMA user_version = {fmt}")
         w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', 'wal-only', 77)")
-        readings["wal-only"] = 77.0
+        readings["hr wal-only"] = 77.0
         cut_at = shm_before_cut = None
         if shape == "wal_torn_tail":
             # A change to the opposite number whose commit frame is cut in half: its page 1 frame is whole.
@@ -205,9 +223,10 @@ def _check(path, committed, readings, label) -> str:
         # SQLite's own upkeep may run on the way, as at any open (PR 185): every committed row stays.
         db = _raw(path)
         try:
-            assert db.execute("PRAGMA user_version").fetchone()[0] == committed, f"{label}: format changed"
-            assert dict(db.execute("SELECT ts, value FROM samples WHERE kind = 'hr'")) == readings, \
-                f"{label}: refusing a newer file changed its readings"
+            samples, raw, fmt = _content(db)
+            assert fmt == committed, f"{label}: format changed"
+            assert samples == readings, f"{label}: refusing a newer file changed its readings"
+            assert raw == _base_raw(readings), f"{label}: refusing a newer file changed its raw replies"
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", label
         finally:
             db.close()
@@ -228,8 +247,9 @@ def _check(path, committed, readings, label) -> str:
             return "damaged, opened"
         assert store.stored_format(db) == store.FORMAT_VERSION, label
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", label
-        stored = dict(db.execute("SELECT ts, value FROM samples WHERE kind = 'hr'"))
+        stored, raw, _ = _content(db)
         assert stored == readings, f"{label}: the committed readings are not what was saved"
+        assert raw == _base_raw(readings), f"{label}: the raw replies are not what was saved"
         return "opened"
     finally:
         db.close()

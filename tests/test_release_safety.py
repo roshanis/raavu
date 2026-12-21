@@ -811,17 +811,28 @@ def ask_switch_problems(sheet: str, app_files, model: str):
     """What is wrong with the Ask sample switch, as fixed sentences or a file and line number only (never
     a line of source, which pytest would otherwise print when an assertion fails)."""
     problems = []
-    code = strip_comments(sheet).splitlines()
+    code = code_only(sheet).splitlines()
     toggles = [i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line]
     if len(toggles) != 1:
         return problems + ["AskSheet.swift: expected one sample-nights switch"]
     toggle = toggles[0]
     if "isOn: $sample)" not in code[toggle]:
         problems.append("AskSheet.swift: the switch is not bound to `sample`")
-    openers = [code[i].strip() for i in range(toggle, -1, -1) if code[i].strip().startswith("#if")]
-    if not openers or openers[0] != "#if DEBUG":
-        problems.append("AskSheet.swift: the switch is not directly under #if DEBUG")
-    if any(re.match(r"#if\s+(?:false|0)\b", line.strip()) for line in code):
+    # The directives open at the switch, outermost first: exactly `#if DEBUG` (an enclosing `#if !DEBUG`
+    # would hide it from Debug too, and an `#else` branch is not Debug).
+    open_at = []
+    for line in code[:toggle]:
+        directive = line.strip()
+        if directive.startswith("#if"):
+            open_at.append(directive)
+        elif directive.startswith("#else"):   # #else and #elseif
+            if open_at:
+                open_at[-1] = directive
+        elif directive.startswith("#endif") and open_at:
+            open_at.pop()
+    if [re.sub(r"\s+", " ", d) for d in open_at] != ["#if DEBUG"]:
+        problems.append("AskSheet.swift: the switch is not under #if DEBUG alone")
+    if any(re.match(r"#(?:else)?if\s+(?:false|0)\b", line.strip()) for line in code):
         problems.append("AskSheet.swift: an #if false block")
     release = "\n".join(line for _, line in lines_outside_debug(sheet))
     if "AskTexts.sampleToggle" in release or "$sample" in release:
@@ -862,38 +873,136 @@ def test_ask_sample_nights_switch_is_debug_only():
     check(not problems, "\n".join(problems))
 
 
+def _ask_positions(sheet: str):
+    """The lines of `sheet`, and the indexes (found in `code_only`, so a commented or quoted copy never
+    counts) of the `sample` declaration, the switch, the `#if` that guards it and that `#if`'s `#endif`.
+    A position that can't be found fails with a fixed message, never the source."""
+    lines = sheet.split("\n")
+    code = code_only(sheet).split("\n")
+    check(len(code) == len(lines), "code_only changed the line count")
+    declared = [i for i, line in enumerate(code) if re.search(r"@State private var sample = false\b", line)]
+    toggles = [i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line]
+    check(len(declared) == 1 and len(toggles) == 1, "AskSheet.swift: no single sample declaration and switch")
+    toggle = toggles[0]
+    depth, opener = 0, None
+    for i in range(toggle - 1, -1, -1):   # the #if still open at the switch, skipping closed blocks
+        directive = code[i].strip()
+        if directive.startswith("#endif"):
+            depth += 1
+        elif directive.startswith("#if"):
+            if depth == 0:
+                opener = i
+                break
+            depth -= 1
+    depth, closer = 0, None
+    for i in range(toggle + 1, len(code)):
+        directive = code[i].strip()
+        if directive.startswith("#if"):
+            depth += 1
+        elif directive.startswith("#endif"):
+            if depth == 0:
+                closer = i
+                break
+            depth -= 1
+    check(opener is not None and closer is not None, "AskSheet.swift: the switch's #if or #endif not found")
+    return lines, declared[0], toggle, opener, closer
+
+
+def _after_declaration(extra: str):
+    def mutate(sheet: str) -> str:
+        lines, declared, _, _, _ = _ask_positions(sheet)
+        lines[declared] += "\n    " + extra
+        return "\n".join(lines)
+    return mutate
+
+
+def _unbound_switch(sheet: str) -> str:
+    lines, _, toggle, _, _ = _ask_positions(sheet)
+    check("isOn: $sample)" in lines[toggle], "AskSheet.swift: the switch line has no binding to replace")
+    lines[toggle] = lines[toggle].replace("isOn: $sample)", "isOn: .constant(ZZMARKER0042 == 1))", 1)
+    return "\n".join(lines)
+
+
+def _renamed_guard(sheet: str) -> str:
+    lines, _, _, opener, _ = _ask_positions(sheet)
+    lines[opener] = "#if ZZMARKER0042"
+    return "\n".join(lines)
+
+
+def _guard_inside_not_debug(sheet: str) -> str:
+    lines, _, _, opener, closer = _ask_positions(sheet)
+    lines[closer] += "\n#endif"
+    lines[opener] = "#if !DEBUG || ZZMARKER0042\n" + lines[opener]
+    return "\n".join(lines)
+
+
+# Each change, and the one fixed rule it must break. The marker is in the code (never only in a comment,
+# which the check strips), so a failure that printed source would show it. Every change is placed by the
+# positions `code_only` gives, never by the first match in the raw text (a commented copy would win).
 ASK_MUTANTS = (
-    ("@State private var sample = false", "@State private var sample = false\n    let ZZMARKER0042 = AskRaavu.sampleNights(); var x = sample = true"),
-    ("#if DEBUG\n                    // Debug builds only", "#if RELEASE_ZZMARKER0042\n                    // Debug builds only"),
-    ("isOn: $sample)", "isOn: .constant(false)) // ZZMARKER0042"),
+    (_after_declaration("func zz() { let ZZMARKER0042 = 1; sample = true }"),
+     "AskSheet.swift: sample can turn on in Release"),
+    (_after_declaration("let zz = AskRaavu.sampleNights(ZZMARKER0042)"), "made-up data outside sample mode"),
+    (_unbound_switch, "AskSheet.swift: the switch is not bound to `sample`"),
+    (_renamed_guard, "AskSheet.swift: the switch is not under #if DEBUG alone"),
+    (_guard_inside_not_debug, "AskSheet.swift: the switch is not under #if DEBUG alone"),
 )
+
+
+def test_ask_mutants_ignore_commented_copies():
+    """Codex: a commented copy of the switch or its binding, or a closed #if block before the guard, must not
+    move where a mutant edits. Each mutant on a sheet with such decoys changes the same code lines."""
+    sheet, _, _ = _ask_inputs()
+    _, _, toggle, _, _ = _ask_positions(sheet)
+    decoys = ("// Toggle(AskTexts.sampleToggle, isOn: $sample)\n// @State private var sample = false\n"
+              "#if os(iOS)\n#endif\n")
+    lines = sheet.split("\n")
+    lines[toggle] = "#if canImport(Foundation)\n#endif\n" + lines[toggle]
+    decoyed = decoys + "\n".join(lines)
+    for number, (mutate, _) in enumerate(ASK_MUTANTS, start=1):
+        plain, tricky = mutate(sheet), mutate(decoyed)
+        check(code_only(plain).count("ZZMARKER0042") == code_only(tricky).count("ZZMARKER0042") >= 1,
+              f"Ask mutant {number} edited a commented copy or the wrong block")
+
+
+def _run_ask_probe(tmp_path, sheet_text: str):
+    """Runs the real `test_ask_sample_nights_switch_is_debug_only` in a fresh pytest, with AskSheet.swift
+    replaced by `sheet_text` through `_ask_inputs`."""
+    import subprocess
+    import sys
+
+    mutant = tmp_path / "mutant_AskSheet.swift"
+    mutant.write_text(sheet_text, encoding="utf-8")
+    probe = tmp_path / "test_ask_probe.py"
+    probe.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+        "from pathlib import Path\n"
+        "import test_release_safety as t\n"
+        "_real = t._ask_inputs\n"
+        "def _mutated():\n"
+        "    _, files, model = _real()\n"
+        f"    sheet = Path({str(mutant)!r}).read_text(encoding='utf-8')\n"
+        "    return sheet, [(p, sheet if p.name == 'AskSheet.swift' else x) for p, x in files], model\n"
+        "t._ask_inputs = _mutated\n"
+        "def test_probe():\n"
+        "    t.test_ask_sample_nights_switch_is_debug_only()\n", encoding="utf-8")
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
+                          cwd=tmp_path, capture_output=True, text=True)
 
 
 def test_ask_switch_failures_print_no_source(tmp_path):
     """Codex: assertion rewriting printed the Swift line (with whatever it held) when the Ask check failed.
-    Each mutant fails the check in a real pytest run, and the run's whole output holds no marker."""
-    import subprocess
-    import sys
-
-    sheet, files, model = _ask_inputs()
-    for old, new in ASK_MUTANTS:
-        assert old in sheet
-        mutant = tmp_path / "mutant_AskSheet.swift"
-        mutant.write_text(sheet.replace(old, new, 1), encoding="utf-8")
-        probe = tmp_path / "test_ask_probe.py"
-        probe.write_text(
-            "import sys\n"
-            f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
-            "from pathlib import Path\n"
-            "import test_release_safety as t\n"
-            "def test_probe():\n"
-            f"    sheet = Path({str(mutant)!r}).read_text(encoding='utf-8')\n"
-            "    _, files, model = t._ask_inputs()\n"
-            "    files = [(p, sheet if p.name == 'AskSheet.swift' else x) for p, x in files]\n"
-            "    problems = t.ask_switch_problems(sheet, files, model)\n"
-            "    t.check(not problems, '\\n'.join(problems))\n", encoding="utf-8")
-        out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe)],
-                             cwd=tmp_path, capture_output=True, text=True)
-        assert out.returncode != 0, "the mutant passed the Ask check"
-        assert "ZZMARKER0042" not in out.stdout + out.stderr, "a failure printed source"
+    The real test runs on each mutant in a fresh pytest: it must fail as a test failure (exit 1, not a
+    collection error), name the rule the mutant breaks, and print no marker. Unchanged, it passes."""
+    sheet, _, _ = _ask_inputs()
+    check(_run_ask_probe(tmp_path, sheet).returncode == 0, "the Ask probe fails on the unchanged sheet")
+    for number, (mutate, rule) in enumerate(ASK_MUTANTS, start=1):
+        text = mutate(sheet)
+        check(text != sheet and "ZZMARKER0042" in text, f"Ask mutant {number} changed nothing")
+        out = _run_ask_probe(tmp_path, text)
+        output = out.stdout + out.stderr
+        check(out.returncode == 1, f"Ask mutant {number}: the check did not fail as a test failure")
+        check(rule in output, f"Ask mutant {number}: the failure does not name its rule")
+        check("ZZMARKER0042" not in output, f"Ask mutant {number}: a failure printed source")
 

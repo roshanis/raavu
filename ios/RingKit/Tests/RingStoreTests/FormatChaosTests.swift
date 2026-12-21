@@ -18,6 +18,8 @@ import RingTime
 
 final class FormatChaosTests: XCTestCase {
     private var dir: URL!
+    /// The raw reply rows of the file `base` made last.
+    private var lastRaw: Set<String> = []
     private let now = WallMinute(iso: "2026-12-21T07:30")!
     private var rounds: Int { (Int(ProcessInfo.processInfo.environment["CHAOS_ROUNDS"] ?? "") ?? 40) * 10 }
     private var seed: UInt64 { UInt64(ProcessInfo.processInfo.environment["CHAOS_SEED"] ?? "") ?? 20_261_221 }
@@ -55,7 +57,8 @@ final class FormatChaosTests: XCTestCase {
         var path: String
         var shape: Shape
         var committedFormat: Int?        // nil: not a database
-        var readings: [String: Double]   // ts -> heart rate committed
+        var readings: [String: Double]   // "kind ts" -> value, every committed sample (heart rate and stress)
+        var raw: Set<String> = []        // every committed raw reply row, "label|hex"
     }
 
     func test_C12_formatChaos() throws {
@@ -87,19 +90,25 @@ final class FormatChaosTests: XCTestCase {
         return t0.adding(minutes: 15 * i)!.iso
     }
 
-    /// A sound ring database written by this version, then given `format`, with `count` readings.
+    /// A sound ring database written by this version, then given `format`, with `count` heart-rate and
+    /// `count` stress readings and one raw reply.
     private func base(_ name: String, readings count: Int, rng: inout FormatRng) throws -> (String, [String: Double]) {
         let p = path(name)
         var readings: [String: Double] = [:]
         do {
             let db = try RingDatabase(path: p)
-            var rows: [SeriesPoint] = []
+            var hr: [SeriesPoint] = [], stress: [SeriesPoint] = []
             for i in 0..<count {
-                let v = Double(40 + rng.below(120))
-                readings[ts(i)] = v
-                rows.append(SeriesPoint(ts: WallMinute(iso: ts(i))!, value: v))
+                let v = Double(40 + rng.below(120)), w = Double(1 + rng.below(99))
+                readings["hr \(ts(i))"] = v
+                readings["stress \(ts(i))"] = w
+                hr.append(SeriesPoint(ts: WallMinute(iso: ts(i))!, value: v))
+                stress.append(SeriesPoint(ts: WallMinute(iso: ts(i))!, value: w))
             }
-            try db.upsertSeries(kind: "hr", rows: rows)
+            try db.upsertSeries(kind: "hr", rows: hr)
+            try db.upsertSeries(kind: "stress", rows: stress)
+            _ = try db.addRaw(syncedAt: WallMinute(iso: ts(0))!, label: "hr:2026-01-01", packets: [[0x15, UInt8(count % 256)]])
+            lastRaw = try content(db.connection).raw
         }
         return (p, readings)
     }
@@ -134,7 +143,7 @@ final class FormatChaosTests: XCTestCase {
             let (p, readings) = try base("\(name).db", readings: n, rng: &rng)
             try setFormat(format, try SQLiteConnection(path: p))
             for side in ["-wal", "-shm", "-journal"] { try? FileManager.default.removeItem(atPath: p + side) }
-            return Made(path: p, shape: shape, committedFormat: format, readings: readings)
+            return Made(path: p, shape: shape, committedFormat: format, readings: readings, raw: lastRaw)
         case .walCheckpointed:
             let (p, readings) = try base("\(name).db", readings: n, rng: &rng)
             do {
@@ -146,7 +155,7 @@ final class FormatChaosTests: XCTestCase {
             // alone (every frame already copied back).
             XCTAssertEqual(Self.size(p + "-wal"), 0, "walCheckpointed: frames left in the -wal")
             for side in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: p + side) }
-            return Made(path: p, shape: shape, committedFormat: format, readings: readings)
+            return Made(path: p, shape: shape, committedFormat: format, readings: readings, raw: lastRaw)
         case .walWithShm, .walNoShm, .walStaleShm, .walTornTail:
             let (live, before) = try base("\(name)-live.db", readings: n, rng: &rng)
             var readings = before
@@ -157,7 +166,7 @@ final class FormatChaosTests: XCTestCase {
             // a reading committed only in the -wal
             let extra = ts(1000 + round)
             try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', '\(extra)', 77)"))
-            readings[extra] = 77
+            readings["hr \(extra)"] = 77
             let p = path("\(name).db")
             let withShm = shape == .walWithShm || shape == .walTornTail
             var cutAt: Int?
@@ -201,7 +210,7 @@ final class FormatChaosTests: XCTestCase {
             if shape == .walStaleShm {
                 try Data(rng.bytes(32_768)).write(to: URL(fileURLWithPath: p + "-shm"))
             }
-            return Made(path: p, shape: shape, committedFormat: format, readings: readings)
+            return Made(path: p, shape: shape, committedFormat: format, readings: readings, raw: lastRaw)
         case .hotJournal:
             let (live, readings) = try base("\(name)-live.db", readings: n, rng: &rng)
             let writer = try SQLiteConnection(path: live)
@@ -237,7 +246,7 @@ final class FormatChaosTests: XCTestCase {
             try handle.close()
             let header = try Data(contentsOf: URL(fileURLWithPath: p))
             XCTAssertEqual(Int(Int32(bitPattern: Self.be32(header, 60))), other, "hotJournal: the file does not hold the other number")
-            return Made(path: p, shape: shape, committedFormat: format, readings: readings)
+            return Made(path: p, shape: shape, committedFormat: format, readings: readings, raw: lastRaw)
         case .garbage:
             let p = path("\(name).db")
             var bytes = rng.bytes(512 * (1 + rng.below(16)))
@@ -299,37 +308,47 @@ final class FormatChaosTests: XCTestCase {
         shape == .walCheckpointed && (error as? SQLiteError)?.code == 14   // SQLITE_CANTOPEN
     }
 
-    /// Opens the reader, reads, and lets it go before returning, so a change made on close counts.
-    private func readWithReader(_ p: String) -> Result<(readings: [String: Double], format: Int), Error> {
-        Result {
-            let reader = try RingDatabase.openConcurrentReader(path: p)
-            return (try hrRows(reader), try RingSchema.storedFormat(reader.connection))
-        }
+    private enum Read { case refused(Error), queryFailed(Error), read(Content) }
+
+    struct Content: Equatable {
+        var format: Int
+        var readings: [String: Double]
+        var raw: Set<String>
+        var integrity: String?
     }
 
-    private enum Open { case refused(Error), opened(readings: [String: Double], format: Int, integrity: String?) }
+    /// Every sample ("kind ts" -> value), every raw reply row, the format and the integrity check. Throws
+    /// when a query fails (a missing table is not an empty one).
+    private func content(_ db: SQLiteConnection) throws -> Content {
+        var readings: [String: Double] = [:]
+        for row in try db.query("SELECT kind, ts, value FROM samples") {
+            if let k = row[0].string, let t = row[1].string, let v = row[2].double { readings["\(k) \(t)"] = v }
+        }
+        let raw = Set(try db.query("SELECT label || '|' || quote(hex) FROM raw_packets").compactMap { $0[0].string })
+        return Content(format: try RingSchema.storedFormat(db), readings: readings, raw: raw,
+                       integrity: try db.scalar("PRAGMA integrity_check")?.string)
+    }
+
+    /// Opens the reader, reads, and lets it go before returning, so a change made on close counts. A
+    /// refusal is only what the open itself threw.
+    private func readWithReader(_ p: String) -> Read {
+        let reader: RingDatabase
+        do { reader = try RingDatabase.openConcurrentReader(path: p) } catch { return .refused(error) }
+        do { return .read(try content(reader.connection)) } catch { return .queryFailed(error) }
+    }
+
+    private enum Open { case refused(Error), queryFailed(Error), opened(Content) }
 
     /// Opens as the phone opens its own database, reads, and lets it go before returning.
     private func openAsPhone(_ p: String) -> Open {
-        do {
-            let db = try RingDatabase(path: p)
-            let integrity = try? db.connection.scalar("PRAGMA integrity_check")?.string
-            let readings = (try? hrRows(db)) ?? [:]
-            let format = (try? RingSchema.storedFormat(db.connection)) ?? Int.min
-            return .opened(readings: readings, format: format, integrity: integrity)
-        } catch {
-            return .refused(error)
-        }
+        let db: RingDatabase
+        do { db = try RingDatabase(path: p) } catch { return .refused(error) }
+        do { return .opened(try content(db.connection)) } catch { return .queryFailed(error) }
     }
 
     /// What a file holds as committed, read with a plain connection (after any upkeep it needs).
-    private func committedContent(_ p: String) -> (format: Int?, readings: [String: Double], integrity: String?) {
-        guard let db = try? SQLiteConnection(path: p) else { return (nil, [:], nil) }
-        var readings: [String: Double] = [:]
-        for row in (try? db.query("SELECT ts, value FROM samples WHERE kind = 'hr'")) ?? [] {
-            if let t = row[0].string, let v = row[1].double { readings[t] = v }
-        }
-        return (try? RingSchema.storedFormat(db), readings, try? db.scalar("PRAGMA integrity_check")?.string)
+    private func committedContent(_ p: String) -> Result<Content, Error> {
+        Result { try content(try SQLiteConnection(path: p)) }
     }
 
     private func check(_ made: Made, label: String, rng: inout FormatRng) throws -> String {
@@ -352,9 +371,9 @@ final class FormatChaosTests: XCTestCase {
             if Self.readerShapes.contains(made.shape) {
                 try restore(p, start)
                 switch readWithReader(p) {
-                case .success: XCTFail("C12 \(label): the reader opened a newer file")
-                case .failure(let error) where Self.readerCantOpenAlone(error, made.shape): break
-                case .failure(let error):
+                case .read, .queryFailed: XCTFail("C12 \(label): the reader opened a newer file")
+                case .refused(let error) where Self.readerCantOpenAlone(error, made.shape): break
+                case .refused(let error):
                     XCTAssertEqual(error as? RingSchemaError, .newerFormat(found: f, supported: RingSchema.formatVersion),
                                    "C12 \(label): the reader's error")
                 }
@@ -362,17 +381,21 @@ final class FormatChaosTests: XCTestCase {
             }
             try restore(p, start)
             switch openAsPhone(p) {
-            case .opened: XCTFail("C12 \(label): a newer file was opened")
+            case .opened, .queryFailed: XCTFail("C12 \(label): a newer file was opened")
             case .refused(let error):
                 XCTAssertEqual(error as? RingSchemaError, .newerFormat(found: f, supported: RingSchema.formatVersion),
                                "C12 \(label): refused, but not as newer")
             }
             // SQLite's own upkeep may run on the way (a half-done write rolled back, a -wal folded in), as at
             // any open (PR 185): every committed row of the newer version stays as it was.
-            let kept = committedContent(p)
-            XCTAssertEqual(kept.format, f, "C12 \(label): refusing a newer file changed its format")
-            XCTAssertEqual(kept.readings, made.readings, "C12 \(label): refusing a newer file changed its readings")
-            XCTAssertEqual(kept.integrity, "ok", "C12 \(label): refusing a newer file damaged it")
+            switch committedContent(p) {
+            case .failure(let error): XCTFail("C12 \(label): a refused newer file can't be read: \(error)")
+            case .success(let kept):
+                XCTAssertEqual(kept.format, f, "C12 \(label): refusing a newer file changed its format")
+                XCTAssertEqual(kept.readings, made.readings, "C12 \(label): refusing a newer file changed its readings")
+                XCTAssertEqual(kept.raw, made.raw, "C12 \(label): refusing a newer file changed its raw replies")
+                XCTAssertEqual(kept.integrity, "ok", "C12 \(label): refusing a newer file damaged it")
+            }
             return "refused newer"
         }
 
@@ -380,10 +403,12 @@ final class FormatChaosTests: XCTestCase {
         if let f = committed, Self.readerShapes.contains(made.shape) {
             try restore(p, start)
             switch readWithReader(p) {
-            case .failure(let error) where Self.readerCantOpenAlone(error, made.shape): break
-            case .failure(let error): XCTFail("C12 \(label): the reader did not open a sound file: \(error)")
-            case .success(let read):
+            case .refused(let error) where Self.readerCantOpenAlone(error, made.shape): break
+            case .refused(let error): XCTFail("C12 \(label): the reader did not open a sound file: \(error)")
+            case .queryFailed(let error): XCTFail("C12 \(label): the reader opened but could not read: \(error)")
+            case .read(let read):
                 XCTAssertEqual(read.readings, made.readings, "C12 \(label): the reader's readings")
+                XCTAssertEqual(read.raw, made.raw, "C12 \(label): the reader's raw replies")
                 XCTAssertEqual(read.format, f, "C12 \(label): the reader numbered the file")
             }
             XCTAssertEqual(snapshot(p), before, "C12 \(label): the reader changed the file")
@@ -396,26 +421,28 @@ final class FormatChaosTests: XCTestCase {
             XCTAssertNil(committed, "C12 \(label): a sound file of format \(committed ?? 0) did not open: \(error)")
             XCTAssertEqual(snapshot(p), before, "C12 \(label): a file that could not be opened was changed")
             return "not a database"
-        case .opened(let readings, let format, let integrity):
+        case .queryFailed(let error):
             guard committed != nil else {
                 // A damaged file that SQLite opened anyway is never written to or replaced.
                 XCTAssertEqual(snapshot(p), before, "C12 \(label): a damaged file was opened and changed")
                 return "damaged, opened"
             }
-            XCTAssertEqual(format, RingSchema.formatVersion, "C12 \(label): not numbered")
-            XCTAssertEqual(integrity, "ok", "C12 \(label): integrity")
-            XCTAssertEqual(readings, made.readings, "C12 \(label): the committed readings are not what was saved")
+            XCTFail("C12 \(label): a sound file opened but could not be read: \(error)")
+            return "opened"
+        case .opened(let read):
+            guard committed != nil else {
+                XCTAssertEqual(snapshot(p), before, "C12 \(label): a damaged file was opened and changed")
+                return "damaged, opened"
+            }
+            XCTAssertEqual(read.format, RingSchema.formatVersion, "C12 \(label): not numbered")
+            XCTAssertEqual(read.integrity, "ok", "C12 \(label): integrity")
+            XCTAssertEqual(read.readings, made.readings, "C12 \(label): the committed readings are not what was saved")
+            XCTAssertEqual(read.raw, made.raw, "C12 \(label): the raw replies are not what was saved")
             return "opened"
         }
     }
 
-    private func hrRows(_ db: RingDatabase) throws -> [String: Double] {
-        var out: [String: Double] = [:]
-        for row in try db.connection.query("SELECT ts, value FROM samples WHERE kind = 'hr'") {
-            if let t = row[0].string, let v = row[1].double { out[t] = v }
-        }
-        return out
-    }
+    private func allRows(_ db: RingDatabase) throws -> [String: Double] { try content(db.connection).readings }
 
     private func checkImport(_ made: Made, label: String) throws {
         // A phone with readings of its own (2025, so they never meet the backup's).
@@ -423,7 +450,7 @@ final class FormatChaosTests: XCTestCase {
         let own = [SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:00")!, value: 51),
                    SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:15")!, value: 52)]
         try phone.upsertSeries(kind: "hr", rows: own)
-        let phoneBefore = try hrRows(phone)
+        let phoneBefore = try allRows(phone)
         let ledgerBefore = try phone.historyImports().count
         do {
             let report = try phone.importHistory(fromBackupAt: made.path, now: now)
@@ -434,7 +461,7 @@ final class FormatChaosTests: XCTestCase {
             // A zero-byte file is a database to SQLite, but no backup: none of the required tables.
             XCTAssertNotEqual(made.shape, .emptyFile, "C12 \(label): an empty file was imported as a backup")
             // Every reading of the backup arrived, and the phone's own stayed.
-            XCTAssertEqual(try hrRows(phone), phoneBefore.merging(made.readings) { mine, _ in mine },
+            XCTAssertEqual(try allRows(phone), phoneBefore.merging(made.readings) { mine, _ in mine },
                            "C12 \(label): the imported readings")
         } catch let error as HistoryImportError {
             if let f = made.committedFormat, f > RingSchema.formatVersion {
@@ -447,7 +474,7 @@ final class FormatChaosTests: XCTestCase {
             } else if made.committedFormat != nil {
                 XCTFail("C12 \(label): a sound backup was refused: \(error)")
             }
-            XCTAssertEqual(try hrRows(phone), phoneBefore, "C12 \(label): a refused import changed the phone")
+            XCTAssertEqual(try allRows(phone), phoneBefore, "C12 \(label): a refused import changed the phone")
             XCTAssertEqual(try phone.historyImports().count, ledgerBefore, "C12 \(label): a refused import was logged")
         }
     }

@@ -12,7 +12,13 @@ if [[ ! -x .venv/bin/python ]]; then
 fi
 LOG="sync-$(date +%Y%m%d-%H%M%S).txt"
 PYTHONUNBUFFERED=1 .venv/bin/python reference/ring_sync.py 2>&1 | grep --line-buffered -vE 'Did not expect this packet|^Details:' | tee "$LOG"
-if [[ ${pipestatus[1]} -ne 0 ]]; then
+SYNC_STATUS=${pipestatus[1]}
+if [[ $SYNC_STATUS -eq 3 ]]; then
+  # ring_sync.py's NEWER_FORMAT_EXIT: ring.db is from a newer version. Bluetooth has nothing to do with it.
+  echo "SYNC NOT RUN. Update Raavu on this Mac, then sync again." | tee -a "$LOG"
+  exit 1
+fi
+if [[ $SYNC_STATUS -ne 0 ]]; then
   echo "SYNC FAILED. Put the ring on, keep it near the Mac, and rerun." | tee -a "$LOG"
   exit 1
 fi
