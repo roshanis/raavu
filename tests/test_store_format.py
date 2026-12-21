@@ -293,3 +293,39 @@ def test_two_opens_at_once_both_succeed(tmp_path):
     assert not any(t.is_alive() for t in threads)
     assert errors == []
     assert len(done) == 4
+
+
+def test_the_mac_sync_refuses_a_newer_file_with_the_update_line(tmp_path, monkeypatch, capsys):
+    """Codex on 91f9cf7: a refusal was a traceback, and ring_sync.sh then gave Bluetooth advice. Now
+    ring_sync.py prints the update line and exits with NEWER_FORMAT_EXIT before any Bluetooth."""
+    import sys
+
+    import ring_sync
+
+    path = tmp_path / "ring.db"
+    store.connect(path).close()
+    _set_format(path, store.FORMAT_VERSION + 1)
+
+    def no_bluetooth(*a, **k):
+        raise AssertionError("must not look for the ring")
+
+    monkeypatch.setattr(ring_sync, "connected_ring", no_bluetooth)
+    monkeypatch.setattr(sys, "argv", ["ring_sync.py", "--db", str(path)])
+    with pytest.raises(SystemExit) as stop:
+        ring_sync.main()
+    assert stop.value.code == ring_sync.NEWER_FORMAT_EXIT == 3
+    assert "Update Raavu to open it" in capsys.readouterr().out
+    assert _format(path) == store.FORMAT_VERSION + 1
+
+
+def test_the_phone_does_not_swallow_a_newer_format_from_the_reader():
+    """Codex on 91f9cf7: the concurrent reader's refusal went through `try?` and the app opened the history
+    anyway. A RingSchemaError now reaches openStoreIfNeeded (`.dataFromNewerVersion`); other reader failures
+    still leave the history working without a reader."""
+    phone = (ROOT / "ios" / "RingDiary" / "RingDiary" / "PhoneRingStore.swift").read_text(encoding="utf-8")
+    opener = phone[phone.index("static func open() throws -> PhoneRingStore {"):]
+    opener = opener[:opener.index("\n    }\n")]
+    assert "try? RingHistory.openConcurrentReader" not in opener
+    assert "reader = try RingHistory.openConcurrentReader(path: file.path)" in opener
+    assert "} catch let newer as RingSchemaError {\n                throw newer" in opener
+    assert "} catch {\n                reader = nil" in opener
