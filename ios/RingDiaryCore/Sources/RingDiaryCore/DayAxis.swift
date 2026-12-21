@@ -110,7 +110,8 @@ public enum AxisColumn {
 /// Which labels a time axis draws so that none runs into the next (Codex, issue 182: at large text sizes the
 /// wider y axis column left "00:00" 79 points wide with 71 points between six-hour lines). The lines all
 /// stay; only their labels thin out: every label from the first, or every second, third, and so on. The
-/// clock, night and battery axes start each label at its line and run it to the right.
+/// clock and night axes start each label at its line and run it to the right (`Placement.fromLine`); the
+/// battery axis centres each date on its line (`Placement.centred`).
 public enum AxisThinning {
     /// The smallest step (1 is every label) at which labels that far apart are at least `labelWidth` +
     /// `gap` points apart, for labels at `positions` (each a share of the plot's width, 0 to 1, in order) on
