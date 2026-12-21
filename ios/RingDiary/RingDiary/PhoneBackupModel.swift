@@ -113,7 +113,7 @@ final class PhoneBackupModel: ObservableObject {
     /// has ring data and whether a sync runs read by `current` after the check (which can take a while), not
     /// when the folder was picked; when it cannot run, the line says why (`PhoneBackupPolicy.backUpNow`).
     func chooseFolder(_ url: URL, store: PhoneRingStore?,
-                      current: @escaping @MainActor () -> (hasData: Bool, busy: Bool)) {
+                      current: @escaping @MainActor () -> (hasData: Bool, busy: Bool, unavailable: String?)) {
         guard !isDemo, !isSaving else { return }
         guard let bookmark = PhoneBackupFiles.bookmark(forPicked: url) else {
             problem = Self.text(.noAccess, folderInUse: false)
@@ -144,7 +144,7 @@ final class PhoneBackupModel: ObservableObject {
                 return
             }
             let now = current()
-            backUpNow(store: store, hasData: now.hasData, busy: now.busy)
+            backUpNow(store: store, hasData: now.hasData, busy: now.busy, unavailable: now.unavailable)
         }
     }
 
@@ -197,9 +197,15 @@ final class PhoneBackupModel: ObservableObject {
 
     /// Saves a backup now, if `PhoneBackupPolicy.backUpNow` allows it (the app in front, nothing else
     /// running on the ring's data, a folder, some ring data on the phone); otherwise shows the line it gives.
-    func backUpNow(store: PhoneRingStore?, hasData: Bool, busy: Bool) {
+    /// With no open history (`store` nil) it shows `unavailable`, the reason (`StoreAvailability`), never
+    /// nothing.
+    func backUpNow(store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?) {
         let foreground = UIApplication.shared.applicationState == .active
-        guard !isDemo, !isSaving, let store, let bookmark = defaults.data(forKey: Key.bookmark) else { return }
+        guard !isDemo, !isSaving, let bookmark = defaults.data(forKey: Key.bookmark) else { return }
+        guard let store else {
+            problem = unavailable ?? StoreAvailability.backupBlockedLine(nil)
+            return
+        }
         switch PhoneBackupPolicy.backUpNow(foreground: foreground, busy: busy, hasFolder: true, hasData: hasData) {
         case .backUp:
             break

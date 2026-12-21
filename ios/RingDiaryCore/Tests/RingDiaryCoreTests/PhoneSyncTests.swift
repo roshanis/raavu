@@ -1456,6 +1456,31 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(TodaySource.choose(phoneHasData: false, hasMacSummary: false), .none)
     }
 
+    func testANewerHistoryShowsNoSourceAtAll() {
+        // Codex: Today must not show a Mac summary that says "Sync the ring from this phone" next to the
+        // update line. Every source, with and without the problem.
+        for source in [TodaySource.ring, .mac, .none] {
+            XCTAssertEqual(TodaySource.shown(source, problem: .dataFromNewerVersion), .none, "\(source)")
+            XCTAssertEqual(TodaySource.shown(source, problem: nil), source, "\(source)")
+            XCTAssertEqual(TodaySource.shown(source, problem: .cannotOpenData), source, "\(source)")
+            XCTAssertEqual(TodaySource.shown(source, problem: .notFound), source, "\(source)")
+        }
+    }
+
+    func testBlockedHistoryTurnsOffSyncAndBackup() {
+        XCTAssertFalse(StoreAvailability.canSync(.dataFromNewerVersion))
+        XCTAssertTrue(StoreAvailability.canSync(.cannotOpenData))   // a sync opens the history again first
+        XCTAssertTrue(StoreAvailability.canSync(nil))
+        XCTAssertTrue(StoreAvailability.canSync(.notFound))
+        XCTAssertFalse(StoreAvailability.canBackUp(.dataFromNewerVersion))
+        XCTAssertFalse(StoreAvailability.canBackUp(.cannotOpenData))
+        XCTAssertTrue(StoreAvailability.canBackUp(nil))
+        XCTAssertTrue(StoreAvailability.canBackUp(.partial))
+        XCTAssertEqual(StoreAvailability.backupBlockedLine(.dataFromNewerVersion), RingWording.text(for: .dataFromNewerVersion))
+        XCTAssertEqual(StoreAvailability.backupBlockedLine(nil), RingWording.cannotOpenData)
+        XCTAssertTrue(StoreAvailability.backupBlockedLine(.dataFromNewerVersion).contains("newer version"))
+    }
+
     func testThePersonCanCompareWithTheMac() {
         XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: true, preferred: .mac), .mac)
         // A choice that has nothing to show falls back.

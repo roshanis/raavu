@@ -1418,7 +1418,8 @@ final class RingSyncModel: ObservableObject {
         guard !isDemo else { return }
         start()
         backups.chooseFolder(url, store: store) { [weak self] in
-            (hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true)
+            (hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
+             unavailable: self?.backupUnavailableLine)
         }
     }
 
@@ -1426,7 +1427,12 @@ final class RingSyncModel: ObservableObject {
     func backUpNow() {
         guard !isDemo else { return }
         start()
-        backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup)
+        backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
+    }
+
+    /// Why a backup can't run now, when the history isn't open; nil when it is.
+    private var backupUnavailableLine: String? {
+        store == nil ? StoreAvailability.backupBlockedLine(syncProblem) : nil
     }
 
     /// The size of the phone's database now, for the alert before the folder picker (0 when unknown).

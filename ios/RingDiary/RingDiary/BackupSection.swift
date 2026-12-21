@@ -35,7 +35,7 @@ struct BackupSection: View {
                 } label: {
                     Label(PhoneBackupWording.backUpNow, systemImage: "square.and.arrow.up")
                 }
-                .disabled(busy || !ring.phoneHasData)
+                .disabled(busy || !ring.phoneHasData || !StoreAvailability.canBackUp(ring.syncProblem))
                 chooseButton(PhoneBackupWording.chooseAnother, symbol: "folder")
                 restoreButton
                 restoreStatusRows
