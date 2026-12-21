@@ -8,6 +8,10 @@ Labels (as stored in raw_packets):
   stress:<YYYY-MM-DD>   0x37 replies for that day
   big:<name>            big-data V2 frames/chunks; days_ago is relative to `at`,
                         the moment the reply arrived (not the sync start)
+  held:<label>          kept raw only, never decoded, live or on a re-parse: the
+                        phone holds a V2 reply whose request went out on one ring
+                        date and whose last packet came on the next (issue 191).
+                        Any other unknown kind is likewise kept raw and writes nothing.
 
 Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
 the phone's when the reply began to arrive (synced_at, read with the same instant). The phone writes it only when it is not zero, after

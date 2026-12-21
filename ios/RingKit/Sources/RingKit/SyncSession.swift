@@ -98,13 +98,16 @@ public final class RingSyncSession {
     /// went out); `receivedAt` is when the reply arrived by the phone's clock (raw_packets.synced_at).
     /// `ringMinutes`, how far the ring's clock was ahead of the phone's then, is added to the label when it
     /// is not zero (`RingLabel`); a value that is not a whole number of quarter hours within 26 hours throws.
-    /// Returns nil, and stores nothing, for a request whose reply is not history.
+    /// `hold`: keep the reply raw only, under its label with "held:" in front (`RingLabel.heldPrefix`),
+    /// which ingest and a replay never decode (the engine holds a V2 reply that spanned the ring's
+    /// midnight). Returns nil, and stores nothing, for a request whose reply is not history.
     @discardableResult
     public func record(_ command: RingCommand, packets: [[UInt8]], requestedAt: WallMinute,
-                       receivedAt: WallMinute, ringMinutes: Int = 0) throws -> (batch: Int64, rows: [String: Int])? {
+                       receivedAt: WallMinute, ringMinutes: Int = 0,
+                       hold: Bool = false) throws -> (batch: Int64, rows: [String: Int])? {
         guard isOpen else { throw SyncSessionError.closed }
         guard let label = RingLabel(command: command, requestedAt: requestedAt) else { return nil }
-        guard let text = RingLabel.text(label.text, ringMinutes: ringMinutes) else {
+        guard let text = RingLabel.text((hold ? RingLabel.heldPrefix : "") + label.text, ringMinutes: ringMinutes) else {
             throw SyncSessionError.badRingMinutes(ringMinutes)
         }
         let result = try history.record(label: text, packets: packets, at: receivedAt)
@@ -116,9 +119,10 @@ public final class RingSyncSession {
     /// The same for UART packets as `RingPacket` values.
     @discardableResult
     public func record(_ command: RingCommand, packets: [RingPacket], requestedAt: WallMinute,
-                       receivedAt: WallMinute, ringMinutes: Int = 0) throws -> (batch: Int64, rows: [String: Int])? {
+                       receivedAt: WallMinute, ringMinutes: Int = 0,
+                       hold: Bool = false) throws -> (batch: Int64, rows: [String: Int])? {
         try record(command, packets: packets.map(\.bytes), requestedAt: requestedAt, receivedAt: receivedAt,
-                   ringMinutes: ringMinutes)
+                   ringMinutes: ringMinutes, hold: hold)
     }
 
     /// Stores a battery reading (source "sync") and keeps it for the run's log.

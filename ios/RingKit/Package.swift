@@ -60,7 +60,7 @@ let package = Package(
             "RingKit", "RingDecode", "RingIngest", "RingScores", "RingStore", "RingTime",
         ], exclude: ["Golden"]),
         .testTarget(name: "RingSyncTests", dependencies: [
-            "RingSync", "RingKit", "RingGuard", "RingProtocol", "RingStore", "RingTime",
+            "RingSync", "RingKit", "RingGuard", "RingProtocol", "RingStore", "RingTime", "RingHealth",
         ]),
         // RingScores only for `@testable import RingScores` (its stage sums are internal).
         .testTarget(name: "RingHealthTests", dependencies: ["RingHealth", "RingStore", "RingTime", "RingScores"]),

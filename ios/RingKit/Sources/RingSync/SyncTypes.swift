@@ -221,6 +221,10 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
     /// The sync reached its end, but this many of the requests it needs did not get a usable reply
     /// (extras are not counted; `SyncStepReport.extra`).
     case incomplete(failedRequests: Int)
+    /// The sync reached its end, but the ring's date moved on during the history pull (its midnight
+    /// passed), so some replies may be dated a day off or were held raw; the clock was not set, and the next
+    /// full pull reads the days again (issue 191).
+    case ringDateChanged
     /// Another sync on this engine is still running.
     case alreadyRunning
 
@@ -234,6 +238,7 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
         case .cancelled: return "cancelled"
         case .storage(let message): return "storage: \(message)"
         case .incomplete(let n): return "incomplete: \(n) request(s) without a usable reply"
+        case .ringDateChanged: return "incomplete: the ring's date changed during the sync"
         case .alreadyRunning: return "another sync is running"
         }
     }

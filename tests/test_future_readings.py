@@ -110,3 +110,26 @@ def test_a_bad_ending_keeps_the_raw_reply_and_is_reported_on_reparse(db):
     errors = ingest.reparse(db)["errors"]
     assert len(errors) == 1 and "bad label ending" in errors[0]
     assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == len(packets)
+
+def test_a_held_reply_is_kept_raw_and_never_decoded_live_or_on_reparse(db):
+    """Issue 191: the phone holds a big-data reply whose request went out on one ring date and whose last
+    packet came on the next ("held:" in front of its label): ingest writes nothing for it, the raw reply is
+    kept, and a re-parse neither decodes it nor reports it. The same reply under its own label decodes."""
+    def crc16(data):
+        crc = 0xFFFF
+        for b in data:
+            crc ^= b
+            for _ in range(8):
+                crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+        return crc
+
+    payload = bytes([0, 0x1E]) + bytes(range(130, 178))
+    frame = bytes([0xBC, 0x25]) + struct.pack("<HH", len(payload), crc16(payload)) + payload
+    for label in ("held:big:temp", "held:big:temp@ring+660"):
+        store.add_raw(db, AT, label, [frame])
+        assert ingest.ingest(db, label, [frame], AT) == {}
+    assert db.execute("SELECT COUNT(*) FROM samples WHERE kind = 'temp'").fetchone()[0] == 0
+    assert "errors" not in ingest.reparse(db)
+    assert db.execute("SELECT COUNT(*) FROM samples WHERE kind = 'temp'").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == 2
+    assert ingest.ingest(db, "big:temp", [frame], AT) == {"temp": 48}

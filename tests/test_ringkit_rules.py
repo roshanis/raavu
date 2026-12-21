@@ -263,8 +263,10 @@ def test_ring_db_schema_unchanged_by_health():
     package = _swift(RINGKIT / "Package.swift")
     assert '.target(name: "RingHealth", dependencies: ["RingStore", "RingTime"])' in package
     assert '.library(name: "RingHealth", targets: ["RingHealth"])' in package
-    # Named only by its own target, its product and its test target.
-    assert package.count('"RingHealth"') == 4
+    # Named only by its own target, its product, its test target and RingSyncTests (which keeps a sync's
+    # clock writes as the app keeps them, through RingClockMemory; issue 191): never by a source module.
+    assert package.count('"RingHealth"') == 5
+    assert '"RingSync", "RingKit", "RingGuard", "RingProtocol", "RingStore", "RingTime", "RingHealth",' in package
 
 
 HEALTH_WRITER = APP_DIR / "HealthKitWriter.swift"
@@ -410,38 +412,36 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     # phone's UTC offset read with that wall second (issue 191); the app keeps it at once.
     assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) })" in text
     assert "result.clockWrite" not in text
-    assert len(re.findall(r"recordClockSet\(", text)) == 2   # the call in recordClockWrite and the function
-    start = text.index("    static func recordClockSet(wall: WallSecond, offset: Int) {\n")
-    body = text[start:text.index("\n    }\n", start) + len("\n    }\n")]
-    # The whole function, line for line: the entry with the offset goes through ClockSetLog.recording
-    # (seed rule and cap tested in RingHealthTests), which reads the two older keys before they are
-    # written again, at the end. Any added, moved or dropped line fails here.
-    assert body == (
-        "    static func recordClockSet(wall: WallSecond, offset: Int) {\n"
-        "        let defaults = UserDefaults.standard\n"
-        "        if let entry = ClockSet(wall: wall, secondsFromGMT: offset) {\n"
-        "            let log = ClockSetLog.recording(entry, to: defaults.stringArray(forKey: ClockSetLog.key) ?? [],\n"
-        "                                            lastSetDay: defaults.string(forKey: clockDayKey),\n"
-        "                                            lastSetOffset: defaults.object(forKey: clockOffsetKey) as? Int)\n"
-        "            defaults.set(log, forKey: ClockSetLog.key)\n"
-        "        }\n"
-        "        defaults.set(wall.minute.ringDay.iso, forKey: clockDayKey)\n"
-        "        defaults.set(offset, forKey: clockOffsetKey)\n"
+    # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
+    # and the next sync, in RingSyncTests), read from and saved to the three keys whole.
+    write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
+    write = write[:write.index("\n    }\n") + len("\n    }\n")]
+    assert write == (
+        "    static func recordClockWrite(_ write: ClockWrite) {\n"
+        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))\n"
         "    }\n"
     )
-    write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
-    write = write[:write.index("\n    }\n")]
-    # What is kept comes from ClockWrite.kept (tested in RingSyncTests): a write the ring took is logged;
-    # otherwise the day is cleared (the clock is set again) and the kept offset written or removed.
-    assert "let kept = write.kept" in write
-    assert "if kept.log, let offset = kept.offsetSeconds {\n            recordClockSet(wall: write.wall, offset: offset)" in write
-    assert "defaults.removeObject(forKey: clockDayKey)" in write
-    assert "if let offset = kept.offsetSeconds { defaults.set(offset, forKey: clockOffsetKey) }" in write
+    load = text[text.index("    static func clockMemory() -> RingClockMemory {\n"):]
+    load = load[:load.index("\n    }\n")]
+    assert "d.stringArray(forKey: ClockSetLog.key) ?? []" in load
+    assert "day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int" in load
+    save = text[text.index("    static func saveClockMemory(_ memory: RingClockMemory) {\n"):]
+    save = save[:save.index("\n    }\n")]
+    assert "d.set(memory.log, forKey: ClockSetLog.key)" in save
+    assert "if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }" in save
+    assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
+    assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
+    # With no zone kept, the phone's now is assumed and saved before the sync starts.
+    zone = text[text.index("    static func ringClockZone() -> RingClockZone {\n"):]
+    zone = zone[:zone.index("\n    }\n")]
+    assert "let assumed = memory.assuming(phoneOffset: phoneNow().offsetSeconds)" in zone
+    assert "if assumed != memory { saveClockMemory(assumed) }" in zone
+    assert "RingClockZone(ringOffsetSeconds: assumed.offsetSeconds" in zone
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
     # Kept whatever any later switch says: nothing in it asks about Health.
-    assert "health" not in body.lower().replace("ringhealth", "")
-    assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift") if p.name != "PhoneRingStore.swift")
+    assert "health" not in (write + save).lower().replace("ringhealth", "")
+    assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift"))
 
 
 def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():

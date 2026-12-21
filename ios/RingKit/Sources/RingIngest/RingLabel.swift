@@ -6,14 +6,19 @@
 //   hrv:<YYYY-MM-DD>      0x39 replies for that day
 //   stress:<YYYY-MM-DD>   0x37 replies for that day
 //   big:<name>            big-data V2 frames/chunks; days_ago is relative to the moment the reply arrived
+//   held:<label>          a reply kept raw only, never decoded (live or on a replay): a V2 reply whose
+//                         request went out on one ring date and whose last packet came on the next, so its
+//                         days_ago may count back from either (issue 191). Any other unknown kind is
+//                         likewise kept raw and writes nothing.
 //
 // Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
-// the phone's when the reply began to arrive (raw_packets.synced_at, read with the same instant), written only when it is not zero, after
-// the phone's zone changed since it set the ring's clock (issue 191). A whole number of quarter hours, at
+// the phone's when the reply began to arrive (raw_packets.synced_at, read with the same instant),
+// written only when it is not zero, after the phone's zone changed since it set the ring's clock (issue 191). A whole number of quarter hours, at
 // most 26 hours either way; any other "@" ending makes the label bad (the batch stays raw and is
 // reported). Ingest then reads synced_at on the ring's clock (synced_at plus the difference): big-data
 // days_ago counts back from that day, and the not-in-the-future check allows 24 hours after that time
-// (24 hours after the request, on the clock the readings are dated by). Part of database format 1.
+// (24 hours after the reply began to arrive, on the clock the readings are dated by). Part of database
+// format 1.
 import RingTime
 
 public enum RingLabel: Hashable, Sendable {
@@ -38,6 +43,10 @@ public enum RingLabel: Hashable, Sendable {
     public static func kind(of label: String) -> Substring {
         label.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
     }
+
+    /// What goes in front of a label to keep its reply raw only (`RingSyncSession.record(hold:)`): ingest
+    /// routes on the part before the first ":", "held", which it does not decode.
+    public static let heldPrefix = "held:"
 
     /// The most the ring's clock can be ahead of or behind the phone's: 26 hours (UTC-12 to UTC+14).
     public static let maxRingMinutes = 26 * 60

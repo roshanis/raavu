@@ -76,9 +76,12 @@ public enum SyntheticRing {
 
     /// Heart-rate log (§6.2) for one day: a header (3 packets, 5-minute slots), packet 1 with the day's
     /// midnight and 9 values, packet 2 with 13 values. 22 readings from 00:00.
+    /// Each day's values are its own (they rise by one per day of the week, 0 to 6), so a reading saved on
+    /// another day's date shows.
     public static func heartRateLog(day: RingDay) -> [[UInt8]] {
-        let first = (0..<9).map { UInt8(58 + $0) }
-        let second = (0..<13).map { UInt8(64 + $0) }
+        let k = Int(((day.timegm / 86_400) % 7 + 7) % 7)
+        let first = (0..<9).map { UInt8(58 + k + $0) }
+        let second = (0..<13).map { UInt8(64 + k + $0) }
         return [
             packet(RingCommandID.heartRateLog, [0x00, 3, 5]),
             packet(RingCommandID.heartRateLog, [0x01] + le32(day.timegm) + first),
@@ -129,12 +132,13 @@ public enum SyntheticRing {
         return frame(type: BigDataType.sleep.rawValue, payload: [1] + record)
     }
 
-    /// SpO2 (§7.1): yesterday's and today's blocks, 24 hourly (min, max) pairs each.
+    /// SpO2 (§7.1): yesterday's and today's blocks, 24 hourly (min, max) pairs each; yesterday's one lower,
+    /// so a block saved on the other day's date shows.
     public static func spo2Frame() -> [UInt8] {
         var payload: [UInt8] = []
         for daysAgo in [1, 0] {
             payload.append(UInt8(daysAgo))
-            for hour in 0..<24 { payload += [UInt8(94 + hour % 3), UInt8(97 + hour % 3)] }
+            for hour in 0..<24 { payload += [UInt8(94 + hour % 3 - daysAgo), UInt8(97 + hour % 3 - daysAgo)] }
         }
         return frame(type: BigDataType.spo2.rawValue, payload: payload)
     }
