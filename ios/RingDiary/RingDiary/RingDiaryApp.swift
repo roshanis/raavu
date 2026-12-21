@@ -1,3 +1,4 @@
+import RingDiaryCore
 import SwiftUI
 
 /// Raavu (docs/IPHONE.md). Step 1: shows the scores and morning note that the Mac worked out,
