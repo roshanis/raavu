@@ -89,6 +89,16 @@ shot() {   # shot NAME [SCREEN]: launch, wait for it to settle, take a picture
   fi
   sleep 6
   xcrun simctl io "$UDID" screenshot "$OUT/$1.png"
+  # A shot taken before the app's first frame is blank (07 light and 15 night light in run 657): wait and
+  # take it again, twice at most, then say so and carry on with the rest.
+  local tries=0
+  while python3 -I tools/blank_shot.py "$OUT/$1.png" && [ "$tries" -lt 2 ]; do
+    tries=$((tries + 1))
+    echo "$1 was blank, taking it again ($tries)"
+    sleep 6
+    xcrun simctl io "$UDID" screenshot "$OUT/$1.png"
+  done
+  if python3 -I tools/blank_shot.py "$OUT/$1.png"; then echo "warning: $1 is still blank" >&2; fi
 }
 
 # moment_shots LOOK: Today at the four moments of the day (TodayMoment). The afternoon and the evening

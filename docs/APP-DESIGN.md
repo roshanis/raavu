@@ -556,8 +556,9 @@ Rules in `docs/SCORES.md` "Daily tags".
   `exclamationmark.circle.fill` in `Status.fair` and the text in `Status.fairInk`. The four green lines go.
 - **Overnight heart rate:** a module with the header "Lowest 50 bpm at 02:29" in `heartRateInk`. Monotone line, gradient area (3.7), domain from the
   table, and a ringed lowest-point dot (card-coloured `symbolSize(120)` under a heart-rate `symbolSize(50)`) with a `.annotation(position: .bottom)` "50" in
-  `DashFont.axis`. Add a dashed `RuleMark(y: usual)` labelled "14-day avg 49" when the page's resting-HR comparison has a usual value (an
-  existing number).
+  `DashFont.axis`. Add a dashed `RuleMark(y: usual)` when the page's resting-HR comparison has a usual value (an existing number); its
+  label "14-day avg 49" goes in a key row under the chart (`AverageLineKey`: a short dash and the text), never in the plot, where it
+  could print over the lowest point's number.
 - The divider between the hypnogram block and overnight HR is replaced by module spacing (24).
 - **Overnight heart rate sentence:** the module's own caption, under the chart's caption (which stays as it is): one sentence from
   `OvernightHRCurve` on when the heart rate came within 2 bpm of its lowest inside the sleep record, or that it stayed within 3 bpm.
