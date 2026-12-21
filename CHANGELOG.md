@@ -11,7 +11,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Removed
 
-- The first screen no longer offers "Use my Mac's backups folder": "Set up with my ring" is the only way in, since a new person has no Mac that syncs a ring (0.6.0 pilot plan, issue 178). The Ring tab shows "Your Mac" only on a phone that chose a Mac folder before, and About no longer mentions a Mac folder or free-Apple-ID builds from Xcode. Tests: `tests/test_no_mac_for_new_users.py`.
+- The first screen no longer offers "Use my Mac's backups folder": "Set up with my ring" is the only way in, since a new person has no Mac that syncs a ring (0.6.0 pilot plan, issue 178). The Ring tab shows "Your Mac" only on a phone that chose a Mac folder before, and About no longer mentions a Mac folder or free-Apple-ID builds from Xcode. Finding the ring, Ring nearby and the Ring section now say "another phone or computer" where they said "your Mac", and "Raavu couldn't open its ring data on this phone." no longer adds "The Mac's summary still works." Tests: `tests/test_no_mac_for_new_users.py`.
 
 ## 0.5.2 - 2026-12-20
 

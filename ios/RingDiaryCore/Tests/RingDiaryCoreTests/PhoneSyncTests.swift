@@ -1533,7 +1533,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertNil(RingWording.text(for: nil))
     }
 
-    func testOnlyAnotherPairedRingIsToldToForgetAndANotFoundRingNamesTheMac() {
+    func testOnlyAnotherPairedRingIsToldToForgetAndANotFoundRingNamesAnotherDevice() {
         // The ring the person chose, paired to this phone, is normal: "Paired to this iPhone", and no
         // line on the normal path says to Forget it. Only another ring paired to this phone gets that
         // advice. A ring the Mac holds just isn't found, and that line says why.
@@ -1558,7 +1558,8 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertFalse(line.contains("holding the ring"), line)
         }
         let notFound = RingWording.text(for: .notFound) ?? ""
-        XCTAssertTrue(notFound.contains("While your Mac is still connected to the ring"))
+        XCTAssertTrue(notFound.contains("While another phone or computer is connected to the ring"))
+        XCTAssertFalse(notFound.contains("Mac"))
         XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
         // App permission lives under the app's own page in Settings, not under Bluetooth.
         XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("Settings > Raavu > Bluetooth"))

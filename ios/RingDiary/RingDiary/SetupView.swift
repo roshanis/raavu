@@ -4,7 +4,6 @@ import SwiftUI
 /// all. There is no "Use my Mac's backups folder" button any more (0.6.0): a new person has no Mac that
 /// syncs a ring. A phone that already chose a Mac folder keeps it under Ring > Your Mac.
 struct SetupView: View {
-    @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ScaledMetric(relativeTo: .footnote) var badge: CGFloat = 26
 
@@ -29,9 +28,6 @@ struct SetupView: View {
                         step(3, "If your ring asks to pair with this iPhone, tap Pair.")
                     }
                     .dashCard()
-                    if case .problem(let text) = model.state {
-                        Banner(text: text, symbol: "exclamationmark.triangle")
-                    }
                 }
                 .padding(.horizontal, Space.xxl)
                 .padding(.vertical, Space.xxl)
