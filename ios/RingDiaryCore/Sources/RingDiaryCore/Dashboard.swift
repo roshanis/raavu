@@ -617,21 +617,16 @@ public enum BatteryWording {
     }
 
     /// The level chart's points: each reading (oldest first) with its segment, which the line and the fill
-    /// both follow. A segment with one reading is drawn as a dot (`isAlone`).
+    /// both follow. A segment with one reading is drawn as a dot (`DashLine`).
     public struct LevelPoint: Equatable, Sendable {
         public var time: Date
         public var value: Double
         public var segment: Int
-        public var isAlone: Bool
     }
 
     public static func levelPoints(_ readings: [(time: Date, value: Double)]) -> [LevelPoint] {
         let segments = levelSegments(readings.map(\.time))
-        var counts: [Int: Int] = [:]
-        for s in segments { counts[s, default: 0] += 1 }
-        return zip(readings, segments).map {
-            LevelPoint(time: $0.time, value: $0.value, segment: $1, isAlone: counts[$1] == 1)
-        }
+        return zip(readings, segments).map { LevelPoint(time: $0.time, value: $0.value, segment: $1) }
     }
 
     /// The level chart's value: "latest 76%", and "latest 10% · charge soon" when the warning is about that
