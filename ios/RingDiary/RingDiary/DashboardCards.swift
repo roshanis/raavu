@@ -1002,6 +1002,7 @@ struct LastNightCard: View {
             .accessibilityValue(SleepBalanceWording.spoken(debt: b.debtMinutes, regularity: b.regularity, nights: b.nights))
             if b.pictureNights.compactMap({ $0 }).count >= SleepBalanceWording.pictureMinNights {
                 SleepNightsPicture(nights: b.pictureNights, need: b.needMinutes)
+                    .id("chart-sleep-need")   // the sample screen "chart-sleep-need" scrolls here
             }
             if b.showsShortUsualHint, let usual = b.usualMinutes {
                 ChartCaption(SleepBalanceWording.shortUsualHint(usual: usual))
@@ -1131,9 +1132,11 @@ struct LastNightCard: View {
                         RuleMark(y: .value("14-day average", usual))
                             .foregroundStyle(Ink.secondary.opacity(0.6))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            // Kept inside the plot, so at large text sizes it never runs over the y axis numbers.
-                            .annotation(position: .top, alignment: .leading,
-                                        overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))) {
+                            // Under the line at its right end, inside the plot: never over the y axis numbers,
+                            // and away from the lowest point's number, which sits under its dot (they ran
+                            // together at the largest text size).
+                            .annotation(position: .bottom, alignment: .trailing,
+                                        overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .plot))) {
                                 Text("14-day avg\u{00A0}\(DashboardWording.number(usual, decimals: 0))")
                                     .font(DashFont.axis).foregroundStyle(Ink.secondary)
                             }
