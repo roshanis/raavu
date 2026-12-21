@@ -93,6 +93,34 @@ final class PromiseSyncTests: XCTestCase {
         XCTAssertEqual(h.fake.connectsByScan, 1)
     }
 
+    func test_R3_aSlowConnectionToYourRingIsNotAskedToBeChosenAgain() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.lookalikeAdvertising = true
+        h.fake.connectionStalls = true
+        let slow = await h.run()
+        XCTAssertEqual(slow.failure, .connect(.ringNotFound))
+        XCTAssertTrue(h.fake.writes.isEmpty)
+        // The next try starts clean, and the pin is as it was.
+        h.fake.connectionStalls = false
+        let reached = await h.engine.run()
+        XCTAssertNil(reached.failure)
+    }
+
+    func test_R3_whatASearchSawDecidesItsError() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        var search = PinnedSearch(pin: pin)
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertFalse(search.take(address: address(8), peripheralID: uuid(9)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertFalse(search.take(address: address(7), peripheralID: uuid(8)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotRecognised)
+        XCTAssertEqual(search.timeoutError(hold: .anotherRing), .heldBySystem)
+        // The copy first, then the real ring: it is taken, and a timeout now is only a slow connection.
+        XCTAssertTrue(search.take(address: address(7), peripheralID: uuid(7)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertEqual(PinnedSearch(pin: pin).timeoutError(hold: .none), .ringNotFound)
+    }
+
     func test_R3_aRingThatCannotBeShownToBeYoursIsNeverPinnedSilently() {
         let pin = RingPin(address: address(7), peripheralID: uuid(7))
         // Advertising with no address and not paired: nothing could prove it later.

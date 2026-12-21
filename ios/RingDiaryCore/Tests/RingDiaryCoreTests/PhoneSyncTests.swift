@@ -1594,7 +1594,19 @@ final class TodaySourceTests: XCTestCase {
     func testARingThatCannotBeConfirmedIsChosenAgainByHand() {
         let line = RingWording.text(for: .ringNotRecognised) ?? ""
         XCTAssertTrue(line.contains("didn't connect"))
-        XCTAssertTrue(line.contains("tap Choose my ring"))
+        XCTAssertTrue(line.contains("open the Ring tab, tap Choose my ring again"), "the line also shows on Today and Trends")
+    }
+
+    func testOneFailureGivesOneInstruction() {
+        // "Apply logging settings to ring" shows the sync problem's line and this one on the same card.
+        for problem: SyncProblem in [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff,
+                                     .bluetoothNotAllowed, .noRingChosen, .cannotOpenData, .dataFromNewerVersion] {
+            XCTAssertNotNil(RingWording.text(for: problem))
+            XCTAssertNil(RingWording.settingsNotRead(after: problem), "\(problem)")
+        }
+        for problem: SyncProblem? in [nil, .partial, .interrupted] {
+            XCTAssertTrue(RingWording.settingsNotRead(after: problem)?.contains("try again") == true)
+        }
     }
 
     func testDataFromANewerVersionSaysUpdateAndNothingChanged() {
