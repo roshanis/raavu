@@ -81,3 +81,84 @@ def test_a_file_from_a_newer_version_is_refused_and_left_as_it_is(tmp_path):
     assert "nothing was changed" in str(caught.value)
     assert isinstance(caught.value, sqlite3.DatabaseError)
     assert path.read_bytes() == before
+
+
+def test_a_newer_version_that_gets_the_lock_first_is_never_numbered_down(tmp_path):
+    """Codex's race: B opens a format-0 file while A holds the write lock and moves it to format 2. B waits
+    for the lock, then sees 2 and refuses; the file stays at 2."""
+    import threading
+
+    path = tmp_path / "race.db"
+    store.connect(path).close()
+    _set_format(path, 0)
+    a = sqlite3.connect(path, isolation_level=None)
+    a.execute("BEGIN IMMEDIATE")
+    a.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
+    result = {}
+
+    def open_b():
+        try:
+            store.connect(path).close()
+            result["b"] = "opened"
+        except store.NewerFormatError as e:
+            result["b"] = e.found
+
+    b = threading.Thread(target=open_b)
+    b.start()
+    b.join(0.5)  # B is now waiting for A's lock (its read-only look still saw format 0)
+    assert b.is_alive()
+    a.execute("COMMIT")
+    a.close()
+    b.join(10)
+    assert result["b"] == store.FORMAT_VERSION + 1
+    assert _format(path) == store.FORMAT_VERSION + 1
+
+
+def test_a_failed_upgrade_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    """Every migration and the number are one transaction: a failure late in it undoes the earlier steps
+    (here the raw_packets.batch column)."""
+    path = tmp_path / "half.db"
+    raw = sqlite3.connect(path)
+    raw.executescript("""
+        CREATE TABLE raw_packets (ts TEXT, label TEXT, hex TEXT);
+        CREATE TABLE samples (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts)) WITHOUT ROWID;
+    """)
+    raw.close()
+    monkeypatch.setattr(store, "INDEXES", "CREATE INDEX broken ON no_such_table (x);")
+    with pytest.raises(sqlite3.OperationalError):
+        store.connect(path)
+    db = sqlite3.connect(path)
+    assert "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]
+    assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_runs'").fetchone()[0] == 0
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+    db.close()
+
+
+def test_a_newer_file_with_committed_wal_frames_is_refused_without_touching_either_file(tmp_path):
+    """Codex's case: a newer version committed its format number and a row to the -wal file and stopped
+    before a checkpoint. Refusing must not checkpoint, truncate or remove the -wal file."""
+    import shutil
+
+    live = tmp_path / "live"
+    live.mkdir()
+    path = live / "ring.db"
+    store.connect(path).close()
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
+    writer.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
+    writer.execute("COMMIT")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    for name in ("ring.db", "ring.db-wal"):  # as if the writer had been stopped here
+        shutil.copy(live / name, copy / name)
+    writer.close()
+    main_before = (copy / "ring.db").read_bytes()
+    wal_before = (copy / "ring.db-wal").read_bytes()
+    assert len(wal_before) > 0
+    with pytest.raises(store.NewerFormatError):
+        store.connect(copy / "ring.db")
+    assert (copy / "ring.db").read_bytes() == main_before
+    assert (copy / "ring.db-wal").read_bytes() == wal_before

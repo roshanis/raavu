@@ -590,6 +590,10 @@ final class RingSyncModel: ObservableObject {
     func turnOnLogging() {
         guard !isDemo else { return }
         start()
+        if syncProblem == .dataFromNewerVersion {
+            message = RingWording.dataFromNewerVersion  // no sync can start until Raavu is updated
+            return
+        }
         guard !exclusiveLinkUse else {
             message = "Close Ring nearby first, then try again."
             return

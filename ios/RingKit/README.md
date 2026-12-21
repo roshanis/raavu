@@ -163,7 +163,11 @@ random, truncated and sliced inputs and check that nothing traps.
 - `RingDatabase(path:)` opens the phone's database: a 30 s busy timeout, then store.py's schema
   (`RingSchema.script`, character for character) and its additive migrations (an old `sleep_stages` is
   kept as `sleep_stages_v1`; `sync_runs.status`, `link_log.hid_devices` and `raw_packets.batch` are added
-  when missing). Nothing is ever dropped.
+  when missing). Nothing is ever dropped. The file carries a format number (`PRAGMA user_version`,
+  `RingSchema.formatVersion` = 1; an older file is numbered under the write lock). A file in a newer format
+  throws `RingSchemaError.newerFormat(found:supported:)`: first from a read-only look, before any
+  read/write connection exists (so a -wal file the newer version left is never checkpointed or removed),
+  then again under the write lock. `RingDatabase.openConcurrentReader(path:)` refuses it too.
 - `SQLiteConnection` is the thin SQLite wrapper: prepared statements, one statement per call, values only
   as `SQLValue` bindings. SQL text is a `SQL` value that only a string literal can make (no interpolation),
   so no code can build SQL out of runtime values. `transaction {}` uses `BEGIN IMMEDIATE`, and a savepoint
@@ -211,7 +215,9 @@ newest file out with a file coordinator, and imports the copy.
   returns a `HistoryImportReport`: the file name, its SHA-256, `alreadyImported`, rows per table
   (`ImportCounts`: `source` = `added` + `present` + `conflicts` + `skipped`), `missingTables` (optional
   tables an older backup lacks) and `rowsAdded`. It throws `HistoryImportError` (`cannotRead`,
-  `notSQLite`, `damaged`, `notRingDatabase(missing:)`, `sameDatabase`) and then writes nothing.
+  `notSQLite`, `newerFormat(found:supported:)`, `damaged`, `notRingDatabase(missing:)`, `sameDatabase`) and
+  then writes nothing. The format number is read first (from the file's header), and the file is checked
+  before "already imported" is said, so a newer file is refused even when its digest is in the ledger.
   `historyImports()` lists the ledger.
 - The source is opened with `SQLiteConnection.openReadOnly(path:)` (URI `mode=ro&immutable=1`: no
   writes, no journal or lock files next to it) and never changed. It must pass `PRAGMA integrity_check`

@@ -26,7 +26,8 @@ that RingStore's `RingDatabase.importHistory(fromBackupAt:now:)` follows:
    missing (older backups); sync_runs.status, link_log.hid_devices and raw_packets.batch may be missing
    (store.py's additive migrations) and then read as 'ok', NULL and NULL, as store.connect() would.
 2. The file's SHA-256 is the key of the phone-only ledger phone_imports. A file already in the ledger
-   is not imported again ("already imported", nothing written).
+   is not imported again ("already imported", nothing written). The file is checked (rule 1, format
+   first) before that is said, so a file this version can't read is refused even when it is listed.
 3. Keyed tables use store.py's primary keys: samples (kind, ts), sync_runs (synced_at),
    battery_log (ts, source), link_log (ts), morning_notes (day). A source row whose key is not in the
    phone database is added with a plain INSERT; one whose key is there with the same values is
@@ -334,12 +335,14 @@ def reference_import(phone_path, source_path, now: str) -> dict:
     name = Path(source_path).name
     db = store.connect(str(phone_path))
     try:
-        ledger = db.execute("SELECT name FROM sqlite_master WHERE name='phone_imports'").fetchone()
-        if ledger and db.execute("SELECT 1 FROM phone_imports WHERE sha256=?", (digest,)).fetchone():
-            return {"already_imported": True, "sha256": digest, "counts": {}, "missing_tables": []}
         src = open_read_only(source_path)
         try:
+            # The file is checked (format first) before "already imported" can be said: a file this
+            # version can't read is refused even if its digest is in the ledger.
             cols = check_source(src)
+            ledger = db.execute("SELECT name FROM sqlite_master WHERE name='phone_imports'").fetchone()
+            if ledger and db.execute("SELECT 1 FROM phone_imports WHERE sha256=?", (digest,)).fetchone():
+                return {"already_imported": True, "sha256": digest, "counts": {}, "missing_tables": []}
             with store.no_deletes(db):
                 with db:
                     db.execute(PHONE_IMPORTS_DDL)
