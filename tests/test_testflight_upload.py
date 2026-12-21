@@ -22,9 +22,12 @@ BUNDLE = "local.ringdiary.0000000000"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("git") is None,
                                 reason="needs bash and git")
 
+# The stand-in records each call's arguments one by one (NUL between them, a line feed after the call),
+# so an argument with a space in it stays one argument. It also notes whether Xcode would have seen a
+# settings file named in the environment.
 STUB = """#!/bin/bash
-printf '%s\\n' "$*" >> "$CALLS_DIR/calls.txt"
-if [ "$1" = "archive" ]; then cp Config/Local.xcconfig "$CALLS_DIR/staged.xcconfig"; fi
+printf '%s\\0' "$@" >> "$CALLS_DIR/calls.bin"; printf '\\n' >> "$CALLS_DIR/calls.bin"
+if [ -n "${XCODE_XCCONFIG_FILE+set}" ]; then echo "$1" >> "$CALLS_DIR/env-xcconfig.txt"; fi
 if [ "$1" = "archive" ]; then cp Config/Local.xcconfig "$CALLS_DIR/staged.xcconfig"; fi
 for ((i=1; i<=$#; i++)); do
   if [ "${!i}" = "-exportOptionsPlist" ]; then j=$((i+1)); cp "${!j}" "$CALLS_DIR/ExportOptions.plist"; fi
@@ -84,8 +87,11 @@ def _run(repo, *args, **env):
 
 
 def _calls(repo):
-    f = repo[2] / "calls.txt"
-    return f.read_text().splitlines() if f.exists() else []
+    """Each xcodebuild call as its list of arguments."""
+    f = repo[2] / "calls.bin"
+    if not f.exists():
+        return []
+    return [call.split("\0") for call in f.read_text().split("\0\n") if call]
 
 
 def test_unknown_option_stops_before_anything():
@@ -159,20 +165,46 @@ def test_build_only_archives_release_and_exports_without_uploading(repo):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo[0], capture_output=True, text=True).stdout.strip()
     assert f"main {head}," in out.stdout and len(head) == 40
     archive, export = _calls(repo)
-    # The arguments xcodebuild really received, word for word: nothing added anywhere on the line. The
-    # archive goes into the script's own temporary folder and the build number is the UTC minute.
-    m = re.fullmatch(r"archive -project RingDiary\.xcodeproj -scheme RingDiary -configuration Release "
-                     r"-destination generic/platform=iOS -archivePath (\S+)/App\.xcarchive "
-                     r"-allowProvisioningUpdates CURRENT_PROJECT_VERSION=(\d+)", archive)
-    assert m, archive
-    assert Path(m.group(1)).is_relative_to(repo[3])
-    build = m.group(2)
+    # The arguments xcodebuild really received, one by one: nothing added anywhere. The archive goes into
+    # the script's own temporary folder and the build number is the UTC minute.
+    work = Path(re.search(r" in (.+)$", out.stdout, flags=re.M).group(1))
+    assert work.parent == repo[3] and work.name.startswith("app-testflight-") and ".." not in work.parts
+    assert archive[:-1] == ["archive", "-project", "RingDiary.xcodeproj", "-scheme", "RingDiary",
+                            "-configuration", "Release", "-destination", "generic/platform=iOS",
+                            "-archivePath", str(work / "App.xcarchive"), "-allowProvisioningUpdates"]
+    assert Path(archive[10]).resolve() == (work / "App.xcarchive").resolve()
+    m = re.fullmatch(r"CURRENT_PROJECT_VERSION=(\d+)", archive[-1])
+    assert m, archive[-1]
+    build = m.group(1)
     assert len(build) == 12 and build.startswith("20")      # UTC YYYYMMDDHHMM, only goes up
-    assert export.startswith("-exportArchive ")
+    assert export[0] == "-exportArchive"
     options = plistlib.loads((repo[2] / "ExportOptions.plist").read_bytes())
     assert options["destination"] == "export" and options["method"] == "app-store-connect"
     assert options["teamID"] == TEAM and options["manageAppVersionAndBuildNumber"] is False
     assert TEAM not in out.stdout + out.stderr
+
+
+def test_a_settings_file_named_in_the_environment_never_reaches_xcode(repo):
+    """Xcode reads XCODE_XCCONFIG_FILE on top of the project's settings, so a test flag could come in that
+    way. The script clears it before archiving."""
+    _local(repo[0])
+    extra = repo[3] / "Extra.xcconfig"
+    extra.write_text("OTHER_SWIFT_FLAGS = $(inherited) -DDEBUG\n")
+    out = _run(repo, XCODE_XCCONFIG_FILE=str(extra))
+    assert out.returncode == 0, out.stderr
+    assert len(_calls(repo)) == 2
+    assert not (repo[2] / "env-xcconfig.txt").exists()
+
+
+def test_a_temporary_folder_with_spaces_still_archives(repo):
+    _local(repo[0])
+    spaced = repo[3] / "work with spaces"
+    spaced.mkdir()
+    out = _run(repo, TMPDIR=str(spaced))
+    assert out.returncode == 0, out.stderr
+    archive = _calls(repo)[0]
+    path = Path(archive[archive.index("-archivePath") + 1])
+    assert path.parent.parent == spaced and path.name == "App.xcarchive"
 
 
 def test_upload_only_with_the_upload_option(repo):

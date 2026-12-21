@@ -95,7 +95,7 @@ final class RetiredAppleNoteTests: XCTestCase {
             XCTAssertEqual(got.reason, reason, "\(on) \(availability)")
             if calls == 1 {
                 XCTAssertEqual(prompts.first?.count, 300)
-                XCTAssertNotNil(got.sorted)
+                XCTAssertEqual(got.sorted, .query(.tag(.lateCaffeine)), "\(on) \(availability)")
             } else {
                 XCTAssertNil(got.sorted)
             }

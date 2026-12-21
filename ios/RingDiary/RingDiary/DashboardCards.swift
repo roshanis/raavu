@@ -837,6 +837,9 @@ struct ContributorRow: View {
 // MARK: - Last night
 
 struct LastNightCard: View {
+    @Environment(\.legibilityWeight) var legibilityWeight
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let page: DayPage
     /// The Ring tab's wake-up time on today's page, nil on any other day: "Tonight's bedtime" shows only
     /// with it.
@@ -1054,7 +1057,7 @@ struct LastNightCard: View {
                                     .foregroundStyle(Ink.secondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.6)   // "Awake" stays whole at the largest text sizes
-                                    .frame(width: axisColumnWidth, alignment: .leading)
+                                    .frame(width: axisText.columnWidth, alignment: .leading)
                             }
                         }
                     }
@@ -1062,7 +1065,7 @@ struct LastNightCard: View {
                 .chartXScale(domain: nightDomain ?? night.start...night.end)
                 .chartXAxis {
                     nightClockAxis(every: 2, domain: nightDomain ?? night.start...night.end,
-                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth))
+                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText))
                 }
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
@@ -1146,10 +1149,10 @@ struct LastNightCard: View {
                 }
                 .chartYScale(domain: lo...hi)
                 .chartXScale(domain: xDomain)
-                .chartYAxis { dashYAxis(threeTicks(lo...hi)) { DashboardWording.number($0, decimals: 0) } }
+                .chartYAxis { dashYAxis(threeTicks(lo...hi), text: axisText) { DashboardWording.number($0, decimals: 0) } }
                 .chartXAxis {
                     nightClockAxis(every: 2, domain: xDomain,
-                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth))
+                                   labelRoom: nightLabelRoom(chartWidth: geo.size.width, labelWidth: axisLabelWidth, text: axisText))
                 }
                 .frame(height: hrHeight)
                 .accessibilityElement(children: .ignore)
@@ -1506,6 +1509,10 @@ struct VitalStrip: View {
 // MARK: - Activity
 
 struct ActivityCard: View {
+    @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let page: DayPage
     var isToday = false
     /// When today's steps were last read from the ring, already checked by the caller
@@ -1680,7 +1687,7 @@ struct ActivityCard: View {
                     }
                 }
             }
-            .chartYAxis { dashYAxis(threeTicks(0...hi)) { Wording.steps(Int($0)) ?? "0" } }
+            .chartYAxis { dashYAxis(threeTicks(0...hi), text: axisText) { Wording.steps(Int($0)) ?? "0" } }
             .frame(height: chartHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Steps per hour")
@@ -1990,6 +1997,10 @@ struct TagFlow: Layout {
 /// One series through time, in the module pattern: title and latest value (or the crosshair's reading),
 /// the line, its caption, and a VoiceOver summary. Draws nothing when the series is empty.
 struct SeriesChart: View {
+    @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let title: String
     let points: [ChartPoint]
     let unit: String
@@ -2036,7 +2047,7 @@ struct SeriesChart: View {
                 .chartXScale(domain: start...end)
                 .chartYScale(domain: domain)
                 .chartXAxis { clockAxis(every: 6) }
-                .chartYAxis { dashYAxis(threeTicks(domain)) { DashboardWording.number($0, decimals: decimals) } }
+                .chartYAxis { dashYAxis(threeTicks(domain), text: axisText) { DashboardWording.number($0, decimals: decimals) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
                 .sensoryFeedback(.selection, trigger: haptics ? selected?.id : nil)
@@ -2091,6 +2102,8 @@ enum TrendScale {
 }
 
 struct ScoreTrendRow: View {
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let title: String
     let color: Color
     let ink: Color
@@ -2170,7 +2183,7 @@ struct ScoreTrendRow: View {
                 .chartYAxis {
                     // Only the bottom is labelled; 100 keeps its gridline but no label, so the row's value
                     // above it never reads as "90 / 100" (the caption says scores are out of 100).
-                    dashYAxis([scale.lowerBound]) { DashboardWording.number($0, decimals: 0) }
+                    dashYAxis([scale.lowerBound], text: axisText) { DashboardWording.number($0, decimals: 0) }
                     quietGridLine(100)
                 }
                 .chartXSelection(value: $scrub)
@@ -2180,8 +2193,7 @@ struct ScoreTrendRow: View {
                     + (open ? ". Today's Activity is still in progress." : ""))
                 if showsAxis {
                     chart
-                        .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
-                                                bold: legibilityWeight == .bold) }
+                        .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, text: axisText) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                         .frame(height: rowHeight + 18)
                 } else {
@@ -2225,6 +2237,8 @@ struct ScoresTrendCard: View {
 /// One measure over the chosen days, in the module pattern, with the person's usual range as a neutral
 /// band where there is one.
 struct TrendChart: View {
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let title: String
     let unit: String
     let decimals: Int
@@ -2278,10 +2292,9 @@ struct TrendChart: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: axis.domain)
-                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
-                                                bold: legibilityWeight == .bold) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, text: axisText) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
-                .chartYAxis { dashYAxis(axis.ticks) { DashboardWording.number($0, decimals: decimals) } }
+                .chartYAxis { dashYAxis(axis.ticks, text: axisText) { DashboardWording.number($0, decimals: decimals) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
@@ -2296,6 +2309,8 @@ struct TrendChart: View {
 /// Steps per day, against the dashed 10,000 line, the Activity score's fixed reference (labelled on the axis). Today's bar, until its steps
 /// were read at or after 21:00, is faded and called "so far", the same rule as today's Activity score.
 struct StepsTrend: View {
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let days: [TrendDay]
     var inProgress = false
     @Environment(\.colorScheme) var colorScheme
@@ -2349,10 +2364,9 @@ struct StepsTrend: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: 0...hi)
-                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
-                                                bold: legibilityWeight == .bold) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, text: axisText) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
-                .chartYAxis { dashYAxis(ticks) { compactCount($0) } }
+                .chartYAxis { dashYAxis(ticks, text: axisText) { compactCount($0) } }
                 .chartXSelection(value: $scrub)
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
@@ -2369,6 +2383,10 @@ struct StepsTrend: View {
 /// The Ring tab's battery history: the level line, the Nights list, and the drain dots behind "Drain
 /// details".
 struct BatteryHistory: View {
+    @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let battery: BatteryPage
     @ScaledMetric(relativeTo: .body) var levelHeight: CGFloat = 110
     @ScaledMetric(relativeTo: .body) var drainHeight: CGFloat = 110
@@ -2416,7 +2434,7 @@ struct BatteryHistory: View {
             .chartYScale(domain: 0...100)
             .chartXScale(domain: battery.span)
             .chartXAxis { batteryAxis(battery.span) }
-            .chartYAxis { dashYAxis([0, 50, 100]) { DashboardWording.number($0, decimals: 0) + "%" } }
+            .chartYAxis { dashYAxis([0, 50, 100], text: axisText) { DashboardWording.number($0, decimals: 0) + "%" } }
             .frame(height: levelHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Battery level over the last 30 days")
@@ -2446,7 +2464,7 @@ struct BatteryHistory: View {
             .chartYScale(domain: 0...hi)
             .chartXScale(domain: battery.span)
             .chartXAxis { batteryAxis(battery.span) }
-            .chartYAxis { dashYAxis(threeTicks(0...hi)) { DashboardWording.number($0, decimals: 1) } }
+            .chartYAxis { dashYAxis(threeTicks(0...hi), text: axisText) { DashboardWording.number($0, decimals: 1) } }
             .frame(height: drainHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Battery drain")
@@ -2580,6 +2598,10 @@ extension String {
 /// One colour for every bar: a short night is a shorter bar, never a red one. A night with no record
 /// has no bar (it is not drawn as 0).
 struct SleepNightsPicture: View {
+    @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let nights: [Int?]
     let need: Int
     @ScaledMetric(relativeTo: .body) private var chartHeight: CGFloat = 120
@@ -2615,7 +2637,7 @@ struct SleepNightsPicture: View {
             .chartXScale(domain: -0.5...Double(nights.count) - 0.5)
             .chartXAxis(.hidden)
             .chartYScale(domain: 0...top)
-            .chartYAxis { dashYAxis([0, needHours, top]) { $0 == 0 ? "0" : DashboardWording.shortDuration(Int(($0 * 60).rounded())) } }
+            .chartYAxis { dashYAxis([0, needHours, top], text: axisText) { $0 == 0 ? "0" : DashboardWording.shortDuration(Int(($0 * 60).rounded())) } }
             .frame(height: chartHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(SleepBalanceWording.pictureTitle)

@@ -15,7 +15,6 @@ public struct TodaySummary: Codable, Equatable, Sendable {
     public var note: Note?
     public var days: [Day]
 
-    /// A summary built on the phone from its own ring data, in the same shape as the Mac's.
     /// Today's summary as the phone builds it from its own ring data (`PhoneRingStore.snapshot`): the days
     /// in order, today's plain note (`noteText`, from `MorningNote.plainText`) when today has a score, and
     /// nil when neither today nor any earlier day has anything to show. `hasToday` says whether today has a

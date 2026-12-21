@@ -1,9 +1,10 @@
 """Issue 182: chart numbers and title values are not cut at the largest text sizes.
 
-The y axis label column grows with the text size to fit the usual widest labels in this phone's own number
+The y axis label column grows with the text size to fit the usual widest labels in the app's chart number
 format (`AxisColumn` in RingDiaryCore, with Swift tests), one width for every chart so stacked plots still
 line up; the plot gives up the extra. A chart title's value moves under the title when the two don't fit
-on one line. Date axes are measured in the view's own Bold Text weight.
+on one line. The column and the date axes are measured at each chart view's own text size and Bold Text
+(`AxisText`, from the view's environment), never from app-wide UIKit state.
 """
 
 import re
@@ -26,13 +27,54 @@ def test_the_app_column_matches_core():
     assert re.search(r"^let axisLabelColumn: CGFloat = 40$", DESIGN, re.M)
 
 
-def test_every_label_column_uses_the_grown_width():
-    width = _function(DESIGN, "var axisColumnWidth: CGFloat {")
-    assert "AxisColumn.width(samples: AxisColumn.samples, measure: { axisDateWidth($0, font: font) })" in width
-    for name in ("DesignSystem.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"):
-        code = (APP / name).read_text(encoding="utf-8")
-        assert ".frame(width: axisLabelColumn" not in code, name
+def _views(code: str):
+    """(name, body) of every top-level struct in a Swift file."""
+    for m in re.finditer(r"^(?:private |fileprivate )?struct (\w+)[^\n]*\{\n", code, re.M):
+        yield m.group(1), code[m.start():code.index("\n}\n", m.start()) + 3]
+
+
+def test_the_axis_is_measured_from_the_views_environment():
+    axis = DESIGN[DESIGN.index("struct AxisText: Equatable {"):]
+    axis = axis[:axis.index("\n}\n") + 3]
+    assert "init(typeSize: DynamicTypeSize, legibility: LegibilityWeight?)" in axis
+    assert "self.bold = legibility == .bold" in axis
+    assert "var font: UIFont { axisDateFont(typeSize, bold: bold) }" in axis
+    assert "AxisColumn.width(samples: AxisColumn.samples, measure: { axisDateWidth($0, font: font) })" in axis
+    assert "var plotInset: Double { NightAxis.plotInset + Double(columnWidth - axisLabelColumn) }" in axis
+    # No app-wide text size or Bold Text: a view's own environment (or a preview's) is what counts.
+    for path in sorted(APP.glob("*.swift")):
+        code = path.read_text(encoding="utf-8")
+        for stale in ("UIApplication.shared.preferredContentSizeCategory", "UIAccessibility.isBoldTextEnabled",
+                      "axisColumnWidth", "axisPlotInset", ".frame(width: axisLabelColumn"):
+            assert stale not in code, f"{path.name}: {stale}"
+
+
+def test_every_chart_view_passes_its_own_text_size_and_weight():
+    uses = ("dashYAxis(", "dayAxis(", "nightLabelRoom(", "axisText.columnWidth")
+    views = []
+    for path in sorted(APP.glob("*.swift")):
+        if path.name == "DesignSystem.swift":
+            continue
+        for name, body in _views(path.read_text(encoding="utf-8")):
+            if not any(u in body for u in uses):
+                continue
+            views.append(name)
+            assert "@Environment(\\.dynamicTypeSize) var typeSize" in body, name
+            assert "@Environment(\\.legibilityWeight) var legibilityWeight" in body, name
+            assert "private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }" in body, name
+            calls = len(re.findall(r"\b(?:dashYAxis|dayAxis|nightLabelRoom)\(", body))
+            assert calls == len(re.findall(r"text: axisText\)", body)), name
+    assert set(views) >= {"LastNightCard", "ActivityCard", "SeriesChart", "ScoreTrendRow", "TrendChart",
+                          "StepsTrend", "BatteryHistory", "SleepNightsPicture", "WeekStrip"}, views
+
+
+def test_every_label_column_uses_the_grown_width_and_shrinks_long_labels():
+    y = _function(DESIGN, "func dashYAxis(_ ticks: [Double], text: AxisText, format: @escaping (Double) -> String)")
+    assert "let width = text.columnWidth" in y and ".frame(width: width, alignment: .leading)" in y
+    # "7 h 30 m" (no-break spaces) and "12,000" are wider than the samples: they shrink, never end in "…".
+    assert ".minimumScaleFactor(0.6)" in y
     assert "plotWidth: Double(chartWidth) - NightAxis.plotInset" not in DESIGN
+    assert "plotWidth: Double(chartWidth) - text.plotInset" in DESIGN
 
 
 def test_a_chart_title_value_moves_under_the_title_instead_of_being_cut():
@@ -41,3 +83,5 @@ def test_a_chart_title_value_moves_under_the_title_instead_of_being_cut():
     assert "ViewThatFits(in: .horizontal)" in title
     assert "VStack(alignment: .leading, spacing: Space.xs) {\n                heading\n                valueText" in title
     assert ".lineLimit(1)" not in title and "minimumScaleFactor" not in title
+    # Neither line is cut vertically when the card is given a fixed height.
+    assert title.count(".fixedSize(horizontal: false, vertical: true)") == 2

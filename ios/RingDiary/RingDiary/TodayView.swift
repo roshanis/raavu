@@ -983,6 +983,8 @@ struct NoteCard: View {
 
 /// The Mac's last 7 days: Readiness and Sleep as two lines, named in the title row (no legend dots).
 struct WeekStrip: View {
+    /// The axis labels' text size and Bold Text, from this view's environment.
+    private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let days: [TodaySummary.Day]
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
@@ -1030,10 +1032,9 @@ struct WeekStrip: View {
                     }
                     .chartXScale(domain: labels)
                     .chartYScale(domain: lo...100)
-                    .chartXAxis { dayAxis(labels, chartWidth: chartWidth, typeSize: typeSize,
-                                                bold: legibilityWeight == .bold) }
+                    .chartXAxis { dayAxis(labels, chartWidth: chartWidth, text: axisText) }
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
-                    .chartYAxis { dashYAxis(threeTicks(lo...100)) { DashboardWording.number($0, decimals: 0) } }
+                    .chartYAxis { dashYAxis(threeTicks(lo...100), text: axisText) { DashboardWording.number($0, decimals: 0) } }
                     .frame(height: chartHeight)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Readiness and Sleep over the last 7 days")
