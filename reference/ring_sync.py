@@ -15,6 +15,7 @@ import contextlib
 import os
 import tempfile
 import struct
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +35,9 @@ from read_connected import HR_INTERVALS_OK, PREFS, Tap, connected_ring, make_cli
 PROFILE = settings.DEFAULT_LOGGING
 profile_problems = settings.profile_problems
 LOW_BATTERY = 20
+# The exit status when ring.db is in a newer format: scripts/ring_sync.sh then says to update Raavu,
+# not to put the ring on and try again.
+NEWER_FORMAT_EXIT = 3
 
 
 def profile_drift(current: dict, profile: dict) -> list[str]:
@@ -264,7 +268,13 @@ def main():
     ap.add_argument("--reparse", action="store_true", help="rebuild derived data from raw_packets (no Bluetooth)")
     ap.add_argument("--backfill-battery", action="store_true", help="add the 7 pre-battery_log readings (no Bluetooth)")
     a = ap.parse_args()
-    with contextlib.closing(store.connect(a.db)) as db:
+    try:
+        opened = store.connect(a.db)
+    except store.NewerFormatError:
+        print("Your ring history was saved by a newer version of Raavu. Update Raavu to open it. "
+              "Nothing was synced, and no row was written.")
+        sys.exit(NEWER_FORMAT_EXIT)
+    with contextlib.closing(opened) as db:
         if a.backfill_battery:
             print(f"backfilled {store.backfill_battery_from_logs(db)} battery readings from logs")
         if a.reparse:

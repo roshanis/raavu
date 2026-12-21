@@ -318,7 +318,7 @@ final class RingSyncModel: ObservableObject {
             store = try PhoneRingStore.open()
             if syncProblem == .cannotOpenData || syncProblem == .dataFromNewerVersion { syncProblem = nil }
         } catch is RingSchemaError {
-            // An older build installed over a newer one: nothing in the file was written or changed.
+            // An older build installed over a newer one: this build wrote no row, and every row the newer one committed is kept (SQLite may still recover a journal or fold a -wal into the file).
             syncProblem = .dataFromNewerVersion
         } catch {
             syncProblem = .cannotOpenData
