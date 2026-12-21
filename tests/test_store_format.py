@@ -191,7 +191,7 @@ def test_a_read_only_look_that_fails_falls_back_to_the_locked_check(tmp_path, mo
 
     monkeypatch.setattr(store, "_check_format", flaky)
     store.connect(path).close()
-    assert len(calls) == 2
+    assert len(calls) == 3   # the failed look, the private copy, then the locked check
     raw = sqlite3.connect(path)
     raw.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
     raw.commit()
@@ -199,3 +199,92 @@ def test_a_read_only_look_that_fails_falls_back_to_the_locked_check(tmp_path, mo
     calls.clear()
     with pytest.raises(store.NewerFormatError):
         store.connect(path)
+
+
+def _hot_journal_copy(tmp_path, fmt):
+    """A DELETE-mode file whose writer stopped mid-transaction after dirty pages spilled to the main file:
+    the copy has a hot rollback journal, so its first read needs recovery. Committed state: format `fmt`
+    and one reading."""
+    import shutil
+
+    live = tmp_path / f"live{fmt}"
+    live.mkdir()
+    path = live / "ring.db"
+    store.connect(path).close()
+    w = sqlite3.connect(path, isolation_level=None)
+    w.execute("PRAGMA journal_mode=DELETE")
+    w.execute(f"PRAGMA user_version = {fmt}")
+    w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
+    w.execute("PRAGMA cache_size = 1")
+    w.execute("BEGIN IMMEDIATE")
+    for i in range(3000):
+        w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 61)", (f"2026-02-01T{i:05d}",))
+    copy = tmp_path / f"copy{fmt}"
+    copy.mkdir()
+    assert (live / "ring.db-journal").exists()
+    for name in ("ring.db", "ring.db-journal"):  # as if the writer had been stopped here
+        shutil.copy(live / name, copy / name)
+    w.execute("ROLLBACK")
+    w.close()
+    return copy / "ring.db"
+
+
+def test_a_file_that_needs_recovery_still_opens(tmp_path):
+    """Codex's case: the read-only look can't read a file with a hot journal. The original is recovered by
+    the read/write open as SQLite always does, and the committed reading is there."""
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION)
+    db = store.connect(path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM samples").fetchone()[0] == 1
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        db.close()
+
+
+def test_a_newer_file_that_needs_recovery_is_refused_untouched(tmp_path):
+    """The format is read from a recovered private copy, so a newer file's journal is never played back
+    into the original by this version."""
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION + 1)
+    journal = path.with_name("ring.db-journal")
+    main_before, journal_before = path.read_bytes(), journal.read_bytes()
+    with pytest.raises(store.NewerFormatError):
+        store.connect(path)
+    assert path.read_bytes() == main_before
+    assert journal.read_bytes() == journal_before
+
+
+def test_a_newer_version_that_commits_while_this_one_waits_leaves_its_wal_alone(tmp_path):
+    """Codex's race: A (newer) holds the write lock and sets format 2 with a row; B (this version) reads
+    format 1 in its look and waits for the lock; A commits without a checkpoint. B refuses, and closing B
+    neither checkpoints into the main file nor removes the -wal file."""
+    import threading
+    import time
+
+    path = tmp_path / "ring.db"
+    store.connect(path).close()
+    a = sqlite3.connect(path, isolation_level=None)
+    a.execute("PRAGMA journal_mode=WAL")
+    a.execute("PRAGMA wal_autocheckpoint=0")
+    a.execute("BEGIN IMMEDIATE")
+    a.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
+    a.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
+    outcome = []
+
+    def b():
+        try:
+            store.connect(path).close()
+            outcome.append("opened")
+        except store.NewerFormatError:
+            outcome.append("refused")
+
+    main_before = path.read_bytes()
+    t = threading.Thread(target=b)
+    t.start()
+    time.sleep(0.5)     # B has looked (format 1) and waits for the lock
+    a.execute("COMMIT")
+    a.close()           # A exits at once, without a checkpoint (B is still open)
+    t.join(30)
+    assert outcome == ["refused"]
+    assert path.read_bytes() == main_before
+    assert path.with_name("ring.db-wal").exists() and path.with_name("ring.db-wal").stat().st_size > 0
+

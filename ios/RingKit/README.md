@@ -234,8 +234,9 @@ newest file out with a file coordinator, and imports the copy.
 - The ledger `phone_imports (sha256 PRIMARY KEY, imported_at, kind, source_name, counts)` is phone-only:
   store.py does not have it yet, so it is created by the first import and not by `RingDatabase(path:)`,
   and a new database still matches store.py's schema (golden f). `RingSchema.phoneImportsTable` is the
-  text in `tools/make_import_golden.py`, which the Mac's Phase A migration will use. A file already in
-  the ledger is not read again.
+  text in `tools/make_import_golden.py`, which the Mac's Phase A migration will use. Every file is checked
+  first (format, then integrity), also one already in the ledger; only then does a digest already in
+  the ledger end the import with nothing added.
 - RingKit is Foundation-only, so the SHA-256 is its own (`RingSHA256`), checked against `hashlib`.
 - Golden: `Tests/Golden/import_history.json` from `tools/make_import_golden.py`: backups made by
   store.py and `demo_data.py` (seed 7) plus made-up raw batches (legacy rows without a batch number, the
