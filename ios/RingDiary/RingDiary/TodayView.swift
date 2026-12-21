@@ -820,13 +820,14 @@ struct TodayView: View {
     /// Sample mode only: scroll to one part of Today for a screenshot.
     func demoScroll(_ proxy: ScrollViewProxy) async {
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end"]
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end",
+               "chart-stages", "chart-overnight-hr", "chart-steps", "sleep-need-top"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if screen == "activity" || screen == "day" {
+        if screen == "activity" || screen == "day" || screen == "chart-steps" {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -847,6 +848,8 @@ struct TodayView: View {
         case "activity-today": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
+        // The large-text shots (08f): each chart from its title down, so the whole plot and its axes show.
+        case "sleep-need-top": proxy.scrollTo("sleep-need", anchor: .top)
         default: proxy.scrollTo(screen, anchor: .top)
         }
     }

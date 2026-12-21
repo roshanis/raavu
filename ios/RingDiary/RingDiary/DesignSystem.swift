@@ -661,17 +661,30 @@ func quietGridLine(_ value: Double) -> some AxisContent {
     }
 }
 
-/// The labels of a time axis that fit: `AxisThinning` keeps every label, or every second, third, ...,
-/// so that none runs into the next at this text size on a chart `chartWidth` points wide (its y axis
-/// column included), measured on the widest of `names` in this view's font. The lines are drawn for every
-/// value either way.
+/// The labels of a time axis that fit (`AxisThinning.shown`): only those that stay inside the plot (from
+/// their line, or centred under it, `placement`), then every one, or every second, third, ..., so that none
+/// runs into the next at this text size on a chart `chartWidth` points wide (its y axis column included),
+/// measured on the widest of `names` in this view's font. The lines are drawn for every value either way.
 func thinnedLabels<T>(_ values: [T], positions: [Double], names: [String], chartWidth: CGFloat,
-                      text: AxisText) -> [T] {
+                      text: AxisText, placement: AxisThinning.Placement = .fromLine) -> [T] {
     let font = text.font
     let widest = names.map { axisDateWidth($0, font: font) }.max() ?? 0
-    let step = AxisThinning.step(positions: positions, labelWidth: widest,
-                                 gap: NightAxis.labelGap, plotWidth: Double(chartWidth) - text.plotInset)
-    return AxisThinning.kept(values, step: step)
+    return AxisThinning.shown(values, positions: positions, labelWidth: widest, gap: NightAxis.labelGap,
+                              plotWidth: Double(chartWidth) - text.plotInset, placement: placement)
+}
+
+/// A clock label that starts at its line and runs right, whole: never cut to "00…" (`fixedSize`), and never
+/// moved by Swift Charts (`thinnedLabels` has already kept only the labels that fit).
+@AxisContentBuilder
+func clockLabels(_ values: [Date]) -> some AxisContent {
+    AxisMarks(values: values) { value in
+        AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled) {
+            if let date = value.as(Date.self) {
+                Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)
+                    .fixedSize()
+            }
+        }
+    }
 }
 
 /// A time axis on the ring's clock every `hours` hours, labelled "00:00", "06:00", with a dashed
@@ -688,13 +701,7 @@ func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat,
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
     }
-    AxisMarks(values: labels) { value in
-        AxisValueLabel(centered: false, anchor: .top) {
-            if let date = value.as(Date.self) {
-                Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)
-            }
-        }
-    }
+    clockLabels(labels)
 }
 
 /// The night charts' time axis, styled as `clockAxis`: a dashed line at every hour of `NightAxis.lines`
@@ -714,13 +721,7 @@ func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Doub
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
     }
-    AxisMarks(values: labels) { value in
-        AxisValueLabel(centered: false, anchor: .top) {
-            if let date = value.as(Date.self) {
-                Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)
-            }
-        }
-    }
+    clockLabels(labels)
 }
 
 /// The share of a night chart's plot that the app asks a clock label to have before the plot's right end,

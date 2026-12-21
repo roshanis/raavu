@@ -136,6 +136,38 @@ public enum AxisThinning {
         stride(from: 0, to: items.count, by: max(step, 1)).map { items[$0] }
     }
 
+    /// Where a label sits against its line: starting at the line and running right (the clock axes), or
+    /// centred under it (the battery dates).
+    public enum Placement: Sendable {
+        case fromLine
+        case centred
+    }
+
+    /// Whether a label `labelWidth` points wide at `position` (a share of the plot's width) stays inside a
+    /// plot `plotWidth` points wide: from its line it needs its width before the right end; centred, half
+    /// its width on each side. True while the plot's width isn't known yet (0 or less, or not a number), as
+    /// `step` keeps every label then; false for a width or position that isn't a finite number.
+    public static func fits(position: Double, labelWidth: Double, plotWidth: Double, placement: Placement) -> Bool {
+        guard plotWidth.isFinite, plotWidth > 0 else { return true }
+        guard position.isFinite, labelWidth.isFinite, labelWidth >= 0 else { return false }
+        let x = position * plotWidth
+        switch placement {
+        case .fromLine: return x >= 0 && x + labelWidth <= plotWidth
+        case .centred: return x - labelWidth / 2 >= 0 && x + labelWidth / 2 <= plotWidth
+        }
+    }
+
+    /// The labels that fit inside the plot (`fits`), each still at its own position, then thinned
+    /// (`step`) so that none runs into the next. A lone label at an edge is left out rather than cut off.
+    public static func shown<T>(_ items: [T], positions: [Double], labelWidth: Double, gap: Double,
+                                plotWidth: Double, placement: Placement) -> [T] {
+        let inside = zip(items, positions).filter {
+            fits(position: $0.1, labelWidth: labelWidth, plotWidth: plotWidth, placement: placement)
+        }
+        let step = Self.step(positions: inside.map(\.1), labelWidth: labelWidth, gap: gap, plotWidth: plotWidth)
+        return kept(inside.map(\.0), step: step)
+    }
+
     /// The share of the domain at which `date` falls, for `step(positions:...)`.
     public static func position(_ date: Date, in domain: ClosedRange<Date>) -> Double {
         let span = domain.upperBound.timeIntervalSince(domain.lowerBound)

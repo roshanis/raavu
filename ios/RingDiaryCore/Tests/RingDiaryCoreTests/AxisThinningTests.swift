@@ -61,4 +61,58 @@ final class AxisThinningTests: XCTestCase {
         XCTAssertEqual(AxisThinning.position(start.addingTimeInterval(6 * 3600), in: domain), 0.25)
         XCTAssertEqual(AxisThinning.position(start, in: start...start), 0)
     }
+    // Codex (189, 06c9c48): the lone label left at the largest size must be whole and inside the plot.
+
+    func testALabelFromItsLineNeedsItsWidthBeforeTheRightEnd() {
+        XCTAssertTrue(AxisThinning.fits(position: 0, labelWidth: 80, plotWidth: 200, placement: .fromLine))
+        XCTAssertTrue(AxisThinning.fits(position: 0.6, labelWidth: 80, plotWidth: 200, placement: .fromLine))
+        XCTAssertFalse(AxisThinning.fits(position: 0.61, labelWidth: 80, plotWidth: 200, placement: .fromLine))
+        XCTAssertFalse(AxisThinning.fits(position: -0.01, labelWidth: 10, plotWidth: 200, placement: .fromLine))
+    }
+
+    func testACentredLabelNeedsHalfItsWidthOnEachSide() {
+        XCTAssertFalse(AxisThinning.fits(position: 0.1, labelWidth: 60, plotWidth: 200, placement: .centred))
+        XCTAssertTrue(AxisThinning.fits(position: 0.15, labelWidth: 60, plotWidth: 200, placement: .centred))
+        XCTAssertTrue(AxisThinning.fits(position: 0.85, labelWidth: 60, plotWidth: 200, placement: .centred))
+        XCTAssertFalse(AxisThinning.fits(position: 0.9, labelWidth: 60, plotWidth: 200, placement: .centred))
+    }
+
+    func testFitsWithUnknownOrBadInputs() {
+        XCTAssertTrue(AxisThinning.fits(position: 0.99, labelWidth: 80, plotWidth: 0, placement: .fromLine))
+        XCTAssertTrue(AxisThinning.fits(position: 0.99, labelWidth: 80, plotWidth: .nan, placement: .centred))
+        for bad in [Double.nan, .infinity, -1] {
+            XCTAssertFalse(AxisThinning.fits(position: 0.5, labelWidth: bad, plotWidth: 200, placement: .fromLine), "\(bad)")
+        }
+        XCTAssertFalse(AxisThinning.fits(position: .nan, labelWidth: 10, plotWidth: 200, placement: .centred))
+    }
+
+    func testALoneLabelAtTheEdgeIsLeftOutNotCut() {
+        // A week's date 5 % in from the left of a 240-point plot, 70 points wide when centred: it would hang
+        // off the left edge, so it is not shown, and the next date that fits is kept.
+        XCTAssertEqual(AxisThinning.shown(["Sep 5", "Sep 12"], positions: [0.05, 0.5], labelWidth: 70, gap: 8,
+                                          plotWidth: 240, placement: .centred), ["Sep 12"])
+        // A night's clock label near the right end runs past it from its line: left out, the earlier one kept.
+        XCTAssertEqual(AxisThinning.shown(["00:00", "04:00"], positions: [0.16, 0.9], labelWidth: 90, gap: 8,
+                                          plotWidth: 230, placement: .fromLine), ["00:00"])
+        // Nothing fits: nothing is shown (the lines still are, in the app).
+        XCTAssertEqual(AxisThinning.shown(["a"], positions: [0.99], labelWidth: 90, gap: 8, plotWidth: 230,
+                                          placement: .fromLine), [])
+    }
+
+    func testShownLabelsAreInsideAndApartForAnyWidth() {
+        for plot in stride(from: 40.0, through: 400, by: 7) {
+            for label in stride(from: 10.0, through: 160, by: 9) {
+                for placement in [AxisThinning.Placement.fromLine, .centred] {
+                    let shown = AxisThinning.shown(sixHours, positions: sixHours, labelWidth: label, gap: 8,
+                                                   plotWidth: plot, placement: placement)
+                    for p in shown {
+                        XCTAssertTrue(AxisThinning.fits(position: p, labelWidth: label, plotWidth: plot, placement: placement))
+                    }
+                    for (a, b) in zip(shown, shown.dropFirst()) {
+                        XCTAssertGreaterThanOrEqual((b - a) * plot, label + 8, "\(plot) \(label)")
+                    }
+                }
+            }
+        }
+    }
 }

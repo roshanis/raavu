@@ -83,17 +83,22 @@ def test_night_clock_axis_draws_lines_and_labels_from_night_axis():
             "                    text: AxisText) -> some AxisContent") in design
     body = function(design, "nightClockAxis")
     marks = body.split("AxisMarks(")[1:]
-    assert len(marks) == 2
-    lines, labels = marks
+    assert len(marks) == 1
+    lines = marks[0]
     assert lines.startswith("values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar))")
     assert "AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))" in lines and "AxisValueLabel" not in lines
     # The labels are NightAxis.labels, then thinned so no two touch at the chart's width and text size.
     assert re.search(r"NightAxis\.labels\(every: hours, domain: domain, calendar: DashboardDates\.calendar,"
                      r"\s*labelRoom: labelRoom\)", body)
     assert "thinnedLabels(room," in body
-    assert labels.startswith("values: labels)")
-    assert "AxisValueLabel(centered: false, anchor: .top)" in labels and "AxisGridLine" not in labels
-    assert "Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)" in labels
+    # The labels are drawn by clockLabels: from their line, whole (never "00…"), not moved by Swift Charts.
+    assert body.count("clockLabels(labels)") == 1
+    labels = function(design, "clockLabels")
+    assert labels.split("AxisMarks(")[1].startswith("values: values)")
+    assert "AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled)" in labels
+    assert "AxisGridLine" not in labels
+    assert "Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)\n" in labels
+    assert ".fixedSize()" in labels
     # The plot's width is the chart's less text.plotInset (NightAxis.plotInset at the default text size, grown
     # with the label column); the room is NightAxis.labelRoom.
     room = function(design, "nightLabelRoom")
