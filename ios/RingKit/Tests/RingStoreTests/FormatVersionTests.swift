@@ -183,6 +183,56 @@ final class FormatVersionTests: XCTestCase {
         XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
     }
 
+    func testWhenThePrivateCopyCantBeMadeTheFileIsRefusedUntouched() throws {
+        // Codex: a probe that couldn't be made went on to the read/write open, which played the journal
+        // back into the original. Here the copy's folder can't be created (its parent is a file).
+        for format in [RingSchema.formatVersion, RingSchema.formatVersion + 1] {
+            let copy = try hotJournalCopy(format: format, name: "hot-noroom-\(format)")
+            let mainBefore = try ImportFixtures.bytes(copy)
+            let journalBefore = try ImportFixtures.bytes(copy + "-journal")
+            let notAFolder = path("not-a-folder-\(format)")
+            FileManager.default.createFile(atPath: notAFolder, contents: Data("x".utf8))
+            XCTAssertThrowsError(try RingDatabase.refuseNewerFormat(path: copy,
+                                                                   probeParent: URL(fileURLWithPath: notAFolder))) { error in
+                XCTAssertTrue(error is RingDatabaseFormatUnknown, "\(error)")
+            }
+            XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
+            XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
+        }
+    }
+
+    func testAFileOpenedThroughALinkIsProbedByContent() throws {
+        // Codex: copyItem copied a link as a link, so the "private copy" was the original.
+        let copy = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "hot-linked")
+        let mainBefore = try ImportFixtures.bytes(copy)
+        let journalBefore = try ImportFixtures.bytes(copy + "-journal")
+        let link = path("linked.db")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: copy)
+        XCTAssertThrowsError(try RingDatabase(path: link)) { error in
+            XCTAssertEqual(error as? RingSchemaError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
+        XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
+    }
+
+    func testRefusingACleanlyClosedNewerFileAddsNoFileBesideIt() throws {
+        let dir = path("clean-newer")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = dir + "/ring.db"
+        do {
+            let db = try RingDatabase(path: file)
+            try db.connection.execute("PRAGMA journal_mode = WAL")
+            try db.connection.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+        }
+        let before = try FileManager.default.contentsOfDirectory(atPath: dir).sorted()
+        XCTAssertEqual(before, ["ring.db"])
+        let bytes = try ImportFixtures.bytes(file)
+        XCTAssertThrowsError(try RingDatabase(path: file))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), before)
+        XCTAssertEqual(try ImportFixtures.bytes(file), bytes)
+    }
+
     func testCheckFormatAcceptsCurrentAndOlder() throws {
         let db = try SQLiteConnection(path: ":memory:")
         for value in [0, RingSchema.formatVersion] {

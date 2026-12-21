@@ -12,11 +12,6 @@ import Foundation
 import XCTest
 import RingTime
 @testable import RingStore
-#if canImport(SQLite3)
-import SQLite3
-#else
-import CSQLite
-#endif
 
 final class FormatChaosTests: XCTestCase {
     private var dir: URL!
@@ -327,10 +322,10 @@ extension FormatChaosTests {
         try XCTSkipUnless(FileManager.default.temporaryDirectory.path.contains("no-such-folder"),
                           "this platform's temporary folder does not follow TMPDIR")
         // Finding 5: the read/write open used to recover the original (playing a newer file's journal back
-        // and removing it) and only then refuse it. Now the open stops before it: the format is unknown,
-        // so it is "could not be opened" (tried again at the next open), and nothing changes.
+        // and removing it) and only then refuse it. Now the open stops before it: the format is unknown
+        // (`RingDatabaseFormatUnknown`, PR 185), tried again at the next open, and nothing changes.
         XCTAssertThrowsError(try RingDatabase(path: made.path)) { error in
-            XCTAssertEqual((error as? SQLiteError)?.code, SQLITE_CANTOPEN, "\(error)")
+            XCTAssertTrue(error is RingDatabaseFormatUnknown, "\(error)")
         }
         XCTAssertEqual(snapshot(made.path), before, "C12: with no room for the copy, refusing changed a newer file")
         // The same for a file of this version's format: not opened while the copy can't be made ...

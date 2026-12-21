@@ -271,7 +271,7 @@ struct RingStatusHeader: View {
     var body: some View {
         let left = BatteryWording.timeLeft(hoursLeft: battery?.hoursLeft, daysLeft: battery?.daysLeft)
         let shown = level
-        let canSync = ring.hasRing && !ring.isSyncing && !ring.isFinding
+        let canSync = ring.hasRing && !ring.isSyncing && !ring.isFinding && StoreAvailability.canSync(ring.syncProblem)
         // No reading at all yet: one plain sentence in place of three dashes and the projection.
         let noReadings = shown == nil && (battery?.levels.isEmpty ?? true)
         VStack(alignment: .leading, spacing: Space.l) {

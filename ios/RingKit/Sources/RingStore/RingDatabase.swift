@@ -11,13 +11,15 @@
 //   past_sleep as 'refused' and the stored nights stay); each night it replaces is kept in past_sleep;
 // - a failed sync run never overwrites a successful run of the same minute;
 // - while `withNoDeletes` runs, any DELETE on samples or raw_packets aborts.
-#if canImport(SQLite3)
-import SQLite3
-#else
-import CSQLite
-#endif
 import Foundation
 import RingTime
+
+/// The file needs recovery and its format could not be read from a private copy (no room for the copy,
+/// say). It was never opened for writing, so nothing was changed. The app shows it as "can't open" and
+/// tries again later.
+public struct RingDatabaseFormatUnknown: Error, Equatable, Sendable {
+    public let reason: String
+}
 
 /// One open ring database. Like `SQLiteConnection`, use it from one thread or actor at a time (the
 /// type is not `Sendable`); the app keeps one per actor or serial queue.
@@ -39,28 +41,44 @@ public final class RingDatabase {
         // inside the look's lifetime, not later with this object.
         let look = try Self.refuseNewerFormat(path: path)
         let opened = try withExtendedLifetime(look) { () throws -> SQLiteConnection in
-            let rw = try SQLiteConnection(path: path)
-            try rw.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
-            try RingSchema.migrate(rw)
-            return rw
+            // The only reference, so setting it to nil closes the connection there and then.
+            var rw: SQLiteConnection? = try SQLiteConnection(path: path)
+            do {
+                try rw!.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
+                try RingSchema.migrate(rw!)
+            } catch let refused as RingSchemaError {
+                // Codex: a newer version may have switched the file to WAL after the look (which then
+                // holds no part of the WAL) and left a -wal behind. A read-only connection opened now
+                // keeps `rw` from being the last to close, so it can't checkpoint or remove that -wal;
+                // the read-only one can't either when it closes after.
+                let guardLook = try? SQLiteConnection.openConcurrentReader(path: path)
+                _ = try? guardLook?.scalar("PRAGMA user_version")
+                withExtendedLifetime(guardLook) { rw = nil }   // rw closes first, the guard after
+                throw refused
+            }
+            return rw!
         }
         connection = opened
     }
 
     /// The read-only look, returned so the caller can keep it open. When the look can't read the file as
     /// it stands (it needs recovery: a hot rollback journal, or a WAL that needs its -shm), the format is
-    /// read from a recovered private copy, never by recovering the original. Anything else that goes wrong
-    /// (no file yet, not a database) is left to the read/write open, which reports it as before.
+    /// read from a recovered private copy, never by recovering the original; when that copy can't be made,
+    /// opened or read, the file is refused (`RingDatabaseFormatUnknown`) and never opened for writing. A
+    /// file that doesn't exist yet, or that can't be opened even read-only, is left to the read/write open.
     ///
     /// A file with no -wal and no -journal beside it (a cleanly closed one, the usual case at launch) is
     /// whole on its own, so its format is read with an immutable read-only open first. Apple's SQLite can't
     /// open a WAL-mode file read-only without its -shm, and without this every launch would copy the whole
     /// ring.db to read one number.
     @discardableResult
-    static func refuseNewerFormat(path: String) throws -> SQLiteConnection? {
+    static func refuseNewerFormat(path: String,
+                                  probeParent: URL = FileManager.default.temporaryDirectory) throws -> SQLiteConnection? {
         let fm = FileManager.default
         guard path != ":memory:", fm.fileExists(atPath: path) else { return nil }
-        let clean = !fm.fileExists(atPath: path + "-wal") && !fm.fileExists(atPath: path + "-journal")
+        // SQLite names the -wal and -journal after the file a link points to.
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let clean = !fm.fileExists(atPath: real + "-wal") && !fm.fileExists(atPath: real + "-journal")
         if clean, let whole = try? SQLiteConnection.openReadOnly(path: path) {
             do {
                 try RingSchema.checkFormat(whole)
@@ -82,7 +100,7 @@ public final class RingDatabase {
         } catch let refused as RingSchemaError {
             throw refused
         } catch {
-            if !clean { try probeCopy(path: path) }
+            if !clean { try probeCopy(path: path, parent: probeParent) }
             return nil
         }
     }
@@ -91,37 +109,40 @@ public final class RingDatabase {
     /// app stopped midway is removed at the next launch (`TempCopies.probePrefix`, promise D5).
     public static let probeFolderPrefix = "ring-format-probe-"
 
-    /// Reads the format from a private copy of the file and its -wal or -journal, recovered there.
-    /// When the copy can't be made or recovered (the temporary folder is full or missing), the format is
-    /// unknown, so the file is not opened for writing either: that open would recover the original, which
-    /// may be a newer file. It throws `SQLiteError` (SQLITE_CANTOPEN), nothing is changed, and the next open
-    /// tries again. Only a copy that SQLite finds is not a database, or damaged, goes on to the read/write
-    /// open, which reports it as before. (Chaos loop round 4, finding 5.)
-    static func probeCopy(path: String) throws {
+    /// Reads the format from a private copy of the file and its -wal or -journal, recovered there. The copy
+    /// is made from the file a link points to, and each copied file must be a regular file, so the probe
+    /// never leads back to the original. Throws `RingSchemaError` for a newer file, and
+    /// `RingDatabaseFormatUnknown` when the copy can't be made, opened or read: the original is then never
+    /// opened for writing.
+    static func probeCopy(path: String, parent: URL = FileManager.default.temporaryDirectory) throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("\(probeFolderPrefix)\(UUID().uuidString)")
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let dir = parent.appendingPathComponent("\(probeFolderPrefix)\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         let copy = dir.appendingPathComponent("probe.db").path
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try fm.copyItem(atPath: path, toPath: copy)
-            for side in ["-wal", "-journal"] where fm.fileExists(atPath: path + side) {
-                try fm.copyItem(atPath: path + side, toPath: copy + side)
+            var pairs = [(real, copy)]
+            for side in ["-wal", "-journal"] where fm.fileExists(atPath: real + side) {
+                pairs.append((real + side, copy + side))
             }
+            for (from, to) in pairs {
+                try fm.copyItem(atPath: from, toPath: to)
+                let kind = try fm.attributesOfItem(atPath: to)[.type] as? FileAttributeType
+                guard kind == .typeRegular else { throw RingDatabaseFormatUnknown(reason: "not a regular file") }
+            }
+        } catch let unknown as RingDatabaseFormatUnknown {
+            throw unknown
         } catch {
-            throw SQLiteError(code: SQLITE_CANTOPEN,
-                              message: "could not make a private copy to read the format: \(error); nothing was changed")
+            throw RingDatabaseFormatUnknown(reason: "the private copy could not be made")
         }
         do {
             let probe = try SQLiteConnection(path: copy)
             try RingSchema.checkFormat(probe)
         } catch let refused as RingSchemaError {
             throw refused
-        } catch let failed as SQLiteError where ![SQLITE_NOTADB, SQLITE_CORRUPT].contains(failed.code & 0xFF) {
-            throw SQLiteError(code: SQLITE_CANTOPEN,
-                              message: "could not read the format from a private copy: \(failed); nothing was changed")
         } catch {
-            return
+            throw RingDatabaseFormatUnknown(reason: "the private copy could not be read")
         }
     }
 
