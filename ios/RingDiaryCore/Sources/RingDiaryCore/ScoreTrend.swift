@@ -2,8 +2,8 @@ import Foundation
 
 /// One score row on Trends: what is drawn, the ends of its axis, and its words. Today's Activity while the
 /// day is in progress is kept apart from the finished days: it is never joined to them by a line (a
-/// morning's 1 beside yesterday's 80 read as a crash), never sets how far down the row goes, and is never
-/// spoken as the lowest score.
+/// morning's 1 beside yesterday's 80 read as a crash) and is never spoken as the lowest score. It sets how far
+/// down the row goes only when no day is finished yet, on the first morning.
 public struct ScoreTrend: Equatable, Sendable {
     /// One score per day, oldest first, nil where a day has none. Today's score in progress is nil here.
     public let finished: [Int?]
@@ -64,12 +64,59 @@ public struct ScoreTrend: Equatable, Sendable {
     }
 }
 
+/// The steps chart on Trends: which bar is today's unfinished one, the value beside its name, and its words.
+/// Built from the days as they are, so a day without a reading, a day with 0 steps and today are never mixed up.
+public struct StepsTrendDays: Equatable, Sendable {
+    /// Steps per finished day, oldest first, nil where a day has no reading. Today's steps so far are nil here.
+    public let finished: [Int?]
+    /// Today's steps so far, or nil once the day is finished or while it has no reading.
+    public let today: Int?
+
+    private let labels: [String]
+
+    /// `steps` and `labels` are the chart's days in order; `inProgress` says the last one is not finished.
+    public init(steps: [Int?], labels: [String], inProgress: Bool) {
+        self.labels = labels
+        if inProgress, let last = steps.last {
+            finished = Array(steps.dropLast()) + [nil]
+            today = last
+        } else {
+            finished = steps
+            today = nil
+        }
+    }
+
+    /// Whether the bar of day `k` is faded: today's, while it is still filling up.
+    public func isFaded(_ k: Int) -> Bool { today != nil && k == labels.count - 1 }
+
+    /// The value beside "Steps": the chosen day's, or the latest one's. "latest 9,000", "120 so far",
+    /// "12 Nov · 9,000", "14 Nov · 120 so far", "12 Nov · no data". Nil without any reading.
+    public func title(chosen: String?) -> String? {
+        if let chosen {
+            let k = labels.firstIndex(of: chosen)
+            if let k, isFaded(k), let today { return chosen + " · " + count(today) + " so far" }
+            return chosen + " · " + (k.flatMap { $0 < finished.count ? finished[$0] : nil }.map(count) ?? "no data")
+        }
+        if let today { return count(today) + " so far" }
+        guard let k = finished.lastIndex(where: { $0 != nil }), let steps = finished[k] else { return nil }
+        return k == labels.count - 1 ? "latest " + count(steps) : labels[k] + " · " + count(steps)
+    }
+
+    /// VoiceOver's value for the chart.
+    public var spoken: String {
+        DashboardWording.trendSummary(finished: finished.compactMap { $0.map(Double.init) },
+                                      today: today.map(Double.init), unit: "steps")
+    }
+
+    private func count(_ steps: Int) -> String { Wording.steps(steps) ?? "0" }
+}
+
 extension DashboardWording {
     /// `rangeSummary` of the finished days, then today's value in progress on its own: "Lowest 61, highest
     /// 84, latest 80. Today 7 so far." Only the second part when no day is finished.
     public static func trendSummary(finished: [Double], today: Double?, unit: String) -> String {
         guard let today else { return rangeSummary(finished, unit: unit) }
-        let soFar = "Today \(number(today, decimals: 0))\(unit.isEmpty ? "" : " " + unit) so far."
+        let soFar = "Today \(number(today, decimals: 0))\(unitWord(unit, for: today)) so far."
         return finished.isEmpty ? soFar : rangeSummary(finished, unit: unit) + ". " + soFar
     }
 }

@@ -50,7 +50,7 @@ struct MainTabs: View {
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
-                 "trends-scores": tab = .trends
+                 "trends-scores", "trends-scores-low": tab = .trends
             case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "doctor-report": tab = .ring
             default: break
             }
