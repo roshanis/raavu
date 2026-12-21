@@ -15,6 +15,7 @@ These keep three things true by test, not by habit:
 The source is read as text with comments removed; no app code runs here.
 """
 import json
+import os
 import re
 from pathlib import Path
 
@@ -39,9 +40,10 @@ LOG_CALL = re.compile(NOT_MEMBER + r"(?:(?:Swift|Foundation|os|OSLog)\.)?(print|
 # `let log: Logger = .init(...)`, `OSLog(...)`): the word alone is enough.
 LOG_TYPE = re.compile(NOT_MEMBER + r"(?:(?:os|OSLog)\.)?(Logger|OSLog|OSLogPrivacy)\b", re.M)
 # An import declaration (`import OSLog`, `@preconcurrency import os.log`, `internal import OSLog`,
-# `import struct os.Logger`) only makes names available: it logs nothing. Only the declaration itself is
-# left out, never the rest of its line (`import OSLog; print(x)` still counts).
-IMPORT_DECL = re.compile(r"^[ \t]*(?:@\w+(?:\([^()\n]*\))?[ \t]+)*"
+# `import struct os.Logger`) only makes names available: it logs nothing. Only the declarations themselves
+# are left out, also one after another on a line (`import Foundation; import OSLog`), never the rest of
+# the line (`import OSLog; print(x)` still counts).
+IMPORT_DECL = re.compile(r"(?:^|(?<=;))[ \t]*(?:@\w+(?:\([^()\n]*\))?[ \t]+)*"
                          r"(?:(?:public|package|internal|fileprivate|private)[ \t]+)?import[ \t]+"
                          r"(?:(?:typealias|struct|class|enum|protocol|let|var|func)[ \t]+)?[\w.]+")
 # A value marked public in a log line, whatever the spacing: `privacy: .public`, `privacy :.public`,
@@ -495,9 +497,26 @@ def swift_manifests():
     return sorted(p for p in IOS.rglob("Package*.swift") if ".build" not in p.parts and is_manifest(p))
 
 
+def package_problems(manifests, known, root=ROOT):
+    """What is wrong with the set of Swift package manifests, naming each by its path inside `root` only."""
+    def name(p):
+        try:
+            return str(p.relative_to(root))
+        except ValueError:
+            return "a manifest outside the repository"
+    known = {p.resolve() for p in known}
+    found = {p.parent.resolve() for p in manifests}
+    problems = [f"{name(p)}: a Swift package other than the two known ones" for p in manifests
+                if p.parent.resolve() not in known]
+    if not known <= found:
+        problems.append("ios/RingKit or ios/RingDiaryCore has no Package.swift")
+    problems += [f"{name(p)}: a version-specific manifest" for p in manifests if p.name != "Package.swift"]
+    return problems
+
+
 def test_P1_the_only_swift_packages_are_the_two_known_ones():
-    assert {p.parent.resolve() for p in swift_manifests()} == {p.resolve() for p in KNOWN_PACKAGES}
-    assert all(p.name == "Package.swift" for p in swift_manifests()), "a version-specific manifest"
+    problems = package_problems(swift_manifests(), KNOWN_PACKAGES)
+    check(not problems, "\n".join(problems))
 
 
 def test_P1_every_swift_package_depends_only_on_the_known_folders():
@@ -548,13 +567,20 @@ def release_blocks(text: str):
     return [body for label, body, name in blocks if label == name == "Release"]
 
 
+def release_block_problems(text: str):
+    """What is wrong with the project's Release configurations: the setting's name only, never its value."""
+    blocks = release_blocks(text)
+    problems = [] if len(blocks) == 3 else ["expected the project, app and widget Release configurations"]
+    for number, block in enumerate(blocks, start=1):
+        problems += [f"Release configuration {number}: sets {key}" for key in
+                     ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS")
+                     if key in block]
+    return problems
+
+
 def test_release_configurations_add_no_compilation_conditions_or_swift_flags():
-    blocks = release_blocks(PROJECT.read_text(encoding="utf-8"))
-    assert len(blocks) == 3, "expected the project, app and widget Release configurations"
-    for block in blocks:
-        assert "SWIFT_ACTIVE_COMPILATION_CONDITIONS" not in block
-        assert "OTHER_SWIFT_FLAGS" not in block
-        assert "GCC_PREPROCESSOR_DEFINITIONS" not in block
+    problems = release_block_problems(PROJECT.read_text(encoding="utf-8"))
+    check(not problems, "\n".join(problems))
 
 
 def test_only_the_debug_configuration_defines_debug():
@@ -569,13 +595,32 @@ def test_only_the_debug_configuration_defines_debug():
 
 FLAG_SETTINGS = ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS")
 
-def tracked_settings_files():
-    """The .xcconfig files git tracks (Shared.xcconfig and the Local.xcconfig example). The person's own
-    Local.xcconfig and any copy of it (Local.xcconfig.bak) are not in git and are never read."""
+def tracked_settings_files(root: Path = ROOT):
+    """The .xcconfig files git tracks anywhere in the repository (a tracked one outside ios/ could be named
+    by the project too). The person's own Local.xcconfig and any copy of it (Local.xcconfig.bak) are not in
+    git and are never read."""
     import subprocess
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
     names = [n for n in out.decode().split("\0") if n and ".xcconfig" in Path(n).name]
-    return sorted(ROOT / n for n in names)
+    return sorted(root / n for n in names)
+
+
+def test_settings_files_are_found_anywhere_in_git_and_never_outside_it(tmp_path):
+    """Codex: limiting the search to ios/ missed a tracked settings file at the root. A made-up repository
+    with a tracked root file, a tracked one under ios/, and an untracked local backup."""
+    import subprocess
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "noreply@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "noreply@example.com"}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, env=env)
+    (tmp_path / "ReleaseProbe.xcconfig").write_text("SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) X\n")
+    (tmp_path / "ios").mkdir()
+    (tmp_path / "ios" / "Shared.xcconfig").write_text("\n")
+    (tmp_path / "ios" / "Local.xcconfig.bak").write_text("DEVELOPMENT_TEAM = ZZTEAM0001\n")
+    subprocess.run(["git", "add", "ReleaseProbe.xcconfig", "ios/Shared.xcconfig"], cwd=tmp_path, check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "-m", "x"], cwd=tmp_path, check=True, env=env)
+    found = tracked_settings_files(tmp_path)
+    assert found == [tmp_path / "ReleaseProbe.xcconfig", tmp_path / "ios" / "Shared.xcconfig"]
 
 
 def test_no_settings_file_adds_flags():
@@ -602,22 +647,34 @@ ARCHIVE_COMMAND = (
 )
 
 
-def test_the_testflight_upload_archives_release_with_no_extra_flags():
-    """The archive command, word for word: any added setting, variable or config file fails this."""
-    text = (ROOT / "tools" / "testflight_upload.sh").read_text(encoding="utf-8")
+def archive_script_problems(text: str):
+    """What is wrong with the upload script's archive step, as fixed sentences (never a line of it)."""
     commands = [m.group(0) for m in re.finditer(r"xcodebuild\s+archive(?:[^\n]*\\\n)*[^\n]*", text)]
-    assert len(commands) == 1, "expected one xcodebuild archive"
+    if len(commands) != 1:
+        return ["expected one xcodebuild archive"]
+    problems = []
     line = re.sub(r"\s*\\\n\s*", " ", commands[0]).strip()
     # Xcode also reads a settings file named in the environment: the line before the archive clears it.
-    before = text[:text.index(commands[0])].rstrip().splitlines()[-1].strip()
-    check(before == "unset XCODE_XCCONFIG_FILE", "the line before the archive must be: unset XCODE_XCCONFIG_FILE")
+    before = text[:text.index(commands[0])].rstrip().splitlines()
+    if not before or before[-1].strip() != "unset XCODE_XCCONFIG_FILE":
+        problems.append("the line before the archive must be: unset XCODE_XCCONFIG_FILE")
     # Nothing between the command and its log, and nothing after the log but the failure branch.
-    check(line == ARCHIVE_COMMAND + ' > "$WORK/archive.log" 2>&1 || {', "the archive command is not word for word")
-    # tests/test_testflight_upload.py also runs the script with a stand-in xcodebuild and checks the
-    # arguments it really received.
+    if line != ARCHIVE_COMMAND + ' > "$WORK/archive.log" 2>&1 || {':
+        problems.append("the archive command is not word for word")
     # The two variables it uses are set by the script itself, never from outside.
-    assert re.search(r'^WORK="?\$\(mktemp -d', text, flags=re.M), "WORK must be the script's own temp folder"
-    assert re.search(r"^BUILD=", text, flags=re.M)
+    if not re.search(r'^WORK="?\$\(mktemp -d', text, flags=re.M):
+        problems.append("WORK must be the script's own temp folder")
+    if not re.search(r"^BUILD=", text, flags=re.M):
+        problems.append("BUILD must be set by the script")
+    return problems
+
+
+def test_the_testflight_upload_archives_release_with_no_extra_flags():
+    """The archive command, word for word: any added setting, variable or config file fails this.
+    tests/test_testflight_upload.py also runs the script with a stand-in xcodebuild and checks the
+    arguments it really received."""
+    problems = archive_script_problems((ROOT / "tools" / "testflight_upload.sh").read_text(encoding="utf-8"))
+    check(not problems, "\n".join(problems))
 
 
 # ------------------------------------------------------------------ CI builds the app on every pull request
@@ -630,43 +687,109 @@ CI_BUILD = ("xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingD
             "-destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build")
 
 
-def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
-    import yaml
-
-    data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    triggers = data.get("on", data.get(True))  # YAML 1.1 reads a bare `on` as true
+def ci_problems(data):
+    """What is wrong with the workflow's iOS job, as fixed sentences (never a value from the file)."""
+    problems = []
+    triggers = data.get("on", data.get(True)) or {}  # YAML 1.1 reads a bare `on` as true
     # Every pull request, with no path, branch or type filter.
-    assert "pull_request" in triggers and not triggers["pull_request"], triggers.get("pull_request")
-    job = data["jobs"]["ios"]
-    assert not job.get("continue-on-error")
+    if not isinstance(triggers, dict) or "pull_request" not in triggers or triggers["pull_request"]:
+        problems.append("the workflow must run on every pull request, with no filter")
+    job = (data.get("jobs") or {}).get("ios")
+    if not isinstance(job, dict):
+        return problems + ["there is no ios job"]
+    if job.get("continue-on-error"):
+        problems.append("the ios job may fail without failing the run")
     # The job's condition lets every pull request through: one of its top-level `||` parts is exactly
     # that test (brackets around a part count, an `&&` inside one does not).
     condition = re.sub(r"\s+", " ", str(job.get("if", ""))).strip()
     if condition:
         parts = [_unwrap(part.strip()) for part in _top_level(condition, "||")]
-        assert "github.event_name == 'pull_request'" in parts, condition
+        if "github.event_name == 'pull_request'" not in parts:
+            problems.append("the ios job's condition can skip a pull request")
+    steps = job.get("steps") or []
     # No build setting comes in through the environment either.
-    for scope in [data, job] + job["steps"]:
+    for scope in [data, job] + steps:
         env = scope.get("env") or {}
-        assert not [k for k in env if k in FLAG_SETTINGS + ENV_SETTINGS], "a build setting in the workflow's env"
+        if [k for k in env if k in FLAG_SETTINGS + ENV_SETTINGS]:
+            problems.append("a build setting in the workflow's env")
     # The job waits on no other job (one that is skipped on pull requests would skip it too), and every
     # step runs in the default shell (`shell: echo {0}` would only print the command).
-    assert "needs" not in job, job.get("needs")
+    if "needs" in job:
+        problems.append("the ios job waits on another job")
     for scope in (data, job):
-        assert "shell" not in ((scope.get("defaults") or {}).get("run") or {}), "a default shell is set"
+        if "shell" in ((scope.get("defaults") or {}).get("run") or {}):
+            problems.append("a default shell is set")
     for config in ("Debug", "Release"):
-        steps = [st for st in job["steps"] if f"-configuration {config}" in str(st.get("run", ""))
+        found = [st for st in steps if f"-configuration {config}" in str(st.get("run", ""))
                  and "RingDiary.xcodeproj" in str(st.get("run", ""))]
-        assert len(steps) == 1, config
-        step = steps[0]
-        assert "if" not in step and not step.get("continue-on-error"), config
-        assert "shell" not in step, config
-        # The command itself, word for word: a real xcodebuild (not echoed), no added setting, right after
-        # clearing XCODE_XCCONFIG_FILE (an earlier step could have put it in $GITHUB_ENV).
-        lines = [ln.strip() for ln in re.sub(r"\s*\\\n\s*", " ", step["run"]).strip().splitlines()]
-        check(lines[0] == "unset XCODE_XCCONFIG_FILE", f"{config}: the build must start by clearing XCODE_XCCONFIG_FILE")
-        check(re.sub(r"\s+", " ", " ".join(lines[1:])).strip() == CI_BUILD.format(config=config),
-              f"{config}: the build command is not word for word")
+        if len(found) != 1:
+            problems.append(f"{config}: expected one build step")
+            continue
+        step = found[0]
+        if "if" in step or step.get("continue-on-error"):
+            problems.append(f"{config}: the build step can be skipped or fail quietly")
+        if "shell" in step:
+            problems.append(f"{config}: the build step sets its own shell")
+        # Exactly two shell lines once explicit continuations are folded: clearing XCODE_XCCONFIG_FILE (an
+        # earlier step could have put it in $GITHUB_ENV), then the build, word for word. A missing
+        # backslash leaves the rest of the command as a line of its own, which fails here.
+        lines = [ln.strip() for ln in re.sub(r"[ \t]*\\\n[ \t]*", " ", str(step["run"])).strip().splitlines()]
+        if lines != ["unset XCODE_XCCONFIG_FILE", CI_BUILD.format(config=config)]:
+            problems.append(f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build")
+    return problems
+
+
+def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
+    import yaml
+
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    problems = ci_problems(data)
+    check(not problems, "\n".join(problems))
+
+
+def test_a_ci_build_split_by_a_missing_backslash_fails():
+    """Codex: with a line-continuation backslash deleted, bash runs `-destination ...` as a second command,
+    and the joined check still passed."""
+    import copy
+
+    import yaml
+
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert ci_problems(data) == []
+    for config in ("Debug", "Release"):
+        broken = copy.deepcopy(data)
+        step = next(st for st in broken["jobs"]["ios"]["steps"] if f"-configuration {config}" in str(st.get("run", "")))
+        assert "\\\n" in step["run"]
+        step["run"] = step["run"].replace("\\\n", "\n", 1)
+        assert ci_problems(broken) == [f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build"]
+
+
+def test_failures_never_print_a_value_or_a_path(tmp_path):
+    """Codex: the manifest, Release settings, archive and CI checks printed paths and values when they
+    failed. Each is fed a made-up mistake carrying a marker; its messages hold neither the marker nor the
+    test folder's path."""
+    import yaml
+
+    marker = "ZZMARKER0042"
+    found = []
+    extra = tmp_path / marker / "Package.swift"
+    found.append(package_problems(sorted(swift_manifests()) + [extra], KNOWN_PACKAGES))
+    project = PROJECT.read_text(encoding="utf-8")
+    block = re.search(r"/\* Release \*/ = \{\s*isa = XCBuildConfiguration;", project)
+    found.append(release_block_problems(project[:block.end()] + f"\n\t\t\t\tOTHER_SWIFT_FLAGS = -D{marker};"
+                                        + project[block.end():]))
+    script = (ROOT / "tools" / "testflight_upload.sh").read_text(encoding="utf-8")
+    found.append(archive_script_problems(script.replace('CURRENT_PROJECT_VERSION="$BUILD"',
+                                                        f'OTHER_SWIFT_FLAGS=-D{marker} CURRENT_PROJECT_VERSION="$BUILD"')))
+    found.append(archive_script_problems(script.replace("\nWORK=", f"\nWORK_{marker}=", 1)))
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    data["jobs"]["ios"]["needs"] = marker
+    data["jobs"]["ios"]["env"] = {"OTHER_SWIFT_FLAGS": marker}
+    found.append(ci_problems(data))
+    for problems in found:
+        assert problems
+        text = "\n".join(problems)
+        assert marker not in text and str(tmp_path) not in text
 
 
 def test_ask_sample_nights_switch_is_debug_only():
