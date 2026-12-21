@@ -381,7 +381,7 @@ enum ExplainerText {
             .bullet("Time left is an estimate from that rate."),
             .bullet("\"Charge soon\" appears when the level is 25% or less, or when under 12 hours are left."),
             .bullet("Nights lists the battery used between the last reading of an evening and the first of the next morning, in % per hour."),
-            .bullet("Jumps up in the history chart are charges."),
+            .bullet("A rise in the history chart may mean the ring was charged."),
         ],
         whatFeedsIt: [
             .text("The ring's battery level, read twice at every sync."),
