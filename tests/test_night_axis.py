@@ -64,7 +64,7 @@ def test_both_night_charts_and_no_other_pass_a_label_room():
         assert body.count("nightClockAxis(") == 1, chart
         assert re.search(r"GeometryReader \{ (\w+) in", body), chart
         reader = re.search(r"GeometryReader \{ (\w+) in", body).group(1)
-        assert f"labelRoom: nightLabelRoom(chartWidth: {reader}.size.width, labelWidth: axisLabelWidth)" in body, chart
+        assert f"labelRoom: nightLabelRoom(chartWidth: {reader}.size.width, labelWidth: axisLabelWidth, text: axisText)" in body, chart
         assert body.count(f".frame(height: {height})") == 2, chart   # the chart and its reader
         assert ".accessibilityLabel(" in body and ".accessibilityValue(" in body, chart
     # The label's width grows with the text size, as its caption2 font does, from NightAxis.labelWidth.
@@ -91,12 +91,12 @@ def test_night_clock_axis_draws_lines_and_labels_from_night_axis():
                     r"\s*labelRoom: labelRoom\)\)", labels)
     assert "AxisValueLabel(centered: false, anchor: .top)" in labels and "AxisGridLine" not in labels
     assert "Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)" in labels
-    # The plot's width is the chart's less axisPlotInset (NightAxis.plotInset at the default text size, grown
+    # The plot's width is the chart's less text.plotInset (NightAxis.plotInset at the default text size, grown
     # with the label column); the room is NightAxis.labelRoom.
     room = function(design, "nightLabelRoom")
     assert "NightAxis.labelRoom(labelWidth: Double(labelWidth), gap: NightAxis.labelGap," in room
-    assert "plotWidth: Double(chartWidth) - axisPlotInset)" in room
-    assert "var axisPlotInset: Double { NightAxis.plotInset + Double(axisColumnWidth - axisLabelColumn) }" in design
+    assert "plotWidth: Double(chartWidth) - text.plotInset)" in room
+    assert "var plotInset: Double { NightAxis.plotInset + Double(columnWidth - axisLabelColumn) }" in design
 
 
 def test_the_old_edge_rule_is_gone_from_the_app():

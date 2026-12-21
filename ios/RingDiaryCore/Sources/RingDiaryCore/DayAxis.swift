@@ -46,6 +46,9 @@ public enum DayAxis {
                               trailingRoom: Double = DayAxis.trailingRoom,
                               width: (String) -> Double) -> [Placed] {
         let most = maxCount(labels.count)
+        // A room that isn't a finite number is no room.
+        let leadingRoom = leadingRoom.isFinite ? leadingRoom : 0
+        let trailingRoom = trailingRoom.isFinite ? trailingRoom : 0
         // A width that isn't a finite number (a layout pass that hasn't settled) is treated as unknown.
         func measured(_ l: String) -> Double {
             let w = width(l)
@@ -87,9 +90,9 @@ public enum AxisColumn {
     /// The column at the default text size, in points.
     public static let base = 40.0
 
-    /// Labels as wide as the widest the charts usually show, in this phone's own number format: a skin
-    /// temperature, a percentage and a step count. Rarer, longer labels ("12,000", "7h 30m") still shrink
-    /// to fit.
+    /// Labels as wide as the widest the charts usually show, in the app's chart number format
+    /// (`DashboardWording.number`, which always writes "36.5"): a skin temperature, a percentage and a step
+    /// count. Rarer, longer labels ("12,000", "7 h 30 m" with no-break spaces) shrink to fit.
     public static var samples: [String] {
         [DashboardWording.number(36.5, decimals: 1), DashboardWording.number(98.6, decimals: 1),
          DashboardWording.number(100, decimals: 0) + "%", "15k"]

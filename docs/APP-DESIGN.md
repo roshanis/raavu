@@ -754,7 +754,7 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     app's estimate (`NightAxis.labels`): a 30pt label (grown with the text size) and an 8pt gap (the 5pt seen, plus 3pt to
     spare), on a plot as wide as the chart less 46pt (the 40pt label column and 6pt beside it, where about 4.4pt is seen).
     No room is asked at the left end.
-    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182), and
+    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182; measured at each chart view's own `dynamicTypeSize` and Bold Text through `AxisText`; longer labels such as "7 h 30 m" shrink to 0.6 to fit), and
     both night charts share one time domain, so a stage sits right above the heart rate at the same moment.
   - *In progress:* one rule for every view (now `DashboardWording.activityInProgress`, by the time today's steps were
     read; at the time of this pass it was the clock now, `DashboardDates.nowHour()`). Today's Activity contributor bars are faded,
