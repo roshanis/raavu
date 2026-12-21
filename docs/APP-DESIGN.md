@@ -17,7 +17,7 @@ The owner picked **07 Through the day**. It works for six reasons, and this spec
 screen:
 
 1. **One module, repeated.** Each module has a title on the left, the latest value on the right in the metric's colour on the same
-   baseline, a full-width chart under them, and one plain grey sentence at the bottom. People learn the pattern once and then just read.
+   baseline (at large text sizes the value moves onto its own line under the title), a full-width chart under them, and one plain grey sentence at the bottom. People learn the pattern once and then just read.
 2. **Colour only marks data.** Each module uses one hue, for its line and for the one number that sums it up. Everything else is
    greyscale.
 3. **Light ink.** Thin lines with no fills and no dots in a wide, airy plot.
@@ -209,7 +209,8 @@ buttons), it uses `Radius.inner`.
 
 ### 3.2 `Module` (the 07 pattern, promoted)
 `ChartTitle` + content + `ChartCaption`, in a `VStack(spacing: Space.s)`. `ChartTitle` keeps its layout: title in
-`moduleTitle`, value in `moduleValue` and the metric's **ink**. `SeriesChart`, `TrendChart`, the steps chart, the battery level chart and
+`moduleTitle`, value in `moduleValue` and the metric's **ink**, on one line when both fit and otherwise stacked, the value under the
+title (`ViewThatFits(in: .horizontal)`; the number and its unit are joined by a no-break space so the unit never wraps alone). `SeriesChart`, `TrendChart`, the steps chart, the battery level chart and
 overnight heart rate all use it. Remove `SeriesChart`'s `.padding(.bottom, 4)`; the module spacing handles it.
 
 ### 3.3 `ScoreRing`

@@ -74,6 +74,14 @@ def test_every_label_column_uses_the_grown_width_and_shrinks_long_labels():
     assert "let width = text.columnWidth" in y and ".frame(width: width, alignment: .leading)" in y
     # "7 h 30 m" (no-break spaces) and "12,000" are wider than the samples: they shrink, never end in "…".
     assert ".minimumScaleFactor(0.6)" in y
+    # Codex: the hypnogram's stage names have their own frame, outside dashYAxis: it must be the same grown
+    # column, so the two night plots line up, and no app label column is a fixed number.
+    cards = (APP / "DashboardCards.swift").read_text()
+    stages = cards[cards.index("Text(Self.rowLabel(d))"):][:600]
+    assert ".frame(width: axisText.columnWidth, alignment: .leading)" in stages
+    assert ".minimumScaleFactor(0.6)" in stages
+    for path in sorted(APP.glob("*.swift")):
+        assert not re.search(r"\.frame\(width: (?:axisLabelColumn|36|40)\b", path.read_text()), path.name
     assert "plotWidth: Double(chartWidth) - NightAxis.plotInset" not in DESIGN
     assert "plotWidth: Double(chartWidth) - text.plotInset" in DESIGN
 

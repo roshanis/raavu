@@ -71,4 +71,13 @@ final class AxisColumnTests: XCTestCase {
             XCTAssertEqual(placed, plain, "\(bad)")
         }
     }
+
+    func testDayAxisTreatsANegativeRoomAsNoRoom() {
+        // Codex: a 100-point plot with a trailing room of -120 gave a label width of -20.
+        let labels = ["Mon 1", "Tue 2"]
+        let plain = DayAxis.labels(labels, plotWidth: 100, leadingRoom: 0, trailingRoom: 0, width: { _ in 30 })
+        let placed = DayAxis.labels(labels, plotWidth: 100, leadingRoom: 0, trailingRoom: -120, width: { _ in 30 })
+        XCTAssertTrue(placed.allSatisfy { $0.width >= 0 })
+        XCTAssertEqual(placed, plain)
+    }
 }

@@ -46,9 +46,9 @@ public enum DayAxis {
                               trailingRoom: Double = DayAxis.trailingRoom,
                               width: (String) -> Double) -> [Placed] {
         let most = maxCount(labels.count)
-        // A room that isn't a finite number is no room.
-        let leadingRoom = leadingRoom.isFinite ? leadingRoom : 0
-        let trailingRoom = trailingRoom.isFinite ? trailingRoom : 0
+        // A room that isn't a finite number, or is negative, is no room.
+        let leadingRoom = leadingRoom.isFinite ? max(leadingRoom, 0) : 0
+        let trailingRoom = trailingRoom.isFinite ? max(trailingRoom, 0) : 0
         // A width that isn't a finite number (a layout pass that hasn't settled) is treated as unknown.
         func measured(_ l: String) -> Double {
             let w = width(l)
