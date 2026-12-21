@@ -27,6 +27,7 @@ Test: `ios/RingKit/Tests/RingSyncTests/ChaosLoopTests.swift`.
 | C9 | Ask Raavu's answer check stops every worded answer that brings in a word, number, unit, "not" or picture the facts do not hold, and lets through every answer made only of the facts' own words and numbers and the fixed word list. (0.5.0) |
 | C10 | Ask Raavu's facts can always be worked out and say nothing untrue on their face, whatever the nights hold: no minus number, every clock a real time, never more time asleep than in bed, a night count no bigger than the period, at most six lines. (0.5.0) |
 | C11 | The day ribbon is drawn or left out cleanly, whatever the hours hold: no minus hour, a "busiest" label only on the biggest hour, the band in order from 06:00, one scale for both halves, and a spoken sentence with the real total and real times. (0.5.0) |
+| C12 | A ring database file whose committed format is newer than this version's is refused as newer, and every committed row of it stays as it was (SQLite's own upkeep may run on the way, as at any open); the reader beside the writer changes none of its bytes; a file of this version's format or older opens with every committed reading and is numbered; a file that can't be opened is never changed; an empty file is refused as a backup. (0.6.0) |
 
 ## The trouble
 
@@ -40,6 +41,11 @@ Before most syncs the loop picks one or more of these at random:
   rates of 0 to 3 and 240 to 255, HRV and stress of 255, SpO2 of 255 %, skin temperature of 45.5 °C,
   65,535 steps and 65 km in one quarter hour, a night whose stages add up to 17 times its length,
   and an activity slot dated 2099 inside an otherwise healthy reply.
+- **The phone's clock (round 4, 0.6.0):** the phone's clock is 7 or 1 hours behind, or 1, 10 or 15
+  hours ahead of, the ring's, from the start of the sync (one draw in three) or from a random request on
+  (tallied with "missed" after its name when the sync ends first). From the loop's 08:00 start these keep
+  the phone's date; a move that changes it is finding 6, a known gap with its own test. The made-up ring
+  keeps only its own last seven days of heart-rate log.
 - **The phone:** the app goes to the background (the sync is cancelled at a random request); the
   app is killed (the database files are copied as they are at that moment and opened as the next
   launch would open them); the app is closed and opened again between syncs.
@@ -61,6 +67,27 @@ pull, a today-only sync (also reading last night again, or yesterday's steps), o
 - **The day ribbon** (`AskRibbonChaosTests`, C11): 4,000 sets of hours with minus steps, 30,000-step
   hours, wrong lengths and "now" from before midnight to past 22:00.
 
+**Round 4 (0.6.0) adds a loop on the database file** (C12). On the phone (`FormatChaosTests`), 400 files per
+run, each with a format number from far below to far above this version's (the smallest and largest numbers
+SQLite holds included) and one of ten shapes: closed cleanly; in WAL mode with everything copied back; the
+number committed only in a -wal file, with the writer's -shm, without one, or with a -shm of random bytes; a
+-wal whose last change, to the number on the other side of this version's, was cut off in the middle of its
+commit frame (the test checks that the change's page 1 frame, with the other number, is whole in the copy,
+that the -wal no longer ends on a frame boundary, and keeps the -shm from before the change); a crash
+mid-commit in rollback mode, where the file's page 1 already holds the other number and the hot journal
+holds the committed one (the test checks the journal header, its record count and that its first record is
+page 1 with the committed number). So a check that read the wrong page would get the wrong answer whichever
+side the file is on. Then random bytes; a file cut short; an empty file. Each is opened as the phone's own
+database. A sound file in rollback mode, WAL mode with everything copied back (the file alone), or with its
+-wal and -shm, is first also opened as the reader beside the writer, a newer one included (the file alone in WAL mode may be refused as unopenable, since the read-only reader can't make the -wal and -shm a writer keeps; Apple's SQLite does so, never opening a newer file). About half of the
+one-file shapes are also imported as a backup into a phone with readings of its own; an empty file must be
+refused as a backup. Every open starts from its own copy of the files as they were made. The files hold
+heart-rate and stress readings and a raw reply. After the reader, a backup import, a file that could not be
+opened and a damaged file that opened, the bytes are compared once that connection is closed; after a
+refused newer file, its content is compared instead (format, every sample, every raw reply row whole as typed values, integrity),
+since SQLite's own upkeep may change its bytes. A sound file that opens must answer every query. `tests/test_chaos_format.py` opens the same ten
+shapes with `store.connect` only, 200 files per run.
+
 ## Running it
 
 CI runs 40 rounds (about 6 seconds). For a longer run:
@@ -71,12 +98,14 @@ CHAOS_ROUNDS=2000 CHAOS_SEED=99 swift test --package-path ios/RingKit \
 ```
 
 A failure message names the round, the sync and the trouble picked, so the same seed replays it.
-The three loops without a ring take the same two settings (`CHAOS_ROUNDS=40` gives 2,000 answers,
-1,000 sets of nights and 4,000 ribbons):
+The loops without a ring take the same two settings (`CHAOS_ROUNDS=40` gives 2,000 answers, 1,000 sets of
+nights, 4,000 ribbons, 400 database files on the phone and 200 in `store.py`):
 
 ```sh
 CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingScoresTests.AskCheckChaosTests
 CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonChaosTests
+CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingStoreTests.FormatChaosTests
+CHAOS_ROUNDS=400 python -m pytest tests/test_chaos_format.py
 ```
 
 ## What it found
@@ -84,11 +113,11 @@ CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonC
 | # | Date | Finding | Fix |
 |---|---|---|---|
 | 1 | 2026-12-15 | When the first packet of an activity reply (its header) was lost or damaged, the data packets were read without the header's calorie-scale flag, so calories were saved **ten times too small**, and they replaced the right values. They stayed wrong until a later whole sync of that day, and a day that had left the ring's 7-day window stayed wrong for good. Steps and distance were right. | A reply with no header now saves steps and distance but leaves calories out, so the stored calories stay as they were (`RingDecoder.steps`, `parsers.parse_steps`, DECODER-NOTES row 11). Tests: `ChaosLoopTests.test_finding1_…`, `tests/test_chaos_calories.py`. |
-
 | 2 | 2026-12-15 | Readings no body can give were saved whenever the ring sent them with a right checksum: a heart rate of 1 (which could become the night's resting heart rate and move Readiness), SpO2 of 255 %, skin temperature of 45.5 °C (which could set off the early-warning nudge), 65,535 steps in 15 minutes, and a 17-hour night inside a 1-hour window. | An app filtering rule: saving now leaves out readings outside wide fixed ranges (heart rate 25 to 230 bpm, HRV 1 to 300 ms, stress 0 to 100, SpO2 50 to 100 %, skin temperature 20 to 42 °C, per 15 minutes at most 6,000 steps and 10 km) and nights whose stages add up to more than 24 hours or more than twice the night's length plus an hour. The ranges are the app's choice: the tests show which values are left out, not that every one of them is a firmware fault. The raw reply is still kept, so a re-parse can bring a reading back if a range is ever widened (`RingIngestor.plausible`, `ingest.PLAUSIBLE`). Tests: `ChaosLoopTests.test_finding2_…`, `tests/test_chaos_plausible.py`. |
-
 | 3 | 2026-12-18 | Ask Raavu's answer check read only ASCII letters as words, so a word with none in it passed: a worded answer could carry "бессонница" (insomnia), "失眠", a word in Malayalam or Hindi, "ｉｎｓｏｍｎｉａ" in full-width letters, or a 💊, next to the facts' own numbers. A typed question in another language could well get its answer in that language, and the check's promise that the model cannot bring in a word about health or turn the facts round did not hold for it. Before the fix, 441 of the loop's 612 answers with such a word or picture passed (seed 20261218); the other poisons (health words, new numbers, wrong units, "not") were all stopped. | A word with a letter outside ASCII, and any picture or symbol (also punctuation drawn as an emoji, such as "‼️", "⁉️" or "#️⃣", found in Codex's review), now passes only when the facts hold it whole (a month in the phone's own language, such as "déc."), else the answer fails as a new word and the plain facts show (`AskCheck.otherWords`, `AskCheck.symbols`). Tests: `AskCheckChaosTests`. |
 | 4 | 2026-12-18 | Ask Raavu used nights with more time asleep than in bed, so an answer could read "Time asleep: 9 h, out of 6 h in bed". The ring's stages can add up to more than the night's length, and the store keeps such a night when the stages are up to twice its length plus an hour (finding 2's range). | Ask Raavu leaves such a night out of every answer: the sleep figures, the Daily tag comparisons and the ideas for sleeping better (`AskRaavu.consistent`, applied before any answer is worked out; Codex's review found the first fix covered only the sleep figures). A night with time in bed but no time asleep is kept for the tag comparisons. The night stays saved and the other screens are unchanged. Tests: `AskRibbonChaosTests.test_finding4_…` (both). |
+| 5 | 2026-12-21 | A ring database that needs recovery (a hot rollback journal) had its format read from a private, recovered copy, so a newer version's file would never be recovered in place. When that copy could not be made (the temporary folder full or missing), the open went on and recovered the original before refusing it as newer: refused, but changed. The same held in `store.py`. | Overtaken by PR 185's later design: there is no private copy any more. The format is read under the write lock, before anything is changed; SQLite's own upkeep (rolling back a write the newer version left half done, folding a -wal in) may run on the way, as at any open, and keeps every committed row. C12 now checks exactly that: a refused newer file keeps its format and every committed reading, with integrity ok. |
+| 6 | 2026-12-21 | With the phone's date different from the ring's, readings are saved a day off. The ring dates its HRV, stress, sleep, SpO2 and temperature only as "days ago" from its own date, and the phone counts back from the phone's date. On the first sync after a flight that moves the date (before that sync sets the ring's clock), last night is saved a day off (before or after, with the move's direction) and today's HRV, stress, SpO2 and temperature on the wrong day, and they stay there. The same happens when the phone's clock moves across midnight during a sync. More effects of the same gap: heart rate is asked for by the phone's days, so one of the ring's days goes unread in that sync (22 readings in the test); with the clock moved 17 hours ahead at request 12, the later HRV requests are dated a day on, so two days land on one date: today's 48 HRV readings are replaced by the day before's reply, dated a day on (the store keeps the replaced ones in past_samples); with it moved 13 hours back at request 10, six of the seven HRV days are dated a day back; and stress (asked for once, before the move) is checked against the moved receipt time, so its readings from 19:30 to 23:30 count as over a day in the future and are not saved (9 readings). | **Not fixed yet: a known gap** (issue 191). A first fix (the ring's date read from its activity reply) was taken out after review: Codex and Antigravity showed it still went wrong when that reply is lost or empty, around the phone's midnight, with slots ingest rejects, and that it moved the stored receipt time. Issue 191 lists what a fix must handle. `ChaosLoopTests.test_finding6_knownGap_…` checks six clock moves and that each happened, then every row as exactly as the gap allows: steps, calories, distance unchanged; the past tables unchanged but for the 48 HRV rows archived in the +17 h mid-sync case; heart rate: the seven days asked for exactly and in order (counting back from the phone's date at sync start, worked out apart from the plan), and exactly the reference's rows on those the ring keeps; sleep with its stages, SpO2 and temperature each the reference's whole set unchanged or moved one day; stress the same; HRV the same, or (mid-sync) whole days moved one way; the two named cases checked first and exactly (stress through 19:00 kept; the six older HRV days a day on and today's own in past_samples). It then skips, listing what moved (the fix, PR 192, compares every row unmoved). The made-up ring's HRV differs day to day, so a day saved on another day's date shows; the random loop uses only moves that keep the phone's date. |
 
 **Known gap: a slot dated years back is saved.** A slot dated 2099 is left out (ingest already drops
 anything more than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage
@@ -110,3 +139,12 @@ ribbons. Nothing else broke: the progress count never went back, Today was never
 today's whole steps, and the ribbon held every rule. Also checked once outside the tests: 20,000 sets of
 Ask facts in eight locales, each copied whole as the answer, all pass the check (so the fix never hides a
 plain copy of the facts).
+
+Round 4 (2026-12-21, on the 0.6.0 stack): the database loop on the phone, 400 files (seed 20261221) on
+Linux (swift:6.1) and in CI on macOS, and 2,000 files each for seeds 20261221, 7 and 99 on Linux, and in `store.py` 200 files (seed 20261221) and 1,000 files each
+for seeds 7 and 99: no newer file opened or a committed row of it changed, no sound file refused by the phone's own (writable) open, no reading
+lost or imported wrong, no damaged file changed. One thing a read file can gain beside it is an empty -wal,
+or a -shm, next to a WAL-mode file (SQLite can make them on an open, read-only too); an empty -wal holds
+nothing, and the check counts an empty -wal or -journal as none. The sync loop with
+phone clock moves that keep the date: 40 rounds (seed 20261215) and 400 rounds (seeds 20261215 and 7), all
+eight rules held.
