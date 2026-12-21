@@ -430,7 +430,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         }
     }
 
-    public func write(_ request: GuardedWrite) async throws {
+    public func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
         let uuid = CBUUID(string: request.target.uuidString)
         let type: CBCharacteristicWriteType = request.writeKind == .withoutResponse ? .withoutResponse : .withResponse
         if type == .withoutResponse {
@@ -448,6 +448,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 }
             }
         }
+        let sent = CancelFlag()   // set once the bytes go out
         try await waits.perform(timeout: .seconds(10), onTimeout: .failure(RingLinkError.writeFailed("timed out"))) {
             (shot: OneShot<Void>) in
             guard let peripheral = self.peripheral, peripheral.state == .connected else {
@@ -458,10 +459,17 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 shot.resume(.failure(RingLinkError.missingCharacteristic(request.characteristic.rawValue)))
                 return
             }
+            // Asked here, after every wait, with nothing between the answer and the write.
+            guard check() else {
+                shot.resume(.success(()))
+                return
+            }
+            sent.set()
             if type == .withResponse { self.waits.park(shot, in: .write) }
             peripheral.writeValue(Data(request.bytes), for: characteristic, type: type)
             if type == .withoutResponse { shot.resume(.success(())) }
         }
+        return sent.isSet
     }
 
     /// One reading of the ring's signal strength on this app's own connection, in dBm (`RingSignalReading`,

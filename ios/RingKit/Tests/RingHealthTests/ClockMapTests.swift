@@ -41,6 +41,38 @@ final class ClockMapTests: XCTestCase {
         XCTAssertEqual(slot(merged, "2026-11-17T03:00"), .placed(offset: -21600))
     }
 
+    /// Issue 191 (Codex on PR 192): at 10:00 destination time a clock set from UTC-6 to UTC-5 goes out and the link
+    /// drops before the answer; a retry at 13:00 is confirmed. In between the ring kept either offset, so a
+    /// slot at 11:00 was at 17:00 UTC (not taken) or at 16:00 UTC (taken): it is left out, not sent an hour off.
+    func testASetTheRingMayHaveTakenLeavesTheTimeUntilTheNextOneOut() {
+        let before = H.set("2026-11-16T07:40:00", -21600), maybe = H.set("2026-11-16T10:00:00", -18000)
+        let log = [before.text, ClockSetLog.unsureText(maybe)]
+        XCTAssertEqual(ClockSetLog.parse(log), [before], "not a set the ring took")
+        XCTAssertEqual(ClockSetLog.parseUnsure(log), [maybe])
+        let open = RingClockMap(sets: [before], unsure: [maybe], zone: H.central)
+        let taken = RingClockMap(sets: [before, H.set("2026-11-16T13:00:00", -18000)], unsure: [maybe], zone: H.central)
+        let back = RingClockMap(sets: [before, H.set("2026-11-16T13:00:00", -21600)], unsure: [maybe], zone: H.central)
+        for map in [open, taken, back] {
+            XCTAssertEqual(slot(map, "2026-11-16T08:45"), .placed(offset: -21600), "before the write")
+            XCTAssertEqual(slot(map, "2026-11-16T09:15"), .placed(offset: -21600), "after it, only the old clock shows this")
+            XCTAssertEqual(slot(map, "2026-11-16T11:00"), .ambiguous)
+            XCTAssertEqual(night(map, "2026-11-16T10:15", "2026-11-16T11:30"), .ambiguous)
+            XCTAssertEqual(night(map, "2026-11-15T23:00", "2026-11-16T07:00"), .placed(offset: -21600))
+            // A sleep that began before the write: its end is an hour off if the ring took it.
+            XCTAssertEqual(night(map, "2026-11-16T08:00", "2026-11-16T11:30"), .ambiguous)
+        }
+        XCTAssertEqual(slot(open, "2026-11-16T20:00"), .ambiguous, "no answer yet")
+        XCTAssertEqual(slot(taken, "2026-11-16T13:15"), .placed(offset: -18000))
+        XCTAssertEqual(slot(back, "2026-11-16T14:00"), .placed(offset: -21600))
+        // The offset the ring had anyway: nothing is unclear.
+        let same = RingClockMap(sets: [before], unsure: [H.set("2026-11-16T10:00:00", -21600)], zone: H.central)
+        XCTAssertEqual(slot(same, "2026-11-16T11:00"), .placed(offset: -21600))
+        XCTAssertEqual(night(same, "2026-11-16T08:00", "2026-11-16T11:30"), .placed(offset: -21600))
+        // The retry known, a slot the first look wrongly placed (without the mark) is an hour late.
+        let unmarked = RingClockMap(sets: [before, H.set("2026-11-16T13:00:00", -18000)], zone: H.central)
+        XCTAssertEqual(slot(unmarked, "2026-11-16T11:00"), .placed(offset: -21600), "what the mark prevents")
+    }
+
     func testSpringForwardNightAndMorningSet() {
         // The zone moves to -18000 at 02:00; the ring keeps -21600 until the set at 07:35 new time
         // (06:35 on the ring's old clock), which comes after the night was pulled.

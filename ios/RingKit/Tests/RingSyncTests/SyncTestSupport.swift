@@ -138,7 +138,7 @@ func isHistory(_ command: RingCommand) -> Bool {
     }
 }
 
-func isSetTime(_ command: RingCommand) -> Bool {
+@Sendable func isSetTime(_ command: RingCommand) -> Bool {
     if case .setTime = command { return true }
     return false
 }

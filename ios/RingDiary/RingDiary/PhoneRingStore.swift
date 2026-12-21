@@ -170,6 +170,7 @@ actor PhoneRingStore {
                                   setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight)
         }
         let result = await engine.run(options)
+        PhoneRingStore.keepAssumedOffset(result)
         return result
     }
 
@@ -207,6 +208,8 @@ actor PhoneRingStore {
     /// UserDefaults keys of the last clock set: its local day and the phone's UTC offset then.
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
+    /// Whether the ring is known to keep that offset (missing: an older app's, known when a day is kept).
+    static let clockConfirmedKey = "ringsync.clock-set-confirmed"
 
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
@@ -215,23 +218,28 @@ actor PhoneRingStore {
     }
 
     /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
-    /// (issue 191), with the phone's clock and offset read together. No offset before the first clock set,
-    /// after a reinstall or after a switch to another ring (`RingSyncModel` clears it): the sync then takes
-    /// the phone's clock as the ring's until a full sync sets the ring's clock (`clockDue` says yes then).
+    /// (issue 191), with the phone's clock and offset read together, and whether the ring is known to keep it.
+    /// No offset before the first clock set, after a reinstall or after a switch to another ring
+    /// (`RingSyncModel` clears it): the sync then assumes the phone's, and checks it against the ring's own
+    /// date before it dates by it. Nothing is kept until the sync ends (`keepAssumedOffset`).
     static func ringClockZone() -> RingClockZone {
-        // With no zone kept, the ring's clock is taken to keep the phone's zone now, and that is kept until
-        // a clock write changes it (`RingClockMemory.assuming`), whatever comes of this sync.
         let memory = clockMemory()
-        let assumed = memory.assuming(phoneOffset: phoneNow().offsetSeconds)
-        if assumed != memory { saveClockMemory(assumed) }
-        return RingClockZone(ringOffsetSeconds: assumed.offsetSeconds, phoneNow: { PhoneRingStore.phoneNow() })
+        return RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed,
+                             phoneNow: { PhoneRingStore.phoneNow() })
     }
 
-    /// The clock-set log, day and offset as kept in UserDefaults.
+    /// Keeps the offset a sync assumed and the ring's date agreed with, when none is kept.
+    static func keepAssumedOffset(_ result: SyncResult) {
+        guard let offset = result.assumedRingOffset else { return }
+        saveClockMemory(clockMemory().assuming(phoneOffset: offset))
+    }
+
+    /// The clock-set log, day, offset and whether it is known, as kept in UserDefaults.
     static func clockMemory() -> RingClockMemory {
         let d = UserDefaults.standard
         return RingClockMemory(log: d.stringArray(forKey: ClockSetLog.key) ?? [],
-                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int)
+                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int,
+                               confirmed: d.object(forKey: clockConfirmedKey) as? Bool)
     }
 
     static func saveClockMemory(_ memory: RingClockMemory) {
@@ -240,6 +248,7 @@ actor PhoneRingStore {
         if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }
         if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }
         else { d.removeObject(forKey: clockOffsetKey) }
+        d.set(memory.confirmed, forKey: clockConfirmedKey)
     }
 
     /// The phone's local wall clock and UTC offset, read from one moment and one zone.
@@ -254,9 +263,10 @@ actor PhoneRingStore {
     /// Keeps a clock set the sync wrote, as it happens (`SyncEngine`'s `onClockWrite`: once when written,
     /// once more when the ring's answer settles it), so it holds even if the app is stopped mid-sync.
     /// `ClockWrite.kept` decides, through `RingClockMemory.applying`: one the ring took goes in the log
-    /// with its day and offset; one written but not answered keeps its offset and clears the day, so the
-    /// next full sync sets the clock again; a rejected one puts back the offset from before and clears the
-    /// day. The log's seed from the older keys is taken in at the first write, before they change.
+    /// with its day and offset; one written but not answered keeps its offset as not known for sure, goes in
+    /// the log as one the ring may have taken, and clears the day, so the next full sync sets the clock
+    /// again; a rejected one puts back the offset from before and clears the day. The log's seed from the
+    /// older keys is taken in at the first write, before they change.
     static func recordClockWrite(_ write: ClockWrite) {
         saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))
     }
@@ -265,6 +275,7 @@ actor PhoneRingStore {
     static func forgetClockSet() {
         UserDefaults.standard.removeObject(forKey: clockDayKey)
         UserDefaults.standard.removeObject(forKey: clockOffsetKey)
+        UserDefaults.standard.removeObject(forKey: clockConfirmedKey)
     }
 
     /// Whether a full sync now should set the ring's clock.

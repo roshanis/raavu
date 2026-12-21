@@ -269,6 +269,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     private var _emptyActivityDays: Set<Int> = []
     private var _onWrite: (@Sendable (RingCommand) -> Void)?
     private var _clockSetTo: WallSecond?
+    private var _writeReadyAfter: Duration = .zero
     private var _discovers = 0
     private var _heldOnlyConnects = 0
     private var _signalAnswers: [FakeSignal] = []
@@ -374,6 +375,12 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public var emptyActivityDays: Set<Int> {
         get { locked { _emptyActivityDays } }
         set { locked { _emptyActivityDays = newValue } }
+    }
+
+    /// How long each write waits for the ring to be ready to take it (the Bluetooth link's wait).
+    public var writeReadyAfter: Duration {
+        get { locked { _writeReadyAfter } }
+        set { locked { _writeReadyAfter = newValue } }
     }
 
     /// Called after each write, outside the fake's lock (tests use it to cancel at a chosen point).
@@ -484,15 +491,19 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         }
     }
 
-    public func write(_ request: GuardedWrite) async throws {
-        let hook: (@Sendable (RingCommand) -> Void)? = try locked { () throws -> (@Sendable (RingCommand) -> Void)? in
-            guard isConnected else { throw RingLinkError.notConnected }
+    public func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard locked({ isConnected }) else { throw RingLinkError.notConnected }
+        // As on the Bluetooth link: after any wait for the ring to be ready, right before the bytes go out.
+        clock.advance(by: writeReadyAfter)
+        guard check() else { return false }
+        let hook = locked { () -> (@Sendable (RingCommand) -> Void)? in
             _writes.append(request)
             return _onWrite
         }
         let replies = answer(to: request.command)
         enqueue(replies)
         hook?(request.command)
+        return true
     }
 
     public func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {

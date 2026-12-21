@@ -102,9 +102,10 @@ actor HealthExportRunner {
         }
         guard let ledger = try? openLedger() else { return .ran(HealthExportReport(at: seconds, failed: true)) }
         let rules = PhoneZoneRules(zone: zone)
-        let sets = ClockSetLog.parse(UserDefaults.standard.stringArray(forKey: ClockSetLog.key) ?? [])
+        let clockLog = UserDefaults.standard.stringArray(forKey: ClockSetLog.key) ?? []
+        let map = RingClockMap(sets: ClockSetLog.parse(clockLog), unsure: ClockSetLog.parseUnsure(clockLog), zone: rules)
         let report = await HealthExporter.run(rows: rows, ledger: ledger, writer: writer, highWater: DefaultsHighWater(),
-                                              map: RingClockMap(sets: sets, zone: rules), zone: rules, now: seconds)
+                                              map: map, zone: rules, now: seconds)
         return .ran(report)
     }
 

@@ -85,8 +85,10 @@ public protocol RingLink: AnyObject, Sendable {
     func discover(timeout: Duration) async throws
 
     /// Writes one request the guard has passed, to the characteristic the guard named, in the write
-    /// kind it named (UART without response, V2 with response; docs/PROTOCOL.md §1).
-    func write(_ request: GuardedWrite) async throws
+    /// kind it named (UART without response, V2 with response; docs/PROTOCOL.md §1). `check` is asked
+    /// after any wait for the ring to be ready and right before the bytes go out: when it says no, nothing
+    /// is written and the answer is false.
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool
 
     /// The next notification or disconnect, in arrival order, or nil when nothing arrived within
     /// `timeout`. Events that arrive while nobody waits are kept for the next call.
@@ -101,6 +103,13 @@ public protocol RingLink: AnyObject, Sendable {
     /// reached the pinned ring, which it answers at once (`false`). The engine does not ask
     /// after a cancelled sync.
     func checkSystemHold() async -> Bool
+}
+
+extension RingLink {
+    /// Writes one request with no last check.
+    public func write(_ request: GuardedWrite) async throws {
+        _ = try await write(request, onlyIf: { true })
+    }
 }
 
 /// A link that can also connect through the link iOS already holds with the pinned ring, and only through

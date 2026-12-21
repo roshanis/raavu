@@ -75,10 +75,14 @@ def test_ringsync_writes_only_guarded_requests_through_one_call():
     text = _swift(CB_LINK)
     assert text.count("writeValue(") == 1
     assert "peripheral.writeValue(Data(request.bytes)" in text
-    assert re.search(r"func write\(_ request: GuardedWrite\)", text)
+    assert re.search(r"func write\(_ request: GuardedWrite, onlyIf check: @escaping @Sendable \(\) -> Bool\)", text)
+    # The last check (the ring's date, for the clock set) is asked right before the bytes go out, after every
+    # wait (issue 191): in the closure that writes, with nothing that waits in between.
+    last = text[text.index("guard check() else {"):text.index("peripheral.writeValue(")]
+    assert "await" not in last and "perform(" not in last and text.count("check()") == 1
     # The link protocol's write takes a GuardedWrite and nothing else.
     link = _swift(RINGSYNC / "RingLink.swift")
-    assert re.search(r"func write\(_ request: GuardedWrite\) async throws", link)
+    assert re.search(r"func write\(_ request: GuardedWrite, onlyIf check: .*\) async throws -> Bool", link)
     assert not re.search(r"func write\([^)]*(\[UInt8\]|Data)", link)
 
 
@@ -413,7 +417,7 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) })" in text
     assert "result.clockWrite" not in text
     # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
-    # and the next sync, in RingSyncTests), read from and saved to the three keys whole.
+    # and the next sync, in RingSyncTests), read from and saved to the four keys whole.
     write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
     write = write[:write.index("\n    }\n") + len("\n    }\n")]
     assert write == (
@@ -425,20 +429,32 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     load = load[:load.index("\n    }\n")]
     assert "d.stringArray(forKey: ClockSetLog.key) ?? []" in load
     assert "day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int" in load
+    assert "confirmed: d.object(forKey: clockConfirmedKey) as? Bool" in load
     save = text[text.index("    static func saveClockMemory(_ memory: RingClockMemory) {\n"):]
     save = save[:save.index("\n    }\n")]
     assert "d.set(memory.log, forKey: ClockSetLog.key)" in save
     assert "if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }" in save
     assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
     assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
-    # With no zone kept, the phone's now is assumed and saved before the sync starts.
+    assert "d.set(memory.confirmed, forKey: clockConfirmedKey)" in save
+    # The sync gets what is kept as it is, known for sure or not; with nothing kept, an assumed zone is kept
+    # only after the sync, and only when the sync says the ring's date agreed with it.
     zone = text[text.index("    static func ringClockZone() -> RingClockZone {\n"):]
     zone = zone[:zone.index("\n    }\n")]
-    assert "let assumed = memory.assuming(phoneOffset: phoneNow().offsetSeconds)" in zone
-    assert "if assumed != memory { saveClockMemory(assumed) }" in zone
-    assert "RingClockZone(ringOffsetSeconds: assumed.offsetSeconds" in zone
+    assert "RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed" in zone
+    assert "saveClockMemory" not in zone and "assuming" not in zone
+    assert "let result = await engine.run(options)\n        PhoneRingStore.keepAssumedOffset(result)\n" in text
+    keep = text[text.index("    static func keepAssumedOffset(_ result: SyncResult) {\n"):]
+    keep = keep[:keep.index("\n    }\n")]
+    assert "guard let offset = result.assumedRingOffset else { return }" in keep
+    assert "saveClockMemory(clockMemory().assuming(phoneOffset: offset))" in keep
+    assert text.count(".assuming(") == 1
+    # Apple Health's map also gets the sets the ring may have taken.
+    runner = _swift(HEALTH_RUNNER)
+    assert "RingClockMap(sets: ClockSetLog.parse(clockLog), unsure: ClockSetLog.parseUnsure(clockLog)" in runner
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
+    assert 'static let clockConfirmedKey = "ringsync.clock-set-confirmed"' in text
     # Kept whatever any later switch says: nothing in it asks about Health.
     assert "health" not in (write + save).lower().replace("ringhealth", "")
     assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift"))
@@ -457,6 +473,7 @@ def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():
     forget = text[text.index("    static func forgetClockSet() {"):]
     forget = forget[:forget.index("\n    }\n")]
     assert "removeObject(forKey: clockDayKey)" in forget and "removeObject(forKey: clockOffsetKey)" in forget
+    assert "removeObject(forKey: clockConfirmedKey)" in forget
     assert "ClockSetLog" not in forget
 
 

@@ -894,7 +894,7 @@ final class RingSyncModel: ObservableObject {
             return CoreBluetoothLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
-        case .incomplete, .ringDateChanged:
+        case .incomplete, .ringDateChanged, .ringDateUnknown:
             return .partial
         case .alreadyRunning:
             return nil

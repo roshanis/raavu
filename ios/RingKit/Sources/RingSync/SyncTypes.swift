@@ -225,6 +225,10 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
     /// passed), so some replies may be dated a day off or were held raw; the clock was not set, and the next
     /// full pull reads the days again (issue 191).
     case ringDateChanged
+    /// The sync reached its end, but the zone the ring's clock keeps is not known, and the ring's own date
+    /// (from its activity replies) did not come in time or was another than assumed, so readings dated
+    /// only as "days ago" were held raw. The clock may have been set; the next full pull reads them again.
+    case ringDateUnknown
     /// Another sync on this engine is still running.
     case alreadyRunning
 
@@ -239,6 +243,7 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
         case .storage(let message): return "storage: \(message)"
         case .incomplete(let n): return "incomplete: \(n) request(s) without a usable reply"
         case .ringDateChanged: return "incomplete: the ring's date changed during the sync"
+        case .ringDateUnknown: return "incomplete: the ring's date is not known"
         case .alreadyRunning: return "another sync is running"
         }
     }
@@ -286,6 +291,9 @@ public struct SyncResult: Sendable, Equatable {
     /// never came, for example on a cancel), with the phone's UTC offset at that moment. The app keeps
     /// that offset as the ring's zone (issue 191).
     public var clockWrite: ClockWrite?
+    /// The UTC offset this sync took the ring's clock to keep, when none was remembered, the ring's date
+    /// agreed with it and no clock set was written: the app keeps it, as a zone not known for sure.
+    public var assumedRingOffset: Int?
     /// Whether the ring still looked connected at system level after the disconnect.
     public var systemHold: Bool
     /// Unsolicited packets seen during the sync (device events, packet size; §8).
@@ -488,28 +496,38 @@ public struct ClockWrite: Sendable, Equatable {
     /// The phone's UTC offset when `wall` was read, when known.
     public var offsetSeconds: Int?
     /// The offset the ring's clock was taken to keep before this write (`RingClockZone.ringOffsetSeconds`).
+    /// Nil when that zone was only assumed and the ring's date did not agree with it.
     public var previousOffsetSeconds: Int?
+    /// Whether the ring was known to keep `previousOffsetSeconds` (`RingClockZone.confirmed`).
+    public var previousConfirmed: Bool
     public var outcome: Outcome
 
-    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, outcome: Outcome) {
+    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, previousConfirmed: Bool = false,
+                outcome: Outcome) {
         self.wall = wall
         self.offsetSeconds = offsetSeconds
         self.previousOffsetSeconds = previousOffsetSeconds
+        self.previousConfirmed = previousConfirmed
         self.outcome = outcome
     }
 
-    /// What the phone keeps about the ring's clock after this write: the day of the last clock set the
-    /// ring took (nil: the next full sync sets the clock again), the offset its clock keeps, and whether
-    /// the write goes in the clock-set log. Written but unanswered (or the app stopped before the answer):
-    /// the ring most likely took it, so its offset is kept, and the day is cleared so the clock is set
-    /// again. Rejected: the ring kept its old clock, so the previous offset stays. Pure, so it is tested
-    /// through the next sync (`ChaosLoopTests`).
-    public var kept: (day: String?, offsetSeconds: Int?, log: Bool) {
+    /// What the phone keeps about the ring's clock after this write. Pure, so it is tested through the next
+    /// sync (`ChaosLoopTests`).
+    /// - `day`: the day of the last clock set the ring took; nil: the next full sync sets the clock again.
+    /// - `offsetSeconds`: the offset its clock keeps. Written but unanswered (or the app stopped before the
+    ///   answer): the ring most likely took it, so the new one. Rejected: the ring kept its old clock.
+    /// - `confirmed`: whether the ring is known to keep that offset. An unanswered set leaves it unknown,
+    ///   unless both offsets are the same.
+    /// - `log`: whether it goes in the clock-set log as a set the ring took.
+    /// - `maybe`: whether it goes there as one the ring may have taken, so Apple Health leaves out what could
+    ///   belong to either zone.
+    public var kept: (day: String?, offsetSeconds: Int?, confirmed: Bool, log: Bool, maybe: Bool) {
         let offset = offsetSeconds ?? previousOffsetSeconds
         switch outcome {
-        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, true)
-        case .sending, .unconfirmed: return (nil, offset, false)
-        case .rejected: return (nil, previousOffsetSeconds, false)
+        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, offset != nil, true, false)
+        case .sending, .unconfirmed:
+            return (nil, offset, previousConfirmed && offset == previousOffsetSeconds, false, true)
+        case .rejected: return (nil, previousOffsetSeconds, previousConfirmed, false, false)
         }
     }
 }

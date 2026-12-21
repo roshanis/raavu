@@ -798,12 +798,14 @@ final class GestureStubLink: RingLink, @unchecked Sendable {
         onDiscover?()
     }
 
-    func write(_ request: GuardedWrite) async throws {
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard check() else { return false }
         locked { _commands.append(request.command) }
         onWrite?(request.command)
         if let error = writeErrors[request.command] { throw error }
         let events = replies[request.command] ?? []
         locked { queued += events }
+        return true
     }
 
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {
