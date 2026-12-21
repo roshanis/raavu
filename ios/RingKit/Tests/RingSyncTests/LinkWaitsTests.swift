@@ -234,4 +234,38 @@ final class LinkWaitsTests: XCTestCase {
         XCTAssertEqual(value, 5)
         XCTAssertFalse(waits.isOnQueue)
     }
+
+    func testOneShotCancelsAttachedTimerOnEarlyResumeAndRejectsLateTimer() async throws {
+        let fired = CancelFlag()
+        let shot = OneShot<Int>()
+        let timer = DispatchWorkItem { fired.set() }
+        shot.attachTimer(timer)
+        XCTAssertFalse(timer.isCancelled)
+        shot.resume(.success(11))
+        XCTAssertTrue(shot.isDone)
+        XCTAssertTrue(timer.isCancelled)
+
+        let lateTimer = DispatchWorkItem { fired.set() }
+        shot.attachTimer(lateTimer)
+        XCTAssertTrue(lateTimer.isCancelled)
+
+        // End-to-end through LinkWaits.perform: an early callback cancels the timeout work item so
+        // cleanup never fires after the deadline passes.
+        let waits = makeWaits()
+        let cleaned = CancelFlag()
+        let value = try await waits.perform(timeout: .milliseconds(50), onTimeout: .success(0)) {
+            (waiter: OneShot<Int>) in
+            waits.park(waiter, in: .discover)
+            waits.queue.asyncAfter(deadline: .now() + .milliseconds(5)) {
+                let taken: OneShot<Int>? = waits.take(.discover)
+                taken?.resume(.success(77))
+            }
+        } cleanup: {
+            cleaned.set()
+        }
+        XCTAssertEqual(value, 77)
+        try await Task.sleep(for: .milliseconds(90))
+        XCTAssertFalse(cleaned.isSet)
+        XCTAssertFalse(fired.isSet)
+    }
 }

@@ -90,13 +90,14 @@ CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonC
 | 3 | 2026-12-18 | Ask Raavu's answer check read only ASCII letters as words, so a word with none in it passed: a worded answer could carry "бессонница" (insomnia), "失眠", a word in Malayalam or Hindi, "ｉｎｓｏｍｎｉａ" in full-width letters, or a 💊, next to the facts' own numbers. A typed question in another language could well get its answer in that language, and the check's promise that the model cannot bring in a word about health or turn the facts round did not hold for it. Before the fix, 441 of the loop's 612 answers with such a word or picture passed (seed 20261218); the other poisons (health words, new numbers, wrong units, "not") were all stopped. | A word with a letter outside ASCII, and any picture or symbol (also punctuation drawn as an emoji, such as "‼️", "⁉️" or "#️⃣", found in Codex's review), now passes only when the facts hold it whole (a month in the phone's own language, such as "déc."), else the answer fails as a new word and the plain facts show (`AskCheck.otherWords`, `AskCheck.symbols`). Tests: `AskCheckChaosTests`. |
 | 4 | 2026-12-18 | Ask Raavu used nights with more time asleep than in bed, so an answer could read "Time asleep: 9 h, out of 6 h in bed". The ring's stages can add up to more than the night's length, and the store keeps such a night when the stages are up to twice its length plus an hour (finding 2's range). | Ask Raavu leaves such a night out of every answer: the sleep figures, the Daily tag comparisons and the ideas for sleeping better (`AskRaavu.consistent`, applied before any answer is worked out; Codex's review found the first fix covered only the sleep figures). A night with time in bed but no time asleep is kept for the tag comparisons. The night stays saved and the other screens are unchanged. Tests: `AskRibbonChaosTests.test_finding4_…` (both). |
 
-**Known gap: a slot dated years back is saved.** A slot dated 2099 is left out (ingest already drops
-anything more than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage
-first). A slot dated 2001 is saved: ingest has no past-date limit yet. PR 136 adds one (30 days);
-until it lands, `test_pastDateSlot_…_knownGap` checks the packet reaches raw storage and then skips,
-and the loop does not send past dates. An earlier version of this page said neither date was saved:
-the test then put both odd packets where the first one ended the reply, so the 2001 packet never
-reached ingest (found in Codex's review).
+**Stale past dates are quarantined too.** A slot dated 2099 is left out (ingest drops anything more
+than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage first). A slot
+dated 2001 (or any reading or night ending more than 30 days before the reply arrived) is excluded
+from `samples` and `sleep_sessions` and quarantined in `past_samples` and `past_sleep` (`why = 'stale'`),
+while the raw reply is kept verbatim (`test_pastDateSlot_reachesRawStorage_andIsQuarantined`, and
+`.pastDate` runs in `ChaosTrouble.activeFaults`). An earlier version of this page said neither date
+was saved before the 30-day limit existed: the test had put both odd packets where the first one
+ended the reply, so the 2001 packet never reached ingest (found in Codex's review).
 
 After the fixes, runs of 40 rounds (seed 20261215), 400 rounds (seed 7) and 2,000 rounds (seed 99),
 2,440 rounds in all, each with 2 to 6 troubled syncs, then 300 rounds (seed 11) and 2,000 rounds

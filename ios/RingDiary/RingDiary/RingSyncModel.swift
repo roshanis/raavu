@@ -87,6 +87,8 @@ final class RingSyncModel: ObservableObject {
     /// Sync now was asked for while a page held the link: it runs once the page has let the ring go. The
     /// Ring tab shows it as syncing meanwhile (`isSyncing`).
     @Published private var syncNowAsked = false
+    /// Set while a pending connect was armed by `backgroundRefresh()`, cleared when consumed or on foreground open.
+    private var backgroundRefreshArmed = false
     /// The Mac import is copying or importing.
     @Published private(set) var isImporting = false
     /// The running sync's progress, 0...1; nil while no sync runs.
@@ -362,6 +364,7 @@ final class RingSyncModel: ObservableObject {
         Task {
             await refreshPhoneSummary()
             refreshPairing()
+            backgroundRefreshArmed = false
             syncAsOnOpening()
             // Apple Health: while the sync just started runs, the store is busy and this starts nothing; the
             // sync's end is a trigger of its own.
@@ -376,8 +379,8 @@ final class RingSyncModel: ObservableObject {
         let open: OpenSync = pinStore.load() != nil && syncTask == nil && !isFinding && !exclusiveLinkUse
             ? SmartWakeSync.openSync(policy: policy, log: log, now: Date(), night: night) : .noSync
         switch open {
-        case .sync: runSync(userActive: true, onOpening: true)
-        case .stepsOnly: runSync(stepsOnly: true)
+        case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)
+        case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)
         case .noSync: planAutomaticSync()
         }
     }
@@ -395,6 +398,7 @@ final class RingSyncModel: ObservableObject {
             await link.waitForBackgroundReady(timeout: .seconds(5))
         }
         guard !Task.isCancelled else { return }
+        backgroundRefreshArmed = true
         refreshPairing()
         planAutomaticSync()
         if let link {
@@ -585,7 +589,7 @@ final class RingSyncModel: ObservableObject {
             syncNowAsked = true
             return
         }
-        runSync(userActive: true)
+        runSync(userActive: true, trigger: .manual)
     }
 
     /// Starts "Sync now" and waits for the active sync task to complete (for pull-to-refresh). Awaiting an
@@ -626,7 +630,7 @@ final class RingSyncModel: ObservableObject {
             message = "Close Ring nearby first, then try again."
             return
         }
-        if !runSync(userActive: true, profile: desiredLoggingProfile) {
+        if !runSync(userActive: true, profile: desiredLoggingProfile, trigger: .manual) {
             message = message ?? "Raavu couldn't start. Wait for the sync to finish, then try again."
         }
     }
@@ -658,8 +662,11 @@ final class RingSyncModel: ObservableObject {
         guard linkLock.mayUsePendingConnect else { return }   // the gesture test owns the connection
 #endif
         openStoreIfNeeded()
+        let trigger = Self.pendingConnectTrigger(backgroundRefreshArmed: backgroundRefreshArmed,
+                                                 applicationState: UIApplication.shared.applicationState)
+        backgroundRefreshArmed = false
         let canSync = !isDemo && store != nil && pinStore.load() != nil && !isFinding
-        if case .sync = policy.whenRingConnects(log, now: Date(), canSync: canSync), runSync() { return }
+        if case .sync = policy.whenRingConnects(log, now: Date(), canSync: canSync), runSync(trigger: trigger) { return }
         link?.cancelConnectionNow()              // never leave the ring connected
         planAutomaticSync()
     }
@@ -673,9 +680,14 @@ final class RingSyncModel: ObservableObject {
     /// from 04:00 to the wake time too (`SmartWakeSync.shouldReadNight`). `onOpening` (opening the app)
     /// makes a whole sync that starts in those hours an early read, which does not count for the automatic
     /// syncs (`PhoneSyncLog.recording`, `openedEarly`).
+    static func pendingConnectTrigger(backgroundRefreshArmed: Bool,
+                                      applicationState: UIApplication.State) -> SyncTrigger {
+        (backgroundRefreshArmed || applicationState == .background) ? .background : .appOpen
+    }
+
     @discardableResult
     private func runSync(stepsOnly: Bool = false, userActive: Bool = false, onOpening: Bool = false,
-                         profile: SettingsProfile? = nil) -> Bool {
+                         profile: SettingsProfile? = nil, trigger: SyncTrigger) -> Bool {
         guard syncTask == nil, !isFinding, !exclusiveLinkUse else { return false }
         guard !DeleteAllRun.shared.blocksWork else { return false }
 #if RING_GESTURE_TEST
@@ -733,7 +745,7 @@ final class RingSyncModel: ObservableObject {
                 policy: self.policy, log: self.log, now: startedAt, night: nightBefore, userActive: userActive
             )
             let result = await store.sync(link: link, scope: engineScope, rereadNight: rereadNight,
-                                          profile: stepsOnly ? nil : writeProfile) { progress in
+                                          profile: stepsOnly ? nil : writeProfile, trigger: trigger) { progress in
                 Task { @MainActor in RingSyncModel.shared.show(progress) }
             }
             self.finish(result, scope: scope, stepsOnly: stepsOnly, openedEarly: openedEarly, startedAt: startedAt,
@@ -1533,7 +1545,7 @@ final class RingSyncModel: ObservableObject {
         exclusiveLinkUse = false
         if syncNowAsked {
             syncNowAsked = false
-            if !runSync(userActive: true) { planAutomaticSync() }
+            if !runSync(userActive: true, trigger: .manual) { planAutomaticSync() }
         } else if UIApplication.shared.applicationState == .active {
             syncAsOnOpening()
         } else {

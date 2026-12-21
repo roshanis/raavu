@@ -97,6 +97,20 @@ public actor SyncEngine {
         do {
             try await history.syncSessionAsync(at: startedAtWall.minute) { (session: RingSyncSession) async throws -> Void in
                 state.session = session
+                defer {
+                    if let trigger = options.trigger {
+                        let elapsed = self.clock.elapsed - started
+                        let (secs, attos) = elapsed.components
+                        let ms = Int(max(0, secs * 1000 + attos / 1_000_000_000_000_000))
+                        let packets = state.steps.reduce(0) { $0 + $1.packets }
+                        session.telemetry = SyncRunTelemetry(
+                            durationMs: ms,
+                            trigger: trigger,
+                            scope: options.scope.label,
+                            packets: packets
+                        )
+                    }
+                }
                 try await self.connectAndDiscover(state)
                 try await self.requests(options, today: today, state: state, session: session)
                 // Extras are not counted: they ride along with a sync that runs for something else.
@@ -490,8 +504,10 @@ public actor SyncEngine {
     }
 }
 
-/// What one sync has gathered so far. Used only inside the engine's actor.
-final class RunState {
+/// What one sync has gathered so far. Thread-safety comes exclusively from `SyncEngine` actor
+/// isolation (`syncSessionAsync` inherits `#isolation`), not from `NSLock` or internal locking;
+/// `@unchecked Sendable` only lets the actor pass `state` into its own `#isolation`-bound closure.
+final class RunState: @unchecked Sendable {
     let mode: GuardMode
     var session: RingSyncSession?
     var steps: [SyncStepReport] = []

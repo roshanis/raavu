@@ -189,7 +189,10 @@ random, truncated and sliced inputs and check that nothing traps.
   `raw_packets`, aborts (TEMP triggers, this connection only). Calls may nest; the guard stays until the
   outermost one ends (`deletesBlocked` tells). Every `RingHistory` write runs inside it.
 - `RingIngestor(store:decoder:)`: `record(label:packets:at:)` stores the raw reply first and then decodes
-  it; `ingest` routes by label (`steps:`, `hr:`, `hrv:`, `stress:`, `big:`; `RingLabel` builds them);
+  it; `ingest` routes by label (`steps:`, `hr:`, `hrv:`, `stress:`, `big:`; `RingLabel` builds them),
+  dropping decoded rows dated more than 1 day (`futureLimitMinutes`) after `at` and quarantining readings
+  or nights ending more than 30 days (`pastLimitMinutes`) before `at` into `past_samples` / `past_sleep`
+  (`why = "stale"`), while keeping every raw reply verbatim in `raw_packets`;
   `reparse()` rebuilds every derived kind (never battery) by replaying stored batches in id order, in one
   transaction, reporting a bad batch without stopping (but stopping with the error if SQLite rolled the
   transaction back). `keepFrame:` lets the caller skip reassembled V2 frames (skipped ones count under
@@ -343,7 +346,11 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   stores them under `RingLabel(command:requestedAt:)`: `.activity(n)` → `steps:n`, `.hrLog(day)` →
   `hr:<day>`, `.hrv(n)` → `hrv:<day n back from the request>`, `.stress` → `stress:<request day>`,
   `.v2(.sleep/.spo2/.temperature)` → `big:sleep/spo2/temp`; other requests are not history and return
-  nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run.
+  nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run. When
+  `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.background`, `.unknown`),
+  `SyncEngine` attaches `SyncRunTelemetry` so `sync_runs.notes` JSON records `"v": 1`, `"duration_ms"`,
+  `"trigger"`, `"scope"`, and `"packets"` alongside row counts (and `"error"` on failed runs), with no
+  timezone or location fields; `SyncRunTelemetry.decode(notesJSON:)` returns `nil` for legacy rows.
 - Reading: `sleepRecord(for:)` (`store.sleep_for_day`), `metrics(for:)` (`store.day_metrics`, computed
   by RingScores from the stored rows), `report(for:)` → `DayReport` (scores with contributors and
   hypnogram, insights, the 14-day baseline, the plain note and its fixed sentence),

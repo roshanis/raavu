@@ -26,7 +26,7 @@
 //   what goes over the air. The headers call an RSSI of 127 "not available" only for a scan's
 //   advertisement (CBCentralManager.h); Ring nearby counts 127, and any value of 0 or above, as no reading.
 #if canImport(CoreBluetooth)
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import Foundation
 import RingGuard
 import RingProtocol
@@ -38,13 +38,13 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     public static let defaultRestoreIdentifier = "ringsync.central"
 
     /// The two services this link discovers (docs/PROTOCOL.md §1). Never all services.
-    static let serviceUUIDs = [CBUUID(string: RingBLE.uartService), CBUUID(string: RingBLE.v2Service)]
-    static let uartWriteUUID = CBUUID(string: RingBLE.uartWrite)
-    static let uartNotifyUUID = CBUUID(string: RingBLE.uartNotify)
-    static let v2WriteUUID = CBUUID(string: RingBLE.v2Write)
-    static let v2NotifyUUID = CBUUID(string: RingBLE.v2Notify)
-    static let advertisedServiceUUID = CBUUID(string: RingBLE.advertisedService)
-    static let uartServiceUUID = CBUUID(string: RingBLE.uartService)
+    nonisolated(unsafe) static let serviceUUIDs = [CBUUID(string: RingBLE.uartService), CBUUID(string: RingBLE.v2Service)]
+    nonisolated(unsafe) static let uartWriteUUID = CBUUID(string: RingBLE.uartWrite)
+    nonisolated(unsafe) static let uartNotifyUUID = CBUUID(string: RingBLE.uartNotify)
+    nonisolated(unsafe) static let v2WriteUUID = CBUUID(string: RingBLE.v2Write)
+    nonisolated(unsafe) static let v2NotifyUUID = CBUUID(string: RingBLE.v2Notify)
+    nonisolated(unsafe) static let advertisedServiceUUID = CBUUID(string: RingBLE.advertisedService)
+    nonisolated(unsafe) static let uartServiceUUID = CBUUID(string: RingBLE.uartService)
 
     private let queue: DispatchQueue
     /// The waiter slots and `perform` (LinkWaits.swift): a timeout or a cancel empties a waiter's slot.

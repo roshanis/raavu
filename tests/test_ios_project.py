@@ -1708,3 +1708,40 @@ def test_last_night_says_when_its_stages_could_not_be_read():
     assert cards.count("SleepStagesState.of(totals: night.totals).line") == 2
     assert "ForEach(Self.drawnSpans(night.spans))" in cards and "ForEach(night.spans)" not in cards
     assert "SleepStagesState.connectors(spans.map(\\.stage))" in cards
+
+
+def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_timezone_offset():
+    model = _code(APP / "RingSyncModel.swift")
+    store = _code(APP / "PhoneRingStore.swift")
+
+    # Neither RingSyncModel.runSync nor PhoneRingStore.sync may silently default to .unknown.
+    assert "trigger: SyncTrigger)" in model and "trigger: SyncTrigger = .unknown" not in model
+    assert "trigger: SyncTrigger," in store and "trigger: SyncTrigger = .unknown" not in store
+
+    # Manual entry points: Sync now / pull-to-refresh, Apply settings to ring, and deferred Sync now.
+    assert "runSync(userActive: true, trigger: .manual)" in _body(model, "func syncNow()")
+    assert "runSync(userActive: true, profile: desiredLoggingProfile, trigger: .manual)" in _body(
+        model, "func turnOnLogging()"
+    )
+    assert "runSync(userActive: true, trigger: .manual)" in _body(model, "private func endExclusiveUse()")
+
+    # Foreground / app-open entry points.
+    opening = _body(model, "private func syncAsOnOpening()")
+    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)" in opening
+    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)" in opening
+    assert "backgroundRefreshArmed = false" in _body(model, "func appBecameActive()")
+
+    # Background app-refresh & pending-connect entry points.
+    assert "backgroundRefreshArmed = true" in _body(model, "func backgroundRefresh() async")
+    helper = _body(model, "static func pendingConnectTrigger(")
+    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .appOpen" in helper
+    came_in = _body(model, "func ringCameIntoRange()")
+    assert "Self.pendingConnectTrigger(" in came_in and "runSync(trigger: trigger)" in came_in
+
+    # PhoneRingStore forwards trigger into both SyncOptions paths and stores no timezone offset.
+    run_sync = _body(model, "private func runSync(")
+    assert "trigger: trigger)" in run_sync
+    store_sync = _body(store, "func sync(link: any RingLink")
+    assert "SyncOptions.stepsOnly(yesterday: yesterday, trigger: trigger)" in store_sync
+    assert "trigger: trigger)" in store_sync
+    assert "tzOffsetMinutes" not in store_sync and "secondsFromGMT" not in store_sync

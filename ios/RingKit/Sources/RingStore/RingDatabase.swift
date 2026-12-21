@@ -166,6 +166,31 @@ public final class RingDatabase {
         return rows.count
     }
 
+    /// Quarantines non-zero series readings into `past_samples` with `why` without touching `samples`.
+    public func keepPastSeries(kind: String, rows: [SeriesPoint], why: String) throws {
+        let real = rows.filter { $0.value != 0 }
+        guard !real.isEmpty else { return }
+        let sql: SQL = "INSERT OR IGNORE INTO past_samples VALUES (?,?,?,?)"
+        let kindVal = SQLValue.text(kind)
+        let whyVal = SQLValue.text(why)
+        try connection.transaction {
+            let batch = real.map { [kindVal, SQLValue.text($0.ts.iso), SQLValue.real($0.value), whyVal] }
+            try connection.executeBatch(sql, rows: batch)
+        }
+    }
+
+    /// Quarantines non-zero step, calorie and distance readings into `past_samples` with `why`.
+    public func keepPastSteps(_ rows: [StepRow], why: String) throws {
+        guard !rows.isEmpty else { return }
+        try connection.transaction {
+            try keepPastSeries(kind: "steps", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.steps)) }, why: why)
+            try keepPastSeries(kind: "calories", rows: rows.compactMap { row in
+                row.calories.map { SeriesPoint(ts: row.start, value: Double($0)) }
+            }, why: why)
+            try keepPastSeries(kind: "distance", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.distance)) }, why: why)
+        }
+    }
+
     /// A stored night's stages as one text (past_sleep.stages): ts|stage|minutes, joined by ';'
     /// (store.py's night_stages_text).
     public func nightStagesText(start: String) throws -> String {
@@ -222,6 +247,16 @@ public final class RingDatabase {
         try connection.execute("INSERT OR IGNORE INTO past_sleep VALUES (?,?,?,?,?)",
                                [.text(night.start), .text(night.end), .text(night.wakeDay), .text(night.stages),
                                 .text(why)])
+    }
+
+    /// Quarantines decoded sleep sessions into `past_sleep` with `why` without touching `sleep_sessions`.
+    public func keepPastSleep(_ sessions: [SleepSession], why: String) throws {
+        guard !sessions.isEmpty else { return }
+        try connection.transaction {
+            for s in sessions {
+                try keepPastNight(newNight(s), why: why)
+            }
+        }
     }
 
     /// Stores sleep sessions. The ring re-sends recent nights on every sync, sometimes with a revised

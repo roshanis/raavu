@@ -39,7 +39,7 @@ The app also reads the ring itself over Bluetooth (it changes only the ring's lo
 
 | What | Where on the phone |
 |---|---|
-| The phone's copy of the ring's history: every raw reply, the decoded readings, nights, battery readings and sync history, in the same layout as `ring.db` | `Library/Application Support/Ring/ring.db` in the app |
+| The phone's copy of the ring's history: every raw reply, the decoded readings, nights, battery readings and sync history (when each sync ran, how long it took, whether you, opening the app or the background started it, and how many packets came; no time zone or place), in the same layout as `ring.db` | `Library/Application Support/Ring/ring.db` in the app |
 | Rows added from a Mac backup you chose to import, and a record of each import (file name, checksum, row counts) | the same database |
 | Which ring is yours: its advertised name and the device address from its advertisement | the app's settings storage (UserDefaults) |
 | The ring's logging settings as the last whole sync read them, in words, and whether overnight logging is on | the app's settings storage |

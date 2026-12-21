@@ -979,7 +979,7 @@ def test_every_ring_user_in_the_app_checks_exclusive_link_use():
     # app's decision, or the plan.
     rest = code[start:end]
     assert rest.index("if syncNowAsked {") < rest.index("syncNowAsked = false") \
-        < rest.index("runSync(userActive: true)") \
+        < rest.index("runSync(userActive: true, trigger: .manual)") \
         < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening()") \
         < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening()"))
     assert "@Published private(set) var exclusiveLinkUse = false" in code

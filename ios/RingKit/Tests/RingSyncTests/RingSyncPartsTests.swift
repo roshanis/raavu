@@ -575,6 +575,73 @@ final class AsyncSyncSessionTests: XCTestCase {
         XCTAssertEqual(try history.database.connection.query("SELECT status FROM sync_runs"), [[.text("failed")]])
     }
 
+    func testEachSyncTriggerFlowsThroughSyncOptionsIntoVersionedNotesJSONWithoutLocationHints() async throws {
+        let cases: [(SyncOptions, SyncTrigger, String)] = [
+            (SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual), .manual, "today"),
+            (SyncOptions.stepsOnly(yesterday: true, trigger: .appOpen), .appOpen, "steps_and_yesterday"),
+            (SyncOptions(scope: .full, readSettings: false, setClock: false, trigger: .background), .background, "full"),
+        ]
+        for (options, expectedTrigger, expectedScope) in cases {
+            let h = try SyncHarness(build: .readOnly)
+            let result = await h.run(options)
+            XCTAssertEqual(result.outcome, .complete)
+            let runs = try h.runs()
+            XCTAssertEqual(runs.count, 1)
+            XCTAssertEqual(runs[0].status, "ok")
+            let rawJSON = runs[0].notes
+            XCTAssertFalse(rawJSON.contains("tz_offset"), rawJSON)
+            let obj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+            )
+            XCTAssertEqual(obj["v"] as? Int, 1)
+            XCTAssertEqual(obj["trigger"] as? String, expectedTrigger.rawValue)
+            XCTAssertEqual(obj["scope"] as? String, expectedScope)
+            let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: rawJSON))
+            XCTAssertEqual(telemetry.version, 1)
+            XCTAssertEqual(telemetry.trigger, expectedTrigger)
+            XCTAssertEqual(telemetry.scope, expectedScope)
+            XCTAssertGreaterThan(telemetry.packets, 0)
+            XCTAssertGreaterThanOrEqual(telemetry.durationMs, 0)
+        }
+    }
+
+    func testLegacyOrUnversionedSyncRunNotesDecodeToNil() {
+        for legacy in [
+            "",
+            "plain text error before JSON notes",
+            #"{"hrv": 48, "steps": 12}"#,
+            #"{"duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+            #"{"v": 2, "duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+        ] {
+            XCTAssertNil(SyncRunTelemetry.decode(notesJSON: legacy), legacy)
+        }
+    }
+
+    func testFailedSyncRunPreservesBothErrorAndVersionedTelemetryCleanly() async throws {
+        let h = try SyncHarness(build: .readOnly)
+        h.fake.script(.stress, [])
+        let options = SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual)
+        let result = await h.run(options)
+        XCTAssertEqual(result.outcome, .partial)
+        let runs = try h.runs()
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs[0].status, "failed")
+        let rawJSON = runs[0].notes
+        XCTAssertFalse(rawJSON.contains("tz_offset"), rawJSON)
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(obj["v"] as? Int, 1)
+        let errorText = try XCTUnwrap(obj["error"] as? String)
+        XCTAssertFalse(errorText.isEmpty)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: rawJSON))
+        XCTAssertEqual(telemetry.version, 1)
+        XCTAssertEqual(telemetry.trigger, .manual)
+        XCTAssertEqual(telemetry.scope, "today")
+        XCTAssertGreaterThan(telemetry.packets, 0)
+        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 0)
+    }
+
     func testNestedNoDeletesCallsKeepTheOuterGuard() async throws {
         let database = try RingDatabase.inMemory()
         try await database.withNoDeletesAsync {

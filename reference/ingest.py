@@ -22,14 +22,39 @@ import store
 
 DERIVED_KINDS = ("steps", "calories", "distance", "hr", "hrv", "stress", "spo2", "temp")
 
-# A reading dated later than this after the reply arrived came from a wrong ring clock.
+# A reading dated later than FUTURE_LIMIT after, or older than PAST_LIMIT before, the reply
+# arrived came from a wrong ring clock (e.g. a dead-battery reset to 2000-01-01 or corrupt offset).
 FUTURE_LIMIT = timedelta(days=1)
+PAST_LIMIT = timedelta(days=30)
 
 
 def not_future(rows, at: datetime, when=lambda row: row[0]) -> list:
     """`rows` without the ones dated more than FUTURE_LIMIT after `at`."""
     limit = at + FUTURE_LIMIT
     return [r for r in rows if when(r) <= limit]
+
+
+def partition_clock_window(
+    rows, at: datetime, past_end=lambda row: row[0], future_start=lambda row: row[0]
+) -> tuple[list, list]:
+    """Split `rows` into `(kept, stale)` against `[at - PAST_LIMIT, at + FUTURE_LIMIT]`:
+    rows with `past_end(row) < at - PAST_LIMIT` go to `stale` (`past_samples` / `past_sleep`),
+    rows with `past_end(row) >= at - PAST_LIMIT` and `future_start(row) <= at + FUTURE_LIMIT` go to `kept`,
+    and future rows are dropped."""
+    low = at - PAST_LIMIT
+    high = at + FUTURE_LIMIT
+    kept, stale = [], []
+    for r in rows:
+        if past_end(r) < low:
+            stale.append(r)
+        elif future_start(r) <= high:
+            kept.append(r)
+    return kept, stale
+
+
+def in_clock_window(rows, at: datetime, when=lambda row: row[0]) -> list:
+    """`rows` within [at - PAST_LIMIT, at + FUTURE_LIMIT]."""
+    return partition_clock_window(rows, at, past_end=when, future_start=when)[0]
 
 
 # The lowest and highest value a body can give, per kind (inclusive). Far wider than any real
@@ -82,31 +107,47 @@ def _date(label: str) -> datetime:
 
 def ingest(db, label: str, packets, at: datetime) -> dict:
     """Parse one labelled batch and upsert it. Returns {kind: rows}."""
+    # The database keeps the arrival time to the minute, so the limits are worked out from that same minute:
+    # with the seconds, a row right on a limit could be judged one way now and the other way in `reparse`.
+    at = at.replace(second=0, microsecond=0)
     kind = label.split(":", 1)[0]
     pk = [bytes(p) for p in packets]
     if kind == "steps":
-        return {"steps": store.upsert_steps(db, plausible_steps(not_future(P.parse_steps(pk), at)))}
+        kept, stale = partition_clock_window(plausible_steps(P.parse_steps(pk)), at)
+        store.keep_past_steps(db, stale, "stale")
+        return {"steps": store.upsert_steps(db, kept)}
     if kind == "hr":
-        rows = plausible("hr", not_future(P.parse_hr_log(pk, _date(label)), at))
-        return {"hr": store.upsert_series(db, "hr", rows)}
+        kept, stale = partition_clock_window(plausible("hr", P.parse_hr_log(pk, _date(label))), at)
+        store.keep_past_series(db, "hr", stale, "stale")
+        return {"hr": store.upsert_series(db, "hr", kept)}
     if kind == "hrv":
-        rows = plausible("hrv", not_future(P.parse_hrv(pk, _date(label)), at))
-        return {"hrv": store.upsert_series(db, "hrv", rows)}
+        kept, stale = partition_clock_window(plausible("hrv", P.parse_hrv(pk, _date(label))), at)
+        store.keep_past_series(db, "hrv", stale, "stale")
+        return {"hrv": store.upsert_series(db, "hrv", kept)}
     if kind == "stress":
-        rows = plausible("stress", not_future(P.parse_stress(pk, _date(label)), at))
-        return {"stress": store.upsert_series(db, "stress", rows)}
+        kept, stale = partition_clock_window(plausible("stress", P.parse_stress(pk, _date(label))), at)
+        store.keep_past_series(db, "stress", stale, "stale")
+        return {"stress": store.upsert_series(db, "stress", kept)}
     if kind == "big":
         out = {}
         for f in P.reassemble_bigdata(pk):  # route by the frame's own type byte
             if f[1] == 0x2A:
-                rows = plausible("spo2", not_future(P.parse_spo2(f, at), at))
-                out["spo2"] = out.get("spo2", 0) + store.upsert_series(db, "spo2", rows)
+                kept, stale = partition_clock_window(plausible("spo2", P.parse_spo2(f, at)), at)
+                store.keep_past_series(db, "spo2", stale, "stale")
+                out["spo2"] = out.get("spo2", 0) + store.upsert_series(db, "spo2", kept)
             elif f[1] == 0x25:
-                rows = plausible("temp", not_future(P.parse_temperature(f, at), at))
-                out["temp"] = out.get("temp", 0) + store.upsert_series(db, "temp", rows)
+                kept, stale = partition_clock_window(plausible("temp", P.parse_temperature(f, at)), at)
+                store.keep_past_series(db, "temp", stale, "stale")
+                out["temp"] = out.get("temp", 0) + store.upsert_series(db, "temp", kept)
             elif f[1] == 0x27:
-                nights = plausible_nights(not_future(P.parse_sleep(f, at), at, when=lambda night: night["start"]))
-                out["sleep_sessions"] = out.get("sleep_sessions", 0) + store.upsert_sleep(db, nights)
+                kept, stale = partition_clock_window(
+                    plausible_nights(P.parse_sleep(f, at)),
+                    at,
+                    past_end=lambda night: night["end"],
+                    future_start=lambda night: night["start"],
+                )
+                store.keep_past_sleep(db, stale, "stale")
+                out["sleep_sessions"] = out.get("sleep_sessions", 0) + store.upsert_sleep(db, kept)
         return out
     return {}
 

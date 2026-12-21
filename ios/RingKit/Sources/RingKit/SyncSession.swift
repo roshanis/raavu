@@ -5,6 +5,7 @@
 // The engine sends each request with `PacketGuard.prepare`, follows its reply with a `ReplyTracker`,
 // and hands the reply to the session with the request that asked for it. The session picks the label,
 // stores the reply raw, decodes it, and logs the run when the sync ends, all under the no-deletes guard.
+import Foundation
 import RingIngest
 import RingProtocol
 import RingStore
@@ -63,6 +64,52 @@ public enum SyncSessionError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// What started a sync run (stored inside `sync_runs.notes` JSON for real-device observability).
+public enum SyncTrigger: String, Sendable, Equatable {
+    case background
+    case appOpen = "open"
+    case manual
+    case unknown
+}
+
+/// Versioned timing, trigger, scope, and packet-volume metadata recorded with a sync run in
+/// `sync_runs.notes` (no timezone or location fields are stored).
+public struct SyncRunTelemetry: Sendable, Equatable {
+    public static let currentVersion = 1
+
+    public var version: Int
+    public var durationMs: Int
+    public var trigger: SyncTrigger
+    public var scope: String
+    public var packets: Int
+
+    public init(version: Int = SyncRunTelemetry.currentVersion, durationMs: Int, trigger: SyncTrigger,
+                scope: String, packets: Int) {
+        self.version = version
+        self.durationMs = max(0, durationMs)
+        self.trigger = trigger
+        self.scope = scope
+        self.packets = max(0, packets)
+    }
+
+    /// Parses `"v": 1` telemetry fields out of a `sync_runs.notes` JSON object, returning nil for
+    /// legacy rows (empty strings, plain strings, row-count-only JSON objects, or unknown versions).
+    public static func decode(notesJSON: String) -> SyncRunTelemetry? {
+        guard let data = notesJSON.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = obj["v"] as? Int, version == currentVersion,
+              let duration = obj["duration_ms"] as? Int,
+              let triggerRaw = obj["trigger"] as? String,
+              let trigger = SyncTrigger(rawValue: triggerRaw),
+              let scope = obj["scope"] as? String,
+              let packets = obj["packets"] as? Int else {
+            return nil
+        }
+        return SyncRunTelemetry(version: version, durationMs: duration, trigger: trigger, scope: scope,
+                                packets: packets)
+    }
+}
+
 /// One sync with the ring. Only `RingHistory.syncSession(at:_:)` makes these, and only inside its
 /// body may they be used. Like `RingHistory`, a session belongs to one thread or actor.
 public final class RingSyncSession {
@@ -70,6 +117,8 @@ public final class RingSyncSession {
     public let startedAt: WallMinute
     /// The battery level read during this sync, stored with the run.
     public var battery: Int?
+    /// Optional versioned timing, trigger, scope, and packet count recorded inside `sync_runs.notes`.
+    public var telemetry: SyncRunTelemetry?
     /// Rows written per kind so far, over every reply recorded in this session.
     public private(set) var rows: [String: Int] = [:]
     /// Reply batches stored so far.
@@ -118,11 +167,22 @@ public final class RingSyncSession {
         battery = percent
     }
 
-    /// The run's notes: rows per kind, then the error when the sync failed, as one JSON object in
-    /// Python's `json.dumps` form (sorted keys; ", " and ": " separators; non-ASCII as \u escapes).
+    /// The run's notes: rows per kind, optional telemetry fields, and the error when the sync failed,
+    /// as one JSON object in Python's `json.dumps` form (sorted keys; ", " and ": " separators; non-ASCII
+    /// as \u escapes).
     func notesJSON(error: String?) -> String {
-        var parts = rows.keys.sorted().map { "\(Self.jsonString($0)): \(rows[$0] ?? 0)" }
-        if let error { parts.append("\(Self.jsonString("error")): \(Self.jsonString(error))") }
+        var entries: [(String, String)] = rows.map { ($0.key, "\($0.value)") }
+        if let t = telemetry {
+            entries.append(("v", "\(t.version)"))
+            entries.append(("duration_ms", "\(t.durationMs)"))
+            entries.append(("packets", "\(t.packets)"))
+            entries.append(("scope", Self.jsonString(t.scope)))
+            entries.append(("trigger", Self.jsonString(t.trigger.rawValue)))
+        }
+        if let error {
+            entries.append(("error", Self.jsonString(error)))
+        }
+        let parts = entries.sorted { $0.0 < $1.0 }.map { "\(Self.jsonString($0.0)): \($0.1)" }
         return "{" + parts.joined(separator: ", ") + "}"
     }
 

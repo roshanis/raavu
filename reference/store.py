@@ -274,6 +274,40 @@ def upsert_steps(db, rows) -> int:
         return _steps_rows(db, rows)
 
 
+def _keep_past_series_rows(db, kind: str, rows, why: str) -> int:
+    real = [(kind, _iso(t), v, why) for t, v in rows if v]
+    if real:
+        db.executemany("INSERT OR IGNORE INTO past_samples VALUES (?,?,?,?)", real)
+    return len(real)
+
+
+def keep_past_series(db, kind: str, rows, why: str) -> None:
+    if not rows:
+        return
+    if id(db) in _IN_REPARSE:
+        _reparse_call(db, lambda: _keep_past_series_rows(db, kind, rows, why))
+        return
+    with db:
+        _keep_past_series_rows(db, kind, rows, why)
+
+
+def _keep_past_steps_rows(db, rows, why: str) -> int:
+    n = 0
+    for k, idx in (("steps", 1), ("calories", 2), ("distance", 3)):
+        n += _keep_past_series_rows(db, k, [(r[0], r[idx]) for r in rows if r[idx] is not None], why)
+    return n
+
+
+def keep_past_steps(db, rows, why: str) -> None:
+    if not rows:
+        return
+    if id(db) in _IN_REPARSE:
+        _reparse_call(db, lambda: _keep_past_steps_rows(db, rows, why))
+        return
+    with db:
+        _keep_past_steps_rows(db, rows, why)
+
+
 def night_stages_text(db, start: str) -> str:
     """A stored night's stages as one text (past_sleep.stages): ts|stage|minutes, joined by ';'."""
     return ";".join(f"{ts}|{stage}|{mins}" for ts, stage, mins in db.execute(
@@ -318,6 +352,22 @@ def _new_night(sid: str, s) -> tuple:
 def keep_past_night(db, night, why: str) -> None:
     """Adds a night (stored_night's tuple) to past_sleep; a night already there keeps its first reason."""
     db.execute("INSERT OR IGNORE INTO past_sleep VALUES (?,?,?,?,?)", (*night, why))
+
+
+def _keep_past_sleep_rows(db, sessions, why: str) -> int:
+    for s in sessions:
+        keep_past_night(db, _new_night(_iso(s["start"]), s), why)
+    return len(sessions)
+
+
+def keep_past_sleep(db, sessions, why: str) -> None:
+    if not sessions:
+        return
+    if id(db) in _IN_REPARSE:
+        _reparse_call(db, lambda: _keep_past_sleep_rows(db, sessions, why))
+        return
+    with db:
+        _keep_past_sleep_rows(db, sessions, why)
 
 
 def _upsert_sleep_rows(db, sessions) -> int:
