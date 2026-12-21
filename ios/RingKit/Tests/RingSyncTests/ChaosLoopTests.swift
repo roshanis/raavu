@@ -107,7 +107,9 @@ final class ChaosLoopTests: XCTestCase {
             let box = world.phoneShift
             let fake = world.fake
             fake.onWrite = { _ in if fake.writes.count == shift.atWrite { box.seconds = shift.seconds } }
-            let result = await world.engine().run()
+            // A whole day apart takes zones at both ends (UTC-12 and UTC+12).
+            let ringOffset = shift.seconds == 86_400 ? -12 * 3600 : shift.seconds == -86_400 ? 12 * 3600 : 0
+            let result = await world.engine(ringOffset: ringOffset).run()
             fake.onWrite = nil
             let at = "phone zone \(shift.seconds) s from request \(shift.atWrite)"
             XCTAssertEqual(result.outcome, .complete, at)
@@ -152,23 +154,61 @@ final class ChaosLoopTests: XCTestCase {
         XCTAssertEqual(hrv(now), Self.moved(hrv(reference), days: 1), "the fallback dates by the phone's day")
     }
 
-    /// The ring's wall clock: the phone's moved by the zone difference, in seconds; the phone's own with no
-    /// zone or a difference no two zones have.
+    /// The ring's wall clock: the phone's moved by the zone difference, in seconds, read from one phone
+    /// instant (wall and offset together); the phone's own with no zone, no phone offset, an offset no zone
+    /// has, or a difference no two zones have, including values that would overflow a subtraction.
     func test_ringWall_isThePhonesMovedByTheZoneDifference() async throws {
         let world = try ChaosWorld(round: 9200)
         defer { world.removeFiles() }
-        func engine(_ ring: Int?, _ phone: Int) -> SyncEngine {
-            SyncEngine(link: world.fake, history: world.history, markerMode: { .owner },
-                       wallNow: { SyncFixture.start },
-                       ringClock: ring.map { r in RingClockZone(ringOffsetSeconds: r, phoneOffsetNow: { phone }) })
-        }
         let at = try XCTUnwrap(WallSecond(iso: "2026-11-10T23:59:58"))
-        XCTAssertEqual(engine(-6 * 3600, -6 * 3600).ringWall(at), at)
-        XCTAssertEqual(engine(-6 * 3600, -5 * 3600).ringWall(at).description, WallSecond(iso: "2026-11-10T22:59:58")!.description)
-        XCTAssertEqual(engine(-6 * 3600, 19_800).ringWall(at).description, WallSecond(iso: "2026-11-10T12:29:58")!.description)
-        XCTAssertEqual(engine(19_800, -6 * 3600).ringWall(at).description, WallSecond(iso: "2026-11-11T11:29:58")!.description)
-        XCTAssertEqual(engine(nil, 19_800).ringWall(at), at)
-        XCTAssertEqual(engine(14 * 3600, -13 * 3600).ringWall(at), at, "27 hours apart: no two zones are")
+        func ringWall(_ ring: Int?, _ phone: Int?) -> String {
+            let now = PhoneTime(wall: at, offsetSeconds: phone)
+            let engine = SyncEngine(link: world.fake, history: world.history, markerMode: { .owner },
+                                    wallNow: { SyncFixture.start },
+                                    ringClock: RingClockZone(ringOffsetSeconds: ring, phoneNow: { now }))
+            return engine.ringWall(now).description
+        }
+        let same = at.description
+        XCTAssertEqual(ringWall(-6 * 3600, -6 * 3600), same)
+        XCTAssertEqual(ringWall(-6 * 3600, -5 * 3600), WallSecond(iso: "2026-11-10T22:59:58")!.description)
+        XCTAssertEqual(ringWall(-6 * 3600, 19_800), WallSecond(iso: "2026-11-10T12:29:58")!.description)
+        XCTAssertEqual(ringWall(19_800, -6 * 3600), WallSecond(iso: "2026-11-11T11:29:58")!.description)
+        XCTAssertEqual(ringWall(14 * 3600, -12 * 3600), WallSecond(iso: "2026-11-12T01:59:58")!.description, "26 hours: the most")
+        XCTAssertEqual(ringWall(nil, 19_800), same, "no clock set remembered")
+        XCTAssertEqual(ringWall(19_800, nil), same, "no phone offset")
+        XCTAssertEqual(ringWall(14 * 3600, -13 * 3600), same, "27 hours apart: no two zones are")
+        XCTAssertEqual(ringWall(-6 * 3600, -6 * 3600 + 7), same, "not a whole quarter hour")
+        XCTAssertEqual(ringWall(Int.max, Int.min), same, "no overflow trap")
+        XCTAssertEqual(ringWall(Int.min, 0), same)
+        XCTAssertEqual(ringWall(19 * 3600, 0), same, "no zone is 19 hours from UTC")
+    }
+
+    /// Issue 191 (Codex on PR 192): the clock set's wall time and the phone's offset are read together and
+    /// returned once written, confirmed or not: a cancel after the write still reports it, unconfirmed.
+    func test_clockWrite_carriesItsOffsetAndIsReportedEvenWhenUnconfirmed() async throws {
+        let world = try ChaosWorld(round: 9300)
+        defer { world.removeFiles() }
+        world.phoneShift.reset()
+        world.phoneShift.seconds = 3 * 3600   // the phone flew 3 hours east since the last clock set
+        let options = SyncOptions(setClock: true)
+        let done = await world.engine().run(options)
+        XCTAssertEqual(done.outcome, .complete)
+        let write = try XCTUnwrap(done.clockWrite)
+        XCTAssertTrue(write.confirmed)
+        XCTAssertEqual(write.wall, done.clockSetTo)
+        XCTAssertEqual(write.offsetSeconds, ChaosWorld.zone + 3 * 3600)
+
+        // The sync is cancelled right after the clock set goes out: no reply confirms it.
+        let fake = world.fake
+        let engine = world.engine()
+        fake.onWrite = { command in if case .setTime = command { engine.cancel() } }
+        let cancelled = await engine.run(options)
+        fake.onWrite = nil
+        XCTAssertEqual(cancelled.outcome, .cancelled)
+        XCTAssertNil(cancelled.clockSetTo)
+        let sent = try XCTUnwrap(cancelled.clockWrite, "a written clock set is reported")
+        XCTAssertFalse(sent.confirmed)
+        XCTAssertEqual(sent.offsetSeconds, ChaosWorld.zone + 3 * 3600)
     }
 
     private static func shifted(_ ts: String, days: Int) -> String {
@@ -410,16 +450,22 @@ final class ChaosWorld {
         try history.database.enableWAL()
     }
 
-    /// The fixture's UTC offset (Chicago in winter); only differences matter.
-    static let zone = -6 * 3600
+    /// The UTC offset the ring's clock was set in, unless a test gives another; only differences matter,
+    /// and UTC leaves room for every real shift either way (an offset over 18 hours is no zone's).
+    static let zone = 0
 
-    func engine(onProgress: (@Sendable (SyncProgress) -> Void)? = nil) -> SyncEngine {
+    func engine(ringOffset: Int = ChaosWorld.zone, onProgress: (@Sendable (SyncProgress) -> Void)? = nil) -> SyncEngine {
         let clock = fake.clock
         let shift = phoneShift
         // The ring's clock was set in the fixture's zone; a shift is the phone's zone changing since.
-        let zone = RingClockZone(ringOffsetSeconds: Self.zone, phoneOffsetNow: { Self.zone + Int(shift.seconds) })
+        // Zones move in whole quarter hours: the offset moves by the shift rounded to one, and any seconds
+        // left over are the phone's clock being that far off the ring's.
+        let wall = { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) }
+        let zone = RingClockZone(ringOffsetSeconds: ringOffset, phoneNow: {
+            PhoneTime(wall: wall(), offsetSeconds: ringOffset + Int((Double(shift.seconds) / 900).rounded()) * 900)
+        })
         return SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
-                          markerMode: { .owner }, wallNow: { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) },
+                          markerMode: { .owner }, wallNow: wall,
                           ringClock: zone, clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress)
     }
 
@@ -532,7 +578,7 @@ final class ChaosWorld {
         case .battery: return [.uart(SyntheticRing.battery(BatteryStatus(percent: 76, charging: false)))]
         case .activity(let d): return SyntheticRing.activity(day: today.adding(days: -d)).map { .uart($0) }
         case .hrLog(let day): return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
-        case .hrv: return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30).map { .uart($0) }
+        case .hrv(let d): return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(d, 30))).map { .uart($0) }
         case .stress: return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .v2(.sleep): return SyntheticRing.chunks(SyntheticRing.sleepFrame()).map { .bigData($0) }
         case .v2(.spo2): return SyntheticRing.chunks(SyntheticRing.spo2Frame()).map { .bigData($0) }

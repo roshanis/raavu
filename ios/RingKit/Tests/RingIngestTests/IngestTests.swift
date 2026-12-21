@@ -29,22 +29,26 @@ final class IngestTests: XCTestCase {
         XCTAssertEqual(RingLabel.kind(of: ""), "")
     }
 
-    /// Issue 191: a label may end in "@<time>", the ring's wall clock when the reply arrived.
-    func testALabelCarriesTheRingsTimeWhenItDiffers() {
-        let ring = WallMinute(iso: "2026-11-11T01:30")!
-        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringTime: ring, receivedAt: at), "hrv:2026-11-10@2026-11-11T01:30")
-        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringTime: at, receivedAt: at), "hrv:2026-11-10")
-        XCTAssertEqual(RingLabel.text("big:sleep", ringTime: nil, receivedAt: at), "big:sleep")
+    /// Issue 191: a label may end in "@ring+<minutes>" / "@ring-<minutes>", how far the ring's clock was
+    /// ahead of the phone's. The good and bad endings both sides agree on are in LabelEndingGoldenTests.
+    func testALabelCarriesTheRingClocksDifferenceWhenItIsNotZero() {
+        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringMinutes: 1020), "hrv:2026-11-10@ring+1020")
+        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringMinutes: -780), "hrv:2026-11-10@ring-780")
+        XCTAssertEqual(RingLabel.text("big:sleep", ringMinutes: 0), "big:sleep")
+        for bad in [7, 1575, -1575, Int.max, Int.min] { XCTAssertNil(RingLabel.text("big:sleep", ringMinutes: bad), "\(bad)") }
         for label: RingLabel in [.steps(daysAgo: 3), .heartRate(day), .hrv(day), .stress(day), .big("sleep")] {
-            let text = RingLabel.text(label.text, ringTime: ring, receivedAt: at)
-            XCTAssertEqual(RingLabel(text: text), label, text)
-            XCTAssertEqual(RingLabel.base(text), label.text)
-            XCTAssertEqual(RingLabel.ringTime(in: text), ring)
-            XCTAssertEqual(RingLabel.kind(of: text), RingLabel.kind(of: label.text))
+            for minutes in [-1560, -60, 15, 345, 1560] {
+                let text = RingLabel.text(label.text, ringMinutes: minutes)!
+                XCTAssertEqual(RingLabel(text: text), label, text)
+                XCTAssertEqual(RingLabel.base(text), label.text)
+                XCTAssertEqual(RingLabel.split(text)?.ringMinutes, minutes)
+                XCTAssertEqual(RingLabel.kind(of: text), RingLabel.kind(of: label.text))
+            }
         }
-        XCTAssertEqual(RingLabel.day(in: "hr:2026-11-10@2026-11-11T01:30"), day)
-        XCTAssertNil(RingLabel.ringTime(in: "big:sleep"))
-        XCTAssertNil(RingLabel.ringTime(in: "big:sleep@not-a-time"))
+        XCTAssertEqual(RingLabel.day(in: "hr:2026-11-10@ring+60"), day)
+        XCTAssertNil(RingLabel.split("big:sleep")?.ringMinutes)
+        XCTAssertNil(RingLabel.split("big:sleep@not-a-difference"))
+        XCTAssertNil(RingLabel.day(in: "hr:2026-11-10@2026-11-11T01:30"))
     }
 
     func testDayForCountsBackFromTheRequestTime() {

@@ -520,6 +520,8 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.lastSync)
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
+        // The last clock set was another ring's: its zone says nothing about this one's clock (issue 191).
+        PhoneRingStore.forgetClockSet()
     }
 
     /// The person said no to the question before choosing a ring: the chosen ring stays.

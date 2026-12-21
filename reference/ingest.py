@@ -9,9 +9,12 @@ Labels (as stored in raw_packets):
   big:<name>            big-data V2 frames/chunks; days_ago is relative to `at`,
                         the moment the reply arrived (not the sync start)
 
-Any of them may end in "@<YYYY-MM-DDTHH:MM>": the ring's own wall clock when the reply arrived, which
-the phone writes when it differs from the phone's (synced_at) because the phone's zone changed since it
-set the ring's clock (issue 191). That time is then used as `at`.
+Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
+the phone's (synced_at) when the request went out. The phone writes it only when it is not zero, after
+its zone changed since it set the ring's clock (issue 191). It is a whole number of quarter hours, at
+most 26 hours either way; any other "@" ending is a bad label (ValueError: the batch stays raw and is
+reported). `at` is then read on the ring's clock (synced_at plus the difference). Part of database
+format 1. Same rules as RingLabel.swift.
 
 A reading or night dated more than FUTURE_LIMIT after `at` is not stored: the ring's
 clock was wrong when it was taken. Nor is a reading no body can give (PLAUSIBLE, for example a
@@ -84,11 +87,30 @@ def _date(label: str) -> datetime:
     return datetime.fromisoformat(label.split(":", 1)[1])
 
 
+# The most the ring's clock can be ahead of or behind the phone's: 26 hours (UTC-12 to UTC+14).
+MAX_RING_MINUTES = 26 * 60
+
+
+def split_label(label: str) -> tuple:
+    """(base label, ring clock's difference from the phone's in minutes, 0 when there is no ending).
+    ValueError for a malformed ending (see the module docstring)."""
+    if "@" not in label:
+        return label, 0
+    base, ending = label.split("@", 1)
+    sign, digits = ending[4:5], ending[5:]
+    if (not ending.startswith("ring") or sign not in ("+", "-") or not digits or len(digits) > 4
+            or not all(c in "0123456789" for c in digits)):
+        raise ValueError(f"bad label ending: {label!r}")
+    n = int(digits)
+    if n == 0 or n > MAX_RING_MINUTES or n % 15:
+        raise ValueError(f"bad label ending: {label!r}")
+    return base, -n if sign == "-" else n
+
+
 def ingest(db, label: str, packets, at: datetime) -> dict:
     """Parse one labelled batch and upsert it. Returns {kind: rows}."""
-    if "@" in label:  # the ring's wall clock when the reply arrived (see the module docstring)
-        label, ring_at = label.rsplit("@", 1)
-        at = datetime.fromisoformat(ring_at)
+    label, ring_minutes = split_label(label)
+    at = at + timedelta(minutes=ring_minutes)  # on the ring's clock (see the module docstring)
     kind = label.split(":", 1)[0]
     pk = [bytes(p) for p in packets]
     if kind == "steps":

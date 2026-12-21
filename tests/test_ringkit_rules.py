@@ -406,34 +406,52 @@ def test_health_export_runs_only_in_the_foreground():
 def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     text = _swift(APP_DIR / "PhoneRingStore.swift")
     assert re.search(r"^import RingHealth$", text, re.M)
-    # The sync's result carries the wall second written to the ring; the app passes it on.
-    assert ("if let written = result.clockSetTo { PhoneRingStore.recordClockSet(now: Date(), wall: written) }"
-            in text)
-    assert len(re.findall(r"recordClockSet\(", text)) == 2   # the call and the function
-    start = text.index("    static func recordClockSet(now: Date, wall: WallSecond) {\n")
+    # The sync's result carries the clock set it wrote (confirmed or not) with the phone's UTC offset
+    # read with that wall second (issue 191); the app passes it on.
+    assert "if let write = result.clockWrite { PhoneRingStore.recordClockWrite(write) }" in text
+    assert len(re.findall(r"recordClockSet\(", text)) == 2   # the call in recordClockWrite and the function
+    start = text.index("    static func recordClockSet(wall: WallSecond, offset: Int) {\n")
     body = text[start:text.index("\n    }\n", start) + len("\n    }\n")]
-    # The whole function, line for line: the entry with the phone's UTC offset at `now` goes through
-    # ClockSetLog.recording (seed rule and cap tested in RingHealthTests), which reads the two older keys
-    # before they are written again, as before, at the end. Any added, moved or dropped line fails here.
+    # The whole function, line for line: the entry with the offset goes through ClockSetLog.recording
+    # (seed rule and cap tested in RingHealthTests), which reads the two older keys before they are
+    # written again, at the end. Any added, moved or dropped line fails here.
     assert body == (
-        "    static func recordClockSet(now: Date, wall: WallSecond) {\n"
-        "        let zone = TimeZone.current\n"
+        "    static func recordClockSet(wall: WallSecond, offset: Int) {\n"
         "        let defaults = UserDefaults.standard\n"
-        "        if let entry = ClockSet(wall: wall, secondsFromGMT: zone.secondsFromGMT(for: now)) {\n"
+        "        if let entry = ClockSet(wall: wall, secondsFromGMT: offset) {\n"
         "            let log = ClockSetLog.recording(entry, to: defaults.stringArray(forKey: ClockSetLog.key) ?? [],\n"
         "                                            lastSetDay: defaults.string(forKey: clockDayKey),\n"
         "                                            lastSetOffset: defaults.object(forKey: clockOffsetKey) as? Int)\n"
         "            defaults.set(log, forKey: ClockSetLog.key)\n"
         "        }\n"
-        "        UserDefaults.standard.set(RingClockPolicy.dayText(now, timeZone: zone), forKey: clockDayKey)\n"
-        "        UserDefaults.standard.set(zone.secondsFromGMT(for: now), forKey: clockOffsetKey)\n"
+        "        defaults.set(wall.minute.ringDay.iso, forKey: clockDayKey)\n"
+        "        defaults.set(offset, forKey: clockOffsetKey)\n"
         "    }\n"
     )
+    write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
+    write = write[:write.index("\n    }\n")]
+    # An unconfirmed write may have reached the ring: its zone is kept, and the next full sync sets it again.
+    assert "recordClockSet(wall: write.wall, offset: offset)" in write
+    assert "if !write.confirmed { UserDefaults.standard.removeObject(forKey: clockDayKey) }" in write
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
     # Kept whatever any later switch says: nothing in it asks about Health.
     assert "health" not in body.lower().replace("ringhealth", "")
     assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift") if p.name != "PhoneRingStore.swift")
+
+
+def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():
+    """Issue 191 (Codex on PR 192): the clock-set zone is the last ring's; switching or forgetting a ring
+    clears it (and its day, so the next full sync sets the new ring's clock), and keeps the log."""
+    model = _swift(APP_DIR / "RingSyncModel.swift")
+    reset = model[model.index("    private func resetDeviceSyncState() {"):]
+    reset = reset[:reset.index("\n    }\n")]
+    assert "PhoneRingStore.forgetClockSet()" in reset
+    text = _swift(APP_DIR / "PhoneRingStore.swift")
+    forget = text[text.index("    static func forgetClockSet() {"):]
+    forget = forget[:forget.index("\n    }\n")]
+    assert "removeObject(forKey: clockDayKey)" in forget and "removeObject(forKey: clockOffsetKey)" in forget
+    assert "ClockSetLog" not in forget
 
 
 # ---------------------------------------------------------------- the gesture test, stage A (reads only)

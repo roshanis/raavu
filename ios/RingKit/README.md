@@ -468,7 +468,7 @@ re-exports nothing; import `RingKit` too).
   except after a cancelled sync (no time for its wait, and the app's own connection is still going away).
 - `SyncResult`: `outcome` (`.complete`, `.partial`, `.failed`, `.cancelled`), `failure`, `startedAt`, `mode`,
   `rows` per kind, `battery`, `duration`, `steps` (`SyncStepReport`: command, status, packets, rows, extra),
-  `refusals`, `settings`, `settingsDrift`, `clockSetTo`, `systemHold`, `unsolicitedPackets`, `badPackets`.
+  `refusals`, `settings`, `settingsDrift`, `clockSetTo`, `clockWrite` (the clock set once written, confirmed or not, with the phone's UTC offset then), `systemHold`, `unsolicitedPackets`, `badPackets`.
   `SyncProgress` (`stage`, `completedRequests`, `plannedRequests`, `fractionComplete`) goes to `onProgress`.
 - **`NearbyCheckRun`** (actor; the app's Ring nearby runs it over `CoreBluetoothLink`): Ring nearby's run over any `RingSignalReading`.
   `init(link:clock:connectTimeout:sessionLength:readInterval:quietAfterTimeout:readTimeout:maxMisses:onReading:)`

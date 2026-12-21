@@ -277,6 +277,10 @@ public struct SyncResult: Sendable, Equatable {
     public var settingsDrift: [RingSetting]
     /// The time written to the ring's clock, when owner mode set it.
     public var clockSetTo: WallSecond?
+    /// The clock set once it was written, confirmed or not (the ring may have taken a write whose reply
+    /// never came, for example on a cancel), with the phone's UTC offset at that moment. The app keeps
+    /// that offset as the ring's zone (issue 191).
+    public var clockWrite: ClockWrite?
     /// Whether the ring still looked connected at system level after the disconnect.
     public var systemHold: Bool
     /// Unsolicited packets seen during the sync (device events, packet size; §8).
@@ -455,5 +459,21 @@ public enum SyncPlan {
         commands += historyCommands(scope: options.scope, today: today, rereadNight: options.rereadNight)
         if options.readBattery { commands.append(.battery) }
         return commands
+    }
+}
+
+/// A clock set the sync wrote to the ring (`SyncResult.clockWrite`).
+public struct ClockWrite: Sendable, Equatable {
+    /// The wall time written.
+    public var wall: WallSecond
+    /// The phone's UTC offset when `wall` was read, when known.
+    public var offsetSeconds: Int?
+    /// Whether the ring's reply confirmed it.
+    public var confirmed: Bool
+
+    public init(wall: WallSecond, offsetSeconds: Int?, confirmed: Bool) {
+        self.wall = wall
+        self.offsetSeconds = offsetSeconds
+        self.confirmed = confirmed
     }
 }

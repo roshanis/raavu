@@ -169,7 +169,7 @@ actor PhoneRingStore {
                                   setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight)
         }
         let result = await engine.run(options)
-        if let written = result.clockSetTo { PhoneRingStore.recordClockSet(now: Date(), wall: written) }
+        if let write = result.clockWrite { PhoneRingStore.recordClockWrite(write) }
         return result
     }
 
@@ -214,11 +214,38 @@ actor PhoneRingStore {
                                lastSetOffset: d.object(forKey: clockOffsetKey) as? Int)
     }
 
-    /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set, with the phone's offset
-    /// now (issue 191). Nil before the first clock set: the sync then takes the phone's clock as the ring's.
-    static func ringClockZone() -> RingClockZone? {
-        guard let offset = UserDefaults.standard.object(forKey: clockOffsetKey) as? Int else { return nil }
-        return RingClockZone(ringOffsetSeconds: offset, phoneOffsetNow: { TimeZone.current.secondsFromGMT(for: Date()) })
+    /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
+    /// (issue 191), with the phone's clock and offset read together. No offset before the first clock set,
+    /// after a reinstall or after a switch to another ring (`RingSyncModel` clears it): the sync then takes
+    /// the phone's clock as the ring's until a full sync sets the ring's clock (`clockDue` says yes then).
+    static func ringClockZone() -> RingClockZone {
+        RingClockZone(ringOffsetSeconds: UserDefaults.standard.object(forKey: clockOffsetKey) as? Int,
+                      phoneNow: { PhoneRingStore.phoneNow() })
+    }
+
+    /// The phone's local wall clock and UTC offset, read from one moment and one zone.
+    static func phoneNow() -> PhoneTime {
+        let now = Date()
+        let zone = TimeZone.current
+        let wall = WallSecond(instant: now, timeZone: zone)
+            ?? WallSecond(secondsSince1970: Int64(now.timeIntervalSince1970))!
+        return PhoneTime(wall: wall, offsetSeconds: zone.secondsFromGMT(for: now))
+    }
+
+    /// Records a clock set the sync wrote (`SyncResult.clockWrite`), with the phone's UTC offset read with
+    /// the time written. A confirmed one is recorded as before (`recordClockSet`). An unconfirmed one (no
+    /// reply, or the sync was cancelled) may still have reached the ring, so its offset is kept as the
+    /// ring's zone, and the day is cleared so the next full sync sets the clock again.
+    static func recordClockWrite(_ write: ClockWrite) {
+        let offset = write.offsetSeconds ?? TimeZone.current.secondsFromGMT(for: Date())
+        recordClockSet(wall: write.wall, offset: offset)
+        if !write.confirmed { UserDefaults.standard.removeObject(forKey: clockDayKey) }
+    }
+
+    /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.
+    static func forgetClockSet() {
+        UserDefaults.standard.removeObject(forKey: clockDayKey)
+        UserDefaults.standard.removeObject(forKey: clockOffsetKey)
     }
 
     /// Whether a full sync now should set the ring's clock.
@@ -228,29 +255,25 @@ actor PhoneRingStore {
                                        offset: zone.secondsFromGMT(for: now))
     }
 
-    /// Records a clock set: `wall` is the wall second the sync wrote to the ring (`SyncResult.clockSetTo`).
-    /// Adds it with the phone's UTC offset at `now` to the clock-set log (`ClockSetLog.recording`: the
+    /// Records a clock set: `wall` is the wall second the sync wrote to the ring, `offset` the phone's UTC
+    /// offset when it read that time. Adds it to the clock-set log (`ClockSetLog.recording`: the
     /// newest 200 kept, and a seed from the two keys above when the log is empty), then writes the two keys
-    /// as before. The log is left as it is when that offset is more than 18 hours either way.
-    static func recordClockSet(now: Date, wall: WallSecond) {
-        let zone = TimeZone.current
+    /// (the wall's day and the offset). The log is left as it is when that offset is more than 18 hours
+    /// either way.
+    static func recordClockSet(wall: WallSecond, offset: Int) {
         let defaults = UserDefaults.standard
-        if let entry = ClockSet(wall: wall, secondsFromGMT: zone.secondsFromGMT(for: now)) {
+        if let entry = ClockSet(wall: wall, secondsFromGMT: offset) {
             let log = ClockSetLog.recording(entry, to: defaults.stringArray(forKey: ClockSetLog.key) ?? [],
                                             lastSetDay: defaults.string(forKey: clockDayKey),
                                             lastSetOffset: defaults.object(forKey: clockOffsetKey) as? Int)
             defaults.set(log, forKey: ClockSetLog.key)
         }
-        UserDefaults.standard.set(RingClockPolicy.dayText(now, timeZone: zone), forKey: clockDayKey)
-        UserDefaults.standard.set(zone.secondsFromGMT(for: now), forKey: clockOffsetKey)
+        defaults.set(wall.minute.ringDay.iso, forKey: clockDayKey)
+        defaults.set(offset, forKey: clockOffsetKey)
     }
 
     /// The phone's local wall clock, the clock the ring keeps.
-    static func wallNow() -> WallSecond {
-        let now = Date()
-        return WallSecond(instant: now, timeZone: .current)
-            ?? WallSecond(secondsSince1970: Int64(now.timeIntervalSince1970))!
-    }
+    static func wallNow() -> WallSecond { phoneNow().wall }
 
     // MARK: reading
 
