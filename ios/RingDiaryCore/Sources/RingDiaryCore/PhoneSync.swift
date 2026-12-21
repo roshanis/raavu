@@ -653,6 +653,9 @@ public enum SyncProblem: Equatable, Sendable {
     /// Another ring is paired to this phone and the chosen ring was not reached: choose the right ring,
     /// or Forget the other one in Settings > Bluetooth. (The chosen ring paired to this phone is normal.)
     case anotherRingPaired
+    /// A device with the chosen ring's address was seen, but this phone doesn't know it as that ring (a copy
+    /// of the address, or the ring on a new phone). Nothing was connected: choose the ring again.
+    case ringNotRecognised
     case bluetoothOff
     case bluetoothNotAllowed
     case noRingChosen
@@ -761,6 +764,8 @@ extension RingWording {
     /// never tells the person to pick the paired ring: that ring may be someone else's.
     public static let anotherRingPaired =
         "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
+    public static let ringNotRecognised =
+        "Raavu saw a ring that looks like yours, but this iPhone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then tap Choose my ring and choose yours again."
     /// The ring was not found. While the Mac is still connected to the ring, the ring doesn't advertise,
     /// so this is what the phone sees then; the line says so.
     public static let notFound =
@@ -781,6 +786,7 @@ extension RingWording {
         case nil: return nil
         case .notFound?: return notFound
         case .anotherRingPaired?: return anotherRingPaired
+        case .ringNotRecognised?: return ringNotRecognised
         case .bluetoothOff?: return bluetoothOff
         case .bluetoothNotAllowed?: return bluetoothNotAllowed
         case .noRingChosen?: return noRingChosen

@@ -51,6 +51,7 @@ final class SetupCheckTests: XCTestCase {
         XCTAssertEqual(statuses(facts(problem: .bluetoothNotAllowed))["Ring link"], .problem)
         XCTAssertEqual(statuses(facts(problem: .notFound))["Ring link"], .check)
         XCTAssertEqual(statuses(facts(problem: .anotherRingPaired))["Ring link"], .check)
+        XCTAssertEqual(statuses(facts(problem: .ringNotRecognised))["Ring link"], .check)
         XCTAssertEqual(statuses(facts(problem: .partial))["Ring link"], .check)
         XCTAssertEqual(statuses(facts(problem: .interrupted))["Ring link"], .check)
         XCTAssertEqual(statuses(facts(problem: .noRingChosen))["Last sync"], .ok)

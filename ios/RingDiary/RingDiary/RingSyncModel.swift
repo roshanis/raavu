@@ -500,7 +500,7 @@ final class RingSyncModel: ObservableObject {
             saveLog()
         }
         message = nil
-        if syncProblem == .anotherRingPaired { syncProblem = nil }
+        if syncProblem == .anotherRingPaired || syncProblem == .ringNotRecognised { syncProblem = nil }
         refreshPairing()
         planAutomaticSync()
         publishWidget()
@@ -882,6 +882,8 @@ final class RingSyncModel: ObservableObject {
         switch failure {
         case .connect(.heldBySystem):
             return .anotherRingPaired
+        case .connect(.ringNotRecognised):
+            return .ringNotRecognised
         case .connect(.ringNotFound), .connect(.connectTimedOut), .connect(.connectFailed):
             return .notFound
         case .connect(.bluetoothNotAllowed):

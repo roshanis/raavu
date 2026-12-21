@@ -806,6 +806,22 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
     assert "case power, connect, discover, write, ready, event, disconnect, signal\n" in waits
 
 
+def test_R3_the_search_connects_only_to_a_ring_this_phone_knows():
+    """Promise R3: in `didDiscover`, a search for the pinned ring connects only after `sighting` said
+    `.pinned`; a lookalike is noted and an advertisement of any other ring is dropped."""
+    text = _swift(CB_LINK)
+    found = text[text.index("didDiscover peripheral: CBPeripheral"):]
+    search = found[found.index("if let pin = scanningForPin {"):found.index("startConnect(peripheral)")]
+    assert re.search(r"switch pin\.sighting\(address: address, peripheralID: peripheral\.identifier\) \{\s*"
+                     r"case \.pinned: break\s*"
+                     r"case \.lookalike:\s*sawLookalike = true\s*return\s*"
+                     r"case \.other: return\s*\}", search)
+    assert search.index("pin.sighting(") < search.index("stopScan()") < search.index("adopt(peripheral)")
+    assert "isRing(" not in search
+    start, end = _function_body(text, "connect")
+    assert "hold.notFoundError(sawLookalike:" in text[start:end]
+
+
 def test_the_held_only_connect_never_scans():
     text = _swift(CB_LINK)
     start, end = _function_body(text, "connectHeldOnly")
@@ -814,7 +830,7 @@ def test_the_held_only_connect_never_scans():
         assert word not in body, word
     # First it clears what the last connection left, exactly as connect's start block does, then it routes.
     assert body.count(_CLEAR_LAST_CONNECTION) == 1
-    c_start, c_end = _function_body(text, "connect")
+    c_start, c_end = _function_body(text, "reach")   # connect's search
     assert _CLEAR_LAST_CONNECTION in text[c_start:c_end]
     assert body.index(_CLEAR_LAST_CONNECTION) < body.index("ConnectRoute.plan(")
     # Only the system's own link: connect only on .systemLink, with the held peripheral of that identifier,

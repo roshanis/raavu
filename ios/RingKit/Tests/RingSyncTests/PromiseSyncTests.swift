@@ -62,6 +62,37 @@ final class PromiseSyncTests: XCTestCase {
         }
     }
 
+    func test_R3_theSearchNeverTakesADeviceOnItsAddressAlone() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        XCTAssertEqual(pin.sighting(address: address(7), peripheralID: uuid(7)), .pinned)
+        XCTAssertEqual(pin.sighting(address: address(7), peripheralID: uuid(8)), .lookalike)
+        XCTAssertEqual(pin.sighting(address: address(8), peripheralID: uuid(7)), .other)
+        XCTAssertEqual(pin.sighting(address: address(8), peripheralID: uuid(8)), .other)
+        XCTAssertEqual(pin.sighting(address: nil, peripheralID: uuid(7)), .other)
+        // Pinned while paired (no address known): this phone's identifier decides.
+        let paired = RingPin(address: nil, peripheralID: uuid(7))
+        XCTAssertEqual(paired.sighting(address: address(7), peripheralID: uuid(7)), .pinned)
+        XCTAssertEqual(paired.sighting(address: address(7), peripheralID: uuid(8)), .other)
+        // An address and no identifier: choose the ring again.
+        XCTAssertEqual(RingPin(address: address(7)).sighting(address: address(7), peripheralID: uuid(7)), .lookalike)
+    }
+
+    func test_R3_aCopyOfYourRingsAddressIsNeverConnectedTo() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.ringAdvertising = false
+        h.fake.lookalikeAdvertising = true
+        let refused = await h.run()
+        XCTAssertEqual(refused.failure, .connect(.ringNotRecognised))
+        XCTAssertFalse(refused.systemHold)
+        XCTAssertTrue(h.fake.writes.isEmpty)
+        XCTAssertEqual(h.fake.connectsByScan + h.fake.connectsThroughSystemLink, 0)
+        // Seen first, it does not keep the sync from the real ring either.
+        h.fake.ringAdvertising = true
+        let reached = await h.engine.run()
+        XCTAssertNil(reached.failure)
+        XCTAssertEqual(h.fake.connectsByScan, 1)
+    }
+
     func test_R3_aRingThatCannotBeShownToBeYoursIsNeverPinnedSilently() {
         let pin = RingPin(address: address(7), peripheralID: uuid(7))
         // Advertising with no address and not paired: nothing could prove it later.

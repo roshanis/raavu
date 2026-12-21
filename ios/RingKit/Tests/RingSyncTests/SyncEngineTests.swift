@@ -1644,7 +1644,7 @@ final class SyncEngineTests: XCTestCase {
 
     func testAPinWithoutThisPhonesIdentifierCannotUseTheSystemsLink() async throws {
         // The pinned ring held by iOS cannot be recognised without the identifier, so it counts as
-        // another ring: with no advertisement, heldBySystem; with one, the scan reaches the ring.
+        // another ring: heldBySystem. An advertisement doesn't help: the address alone proves nothing (R3).
         let h = try SyncHarness()
         h.fake.systemLink = .pinnedRing
         h.fake.pinHasIdentifier = false
@@ -1656,10 +1656,10 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(h.fake.connectsThroughSystemLink, 0)
 
         h.fake.ringAdvertising = true
-        let reached = await h.engine.run()
-        XCTAssertEqual(reached.outcome, .complete)
-        XCTAssertFalse(reached.systemHold)
-        XCTAssertEqual(h.fake.connectsByScan, 1)
+        let still = await h.engine.run()
+        XCTAssertEqual(still.failure, .connect(.heldBySystem))
+        XCTAssertEqual(h.fake.connectsByScan, 0)
+        XCTAssertTrue(h.fake.writes.isEmpty)
     }
 
     func testUnsolicitedAndBrokenPacketsAreIgnored() async throws {

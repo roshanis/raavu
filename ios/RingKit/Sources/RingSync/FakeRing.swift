@@ -232,6 +232,9 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     /// This phone's identifier for the pinned ring and for another ring, in the fake's "system".
     public static let pinnedRingID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     public static let otherRingID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+    /// The identifier iOS gives a device that copies the pinned ring's address, and that (made-up) address.
+    public static let lookalikeID = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
+    public static let pinnedRingAddress = RingAddress(bytes: [0x02, 0, 0, 0, 0, 1])!
 
     public let clock: VirtualClock
     /// The ring's "today" for its synthetic history.
@@ -256,6 +259,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     private var _connectsByScan = 0
     private var _ringAdvertising = true
     private var _pinHasIdentifier = true
+    private var _lookalikeAdvertising = false
     private var _systemLinkReturnsAfter: Duration?
     private var _battery = BatteryStatus(percent: 76, charging: false)
     private var _settings: [RingSetting] = [
@@ -345,6 +349,12 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public var pinHasIdentifier: Bool {
         get { locked { _pinHasIdentifier } }
         set { locked { _pinHasIdentifier = newValue } }
+    }
+
+    /// Another device advertises the pinned ring's address, and is seen before the ring.
+    public var lookalikeAdvertising: Bool {
+        get { locked { _lookalikeAdvertising } }
+        set { locked { _lookalikeAdvertising = newValue } }
     }
 
     /// iOS brings its own link to the pinned ring back this long after a connect starts (the ring came
@@ -442,14 +452,17 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
                 clock.advance(by: timeout)
                 return error
             }
-            let pin = RingPin(address: nil, peripheralID: _pinHasIdentifier ? Self.pinnedRingID : nil)
+            let pin = RingPin(address: Self.pinnedRingAddress, peripheralID: _pinHasIdentifier ? Self.pinnedRingID : nil)
             let hold = holdNow()
             switch ConnectRoute.plan(pin: pin, hold: hold) {
             case .systemLink:
                 // The system's link: the connect completes at once.
                 _connectsThroughSystemLink += 1
             case .scan(let alsoConnectTo):
-                if _ringAdvertising {
+                // Every device that advertises the pinned ring's address, sorted as the phone's link does.
+                let seen = ((_lookalikeAdvertising ? [Self.lookalikeID] : []) + (_ringAdvertising ? [Self.pinnedRingID] : []))
+                    .map { pin.sighting(address: Self.pinnedRingAddress, peripheralID: $0) }
+                if seen.contains(.pinned) {
                     _connectsByScan += 1
                 } else if alsoConnectTo != nil, let after = _systemLinkReturnsAfter, after < timeout {
                     // iOS brings its link back partway through: the connect by identifier completes.
@@ -459,7 +472,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
                     _connectsThroughSystemLink += 1
                 } else {
                     clock.advance(by: timeout)
-                    return hold.notFoundError
+                    return hold.notFoundError(sawLookalike: seen.contains(.lookalike))
                 }
             }
             _reachedRing = true

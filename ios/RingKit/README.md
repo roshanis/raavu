@@ -391,7 +391,7 @@ re-exports nothing; import `RingKit` too).
   `discover(timeout:)` (the UART and V2 services and their write and notify characteristics, then
   notifications on), `write(_: GuardedWrite)`, `nextEvent(timeout:) -> RingLinkEvent?` (`.uart(bytes)`,
   `.bigData(chunk)`, `.disconnected(why)`, or nil on timeout), `disconnect()`, `checkSystemHold() -> Bool`.
-  Errors are `RingLinkError` (`bluetoothUnavailable`, `bluetoothNotAllowed`, `noPinnedRing`, `ringNotFound`, `heldBySystem`,
+  Errors are `RingLinkError` (`bluetoothUnavailable`, `bluetoothNotAllowed`, `noPinnedRing`, `ringNotFound`, `heldBySystem`, `ringNotRecognised`,
   `connectTimedOut`, `connectFailed`, `discoveryFailed`, `missingCharacteristic`, `notConnected`,
   `writeFailed`, `notHeldBySystem`). `SyncClock` is the monotonic clock waits are measured with (`SystemSyncClock`, and the
   tests' `VirtualClock`).
@@ -492,7 +492,7 @@ re-exports nothing; import `RingKit` too).
   builds every reply from PROTOCOL.md's layouts and checks it with `RingPacket(validating:)` /
   `BigDataFrame(validating:)`), on a `VirtualClock`, so timeouts run instantly. `script(_:_:)` replaces the
   answer to the next matching request with `.uart`, `.bigData`, `.pause` and `.disconnect` steps;
-  `connectError`, `discoverError`, `systemHold`, `systemLink`, `ringAdvertising`, `pinHasIdentifier`,
+  `connectError`, `discoverError`, `systemHold`, `systemLink`, `ringAdvertising`, `lookalikeAdvertising`, `pinHasIdentifier`,
   `systemLinkReturnsAfter`, `settings`, `emptyActivityDays` and `onWrite` set up the other cases; `writes`,
   `commands`, `clockSetTo`, `connectCount`, `connectsThroughSystemLink`, `connectsByScan`,
   `disconnectCount`, `disconnectsWhileCancelled` and `holdCheckCount` say what happened. `systemLink`
@@ -541,7 +541,10 @@ re-exports nothing; import `RingKit` too).
   has an address: it may be someone else's ring, so the app marks it "not the ring you chose before" and
   asks before an identifier-only pin replaces the address-checked one. `RingPin.isRing` matches by
   address when both sides have one, otherwise by `peripheralID`; `RingPin.match(in:)` gives `.several`
-  when two or more listed rings match, and the app then names them instead of guessing. Nothing about
+  when two or more listed rings match, and the app then names them instead of guessing. The sync's search
+  is stricter (`RingPin.sighting`): it connects only when this phone's `peripheralID` matches too. The
+  address on any other peripheral is a `.lookalike`: skipped, and the connect ends with
+  `.ringNotRecognised` if the pinned ring doesn't turn up. Nothing about
   the ring is ever in the repository. When iOS holds a ring that is not the pinned one (or the pin has
   no `peripheralID`), another ring is paired to this phone: `connect` still scans (the pinned ring may
   be advertising nearby), but if it does not find it, it fails with `.heldBySystem` instead of

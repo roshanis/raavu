@@ -1543,7 +1543,7 @@ final class TodaySourceTests: XCTestCase {
     }
 
     func testRingWordingIsWellnessOnly() {
-        let problems: [SyncProblem] = [.notFound, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
+        let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
             + [RingWording.nothingFound, MorningReminder.body, RingWording.pairedToThisPhone,
@@ -1576,7 +1576,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertTrue(RingWording.confirmOtherRing.contains("someone else's ring"))
         XCTAssertTrue(RingWording.confirmOtherRing.contains("only if it's the ring you wear"))
         XCTAssertEqual(RingWording.pairedToThisPhone, "Paired to this iPhone")
-        let problems: [SyncProblem] = [.notFound, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen, .partial,
+        let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen, .partial,
                                        .interrupted, .cannotOpenData, .dataFromNewerVersion]
         for line in problems.compactMap({ RingWording.text(for: $0) }) + [RingWording.nothingFound] {
             XCTAssertFalse(line.contains("Forget"), line)
@@ -1589,6 +1589,12 @@ final class TodaySourceTests: XCTestCase {
         // App permission lives under the app's own page in Settings, not under Bluetooth.
         XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("Settings > Raavu > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
+    }
+
+    func testARingThatCannotBeConfirmedIsChosenAgainByHand() {
+        let line = RingWording.text(for: .ringNotRecognised) ?? ""
+        XCTAssertTrue(line.contains("didn't connect"))
+        XCTAssertTrue(line.contains("tap Choose my ring"))
     }
 
     func testDataFromANewerVersionSaysUpdateAndNothingChanged() {
@@ -1606,7 +1612,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.noRingChosen, "Choose your ring first: tap Choose my ring.")
         XCTAssertEqual(RingWording.anotherRingPaired,
                        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap \u{24D8} next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again.")
-        let problems: [SyncProblem] = [.notFound, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
+        let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
             + [RingWording.nothingFound, RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),

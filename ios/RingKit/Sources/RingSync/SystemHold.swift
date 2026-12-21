@@ -48,6 +48,12 @@ public enum SystemHold: Equatable, Sendable {
     public var notFoundError: RingLinkError {
         self == .anotherRing ? .heldBySystem : .ringNotFound
     }
+
+    /// The same, once the search has ended: when it saw a lookalike and no other ring is held, that is why
+    /// the ring was not reached.
+    public func notFoundError(sawLookalike: Bool) -> RingLinkError {
+        notFoundError == .ringNotFound && sawLookalike ? .ringNotRecognised : notFoundError
+    }
 }
 
 /// How `connect` looks for the pinned ring.

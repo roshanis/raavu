@@ -38,6 +38,9 @@ public enum RingLinkError: Error, Sendable, Equatable, CustomStringConvertible {
     /// device (a Mac) is not seen this way: it just doesn't advertise, so the connect ends with
     /// `ringNotFound`.
     case heldBySystem
+    /// The chosen ring was not reached, but a device this phone does not know as that ring carried its
+    /// address (`RingSighting.lookalike`). Nothing was connected; the person chooses the ring again.
+    case ringNotRecognised
     /// The connection did not finish before the timeout.
     case connectTimedOut
     /// The system reported a failed connection.
@@ -61,6 +64,7 @@ public enum RingLinkError: Error, Sendable, Equatable, CustomStringConvertible {
         case .noPinnedRing: return "no ring chosen yet"
         case .ringNotFound: return "the ring was not found nearby"
         case .heldBySystem: return "another ring is paired to this phone"
+        case .ringNotRecognised: return "a device with the ring's address was seen, but this phone does not know it"
         case .connectTimedOut: return "the connection timed out"
         case .connectFailed(let why): return "the connection failed (\(why))"
         case .discoveryFailed(let why): return "the ring's services were not found (\(why))"
