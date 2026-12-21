@@ -158,10 +158,22 @@ def _preflight(path):
 
 
 def _probe_copy(path) -> None:
+    """Read the format from a private copy, recovered there. When the copy can't be made or recovered (the
+    temporary folder is full or missing) the format is unknown, so the file is not opened for writing either
+    (that open would recover the original, which may be a newer file): sqlite3.OperationalError, nothing
+    changed. Only a copy SQLite finds is not a database, or damaged, goes on to the read/write open.
+    (Chaos loop round 4, finding 5.)"""
     import shutil
     import tempfile
 
-    with tempfile.TemporaryDirectory(prefix="ring-format-probe-") as tmp:
+    def unknown(why) -> sqlite3.OperationalError:
+        return sqlite3.OperationalError(f"could not read the format from a private copy ({why}); nothing was changed")
+
+    try:
+        tmp_dir = tempfile.TemporaryDirectory(prefix="ring-format-probe-")
+    except OSError as e:
+        raise unknown(e) from e
+    with tmp_dir as tmp:
         copy = os.path.join(tmp, "probe.db")
         try:
             shutil.copyfile(path, copy)
@@ -169,16 +181,22 @@ def _probe_copy(path) -> None:
                 if os.path.exists(f"{path}{side}"):
                     shutil.copyfile(f"{path}{side}", f"{copy}{side}")
             probe = sqlite3.connect(copy, timeout=30.0)
-        except (OSError, sqlite3.Error):
-            return
+        except (OSError, sqlite3.Error) as e:
+            raise unknown(e) from e
         try:
             _check_format(probe)
         except NewerFormatError:
             raise
-        except sqlite3.Error:
-            return
+        except sqlite3.DatabaseError as e:
+            if (getattr(e, "sqlite_errorcode", 0) or 0) & 0xFF in _NOT_A_DATABASE:
+                return
+            raise unknown(e) from e
         finally:
             probe.close()
+
+
+# SQLITE_CORRUPT (11) and SQLITE_NOTADB (26): a copy that is no database goes on to the read/write open.
+_NOT_A_DATABASE = {11, 26}
 
 
 def _check_format(db) -> None:

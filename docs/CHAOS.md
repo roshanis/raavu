@@ -27,6 +27,7 @@ Test: `ios/RingKit/Tests/RingSyncTests/ChaosLoopTests.swift`.
 | C9 | Ask Raavu's answer check stops every worded answer that brings in a word, number, unit, "not" or picture the facts do not hold, and lets through every answer made only of the facts' own words and numbers and the fixed word list. (0.5.0) |
 | C10 | Ask Raavu's facts can always be worked out and say nothing untrue on their face, whatever the nights hold: no minus number, every clock a real time, never more time asleep than in bed, a night count no bigger than the period, at most six lines. (0.5.0) |
 | C11 | The day ribbon is drawn or left out cleanly, whatever the hours hold: no minus hour, a "busiest" label only on the biggest hour, the band in order from 06:00, one scale for both halves, and a spoken sentence with the real total and real times. (0.5.0) |
+| C12 | A ring database file whose committed format is newer than this version's is refused as newer, and none of its bytes (the file, its -wal and its -journal) change; a file of this version's format or older opens with every committed reading and is numbered; a file that can't be opened is never changed; nothing is left in the temporary folder. (0.6.0) |
 
 ## The trouble
 
@@ -40,6 +41,11 @@ Before most syncs the loop picks one or more of these at random:
   rates of 0 to 3 and 240 to 255, HRV and stress of 255, SpO2 of 255 %, skin temperature of 45.5 °C,
   65,535 steps and 65 km in one quarter hour, a night whose stages add up to 17 times its length,
   and an activity slot dated 2099 inside an otherwise healthy reply.
+- **The phone's clock (round 4, 0.6.0):** the phone's clock is 1, 10, 13 or 24 hours ahead of or
+  behind the ring's, from the start of the sync or from a random request on (a flight to another time
+  zone before the sync sets the ring's clock, the clock put right by the network, daylight saving). The
+  made-up ring keeps only its own last seven days of heart-rate log, so a phone whose date differs asks
+  for a day it does not have.
 - **The phone:** the app goes to the background (the sync is cancelled at a random request); the
   app is killed (the database files are copied as they are at that moment and opened as the next
   launch would open them); the app is closed and opened again between syncs.
@@ -61,6 +67,15 @@ pull, a today-only sync (also reading last night again, or yesterday's steps), o
 - **The day ribbon** (`AskRibbonChaosTests`, C11): 4,000 sets of hours with minus steps, 30,000-step
   hours, wrong lengths and "now" from before midnight to past 22:00.
 
+**Round 4 (0.6.0) adds a loop on the database file** (`FormatChaosTests` on the phone, `tests/test_chaos_format.py`
+for `store.py`, C12): 400 files per run (200 for `store.py`), each with a format number from far below to far
+above this version's (the smallest and largest numbers SQLite holds included) and a random shape: closed
+cleanly, in WAL mode with everything copied back, the number committed only in a -wal file (with the
+writer's -shm, without one, or with a -shm of random bytes), a torn -wal tail with another number never
+committed, a hot rollback journal over a spilled change to another number, random bytes, a file cut short,
+an empty file. Each is opened as the phone's own database, as the reader beside the writer, and (when it is
+one file) as a backup to import.
+
 ## Running it
 
 CI runs 40 rounds (about 6 seconds). For a longer run:
@@ -77,6 +92,8 @@ The three loops without a ring take the same two settings (`CHAOS_ROUNDS=40` giv
 ```sh
 CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingScoresTests.AskCheckChaosTests
 CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonChaosTests
+CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingStoreTests.FormatChaosTests
+CHAOS_ROUNDS=400 python -m pytest tests/test_chaos_format.py
 ```
 
 ## What it found
@@ -89,6 +106,9 @@ CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonC
 
 | 3 | 2026-12-18 | Ask Raavu's answer check read only ASCII letters as words, so a word with none in it passed: a worded answer could carry "бессонница" (insomnia), "失眠", a word in Malayalam or Hindi, "ｉｎｓｏｍｎｉａ" in full-width letters, or a 💊, next to the facts' own numbers. A typed question in another language could well get its answer in that language, and the check's promise that the model cannot bring in a word about health or turn the facts round did not hold for it. Before the fix, 441 of the loop's 612 answers with such a word or picture passed (seed 20261218); the other poisons (health words, new numbers, wrong units, "not") were all stopped. | A word with a letter outside ASCII, and any picture or symbol (also punctuation drawn as an emoji, such as "‼️", "⁉️" or "#️⃣", found in Codex's review), now passes only when the facts hold it whole (a month in the phone's own language, such as "déc."), else the answer fails as a new word and the plain facts show (`AskCheck.otherWords`, `AskCheck.symbols`). Tests: `AskCheckChaosTests`. |
 | 4 | 2026-12-18 | Ask Raavu used nights with more time asleep than in bed, so an answer could read "Time asleep: 9 h, out of 6 h in bed". The ring's stages can add up to more than the night's length, and the store keeps such a night when the stages are up to twice its length plus an hour (finding 2's range). | Ask Raavu leaves such a night out of every answer: the sleep figures, the Daily tag comparisons and the ideas for sleeping better (`AskRaavu.consistent`, applied before any answer is worked out; Codex's review found the first fix covered only the sleep figures). A night with time in bed but no time asleep is kept for the tag comparisons. The night stays saved and the other screens are unchanged. Tests: `AskRibbonChaosTests.test_finding4_…` (both). |
+
+| 5 | 2026-12-21 | A ring database that needs recovery (a hot rollback journal) has its format read from a private, recovered copy, so a newer version's file is never recovered in place. When that copy could not be made (the temporary folder full or missing), the open went on to the read/write connection, which recovered the original (played the journal back and removed it) and only then refused it as newer: refused, but changed. The same held in `store.py`. | When the private copy can't be made or recovered, the file is not opened at all and nothing changes: on the phone a `SQLiteError` (SQLITE_CANTOPEN, "could not be opened", tried again at the next open, not "saved by a newer version"), in `store.py` `sqlite3.OperationalError`. A copy SQLite finds is not a database, or damaged, still goes on to the read/write open, which reports it as before (`RingDatabase.probeCopy`, `store._probe_copy`). Tests: `FormatChaosTests.test_C12_newerFileNeedingRecoveryWhenNoCopyCanBeMade`, `tests/test_chaos_format.py::test_finding5_…`. |
+| 6 | 2026-12-21 | With the phone's date different from the ring's, readings were saved a day off. The ring dates its HRV, stress, sleep, SpO2 and temperature only as "days ago" from its own date, and the phone counted back from the phone's date. On the first sync after a flight (before that sync sets the ring's clock), last night was saved on the night before, and today's HRV, stress, SpO2 and temperature on the wrong day; they stayed there, as extra readings, after the next syncs. The same happened when the phone's clock moved during a sync across midnight. Seed 20261215: 13 broken rules in 40 rounds once the loop moved the phone's clock. | The sync reads the ring's own date from its activity reply for today (the first history reply of every sync; each slot carries the ring's date) and counts the "days ago" replies back from it. Only a date the phone's or one day either side counts, so a stray slot (2099) never moves the dates. Their times are the phone's clock at the start of the sync plus the time the sync has run, so a phone clock that moves during the sync does not move them (`RingDayOffset`, `SyncEngine.store`). When the ring has no steps today yet, there is no date to read and the phone's is used, as before. The Mac's spare sync (`ingest.day_for`) still counts from the Mac's date. Tests: `ChaosLoopTests.test_finding6_…` (both). |
 
 **Known gap: a slot dated years back is saved.** A slot dated 2099 is left out (ingest already drops
 anything more than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage
@@ -110,3 +130,11 @@ ribbons. Nothing else broke: the progress count never went back, Today was never
 today's whole steps, and the ribbon held every rule. Also checked once outside the tests: 20,000 sets of
 Ask facts in eight locales, each copied whole as the answer, all pass the check (so the fix never hides a
 plain copy of the facts).
+
+Round 4 (2026-12-21, on the 0.6.0 stack, after findings 5 and 6 were fixed): the database loop, 400 files
+(seed 20261221) and 2,000 files each for seeds 20261221, 7 and 99 on the phone, and 2,000 files each for seeds
+7, 99 and 2026 in `store.py`: no newer file opened or changed, no sound file refused, no reading lost, no
+damaged file opened and written to, nothing left in the temporary folder. The one thing a refused file gains
+is an empty -wal beside a WAL-mode file, which holds nothing (SQLite makes it on any open, read-only too).
+The sync loop with phone clock moves: 40 rounds (seed 20261215), 400 rounds (seed 7) and 1,000 rounds
+(seed 2026), all eight rules held.

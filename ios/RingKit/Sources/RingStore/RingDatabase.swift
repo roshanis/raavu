@@ -11,6 +11,11 @@
 //   past_sleep as 'refused' and the stored nights stay); each night it replaces is kept in past_sleep;
 // - a failed sync run never overwrites a successful run of the same minute;
 // - while `withNoDeletes` runs, any DELETE on samples or raw_packets aborts.
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 import RingTime
 
@@ -67,6 +72,11 @@ public final class RingDatabase {
     }
 
     /// Reads the format from a private copy of the file and its -wal or -journal, recovered there.
+    /// When the copy can't be made or recovered (the temporary folder is full or missing), the format is
+    /// unknown, so the file is not opened for writing either: that open would recover the original, which
+    /// may be a newer file. It throws `SQLiteError` (SQLITE_CANTOPEN), nothing is changed, and the next open
+    /// tries again. Only a copy that SQLite finds is not a database, or damaged, goes on to the read/write
+    /// open, which reports it as before. (Chaos loop round 4, finding 5.)
     static func probeCopy(path: String) throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("ring-format-probe-\(UUID().uuidString)")
@@ -79,13 +89,17 @@ public final class RingDatabase {
                 try fm.copyItem(atPath: path + side, toPath: copy + side)
             }
         } catch {
-            return
+            throw SQLiteError(code: SQLITE_CANTOPEN,
+                              message: "could not make a private copy to read the format: \(error); nothing was changed")
         }
         do {
             let probe = try SQLiteConnection(path: copy)
             try RingSchema.checkFormat(probe)
         } catch let refused as RingSchemaError {
             throw refused
+        } catch let failed as SQLiteError where ![SQLITE_NOTADB, SQLITE_CORRUPT].contains(failed.code & 0xFF) {
+            throw SQLiteError(code: SQLITE_CANTOPEN,
+                              message: "could not read the format from a private copy: \(failed); nothing was changed")
         } catch {
             return
         }

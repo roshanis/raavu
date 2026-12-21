@@ -190,7 +190,7 @@ For example `./raavu settings heart-rate 15` or `./raavu settings spo2 off`; `./
 | [docs/FAQ.md](docs/FAQ.md) | Common questions: 10-year storage growth, backups, raw packets, privacy, and supported rings |
 | [docs/SCORES.md](docs/SCORES.md) | Exact formulas for Sleep, Readiness, Activity, usual ranges, sleep debt, weekly review, daily tags, and check-ins |
 | [docs/PROMISES.md](docs/PROMISES.md) | The 42 rules Raavu must always keep (scores, early-warning nudge, ring safety, your data, privacy, display, wording), the tests that check them, and the promises broken today |
-| [docs/CHAOS.md](docs/CHAOS.md) | The chaos loop: a test that attacks the phone's sync and saved data (dropped links, damaged packets, a killed app), Ask Raavu and the day ribbon, checks eleven rules, and what it found |
+| [docs/CHAOS.md](docs/CHAOS.md) | The chaos loop: a test that attacks the phone's sync and saved data (dropped links, damaged packets, a killed app, a phone clock off the ring's), Ask Raavu, the day ribbon and the database file (format numbers, journals, damaged files), checks twelve rules, and what it found |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | Colmi R09 BLE GATT services, UART/V2 framing, and command bytes |
 | [docs/EXPORT.md](docs/EXPORT.md) | The plain daily data export (JSON and CSV, version 1): fields, units and limits |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Data locations, iCloud / HealthKit / morning-note disclosures, and what to strip before sharing |
@@ -221,7 +221,7 @@ The [device checklist](docs/PROMISES.md#device-checks) covers VoiceOver, graysca
 
 ## Accuracy and limits
 
-If the ring's activity reply loses its first packet, that sync saves steps and distance but not calories (the calorie scale is only in that packet), so the calories already saved stay as they were. Readings no body can give (for example a heart rate under 25 or over 230 bpm, or SpO2 over 100 %) are not saved; see [docs/CHAOS.md](docs/CHAOS.md) for the ranges.
+If the ring's activity reply loses its first packet, that sync saves steps and distance but not calories (the calorie scale is only in that packet), so the calories already saved stay as they were. Readings no body can give (for example a heart rate under 25 or over 230 bpm, or SpO2 over 100 %) are not saved; see [docs/CHAOS.md](docs/CHAOS.md) for the ranges. After a flight to another time zone, the first sync dates HRV, stress, sleep, SpO2 and temperature by the ring's own date (read from its steps for today), so last night is not saved on the night before.
 
 An explicit zero-step reading counts in Activity history. A day without step readings stays blank. Readiness shows progress for the signal with the most usable nights.
 
