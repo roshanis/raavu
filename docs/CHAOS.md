@@ -79,7 +79,7 @@ holds the committed one (the test checks the journal header, its record count an
 page 1 with the committed number). So a check that read the wrong page would get the wrong answer whichever
 side the file is on. Then random bytes; a file cut short; an empty file. Each is opened as the phone's own
 database. A sound file in rollback mode, WAL mode with everything copied back (the file alone), or with its
--wal and -shm, is first also opened as the reader beside the writer, a newer one included. About half of the
+-wal and -shm, is first also opened as the reader beside the writer, a newer one included (the file alone in WAL mode may be refused as unopenable, since the read-only reader can't make the -wal and -shm a writer keeps; Apple's SQLite does so, never opening a newer file). About half of the
 one-file shapes are also imported as a backup into a phone with readings of its own; an empty file must be
 refused as a backup. Every open starts from its own copy of the files as they were made, and the bytes are
 compared after that open's connection is closed. The format probe uses the test's own temporary folder. `tests/test_chaos_format.py` opens the same ten

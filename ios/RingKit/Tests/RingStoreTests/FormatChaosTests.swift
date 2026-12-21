@@ -295,6 +295,13 @@ final class FormatChaosTests: XCTestCase {
     /// The shapes the reader beside the writer opens: a sound file whose -wal (if any) it can read.
     private static let readerShapes: [Shape] = [.plain, .walCheckpointed, .walWithShm, .walTornTail]
 
+    /// A WAL-mode file alone, with no writer beside it: the read-only reader can't make the -wal and -shm,
+    /// so Apple's SQLite refuses to open it (SQLITE_CANTOPEN; the writer keeps them in the app, see
+    /// `SQLiteConnection.enableWAL`). That refusal is allowed here, never an open of a newer file.
+    private static func readerCantOpenAlone(_ error: Error, _ shape: Shape) -> Bool {
+        shape == .walCheckpointed && (error as? SQLiteError)?.code == 14   // SQLITE_CANTOPEN
+    }
+
     /// Opens the reader, reads, and lets it go before returning, so a change made on close counts.
     private func readWithReader(_ p: String) -> Result<(readings: [String: Double], format: Int), Error> {
         Result {
@@ -339,6 +346,7 @@ final class FormatChaosTests: XCTestCase {
                 try restore(p, start)
                 switch readWithReader(p) {
                 case .success: XCTFail("C12 \(label): the reader opened a newer file")
+                case .failure(let error) where Self.readerCantOpenAlone(error, made.shape): break
                 case .failure(let error):
                     XCTAssertEqual(error as? RingSchemaError, .newerFormat(found: f, supported: RingSchema.formatVersion),
                                    "C12 \(label): the reader's error")
@@ -360,6 +368,7 @@ final class FormatChaosTests: XCTestCase {
         if let f = committed, Self.readerShapes.contains(made.shape) {
             try restore(p, start)
             switch readWithReader(p) {
+            case .failure(let error) where Self.readerCantOpenAlone(error, made.shape): break
             case .failure(let error): XCTFail("C12 \(label): the reader did not open a sound file: \(error)")
             case .success(let read):
                 XCTAssertEqual(read.readings, made.readings, "C12 \(label): the reader's readings")
