@@ -260,7 +260,8 @@ actor PhoneRingStore {
     /// again; a rejected one puts back the offset from before and clears the day. The log's seed from the
     /// older keys is taken in at the first write, before they change.
     static func recordClockWrite(_ write: ClockWrite) {
-        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))
+        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,
+                                               ringDay: write.ringDay, zoneLost: write.zoneLost))
     }
 
     /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.

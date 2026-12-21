@@ -141,7 +141,7 @@ def test_the_phone_keeps_every_temperature_frame():
     assert re.search(r"case \.temperature: return \.bigDataDayFrames\(type\)", completion)
     assert re.search(r"case \.sleep, \.spo2: return \.bigDataFrame\(type\)", completion)
     fake = _swift(RINGSYNC / "FakeRing.swift")
-    assert "[2, 1, 0].map { temperatureFrame(daysAgo: $0, midnights: midnights) }" in fake
+    assert "[2, 1, 0].filter { $0 + midnights >= 0 }.map { temperatureFrame(daysAgo: $0, midnights: midnights) }" in fake
     timeouts = _swift(RINGSYNC / "SyncTypes.swift")
     gap = int(re.search(r"bigDataFrameGap: Duration = \.seconds\((\d+)\)", timeouts).group(1))
     stall = int(re.search(r"stall: Duration = \.seconds\((\d+)\)", timeouts).group(1))
@@ -422,7 +422,8 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     write = write[:write.index("\n    }\n") + len("\n    }\n")]
     assert write == (
         "    static func recordClockWrite(_ write: ClockWrite) {\n"
-        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))\n"
+        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,\n"
+        "                                               ringDay: write.ringDay, zoneLost: write.zoneLost))\n"
         "    }\n"
     )
     load = text[text.index("    static func clockMemory() -> RingClockMemory {\n"):]
@@ -446,7 +447,9 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "return await engine.run(options)\n" in text
     # Apple Health's map also gets the sets the ring may have taken.
     runner = _swift(HEALTH_RUNNER)
-    assert "RingClockMap(sets: ClockSetLog.parse(clockLog), unsure: ClockSetLog.parseUnsure(clockLog)" in runner
+    assert "let memory = PhoneRingStore.clockMemory()\n" in runner
+    assert "RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log)," in runner
+    assert "unknownDays: memory.unknownDays(today: PhoneRingStore.wallNow().minute.ringDay)" in runner
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
     assert 'static let clockConfirmedKey = "ringsync.clock-set-confirmed"' in text

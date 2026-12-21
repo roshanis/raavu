@@ -44,15 +44,16 @@ struct RingDateProof {
     }
 
     /// Whether no zone's midnight can lie between two moments. Compared in UTC, where a change of the phone's
-    /// zone does not show; every zone is a whole number of quarter hours from UTC.
+    /// zone does not show; every zone is a whole number of quarter hours from UTC. False when an offset is
+    /// missing or not a real one.
     static func noMidnight(between a: PhoneTime, and b: PhoneTime) -> Bool {
-        let x = utc(a), y = utc(b)
+        guard let x = utc(a), let y = utc(b) else { return false }
         return quarter(min(x, y) - driftSeconds) == quarter(max(x, y) + driftSeconds)
     }
 
     /// How far to move the phone's clock at `now`, in minutes, so it shows `day`: `assumed` when that does,
-    /// else the smallest whole number of quarter hours. Nil when no two zones are that far apart (the ring's
-    /// clock is not one a phone set).
+    /// else the smallest whole number of quarter hours (enough to date by; the ring's true zone can be further
+    /// off). Nil when no zone (UTC-12 to UTC+14) shows that date at `now`: the ring's clock is not one a phone set.
     static func ringMinutes(at now: PhoneTime, on day: RingDay, assumed: Int) -> Int? {
         let wall = now.wall.minute
         if wall.adding(minutes: assumed)?.ringDay == day { return assumed }
@@ -60,10 +61,25 @@ struct RingDateProof {
         // The day runs from `start` to `end` minutes from now.
         let end = start + 1439
         let minutes = start > 0 ? (start + 14) / 15 * 15 : end < 0 ? -((-end + 14) / 15 * 15) : 0
-        return abs(minutes) <= RingClockZone.maxDifferenceSeconds / 60 ? minutes : nil
+        guard abs(minutes) <= RingClockZone.maxDifferenceSeconds / 60 else { return nil }
+        guard let phone = now.offsetSeconds else { return minutes }
+        return realOffsets.contains(phone) && zones.contains(phone + minutes * 60) ? minutes : nil
     }
 
-    private static func utc(_ time: PhoneTime) -> Int64 { time.wall.secondsSince1970 - Int64(time.offsetSeconds ?? 0) }
+    /// How far the ring's clock can be ahead of the phone's, in minutes: a ring at UTC+14.
+    static func mostRingMinutes(at now: PhoneTime) -> Int {
+        guard let phone = now.offsetSeconds, zones.contains(phone) else { return RingClockZone.maxDifferenceSeconds / 60 }
+        return (zones.upperBound - phone) / 900 * 15
+    }
+
+    /// The zones there are, in seconds from UTC.
+    static let zones = -12 * 3600...14 * 3600
+    private static let realOffsets = -RingClockZone.maxOffsetSeconds...RingClockZone.maxOffsetSeconds
+
+    private static func utc(_ time: PhoneTime) -> Int64? {
+        guard let offset = time.offsetSeconds, realOffsets.contains(offset) else { return nil }
+        return time.wall.secondsSince1970 - Int64(offset)
+    }
 
     private static func quarter(_ seconds: Int64) -> Int64 {
         seconds >= 0 ? seconds / 900 : -((-seconds + 899) / 900)

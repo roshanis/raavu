@@ -63,6 +63,9 @@ public enum Placement: Equatable, Sendable {
 /// beside the segments: until that set the ring kept one offset or the other. When that next set has the same
 /// offset, the span goes on to the end of its segment, so a night across it is weighed whole. A slot either offset fits is
 /// then `.ambiguous`, and so is a night that started before such a set and, by its offset, ended after it.
+///
+/// On the days in `unknownDays` the ring's zone was not known (`ClockSetLog.parseUnknown`): a slot that starts on
+/// one, and a night that ends on one, is `.ambiguous`.
 public struct RingClockMap: Sendable {
     /// The slack at each edge of a segment when a night must lie inside it: ring drift between daily sets
     /// and whole-minute rounding.
@@ -72,9 +75,11 @@ public struct RingClockMap: Sendable {
     public let entries: [ClockSet]
     /// The sets the ring may have taken, each with the moment of the next set it took (nil: none yet).
     private let unsure: [(set: ClockSet, until: Int64?)]
+    private let unknownDays: [ClosedRange<RingDay>]
     public let zone: any ZoneRules
 
-    public init(sets: [ClockSet], unsure: [ClockSet] = [], zone: any ZoneRules) {
+    public init(sets: [ClockSet], unsure: [ClockSet] = [], unknownDays: [ClosedRange<RingDay>] = [], zone: any ZoneRules) {
+        self.unknownDays = unknownDays
         let sorted = sets.enumerated()
             .sorted { ($0.element.moment, $0.offset) < ($1.element.moment, $1.offset) }
             .map(\.element)
@@ -106,6 +111,7 @@ public struct RingClockMap: Sendable {
     /// with its offset overlaps the segment's real span (both half-open, no tolerance). A slot of 0 minutes
     /// or fewer overlaps nothing.
     public func placeSlot(start: WallMinute, minutes: Int) -> Placement {
+        if minutes > 0, unknownDays.contains(where: { $0.contains(start.ringDay) }) { return .ambiguous }
         let a = start.timegm
         let length = Int64(minutes) * 60
         let certain = spans(preLog: zoneOffset(at: start))
@@ -126,6 +132,7 @@ public struct RingClockMap: Sendable {
         let s = start.timegm
         let e = end.timegm
         guard e >= s else { return .outside }
+        if unknownDays.contains(where: { $0.contains(end.ringDay) }) { return .ambiguous }
         let tolerance = Self.nightEdgeToleranceSeconds
         let certain = spans(preLog: zoneOffset(at: start))
         let uncertain = unsureSpans(beside: certain)

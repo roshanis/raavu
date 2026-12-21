@@ -498,14 +498,21 @@ public struct ClockWrite: Sendable, Equatable {
     public var previousOffsetSeconds: Int?
     /// Whether the ring was known to keep `previousOffsetSeconds` (`RingClockZone.confirmed`).
     public var previousConfirmed: Bool
+    /// When that was not known: the latest date the ring can have shown before this write.
+    public var ringDay: RingDay?
+    /// No zone was kept for the ring, or its date showed that the kept one was wrong: what it recorded before this
+    /// write cannot be placed in real time.
+    public var zoneLost: Bool
     public var outcome: Outcome
 
     public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, previousConfirmed: Bool = false,
-                outcome: Outcome) {
+                ringDay: RingDay? = nil, zoneLost: Bool = false, outcome: Outcome) {
         self.wall = wall
         self.offsetSeconds = offsetSeconds
         self.previousOffsetSeconds = previousOffsetSeconds
         self.previousConfirmed = previousConfirmed
+        self.ringDay = ringDay
+        self.zoneLost = zoneLost
         self.outcome = outcome
     }
 
