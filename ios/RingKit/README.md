@@ -169,7 +169,8 @@ random, truncated and sliced inputs and check that nothing traps.
   `BEGIN IMMEDIATE`, before any change, and the connection is closed (SQLite's usual upkeep, a rollback of
   a half-done write or a -wal folded into the file, keeps every committed row). `RingDatabase.openConcurrentReader(path:)` refuses it too, and the app
   treats that refusal like the open's. The check is made at open; a newer version writing the same file
-  while it is open is not watched for (one app per phone, and the Mac keeps its own ring.db).
+  while it is open is not watched for (the phone's ring.db is private to one copy of the app; on the Mac, different
+  versions must not be run against the same database).
 - `SQLiteConnection` is the thin SQLite wrapper: prepared statements, one statement per call, values only
   as `SQLValue` bindings. SQL text is a `SQL` value that only a string literal can make (no interpolation),
   so no code can build SQL out of runtime values. `transaction {}` uses `BEGIN IMMEDIATE`, and a savepoint
