@@ -1283,7 +1283,7 @@ struct VitalsCard: View {
 struct VitalRow: View {
     let vital: VitalBlock
     var isToday = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @Environment(\.dynamicTypeSize) var typeSize
 
     private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
@@ -1433,7 +1433,7 @@ struct VitalRow: View {
 struct VitalStrip: View {
     let vitals: [VitalBlock]
     var onTap: (VitalKind) -> Void = { _ in }
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
 
     private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
@@ -1547,7 +1547,7 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1741,7 +1741,7 @@ struct ThroughTheDayCard: View {
     /// Called while the crosshair moves, so the day swipe can ignore that drag.
     var onScrub: () -> Void = {}
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @State var scrub: Date? = nil
 
     private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }

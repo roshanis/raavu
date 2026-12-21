@@ -151,7 +151,7 @@ enum ExplainerText {
             .bullet("HRV balance (25 out of 100). The average of your last 7 nights of HRV (heart rate variability, see the HRV card), on a log scale, compared with your usual range the same way. Inside or above your range gets full marks. Below it scores lower the further below it is."),
             .bullet("Until your usual range is ready (21 of those 28 nights, and 3 of the last 7), these two compare last night with your 14-day average (the 14 nights before), and the line under each one says so."),
             .bullet("Previous night (25 out of 100). Your Sleep score for the night."),
-            .bullet("Skin temperature (15 out of 100). How close last night's skin temperature was to your 14-day average, warmer or cooler. Once 14 nights exist, full marks runs within your own 28-night spread (between 0.15 °C and 0.50 °C, leaving out outlier nights), falling to none 0.8 °C past that edge. Until then, full marks within 0.2 °C of it, none at 1.0 °C away."),
+            .bullet("Skin temperature (15 out of 100). How close last night's skin temperature was to your 14-day average, warmer or cooler. Once 14 nights exist, full marks runs within your own 28-night spread (between \(UnitFormatting.differenceInBoth(celsius: 0.15, decimals: 2)) and \(UnitFormatting.differenceInBoth(celsius: 0.50, decimals: 2)), leaving out outlier nights), falling to none \(UnitFormatting.differenceInBoth(celsius: 0.8)) past that edge. Until then, full marks within \(UnitFormatting.differenceInBoth(celsius: 0.2)) of it, none at \(UnitFormatting.differenceInBoth(celsius: 1.0)) away."),
             .bullet("Activity balance (10 out of 100). Yesterday's steps compared with your 14-day average of steps. Full marks from a bit over half that average (0.6 times) up to one and a half times it (1.5 times). Left out until 7 of the 14 days before have steps, and if yesterday shows 0 steps, because that usually means the ring was off."),
             .text("If a part has no reading, it is left out and the others count for more."),
         ],
@@ -306,22 +306,22 @@ enum ExplainerText {
     static let skinTemperature = ExplainerContent(
         title: "Skin temperature",
         whatItIs: [
-            .text("How the skin on your finger last night compared with your 14-day average: warmer, cooler or about the same. The app shows the night's average in °C next to the change from your 14-day average, and the change is what counts. It is not your body temperature."),
+            .text("How the skin on your finger last night compared with your 14-day average: warmer, cooler or about the same. The app shows the night's average next to the change from your 14-day average, and the change is what counts. It is not your body temperature."),
         ],
         whyItMatters: [
             .text("The change from your 14-day average, read over several nights, is the useful part. The number on its own means little."),
         ],
         howToRead: [
             .bullet("Closest to your 14-day average is best, in either direction."),
-            .bullet("Less than 0.2 °C away from your 14-day average counts as steady."),
+            .bullet("Less than \(UnitFormatting.differenceInBoth(celsius: 0.2)) away from your 14-day average counts as steady."),
             .bullet("Warmer than your 14-day average can follow a warm room, heavy covers, a late meal, alcohol or a hard workout. Cooler can follow a cold room or a hand outside the covers."),
             .bullet("For some people it rises and falls in a regular monthly pattern, so look at it against your own pattern over weeks."),
         ],
         whatFeedsIt: [
-            .text("The ring's skin temperature readings during your night, averaged. It feeds Readiness (15 out of 100): once 14 nights exist, full marks runs within your own 28-night spread (between 0.15 °C and 0.50 °C, leaving out outlier nights), falling to none 0.8 °C past that edge; until then, full marks within 0.2 °C of your 14-day average, none at 1.0 °C away."),
+            .text("The ring's skin temperature readings during your night, averaged. It feeds Readiness (15 out of 100): once 14 nights exist, full marks runs within your own 28-night spread (between \(UnitFormatting.differenceInBoth(celsius: 0.15, decimals: 2)) and \(UnitFormatting.differenceInBoth(celsius: 0.50, decimals: 2)), leaving out outlier nights), falling to none \(UnitFormatting.differenceInBoth(celsius: 0.8)) past that edge; until then, full marks within \(UnitFormatting.differenceInBoth(celsius: 0.2)) of your 14-day average, none at \(UnitFormatting.differenceInBoth(celsius: 1.0)) away."),
         ],
         howSure: [
-            .text("A finger is easily warmed or cooled by the room and the bedding, so single nights are noisy. The ring reads in steps of 0.1 °C, twice an hour."),
+            .text("A finger is easily warmed or cooled by the room and the bedding, so single nights are noisy. The ring reads in steps of \(UnitFormatting.differenceInBoth(celsius: 0.1)), twice an hour."),
             .text("Your 14-day average appears once there are readings on 3 of the 14 nights before."),
         ])
 

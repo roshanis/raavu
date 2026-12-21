@@ -1,12 +1,35 @@
+import Foundation
 import XCTest
 @testable import RingDiaryCore
 
 final class DisplayPolishTests: XCTestCase {
-    func testUnitSystemDefaultsToMetric() {
-        XCTAssertEqual(UnitSystem.from(raw: nil), .metric)
-        XCTAssertEqual(UnitSystem.from(raw: "unknown"), .metric)
-        XCTAssertEqual(UnitSystem.from(raw: "metric"), .metric)
-        XCTAssertEqual(UnitSystem.from(raw: "imperial"), .imperial)
+    func testUnitsFollowThePhoneUntilThePersonPicks() {
+        XCTAssertEqual(UnitSystem.phone(.us), .imperial)
+        XCTAssertEqual(UnitSystem.phone(.metric), .metric)
+        XCTAssertEqual(UnitSystem.phone(.uk), .metric)
+        for phone in UnitSystem.allCases {
+            XCTAssertEqual(UnitSystem.from(raw: nil, phone: phone), phone)
+            XCTAssertEqual(UnitSystem.from(raw: "unknown", phone: phone), phone)
+            XCTAssertEqual(UnitSystem.from(raw: "metric", phone: phone), .metric, "a pick wins over the phone")
+            XCTAssertEqual(UnitSystem.from(raw: "imperial", phone: phone), .imperial)
+        }
+        XCTAssertEqual(UnitSystem.from(raw: nil), UnitSystem.phone(Locale.current.measurementSystem))
+    }
+
+    func testDifferenceInBothUnits() {
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.2), "0.2 °C (0.4 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.15, decimals: 2), "0.15 °C (0.27 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 1.0), "1.0 °C (1.8 °F)")
+    }
+
+    func testTheCoverageCardNamesTheChosenUnit() throws {
+        let day = CoverageDayInput(iso: "2026-11-15", sleepMinutes: nil, hasSleepScore: false, restingHR: nil,
+                                   hrv: nil, steps: nil, temperature: 36.2)
+        for (units, text) in [(UnitSystem.metric, "36.2 °C"), (.imperial, "97.2 °F")] {
+            let grid = DataCoverageCalendar.build(days: [day], throughISO: "2026-11-15", windowDays: 1, units: units)
+            let cell = try XCTUnwrap(grid.rows.first { $0.metric == .temperature }?.cells.last)
+            XCTAssertTrue(cell.explanation.hasSuffix(": \(text) recorded."), cell.explanation)
+        }
     }
 
     func testDistanceFormatting() {

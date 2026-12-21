@@ -15,8 +15,19 @@ public enum UnitSystem: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    public static func from(raw: String?) -> UnitSystem {
-        raw.flatMap(UnitSystem.init(rawValue:)) ?? .metric
+    /// The phone's own choice (Settings, General, Language & Region, Measurement System; the region's when
+    /// the person set none). The US system is miles and °F. The UK one mixes miles with °C, which this
+    /// app has no setting for, so it starts as metric: every temperature is then right.
+    public static func phone(_ system: Locale.MeasurementSystem) -> UnitSystem {
+        system == .us ? .imperial : .metric
+    }
+
+    /// What the app shows until the person picks under Ring, Display, Units.
+    public static var phoneDefault: UnitSystem { phone(Locale.current.measurementSystem) }
+
+    /// The person's pick, or the phone's units when there is none (or it can't be read).
+    public static func from(raw: String?, phone: UnitSystem = .phoneDefault) -> UnitSystem {
+        raw.flatMap(UnitSystem.init(rawValue:)) ?? phone
     }
 }
 
@@ -74,6 +85,12 @@ public enum UnitFormatting {
         case .metric: return celsiusDelta
         case .imperial: return celsiusDelta * 9.0 / 5.0
         }
+    }
+
+    /// A temperature difference in both units, for the explainer cards: "0.2 °C (0.4 °F)".
+    public static func differenceInBoth(celsius: Double, decimals: Int = 1) -> String {
+        DashboardWording.number(celsius, decimals: decimals) + " °C ("
+            + DashboardWording.number(temperatureDelta(celsiusDelta: celsius, system: .imperial), decimals: decimals) + " °F)"
     }
 
     public static func temperatureUnit(system: UnitSystem) -> String {

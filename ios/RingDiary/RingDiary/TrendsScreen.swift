@@ -13,7 +13,7 @@ struct TrendsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @State var range = 7
     @State var scrolled = false
 
@@ -467,6 +467,7 @@ struct WeekendSleepCard: View {
 struct DataCoverageCard: View {
     let trends: [TrendDay]
     let throughISO: String
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @State private var selectedCell: CoverageCell? = nil
 
     private var grid: CoverageGrid {
@@ -481,7 +482,8 @@ struct DataCoverageCard: View {
                 temperature: d.temp
             )
         }
-        return DataCoverageCalendar.build(days: inputs, throughISO: throughISO, windowDays: 7)
+        return DataCoverageCalendar.build(days: inputs, throughISO: throughISO, windowDays: 7,
+                                          units: UnitSystem.from(raw: unitSystemRaw))
     }
 
     private func dotColor(_ state: CoverageState) -> Color {
