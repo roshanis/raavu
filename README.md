@@ -135,7 +135,7 @@ docs/                 Architecture, protocol, scoring, iPhone, privacy, and accu
 
 | What | Where |
 |---|---|
-| SQLite database | `ring.db` (format number in `PRAGMA user_version`; a build from 0.6.0 on refuses a file in a higher format than it knows and leaves it as it is; a newer app build with the same format opens as usual) |
+| SQLite database | `ring.db` (format number in `PRAGMA user_version`; a build from 0.6.0 on refuses a file in a higher format than it knows and writes no row to it (SQLite's own upkeep may still run; every committed row is kept); a newer app build with the same format opens as usual) |
 | Backups (never pruned) | `backups/daily/ring-<date>.db.gz` (decompress with `gunzip -k`) |
 | The Mac's settings (`./raavu settings`) | `settings.local.json` |
 | The time zone the ring's clock was last set in | `.ring-clock.local.json` |
