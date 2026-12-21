@@ -108,13 +108,17 @@ jobs:
           echo "scheme $scheme, simulator $udid"
           xcodebuild test -scheme "$scheme" -destination "id=$udid" CODE_SIGNING_ALLOWED=NO
       - name: Build the app (Debug)
-        run: >-
-          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Debug
-          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+        # Xcode reads a settings file named in XCODE_XCCONFIG_FILE; an earlier step could set it.
+        run: |
+          unset XCODE_XCCONFIG_FILE
+          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
       - name: Build the app (Release, as TestFlight builds it)
-        run: >-
-          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Release
-          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+        # Xcode reads a settings file named in XCODE_XCCONFIG_FILE; an earlier step could set it.
+        run: |
+          unset XCODE_XCCONFIG_FILE
+          xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Release \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
   # Screenshots of the iPhone app in the Simulator, with sample data only (never a real ring).
   # Manual only: start the workflow by hand with "screenshots" ticked. The pictures go to a new
