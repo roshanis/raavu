@@ -91,14 +91,17 @@ public final class RingSyncSession {
     /// Stores and decodes the reply to `command`. `packets` are the UART packets the request's
     /// `ReplyTracker` accepted (`.part` and `.complete`), or, for a V2 request, every notification chunk
     /// from the V2 characteristic in arrival order (ingest reassembles them; a frame whose CRC fails is
-    /// kept raw but not decoded). `requestedAt` dates the label; `receivedAt` is when the reply arrived.
+    /// kept raw but not decoded). `requestedAt` dates the label (the ring's wall clock when the request
+    /// went out); `receivedAt` is when the reply arrived by the phone's clock (raw_packets.synced_at).
+    /// `ringTime`, the ring's wall clock then, is added to the label when it differs (`RingLabel`).
     /// Returns nil, and stores nothing, for a request whose reply is not history.
     @discardableResult
     public func record(_ command: RingCommand, packets: [[UInt8]], requestedAt: WallMinute,
-                       receivedAt: WallMinute) throws -> (batch: Int64, rows: [String: Int])? {
+                       receivedAt: WallMinute, ringTime: WallMinute? = nil) throws -> (batch: Int64, rows: [String: Int])? {
         guard isOpen else { throw SyncSessionError.closed }
         guard let label = RingLabel(command: command, requestedAt: requestedAt) else { return nil }
-        let result = try history.record(label, packets: packets, at: receivedAt)
+        let text = RingLabel.text(label.text, ringTime: ringTime, receivedAt: receivedAt)
+        let result = try history.record(label: text, packets: packets, at: receivedAt)
         batches += 1
         for (kind, n) in result.rows { rows[kind, default: 0] += n }
         return result

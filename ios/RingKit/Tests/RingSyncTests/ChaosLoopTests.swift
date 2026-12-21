@@ -85,22 +85,20 @@ final class ChaosLoopTests: XCTestCase {
         XCTAssertEqual(try fresh.database.connection.scalar("SELECT COUNT(*) FROM samples WHERE kind = 'distance'")?.int, 2)
     }
 
-    /// Finding 6, a known gap (docs/CHAOS.md, issue 191): the ring dates HRV, stress, sleep, SpO2 and
-    /// temperature only as "days ago" from its own date, and the phone counts back from its own. When the
-    /// two dates differ (the first sync after a flight, before it sets the ring's clock, or the phone's
-    /// clock moving across midnight during a sync), those readings are saved a day off; heart rate is asked
-    /// for the phone's days, so the ring's today can go unread; and a move mid-sync can save two days'
-    /// readings on one date, so one replaces the other (lost). Each case checks that its clock move
-    /// happened, then compares every saved reading and night with the reference. Differences in the
-    /// phone-dated kinds are the known gap: the test skips, naming each (moved, a day off, how many lost).
-    /// Anything else fails at once: another kind changed, a reading not in the reference even a day off,
-    /// the past tables changed. When a fix lands, the skip goes and the test must pass. The random loop
-    /// uses only clock moves that keep the phone's date.
-    func test_finding6_knownGap_aPhoneDateOffTheRingsMovesTheDates() async throws {
+    /// Finding 6 (docs/CHAOS.md, issue 191): the ring dates HRV, stress, sleep, SpO2 and temperature only as
+    /// "days ago" from its own date, and keeps its own last seven days of heart rate. When the phone's zone
+    /// has changed since it set the ring's clock (the first sync after a flight, before it sets the clock
+    /// again, or a zone change during a sync), the phone's date can differ from the ring's. Those readings
+    /// were saved a day off, a day of heart rate went unread, and a change mid-sync saved two days on one
+    /// date (one lost). Now they are dated by the ring's own wall clock (`SyncEngine.ringWall`). Each case
+    /// checks that its move happened, then that every saved reading and night is the reference's, exactly:
+    /// moves either way, at the phone's midnight to the second, a whole day, and mid-sync.
+    func test_finding6_aPhoneZoneOffTheRingsSavesEveryReadingOnItsOwnDate() async throws {
         let reference = try await ChaosWorld.referenceState()
-        let cases: [(atWrite: Int, seconds: Int64)] = [(0, -13 * 3600), (0, 17 * 3600), (0, -86_400), (0, 86_400),
-                                                         (10, -13 * 3600), (12, 17 * 3600)]
-        var moved: [String] = []
+        let cases: [(atWrite: Int, seconds: Int64)] = [
+            (0, -13 * 3600), (0, 17 * 3600), (0, -86_400), (0, 86_400),
+            (0, 16 * 3600 - 2), (0, 16 * 3600), (0, -8 * 3600), (0, -8 * 3600 - 1),   // the phone's midnights
+            (10, -13 * 3600), (12, 17 * 3600), (20, 16 * 3600), (5, -8 * 3600 - 1)]
         for (i, shift) in cases.enumerated() {
             let world = try ChaosWorld(round: 9000 + i)
             defer { world.removeFiles() }
@@ -111,49 +109,62 @@ final class ChaosLoopTests: XCTestCase {
             fake.onWrite = { _ in if fake.writes.count == shift.atWrite { box.seconds = shift.seconds } }
             let result = await world.engine().run()
             fake.onWrite = nil
-            let at = "phone clock \(shift.seconds / 3600) h from request \(shift.atWrite)"
+            let at = "phone zone \(shift.seconds) s from request \(shift.atWrite)"
             XCTAssertEqual(result.outcome, .complete, at)
-            XCTAssertTrue(box.applied, "\(at): the clock move never happened")
+            XCTAssertTrue(box.applied, "\(at): the move never happened")
             let now = try ChaosState.read(world.history.database)
             XCTAssertEqual(now.past, reference.past, "\(at): the past readings changed")
             XCTAssertEqual(now.pastNights, reference.pastNights, "\(at): the past nights changed")
             for kind in Set(reference.samples.map(\.kind)).union(now.samples.map(\.kind)).sorted() {
                 let want = reference.samples.filter { $0.kind == kind }
                 let got = now.samples.filter { $0.kind == kind }
-                if got == want { continue }
-                // Only the kinds dated from the phone's date may differ: heart rate (the days asked for) and
-                // the "days ago" kinds. Every reading saved must be a reference reading, at the same time of
-                // day, at most a day off: nothing made up or changed.
-                guard Self.phoneDated.contains(kind) else {
-                    XCTFail("\(at): \(kind) changed (\(want.subtracting(got).count) missing, "
-                            + "\(got.subtracting(want).count) not in the reference)")
-                    continue
-                }
-                let known = Set([-1, 0, 1].flatMap { Self.moved(want, days: $0) })
-                let madeUp = got.subtracting(known)
-                XCTAssertTrue(madeUp.isEmpty, "\(at): \(kind): \(madeUp.count) readings not in the reference even a day off")
-                if let d = [-1, 1].first(where: { Self.moved(want, days: $0) == got }) {
-                    moved.append("\(at): \(kind) all \(d > 0 ? "+" : "")\(d) day")
-                } else {
-                    let lost = want.count - got.count
-                    moved.append("\(at): \(kind) \(got.subtracting(want).count) of \(want.count) a day off"
-                                 + (lost > 0 ? ", \(lost) not saved" : ""))
-                }
+                XCTAssertEqual(got, want, "\(at): \(kind): \(want.subtracting(got).count) missing, "
+                               + "\(got.subtracting(want).count) not in the reference"
+                               + ([-1, 1].contains { Self.moved(want, days: $0) == got } ? " (all a day off)" : ""))
             }
-            if now.nights != reference.nights {
-                if let d = [-1, 1].first(where: { Self.moved(reference.nights, days: $0) == now.nights }) {
-                    moved.append("\(at): nights \(d > 0 ? "+" : "")\(d) day")
-                } else {
-                    XCTFail("\(at): nights lost or changed beyond a one-day move")
-                }
-            }
+            XCTAssertEqual(now.nights, reference.nights, "\(at): nights"
+                           + ([-1, 1].contains { Self.moved(reference.nights, days: $0) == now.nights } ? " (a day off)" : ""))
         }
-        try XCTSkipIf(!moved.isEmpty, "known gap (issue 191): saved a day off: \(moved.joined(separator: "; "))")
     }
 
-    /// The kinds whose dates come from the phone's date: heart rate (which days are asked for) and the
-    /// "days ago" kinds.
-    private static let phoneDated: Set<String> = ["hr", "hrv", "stress", "spo2", "temp"]
+    /// Without a remembered zone (no clock set yet) the phone's clock is the ring's, as before issue 191: a
+    /// phone whose date differs saves the "days ago" readings a day off. The app always has a zone after
+    /// its first clock set; this pins the fallback.
+    func test_finding6_withoutAZoneThePhonesDateIsTheRings() async throws {
+        let world = try ChaosWorld(round: 9100)
+        defer { world.removeFiles() }
+        world.phoneShift.seconds = 17 * 3600
+        let shift = world.phoneShift, clock = world.fake.clock
+        let engine = SyncEngine(link: world.fake, history: world.history, buildMode: .owner, settingsWrites: false,
+                                markerMode: { .owner },
+                                wallNow: { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) },
+                                clock: clock, timeouts: SyncFixture.timeouts)
+        let result = await engine.run()
+        XCTAssertEqual(result.outcome, .complete)
+        let reference = try await ChaosWorld.referenceState()
+        let now = try ChaosState.read(world.history.database)
+        let hrv = { (s: ChaosState) in s.samples.filter { $0.kind == "hrv" } }
+        XCTAssertEqual(hrv(now), Self.moved(hrv(reference), days: 1), "the fallback dates by the phone's day")
+    }
+
+    /// The ring's wall clock: the phone's moved by the zone difference, in seconds; the phone's own with no
+    /// zone or a difference no two zones have.
+    func test_ringWall_isThePhonesMovedByTheZoneDifference() async throws {
+        let world = try ChaosWorld(round: 9200)
+        defer { world.removeFiles() }
+        func engine(_ ring: Int?, _ phone: Int) -> SyncEngine {
+            SyncEngine(link: world.fake, history: world.history, markerMode: { .owner },
+                       wallNow: { SyncFixture.start },
+                       ringClock: ring.map { r in RingClockZone(ringOffsetSeconds: r, phoneOffsetNow: { phone }) })
+        }
+        let at = try XCTUnwrap(WallSecond(iso: "2026-11-10T23:59:58"))
+        XCTAssertEqual(engine(-6 * 3600, -6 * 3600).ringWall(at), at)
+        XCTAssertEqual(engine(-6 * 3600, -5 * 3600).ringWall(at).description, WallSecond(iso: "2026-11-10T22:59:58")!.description)
+        XCTAssertEqual(engine(-6 * 3600, 19_800).ringWall(at).description, WallSecond(iso: "2026-11-10T12:29:58")!.description)
+        XCTAssertEqual(engine(19_800, -6 * 3600).ringWall(at).description, WallSecond(iso: "2026-11-11T11:29:58")!.description)
+        XCTAssertEqual(engine(nil, 19_800).ringWall(at), at)
+        XCTAssertEqual(engine(14 * 3600, -13 * 3600).ringWall(at), at, "27 hours apart: no two zones are")
+    }
 
     private static func shifted(_ ts: String, days: Int) -> String {
         guard let m = WallMinute(iso: ts), let s = m.adding(minutes: days * 1440) else { return "?" + ts }
@@ -299,8 +310,8 @@ struct ChaosTrouble {
     var unreachable = false
     /// Which kind of sync the phone runs.
     var options = SyncOptions()
-    /// Round 4 (0.6.0): the phone's clock moves while the ring's stays (the clock put right by the network,
-    /// daylight saving, a short trip), by hours that keep the phone's date. `atWrite` 0 moves it before
+    /// Round 4 (0.6.0): the phone's zone changes while the ring's clock keeps its own (a flight, summer
+    /// time), so the phone's wall clock moves, its date too for some moves. `atWrite` 0 moves it before
     /// the sync starts, n at the n-th request (not reached if the sync ends sooner: then it is tallied with
     /// "missed" after its name); the shift lasts to the end of this sync.
     var clockShift: (atWrite: Int, seconds: Int64)?
@@ -311,7 +322,10 @@ struct ChaosTrouble {
         if killAtWrite != nil { out.append("killed") }
         if restartFirst { out.append("restart") }
         if unreachable { out.append("unreachable") }
-        if let c = clockShift { out.append("phoneClock\(c.seconds >= 0 ? "+" : "")\(c.seconds / 3600)h@\(c.atWrite)") }
+        if let c = clockShift {
+            let size = c.seconds % 3600 == 0 ? "\(c.seconds / 3600)h" : "\(c.seconds)s"
+            out.append("phoneClock\(c.seconds >= 0 ? "+" : "")\(size)@\(c.atWrite)")
+        }
         switch options.scope {
         case .full: break
         case .todayOnly: out.append(options.rereadNight ? "todayOnly+night" : "todayOnly")
@@ -340,9 +354,10 @@ struct ChaosTrouble {
         default: break
         }
         if rng.next() % 6 == 0 {
-            // Moves that keep the phone's date (the sync starts at 08:00): a move that changes it is finding
-            // 6, a known gap (`test_finding6_knownGap_…`, issue 191).
-            let shifts: [Int64] = [-7 * 3600, -3600, 3600, 10 * 3600, 15 * 3600]
+            // Zone changes from the 08:00 start: some keep the phone's date, some move it back (-13 h, one
+            // second before its midnight) or forward (its midnight exactly, two seconds before, +17 h).
+            let shifts: [Int64] = [-13 * 3600, -8 * 3600 - 1, -7 * 3600, -3600, 3600, 10 * 3600,
+                                   16 * 3600 - 2, 16 * 3600, 17 * 3600]
             let at = rng.next() % 3 == 0 ? 0 : 1 + Int(rng.next() % 30)
             t.clockShift = (at, shifts[Int(rng.next() % UInt64(shifts.count))])
         }
@@ -390,12 +405,17 @@ final class ChaosWorld {
         try history.database.enableWAL()
     }
 
+    /// The fixture's UTC offset (Chicago in winter); only differences matter.
+    static let zone = -6 * 3600
+
     func engine(onProgress: (@Sendable (SyncProgress) -> Void)? = nil) -> SyncEngine {
         let clock = fake.clock
         let shift = phoneShift
+        // The ring's clock was set in the fixture's zone; a shift is the phone's zone changing since.
+        let zone = RingClockZone(ringOffsetSeconds: Self.zone, phoneOffsetNow: { Self.zone + Int(shift.seconds) })
         return SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
                           markerMode: { .owner }, wallNow: { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) },
-                          clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress)
+                          ringClock: zone, clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress)
     }
 
     func plainSync() async -> SyncResult {

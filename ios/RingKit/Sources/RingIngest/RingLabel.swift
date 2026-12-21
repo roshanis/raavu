@@ -6,6 +6,11 @@
 //   hrv:<YYYY-MM-DD>      0x39 replies for that day
 //   stress:<YYYY-MM-DD>   0x37 replies for that day
 //   big:<name>            big-data V2 frames/chunks; days_ago is relative to the moment the reply arrived
+//
+// Any of them may end in "@<YYYY-MM-DDTHH:MM>": the ring's own wall clock when the reply arrived, written
+// only when it differs from the phone's (raw_packets.synced_at), after the phone's zone changed since it
+// set the ring's clock (issue 191). Big-data days_ago then counts back from that day, and the
+// not-in-the-future check compares with that time.
 import RingTime
 
 public enum RingLabel: Hashable, Sendable {
@@ -31,9 +36,29 @@ public enum RingLabel: Hashable, Sendable {
         label.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
     }
 
+    /// The ring's wall clock when the reply arrived, from the label's "@YYYY-MM-DDTHH:MM" ending, or nil
+    /// when it has none (the phone's clock, synced_at, was the ring's).
+    public static func ringTime(in label: String) -> WallMinute? {
+        guard let at = label.lastIndex(of: "@") else { return nil }
+        return WallMinute(iso: String(label[label.index(after: at)...]))
+    }
+
+    /// The label without its "@" ending.
+    public static func base(_ label: String) -> String {
+        guard let at = label.lastIndex(of: "@") else { return label }
+        return String(label[..<at])
+    }
+
+    /// `label` with the ring's wall clock when the reply arrived, when that is not `receivedAt`.
+    public static func text(_ label: String, ringTime: WallMinute?, receivedAt: WallMinute) -> String {
+        guard let ringTime, ringTime != receivedAt else { return label }
+        return "\(label)@\(ringTime.iso)"
+    }
+
     /// The day in a "hr:", "hrv:" or "stress:" label: "YYYY-MM-DD", or a "YYYY-MM-DDTHH:MM[:SS]" time
-    /// whose time of day is ignored. Nil for anything else.
+    /// whose time of day is ignored. Nil for anything else. An "@" ending is not part of it.
     public static func day(in label: String) -> RingDay? {
+        let label = base(label)
         guard let colon = label.firstIndex(of: ":") else { return nil }
         let rest = String(label[label.index(after: colon)...])
         return RingDay(iso: rest) ?? WallSecond(iso: rest)?.minute.ringDay
@@ -41,6 +66,7 @@ public enum RingLabel: Hashable, Sendable {
 
     /// Parses a stored label, or nil when it is not one of the five forms.
     public init?(text: String) {
+        let text = RingLabel.base(text)
         let kind = RingLabel.kind(of: text)
         let rest = text.firstIndex(of: ":").map { String(text[text.index(after: $0)...]) }
         switch kind {

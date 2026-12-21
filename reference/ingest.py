@@ -9,6 +9,10 @@ Labels (as stored in raw_packets):
   big:<name>            big-data V2 frames/chunks; days_ago is relative to `at`,
                         the moment the reply arrived (not the sync start)
 
+Any of them may end in "@<YYYY-MM-DDTHH:MM>": the ring's own wall clock when the reply arrived, which
+the phone writes when it differs from the phone's (synced_at) because the phone's zone changed since it
+set the ring's clock (issue 191). That time is then used as `at`.
+
 A reading or night dated more than FUTURE_LIMIT after `at` is not stored: the ring's
 clock was wrong when it was taken. Nor is a reading no body can give (PLAUSIBLE, for example a
 heart rate of 1 or an SpO2 of 255 %), or a night whose stages run far past its own length: the
@@ -82,6 +86,9 @@ def _date(label: str) -> datetime:
 
 def ingest(db, label: str, packets, at: datetime) -> dict:
     """Parse one labelled batch and upsert it. Returns {kind: rows}."""
+    if "@" in label:  # the ring's wall clock when the reply arrived (see the module docstring)
+        label, ring_at = label.rsplit("@", 1)
+        at = datetime.fromisoformat(ring_at)
     kind = label.split(":", 1)[0]
     pk = [bytes(p) for p in packets]
     if kind == "steps":
