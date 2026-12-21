@@ -209,6 +209,12 @@ actor PhoneRingStore {
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
 
+    /// Another ring was chosen: its clock is not known to be set, so the next full sync sets it.
+    static func forgetClockSet() {
+        UserDefaults.standard.removeObject(forKey: clockDayKey)
+        UserDefaults.standard.removeObject(forKey: clockOffsetKey)
+    }
+
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
         return RingClockPolicy(lastSetDay: d.string(forKey: clockDayKey),

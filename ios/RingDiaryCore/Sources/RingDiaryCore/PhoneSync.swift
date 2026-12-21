@@ -811,6 +811,22 @@ extension RingWording {
     public static let nothingFound =
         "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
 
+    /// Under the list of rings: what tapping one does, so the two changes on the ring are no surprise.
+    public static let tapYourRing =
+        "Tap your ring. Raavu connects to it, turns on its overnight logging, sets its clock to this iPhone's time and reads what it has stored. The first connection can take about 40 seconds."
+
+    /// While the ring that was tapped is being connected to.
+    public static func connecting(to name: String?) -> String {
+        "Connecting to \(candidateName(name))… This can take about 40 seconds. Keep the ring close to the phone."
+    }
+
+    /// The ring that was tapped could not be connected to: it was not saved, and a ring chosen before stays.
+    public static func couldNotConnect(to name: String?, keeping current: String?) -> String {
+        let stays = current.map { " Your ring is still \($0)." } ?? ""
+        return "Raavu couldn't connect to \(candidateName(name)), so it wasn't saved." + stays
+            + " Keep the ring close to the phone, make sure no other phone or computer is connected to it, then look for rings again."
+    }
+
     /// Choose my ring found more than one ring that could be the chosen one: the app does not guess, and
     /// names them all.
     public static func severalRingsMatch(_ names: [String?]) -> String {

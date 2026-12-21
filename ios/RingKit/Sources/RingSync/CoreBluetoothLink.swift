@@ -91,7 +91,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     /// - Parameters:
-    ///   - pinStore: where the chosen ring is kept (the app's UserDefaults).
+    ///   - pinStore: where the chosen ring is kept (the app's UserDefaults, behind a `TrialPinStore`).
     ///   - restoreIdentifier: lets iOS relaunch the app for a pending connect (state restoration).
     public init(pinStore: RingPinStore, restoreIdentifier: String? = CoreBluetoothLink.defaultRestoreIdentifier,
                 queue: DispatchQueue = DispatchQueue(label: "ringsync.bluetooth")) {
@@ -133,26 +133,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         }
     }
 
-    /// Keeps `candidate` as the owner's ring, and says what happened (`RingPin.choice`). A ring paired to
-    /// this phone that cannot be shown to be the ring chosen before is kept only with `confirmed` (the
-    /// person said it is the ring they wear); without it the pin is left as it is and `.confirm` comes
-    /// back. `.cannotPin` keeps nothing.
-    @discardableResult
-    public func choose(_ candidate: RingCandidate, confirmed: Bool = false) -> RingChoice {
-        let choice = RingPin.choice(candidate, current: pinStore.load())
-        switch choice {
-        case .pin(let pin):
-            pinStore.save(pin)
-        case .confirm(let pin) where confirmed:
-            pinStore.save(pin)
-            return .pin(pin)
-        case .confirm, .cannotPin:
-            break
-        }
-        return choice
-    }
-
-    /// The chosen ring, if any.
+    /// The chosen ring, or the one being tried (`TrialPinStore`), if any.
     public var pinnedRing: RingPin? { pinStore.load() }
 
     /// Whether iOS has the pinned ring paired to this phone and holds its own link to it right now: the

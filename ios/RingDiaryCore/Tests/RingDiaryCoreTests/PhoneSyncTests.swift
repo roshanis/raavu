@@ -1542,14 +1542,26 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
     }
 
+    func testChoosingARingSaysWhatItChangesAndWhatStayed() {
+        for word in ["overnight logging", "clock", "40 seconds"] {
+            XCTAssertTrue(RingWording.tapYourRing.contains(word), word)
+        }
+        XCTAssertTrue(RingWording.connecting(to: nil).hasPrefix("Connecting to Ring without a name…"))
+        let first = RingWording.couldNotConnect(to: "R09 one", keeping: nil)
+        XCTAssertTrue(first.hasPrefix("Raavu couldn't connect to R09 one, so it wasn't saved. Keep the ring close"))
+        XCTAssertFalse(first.contains("still"))
+        XCTAssertTrue(RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two").contains("Your ring is still R09 two."))
+    }
+
     func testRingWordingIsWellnessOnly() {
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, MorningReminder.body, RingWording.pairedToThisPhone,
+            + [RingWording.nothingFound, RingWording.tapYourRing, RingWording.connecting(to: "R09 one"),
+               RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), MorningReminder.body, RingWording.pairedToThisPhone,
                RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.pairedNotChosenBefore,
                RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing, RingWording.useThisRing]
-        XCTAssertEqual(texts.count, problems.count + 8)
+        XCTAssertEqual(texts.count, problems.count + 11)
         for text in texts {
             for word in ["diagnos", "disease", "illness", "treat", "symptom", "medical advice"] {
                 XCTAssertFalse(text.lowercased().contains(word), text)
@@ -1627,7 +1639,8 @@ final class TodaySourceTests: XCTestCase {
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
+            + [RingWording.nothingFound, RingWording.tapYourRing, RingWording.connecting(to: "R09 one"),
+               RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
                RingWording.pairedNotChosenBefore, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
                RingWording.useThisRing, RingWording.candidateName(nil)]
         for text in texts {

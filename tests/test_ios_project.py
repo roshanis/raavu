@@ -488,7 +488,7 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "func choose(_ candidate: RingCandidate, confirmed: Bool = false)",
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate, as nextPin: RingPin)",
                  "func forgetRing()"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head

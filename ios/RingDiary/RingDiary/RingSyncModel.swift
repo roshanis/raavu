@@ -80,6 +80,9 @@ final class RingSyncModel: ObservableObject {
 
     /// Choose my ring is scanning.
     @Published private(set) var isFinding = false
+    /// The tapped ring that is being connected to for the first time; `isFinding` stays true meanwhile, so
+    /// nothing else uses the link.
+    @Published private(set) var connectingTo: RingCandidate?
     /// A page holds the ring's link for itself (a Ring nearby session), from its start until its run has
     /// let the ring go (`endExclusiveUse`). While it is true no sync, pending connect, search for rings or
     /// test starts. Not behind any build flag.
@@ -164,7 +167,13 @@ final class RingSyncModel: ObservableObject {
     private var demoDatabase = false
 
     private let defaults = UserDefaults.standard
+    /// The chosen ring. The link reads it through `trialPins`, which shows it the ring being tried instead
+    /// while a tapped ring is connected to for the first time (`choose`).
     private let pinStore = UserDefaultsPinStore()
+    private let trialPins = TrialPinStore(UserDefaultsPinStore())
+    /// The first connection to a tapped ring, while it runs.
+    private var tryoutTask: Task<Void, Never>?
+    private var tryoutTimeID: UIBackgroundTaskIdentifier = .invalid
     /// The notification delegate. The notification center does not keep its delegate alive, so the model does.
     private let router = NotificationRouter()
     /// Ring tab > Settings > Your backups (`PhoneBackupModel`): a copy of the phone's data in a folder its owner chose,
@@ -295,7 +304,7 @@ final class RingSyncModel: ObservableObject {
     /// ended), the line stays as it was; the link asks again once Bluetooth is on (`onBluetoothReady`),
     /// and `finish` asks again once the link can tell after a sync.
     private func refreshPairing() {
-        guard !isDemo else { return }
+        guard !isDemo, connectingTo == nil else { return }
         guard pinStore.load() != nil, let link else {
             pairedToThisPhone = false
             return
@@ -331,7 +340,7 @@ final class RingSyncModel: ObservableObject {
 
     private func makeLink() -> CoreBluetoothLink {
         if let link { return link }
-        let made = CoreBluetoothLink(pinStore: pinStore)
+        let made = CoreBluetoothLink(pinStore: trialPins)
         made.onRingConnected = {
             Task { @MainActor in RingSyncModel.shared.ringCameIntoRange() }
         }
@@ -476,28 +485,57 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    /// Pins the ring the person tapped: its advertised address, or for a ring paired to this phone this
-    /// phone's identifier for it, goes into this app's UserDefaults. A paired ring that can't be shown to
-    /// be the ring chosen before is pinned only with `confirmed`; without it Settings asks first.
+    /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and
+    /// starts the first sync over the same connection. Until then the ring chosen before stays, with all that
+    /// is known about it; a ring that can't be reached leaves everything as it was and says so. A paired ring
+    /// that can't be shown to be the ring chosen before is tried only with `confirmed`; without it the Ring
+    /// tab asks first.
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
 #if RING_GESTURE_TEST
         guard linkLock.mayFindRing else { return }
 #endif
-        if !confirmed, RingPin.needsConfirmation(candidate, current: pinStore.load()) {
-            confirming = candidate
-            return
+        let nextPin: RingPin
+        switch RingPin.choice(candidate, current: pinStore.load()) {
+        case .pin(let pin): nextPin = pin
+        case .confirm(let pin):
+            guard confirmed else {
+                confirming = candidate
+                return
+            }
+            nextPin = pin
+        case .cannotPin: return
         }
         confirming = nil
+        message = nil
+        armTimer?.cancel()
         link.cancelPendingConnect()
-        let previousPin = pinStore.load()
-        guard case .pin(let nextPin) = link.choose(candidate, confirmed: confirmed) else { return }
-        let switchedRing = previousPin.map { !$0.isSameRing(as: nextPin) } ?? (lastSync != nil || loggingIsOn != nil)
-        pairedToThisPhone = false
-        ringName = RingWording.candidateName(candidate.name)
-        defaults.set(ringName, forKey: Key.ringName)
-        candidates = []
-        searched = false
+        isFinding = true
+        connectingTo = candidate
+        // Leaving the app during the wait: iOS gives it a little longer, then the ring is let go.
+        tryoutTimeID = UIApplication.shared.beginBackgroundTask(withName: "First connection") {
+            MainActor.assumeIsolated { RingSyncModel.shared.tryoutTimeRanOut() }
+        }
+        tryoutTask = Task {
+            let end = await RingTryout.run(nextPin, link: link, pins: trialPins)
+            tryoutTask = nil
+            isFinding = false
+            connectingTo = nil
+            if end == .reached {
+                keep(candidate, as: nextPin)
+            } else {
+                message = Self.tryoutMessage(end, name: candidate.name, keeping: ringName)
+                refreshPairing()
+                planAutomaticSync()
+            }
+            endTryoutTime()   // the first sync has asked for its own by now
+        }
+    }
+
+    /// The tapped ring answered: it is now the chosen ring, and its first sync takes the open connection over.
+    private func keep(_ candidate: RingCandidate, as nextPin: RingPin) {
+        let switchedRing = pinStore.load().map { !$0.isSameRing(as: nextPin) } ?? (lastSync != nil || loggingIsOn != nil)
+        // What was known about the ring before goes first: stopped halfway, the app only reads more than it needs.
         if switchedRing {
             resetDeviceSyncState()
         } else {
@@ -506,11 +544,43 @@ final class RingSyncModel: ObservableObject {
                                nightTriedAt: log.nightTriedAt, nightEndBeforeReread: log.nightEndBeforeReread)
             saveLog()
         }
-        message = nil
+        trialPins.keep()
+        pairedToThisPhone = false
+        ringName = RingWording.candidateName(candidate.name)
+        defaults.set(ringName, forKey: Key.ringName)
+        candidates = []
+        searched = false
         if syncProblem == .anotherRingPaired || syncProblem == .ringNotRecognised { syncProblem = nil }
-        refreshPairing()
-        planAutomaticSync()
+        if !runSync(userActive: true, trigger: .manual) {
+            link?.cancelConnectionNow()   // never leave the ring connected
+            planAutomaticSync()
+        }
         publishWidget()
+    }
+
+    /// Why the tapped ring was not kept.
+    static func tryoutMessage(_ end: RingTryoutEnd, name: String?, keeping current: String?) -> String {
+        switch end {
+        case .notReached(.bluetoothNotAllowed): return RingWording.bluetoothNotAllowed
+        case .notReached(.bluetoothUnavailable):
+            return CoreBluetoothLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+        case .reached, .notReached, .cancelled: return RingWording.couldNotConnect(to: name, keeping: current)
+        }
+    }
+
+    /// The background time for the first connection ran out: let the ring go before iOS suspends the app.
+    private func tryoutTimeRanOut() {
+        if let tryoutTask {
+            tryoutTask.cancel()
+            link?.cancelConnectionNow()
+        }
+        endTryoutTime()
+    }
+
+    private func endTryoutTime() {
+        guard tryoutTimeID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(tryoutTimeID)
+        tryoutTimeID = .invalid
     }
 
     /// Resets device-specific sync, battery and logging state when switching to a different physical ring
@@ -527,6 +597,7 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.lastSync)
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
+        PhoneRingStore.forgetClockSet()
     }
 
     /// The person said no to the question before choosing a ring: the chosen ring stays.
@@ -540,7 +611,7 @@ final class RingSyncModel: ObservableObject {
     }
 
     func forgetRing() {
-        guard !isDemo, syncTask == nil, !exclusiveLinkUse else { return }
+        guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
 #if RING_GESTURE_TEST
         guard linkLock.mayFindRing else { return }
 #endif
@@ -657,6 +728,7 @@ final class RingSyncModel: ObservableObject {
     /// rules again, so the phone still syncs at most once every 6 hours and never in the night hold.
     func ringCameIntoRange() {
         guard !exclusiveLinkUse else { return }  // a page holds the connection: never drop it here
+        guard connectingTo == nil else { return }  // a tapped ring is being tried on this link
         guard syncTask == nil else { return }   // a sync is running and owns the connection
 #if RING_GESTURE_TEST
         guard linkLock.mayUsePendingConnect else { return }   // the gesture test owns the connection

@@ -61,8 +61,13 @@ struct RingSettingsSection: View {
             if ring.isFinding {
                 HStack(spacing: Space.s) {
                     ProgressView()
-                    Text("Looking for rings…").foregroundStyle(Ink.secondary)
+                    if let tapped = ring.connectingTo {
+                        Text(RingWording.connecting(to: tapped.name)).foregroundStyle(Ink.secondary)
+                    } else {
+                        Text("Looking for rings…").foregroundStyle(Ink.secondary)
+                    }
                 }
+                .accessibilityElement(children: .combine)
             }
             ForEach(ring.candidates) { candidate in
                 Button {
@@ -80,6 +85,11 @@ struct RingSettingsSection: View {
                     }
                 }
                 .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
+            }
+            if !ring.candidates.isEmpty && ring.connectingTo == nil {
+                Text(RingWording.tapYourRing)
+                    .font(.footnote)
+                    .foregroundStyle(Ink.secondary)
             }
             if ring.searched && ring.candidates.isEmpty {
                 Text(RingWording.nothingFound)
