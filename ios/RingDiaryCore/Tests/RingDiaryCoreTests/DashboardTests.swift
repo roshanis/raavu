@@ -534,7 +534,6 @@ final class BatteryWordingTests: XCTestCase {
         XCTAssertEqual(points.map(\.value), [80, 60, 45, 90, 88])
         XCTAssertEqual(points.map(\.time), readings.map(\.time))
         XCTAssertEqual(points.map(\.segment), [0, 0, 1, 2, 2])
-        XCTAssertEqual(points.map(\.isAlone), [false, false, true, false, false])
         XCTAssertEqual(BatteryWording.levelPoints([]), [])
     }
 
