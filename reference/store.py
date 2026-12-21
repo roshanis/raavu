@@ -72,27 +72,43 @@ def stored_format(db) -> int:
 
 def connect(path) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=30.0)
+    try:
+        _check_format(db)
+        old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
+        if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
+            db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
+        _samples_without_rowid(db)
+        db.executescript(SCHEMA)
+        cols = [r[1] for r in db.execute("PRAGMA table_info(sync_runs)")]
+        if "status" not in cols:  # pre-2026-11-15: only successful runs were recorded
+            db.execute("ALTER TABLE sync_runs ADD COLUMN status TEXT DEFAULT 'ok'")
+        if "hid_devices" not in [r[1] for r in db.execute("PRAGMA table_info(link_log)")]:
+            db.execute("ALTER TABLE link_log ADD COLUMN hid_devices INTEGER")  # pre-positive-control table
+        if "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]:
+            db.execute("ALTER TABLE raw_packets ADD COLUMN batch INTEGER")  # NULL for pre-2026-11-15 rows
+        db.executescript(INDEXES)
+        # Number the file under a write lock, checked again there: a newer version that opened the file in
+        # the meantime is never numbered down, and its file is left as it is.
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            _check_format(db)
+            if stored_format(db) < FORMAT_VERSION:
+                db.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _check_format(db) -> None:
     found = stored_format(db)
     if found > FORMAT_VERSION:
-        db.close()
         raise NewerFormatError(found)
-    old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
-    if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
-        db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
-    _samples_without_rowid(db)
-    db.executescript(SCHEMA)
-    cols = [r[1] for r in db.execute("PRAGMA table_info(sync_runs)")]
-    if "status" not in cols:  # pre-2026-11-15: only successful runs were recorded
-        db.execute("ALTER TABLE sync_runs ADD COLUMN status TEXT DEFAULT 'ok'")
-    if "hid_devices" not in [r[1] for r in db.execute("PRAGMA table_info(link_log)")]:
-        db.execute("ALTER TABLE link_log ADD COLUMN hid_devices INTEGER")  # pre-positive-control table
-    if "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]:
-        db.execute("ALTER TABLE raw_packets ADD COLUMN batch INTEGER")  # NULL for pre-2026-11-15 rows
-    db.executescript(INDEXES)
-    if stored_format(db) != FORMAT_VERSION:
-        db.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
-        db.commit()
-    return db
 
 
 def _samples_without_rowid(db) -> None:

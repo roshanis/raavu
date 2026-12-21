@@ -173,7 +173,7 @@ struct RingSettingsSection: View {
         } header: {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
-            Text("This phone reads the ring at each sync and, if overnight logging is off, turns it on (heart rate every 30 minutes, plus blood oxygen, stress, HRV and skin temperature estimates), changing no other setting. Once a day, after reading your data, it sets the ring's clock to this phone's time. The ring pairs with this iPhone the way it did with your Mac, and Raavu syncs through that link.")
+            Text("This phone reads the ring at each sync and, if overnight logging is off, turns it on (heart rate every 30 minutes, plus blood oxygen, stress, HRV and skin temperature estimates), changing no other setting. Once a day, after reading your data, it sets the ring's clock to this phone's time. The ring pairs with this iPhone, and Raavu syncs through that link.")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

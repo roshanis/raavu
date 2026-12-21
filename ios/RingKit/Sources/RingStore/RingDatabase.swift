@@ -35,9 +35,12 @@ public final class RingDatabase {
 
     /// Opens the database file at `path` read-only (`SQLiteConnection.openConcurrentReader`) while the
     /// `RingDatabase` that opened and migrated it writes: the file must be in WAL mode (`enableWAL`).
-    /// Nothing is migrated, and every write is refused.
+    /// Nothing is migrated, and every write is refused. A file in a newer format is refused
+    /// (`RingSchemaError.newerFormat`), as `open` refuses it.
     public static func openConcurrentReader(path: String) throws -> RingDatabase {
-        RingDatabase(readOnlyConnection: try SQLiteConnection.openConcurrentReader(path: path))
+        let connection = try SQLiteConnection.openConcurrentReader(path: path)
+        try RingSchema.checkFormat(connection)
+        return RingDatabase(readOnlyConnection: connection)
     }
 
     /// Puts the file in WAL mode (`SQLiteConnection.enableWAL`), so `openConcurrentReader` can read it

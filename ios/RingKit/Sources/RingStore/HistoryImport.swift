@@ -167,12 +167,14 @@ public enum HistoryImport {
         var found: [String: [String]?] = [:]
         var notTables: Set<String> = []
         do {
-            let first = try src.scalar("PRAGMA integrity_check")?.string ?? ""
-            guard first == "ok" else { throw HistoryImportError.damaged(first) }
+            // The format number first: it comes from the file's header alone, so a newer file is named as
+            // newer even if this version's SQLite can't read its tables.
             let format = try RingSchema.storedFormat(src)
             guard format <= RingSchema.formatVersion else {
                 throw HistoryImportError.newerFormat(found: format, supported: RingSchema.formatVersion)
             }
+            let first = try src.scalar("PRAGMA integrity_check")?.string ?? ""
+            guard first == "ok" else { throw HistoryImportError.damaged(first) }
             for table in tables {
                 let names = try src.query("SELECT name FROM pragma_table_info(?)", [.text(table)])
                     .compactMap { $0.first?.string }

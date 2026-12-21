@@ -111,8 +111,9 @@ PHONE_QUERIES = [
 
 
 class ImportRefused(Exception):
-    """The file is not imported: kind is cannot_read, not_sqlite, damaged, not_ring_database or
-    same_database (the phone's own file)."""
+    """The file is not imported: kind is cannot_read, not_sqlite, newer_format (saved by a
+    newer version; detail = its format number), damaged, not_ring_database or same_database (the phone's
+    own file)."""
 
     def __init__(self, kind: str, detail=None):
         super().__init__(kind, detail)
@@ -137,6 +138,11 @@ def _columns(src, table) -> list[str] | None:
 def check_source(src) -> dict:
     """The source's columns per table (None for a missing optional table). Raises ImportRefused."""
     try:
+        # The format number first: it is read from the file's header alone, so a newer file is named as
+        # newer even if an older SQLite can't read its tables.
+        fmt = src.execute("PRAGMA user_version").fetchone()[0]
+        if fmt > store.FORMAT_VERSION:
+            raise ImportRefused("newer_format", fmt)
         first = src.execute("PRAGMA integrity_check").fetchone()[0]
         if first != "ok":
             raise ImportRefused("damaged", first)
