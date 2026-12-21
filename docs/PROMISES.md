@@ -79,8 +79,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   settings delete are always refused.
 - **R2** History is read before the ring's clock is set, on the phone and the Mac.
 - **R3** Sync connects only to your own pinned ring, and refuses rather than guesses.
-  On the phone, the search needs both the ring's address and this iPhone's own identifier for it. A
-  device that only carries the address is never connected to; you choose your ring again by hand.
+  On the phone, the search needs this iPhone's own identifier for the ring, and the ring's address too
+  when the app has saved it. A device that only carries the address is never connected to. If your own
+  ring can't be confirmed, you choose it again by hand.
 
 ## Your data
 
