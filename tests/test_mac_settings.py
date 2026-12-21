@@ -239,6 +239,17 @@ def test_a_failed_sync_makes_no_backup(tmp_path):
     assert not (proj / "backups").exists()
 
 
+@needs_zsh
+def test_a_newer_format_says_to_update_not_to_wear_the_ring(tmp_path):
+    """Codex on PR 185: ring_sync.py's newer-format exit (3) gets the update line, no Bluetooth advice."""
+    proj, cloud, env = _project(tmp_path, sync_exit=3)
+    r = _run(proj, env, "ring_sync.sh")
+    assert r.returncode == 1
+    assert "Update Raavu on this Mac" in r.stdout and "SYNC FAILED" not in r.stdout
+    assert "Put the ring on" not in r.stdout
+    assert not (proj / "backups").exists()
+
+
 # ---------- review fixes: links, loose permissions, unknown keys, a broken file is not "off" ----------
 def test_a_linked_settings_file_is_not_used(cfg, tmp_path):
     real = tmp_path / "elsewhere.json"

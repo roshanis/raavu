@@ -167,7 +167,9 @@ random, truncated and sliced inputs and check that nothing traps.
   `RingSchema.formatVersion` = 1; an older file is numbered under the write lock). A file in a newer format
   throws `RingSchemaError.newerFormat(found:supported:)`: the format is read inside the migration's
   `BEGIN IMMEDIATE`, before any change, and the connection is closed (SQLite's usual upkeep, a rollback of
-  a half-done write or a -wal folded into the file, keeps every committed row). `RingDatabase.openConcurrentReader(path:)` refuses it too.
+  a half-done write or a -wal folded into the file, keeps every committed row). `RingDatabase.openConcurrentReader(path:)` refuses it too, and the app
+  treats that refusal like the open's. The check is made at open; a newer version writing the same file
+  while it is open is not watched for (one app per phone, and the Mac keeps its own ring.db).
 - `SQLiteConnection` is the thin SQLite wrapper: prepared statements, one statement per call, values only
   as `SQLValue` bindings. SQL text is a `SQL` value that only a string literal can make (no interpolation),
   so no code can build SQL out of runtime values. `transaction {}` uses `BEGIN IMMEDIATE`, and a savepoint
