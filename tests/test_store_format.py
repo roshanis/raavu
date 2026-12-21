@@ -215,13 +215,17 @@ def _hot_journal_copy(tmp_path, fmt):
     w.execute("PRAGMA journal_mode=DELETE")
     w.execute(f"PRAGMA user_version = {fmt}")
     w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
+    # Many small rows never spilled on Apple's SQLite: larger rows and cache_spill force dirty pages into
+    # the main file before the commit.
     w.execute("PRAGMA cache_size = 1")
+    w.execute("PRAGMA cache_spill = 1")
     w.execute("BEGIN IMMEDIATE")
-    for i in range(3000):
-        w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 61)", (f"2026-02-01T{i:05d}",))
+    for i in range(500):
+        w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 61)", (f"2026-02-01T{i:05d}" + "x" * 200,))
     copy = tmp_path / f"copy{fmt}"
     copy.mkdir()
-    assert (live / "ring.db-journal").exists()
+    # A hot journal starts with SQLite's journal header; a journal of zeros is not hot.
+    assert (live / "ring.db-journal").read_bytes()[:8] == bytes.fromhex("d9d505f920a163d7"), "the journal is not hot"
     for name in ("ring.db", "ring.db-journal"):  # as if the writer had been stopped here
         shutil.copy(live / name, copy / name)
     w.execute("ROLLBACK")
