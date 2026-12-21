@@ -2111,10 +2111,14 @@ struct TrendBand: Identifiable {
 
 /// A trend's points, one per day with a value, broken where a day has none.
 func trendPoints(_ days: [TrendDay], _ value: (TrendDay) -> Double?) -> [LinePoint<String>] {
+    trendPoints(days.map { (label: $0.label, value: value($0)) })
+}
+
+func trendPoints(_ days: [(label: String, value: Double?)]) -> [LinePoint<String>] {
     var out: [LinePoint<String>] = []
     var segment = 0
     for (k, d) in days.enumerated() {
-        if let v = value(d) {
+        if let v = d.value {
             out.append(LinePoint(id: k, x: d.label, y: v, segment: segment))
         } else if let last = out.last, last.segment == segment {
             segment += 1
@@ -2158,77 +2162,36 @@ struct ScoreTrendRow: View {
     @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var rowHeight: CGFloat = 56
 
-    private var points: [LinePoint<String>] { trendPoints(days) { d in value(d).map { Double($0) } } }
-
-    /// This row's own range, never below 0: from a round 10 under its lowest settled score (at most 50)
-    /// to just above 100, so a line at 100 doesn't merge with the top gridline. Today's in-progress
-    /// Activity is left out: a morning's 7 would flatten the whole row.
-    private var domain: ClosedRange<Double> {
-        let settled = inProgress ? Array(days.dropLast()) : days
-        let lowest = settled.compactMap(value).min().map { Double($0) } ?? 50
-        let lo = max(0, min(50, ((lowest - 10) / 10).rounded(.down) * 10))
-        return lo...104
-    }
-
-    private var titleValue: String? {
-        if let scrub {
-            let v = days.first { $0.label == scrub }.flatMap(value)
-            return scrub + " · " + (v.map(String.init) ?? "no score")
-        }
-        guard let last = points.last else { return nil }
-        let number = DashboardWording.number(last.y, decimals: 0)
-        if last.x != days.last?.label { return last.x + " · " + number }   // not today's: say which day
-        return number + (inProgress ? " so far" : "")
-    }
-
     var body: some View {
-        let pts = points
-        let scale = domain
-        let open = inProgress && pts.last?.x == days.last?.label
-        // Today's partial score is drawn (dashed, hollow dot) only when it falls inside the row's range;
-        // otherwise the title alone says "7 so far" and the line ends on yesterday.
-        let showTail = open && (pts.last.map { scale.contains($0.y) } ?? false)
-        let solid = open ? Array(pts.dropLast()) : pts
-        let tail: [LinePoint<String>] = {
-            guard showTail, pts.count >= 2, pts[pts.count - 2].segment == pts[pts.count - 1].segment else { return [] }
-            return Array(pts.suffix(2))
-        }()
+        let row = ScoreTrend(scores: days.map(value), labels: days.map(\.label), inProgress: inProgress)
+        // The line is the finished days only: today's score in progress is a hollow dot on its own, or,
+        // when it is under the row, only the title's "7 so far".
+        let finished = trendPoints(zip(days, row.finished).map { (label: $0.label, value: $1.map(Double.init)) })
         VStack(alignment: .leading, spacing: Space.s) {
-            ChartTitle(title: title, value: titleValue, color: ink, info: info)
-            if pts.isEmpty {
+            ChartTitle(title: title, value: row.title(chosen: scrub), color: ink, info: info)
+            if finished.isEmpty && row.today == nil {
                 Text("No scores in these days.").font(.footnote).foregroundStyle(Ink.secondary)
                     .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
             } else {
                 let chart = Chart {
-                    DashLine(points: solid, color: color, endDot: !showTail)
-                    ForEach(tail) { p in
-                        LineMark(x: .value("X", p.x), y: .value("Value", p.y), series: .value("Segment", -1))
-                            .foregroundStyle(color)
-                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [3, 3]))
-                    }
-                    if showTail, let last = pts.last {
-                        PointMark(x: .value("X", last.x), y: .value("Value", last.y))
+                    DashLine(points: finished, color: color, endDot: row.todayDot == nil)
+                    if let dot = row.todayDot, let day = days.last?.label {
+                        PointMark(x: .value("X", day), y: .value("Value", dot))
                             .foregroundStyle(color)
                             .symbolSize(64)
-                        PointMark(x: .value("X", last.x), y: .value("Value", last.y))
+                        PointMark(x: .value("X", day), y: .value("Value", dot))
                             .foregroundStyle(Surface.card)
                             .symbolSize(22)
                     }
                     ScrubRule(x: scrub)
                 }
                 .chartXScale(domain: days.map(\.label))
-                .chartYScale(domain: scale)
-                .chartYAxis {
-                    // Only the bottom is labelled; 100 keeps its gridline but no label, so the row's value
-                    // above it never reads as "90 / 100" (the caption says scores are out of 100).
-                    dashYAxis([scale.lowerBound], text: axisText) { DashboardWording.number($0, decimals: 0) }
-                    quietGridLine(100)
-                }
+                .chartYScale(domain: row.domain)
+                .chartYAxis { dashYAxis(row.ticks, text: axisText) { DashboardWording.number($0, decimals: 0) } }
                 .chartXSelection(value: $scrub)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(title) over \(days.count) days")
-                .accessibilityValue(DashboardWording.rangeSummary(pts.map(\.y), unit: "")
-                    + (open ? ". Today's Activity is still in progress." : ""))
+                .accessibilityValue(row.spoken)
                 if showsAxis {
                     chart
                         .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, text: axisText) }
@@ -2245,8 +2208,8 @@ struct ScoreTrendRow: View {
 }
 
 /// The three scores as three small rows in the module pattern (each row's title is its legend).
-/// Today's Activity in progress (until its steps were read at or after 21:00) ends in a dashed line and a
-/// hollow dot, "so far".
+/// Today's Activity in progress (until its steps were read at or after 21:00) is a hollow dot with no line
+/// to it, "so far" (`ScoreTrend`).
 struct ScoresTrendCard: View {
     let days: [TrendDay]
     /// The last day is today and its Activity is still in progress.
@@ -2377,7 +2340,9 @@ struct StepsTrend: View {
         let shown: String? = {
             if let scrub {
                 let v = days.first { $0.label == scrub }?.steps
-                return scrub + " · " + (v.flatMap { Wording.steps($0) } ?? "no data")
+                let text = v.flatMap { Wording.steps($0) }
+                return scrub + " · " + (text.map { inProgress && scrub == days.last?.label ? $0 + " so far" : $0 }
+                    ?? "no data")
             }
             guard let last = bars.last else { return nil }
             let n = Wording.steps(Int(last.value)) ?? "0"
@@ -2409,7 +2374,10 @@ struct StepsTrend: View {
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Steps over \(days.count) days")
-                .accessibilityValue(DashboardWording.rangeSummary(bars.map(\.value), unit: "steps"))
+                .accessibilityValue(DashboardWording.trendSummary(
+                    finished: bars.filter { !(inProgress && $0.iso == todayISO) }.map(\.value),
+                    today: inProgress ? bars.last.flatMap { $0.iso == todayISO ? $0.value : nil } : nil,
+                    unit: "steps"))
             }
             ChartCaption(DashboardWording.Caption.stepsTrend)
         }

@@ -118,7 +118,7 @@ struct TrendsScreen: View {
                     // limit keeps the shot working when there is no week.
                     guard model.isDemo, let screen = model.demoScreen,
                           screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30"
-                            || screen == "trends-week-more"
+                            || screen == "trends-week-more" || screen == "trends-scores"
                     else { return }
                     // "trends-30": the 30-day charts, for the shot that checks their date labels.
                     if screen == "trends-30" { range = 30 }
@@ -154,6 +154,7 @@ struct TrendsScreen: View {
             }
         } else {
             ScoresTrendCard(days: shown, activityInProgress: activityInProgress)
+                .id("trends-scores")
             DashCard(title: "Recovery") {
                 TrendChart(title: "Resting heart rate", unit: "bpm", decimals: 0, color: Metric.heartRate,
                            ink: Metric.heartRateInk, days: shown, value: { $0.restingHR }, band: { $0.restingBand },

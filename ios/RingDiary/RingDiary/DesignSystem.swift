@@ -653,14 +653,6 @@ func dashYAxis(_ ticks: [Double], text: AxisText, format: @escaping (Double) -> 
     }
 }
 
-/// A gridline with no label, for a value every reader already knows (100 on a score row).
-func quietGridLine(_ value: Double) -> some AxisContent {
-    AxisMarks(position: .trailing, values: [value]) { _ in
-        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-            .foregroundStyle(Surface.hairline)
-    }
-}
-
 /// The labels of a time axis that fit (`AxisThinning.shown`): only those that stay inside the plot (from
 /// their line, or centred under it, `placement`), then every one, or every second, third, ..., so that none
 /// runs into the next at this text size on a chart `chartWidth` points wide (its y axis column included),

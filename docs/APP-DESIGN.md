@@ -501,7 +501,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - **Scrolled header:** on every tab ScrollView, add `.toolbarBackground(Surface.page, for: .navigationBar)` and
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
-- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week` and `trends-week-more` select the Trends tab
+- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more` and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac` and `ring-backups` select the Ring tab
   (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
@@ -609,8 +609,8 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
    each row as one element.
 1. **Scores**, three small-multiple rows (Readiness, Sleep, Activity) in the 07 module pattern: the name on the left, the latest value in its ink
    on the right, a 56pt monotone line, and x labels on the last row only. There is no legend, because each row's title is the legend. **Today's in-progress
-   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): the last segment is dashed `[3,3]`, the end dot is hollow (stroke only), and there is an
-   annotation "so far". One caption under the card: "Your three scores each day. Look for the direction, not a single day."
+   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): a hollow dot with no line to it (0.6.0; before, a dashed line dropped to it like a crash), and the
+   value says "7 so far". One caption under the card: "Your three scores each day. Look for the direction, not a single day."
 2. **Recovery**: resting heart rate, HRV, skin temperature, blood oxygen. Each is a `TrendChart` module with a neutral usual band.
 3. **Day**: stress and steps per day (the Activity score's 10,000 reference stays as the dashed `RuleMark`).
 
@@ -768,8 +768,9 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     the Mac wrote it, so a stale 08:02 snapshot reads "In progress", not a red "Low". An old Mac summary's title is its day,
     not "Today", and its banner has a "Show this phone's data" button.
   - *Scores trend:* each row has its own domain, clamped at 0, with today's in-progress Activity left out of it. A partial
-    score outside the row is said only in the title ("7 so far"). The 100 gridline has no label, and the caption says
-    "out of 100".
+    score outside the row is said only in the title ("7 so far"). Both ends of each row are labelled (0.6.0: with only the lower
+    end labelled, the 30 and 20 of two rows read as one scale), and the caption says "out of 100". The rules and words are
+    `ScoreTrend` in RingDiaryCore.
   - *Wording:* "22:59 → 05:35 · 6h 36m in bed" next to "Asleep 6h 29m", so the morning note's night length and the time
     asleep are both labelled. "From this phone" as the note's author line. Stage times are short ("7m", "1h 50m"), and so
     were their targets ("1h–1h 50m"; since then the guides are Deep "16%+" and REM "20%+" of the time asleep, where the
