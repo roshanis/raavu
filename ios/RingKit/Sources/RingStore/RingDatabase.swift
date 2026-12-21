@@ -70,20 +70,22 @@ public final class RingDatabase {
                 connection = try Self.openChecked(path: path, probeParent: probeParent, beforeLook: beforeLook,
                                                   beforeOpen: beforeOpen)
                 return
-            } catch is WriteLockTaken where Date() < deadline {
+            } catch let retry as Retry where Date() < deadline {
+                _ = retry
                 Thread.sleep(forTimeInterval: 0.05)
-            } catch is WriteLockTaken {
+            } catch is Retry {
                 throw SQLiteError.busy
             }
         }
     }
 
-    /// Another connection held the write lock while this open held its look's read lock.
-    private struct WriteLockTaken: Error {}
+    /// Start the open again: another connection held the write lock while this open held its look's read
+    /// lock, or a -journal appeared or changed between the format check and the look.
+    struct Retry: Error {}
 
     private static func openChecked(path: String, probeParent: URL, beforeLook: () throws -> Void,
                                     beforeOpen: () throws -> Void) throws -> SQLiteConnection {
-        // The read-only look holds a read transaction from its format check until the read/write
+        // The look holds a read transaction from its format check until the read/write
         // connection holds the write lock and has checked the format again (`migrate`'s `locked`): no
         // other writer can commit or leave a journal between the two, so the read/write connection never
         // recovers a newer version's journal in place. The look stays open until this returns: while it
@@ -105,12 +107,14 @@ public final class RingDatabase {
                 }
             } catch let refused as RingSchemaError {
                 closeRefused(&rw, path: path, look: look)
+                if let look { RefusedConnections.shared.keep(look) }   // never closed: see refuseNewerFormat
                 throw refused
             } catch let busy as SQLiteError where look != nil && busy.isBusy {
-                // Nothing was written. The look is still open, so this close can't checkpoint anything.
+                // Nothing was written. The look is still open, so this close can't checkpoint anything; the look
+                // checked the format under its lock, so closing it after is closing a file in this format.
                 rw = nil
                 _ = busy
-                throw WriteLockTaken()
+                throw Retry()
             }
             return rw!
         }
@@ -139,7 +143,7 @@ public final class RingDatabase {
         withExtendedLifetime(guardLook) { rw = nil }   // rw closes first, the guard after
     }
 
-    /// Refuses a newer file without opening it for writing, and returns the read-only look, inside a read
+    /// Refuses a newer file without opening it for writing, and returns the look, inside a read
     /// transaction, for the caller to keep until its read/write connection holds the write lock.
     ///
     /// 1. The format is read without touching the file: a file with no -wal and no -journal beside it (a
@@ -148,12 +152,16 @@ public final class RingDatabase {
     ///    the immutable open can't read, is read from a recovered private copy (`probeCopy`). A newer file
     ///    is refused here with nothing new beside it; one whose copy can't be made or read is refused as
     ///    `RingDatabaseFormatUnknown`.
-    /// 2. The look then opens the file read-only, starts a read transaction and checks the format again,
-    ///    under the read lock, in case another writer got in after step 1. A look that can't be opened is
-    ///    refused as `RingDatabaseFormatUnknown`.
-    /// 3. A look that can't read the file as it stands (it needs recovery: a writer stopped midway and left
-    ///    a hot journal) holds no lock: the recovered private copy is checked again and nil is returned, so
-    ///    the read/write open recovers the journal of a file in this format.
+    /// 2. The look opens the file and starts a read transaction, and checks the format again under the read
+    ///    lock, in case another writer got in after step 1. The look is a read/write connection with
+    ///    `query_only` on: on Apple's SQLite a read-only connection holding the read lock makes another
+    ///    connection's write lock in this process fail (disk I/O error 3850). Its first read would recover a
+    ///    hot journal, so just before it the -journal is compared with the one step 1 saw (whether it
+    ///    exists, its size and time): a journal that appeared or changed starts the open again from step 1
+    ///    (`Retry`). A journal step 1 saw is one whose recovered copy is in this format, which the read/write
+    ///    open would recover anyway. A look that can't be opened is refused as `RingDatabaseFormatUnknown`.
+    /// 3. A look that refuses a newer file is kept open, never closed (`RefusedConnections`): as a read/write
+    ///    connection, its close could checkpoint or remove a -wal file a newer version left.
     @discardableResult
     static func refuseNewerFormat(path: String, probeParent: URL = FileManager.default.temporaryDirectory,
                                   beforeLook: () throws -> Void = {}) throws -> SQLiteConnection? {
@@ -161,7 +169,8 @@ public final class RingDatabase {
         guard path != ":memory:", fm.fileExists(atPath: path) else { return nil }
         // SQLite names the -wal and -journal after the file a link points to.
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        let clean = !fm.fileExists(atPath: real + "-wal") && !fm.fileExists(atPath: real + "-journal")
+        let journal = JournalStamp(path: real + "-journal")
+        let clean = !journal.exists && !fm.fileExists(atPath: real + "-wal")
         var checked = false
         if clean, let whole = try? SQLiteConnection.openReadOnly(path: path) {
             do {
@@ -177,20 +186,39 @@ public final class RingDatabase {
         try beforeLook()
         let look: SQLiteConnection
         do {
-            look = try SQLiteConnection.openConcurrentReader(path: path)
+            look = try SQLiteConnection(path: path)
+            try look.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
+            try look.execute("PRAGMA query_only = ON")
         } catch {
-            throw RingDatabaseFormatUnknown(reason: "the file could not be opened read-only")
+            throw RingDatabaseFormatUnknown(reason: "the file could not be opened")
         }
+        // Nothing has been read yet, so closing the look here changes nothing.
+        guard JournalStamp(path: real + "-journal") == journal else { throw Retry() }
         do {
             try look.execute("BEGIN")
             try RingSchema.checkFormat(look)   // the first read takes the read lock, held until COMMIT
             return look
         } catch let refused as RingSchemaError {
+            RefusedConnections.shared.keep(look)
             throw refused
         } catch {
             try? look.execute("ROLLBACK")
             try probeCopy(path: path, parent: probeParent)
             return nil
+        }
+    }
+
+    /// Whether a -journal exists, and its size and time, to see whether it changed.
+    struct JournalStamp: Equatable {
+        let exists: Bool
+        let size: UInt64
+        let modified: Date?
+
+        init(path: String) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+            exists = attributes != nil
+            size = (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
+            modified = attributes?[.modificationDate] as? Date
         }
     }
 
