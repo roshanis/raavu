@@ -6,16 +6,19 @@ import XCTest
 final class SetupCheckTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    private let versions = SetupCheck.Versions(app: "0.6.0", build: "202612", system: "26.1", model: "iPhone16,2")
+
     private func facts(ring: Bool = true, problem: SyncProblem? = nil, good: TimeInterval? = 2 * 3600,
                        failedAfter: Bool = false, db: Bool? = true, opened: Bool = true,
-                       folder: Bool = true, backup: TimeInterval? = 86400) -> SetupCheck.Facts {
+                       folder: Bool = true, backup: TimeInterval? = 86400, logging: Bool? = true) -> SetupCheck.Facts {
         var log = PhoneSyncLog(lastGoodSync: good.map { now.addingTimeInterval(-$0) })
         if failedAfter {
             log.lastAttempt = now.addingTimeInterval(-600)
             log.lastAttemptFailed = true
         }
         return SetupCheck.Facts(ringChosen: ring, problem: problem, log: log, databaseOK: db, databaseOpened: opened,
-                                backupFolderChosen: folder, lastBackupAt: backup.map { now.addingTimeInterval(-$0) })
+                                backupFolderChosen: folder, lastBackupAt: backup.map { now.addingTimeInterval(-$0) },
+                                loggingIsOn: logging)
     }
 
     private func statuses(_ f: SetupCheck.Facts) -> [String: SetupCheck.Status] {
@@ -24,17 +27,30 @@ final class SetupCheckTests: XCTestCase {
 
     func testAHealthySetupIsAllGood() {
         let lines = SetupCheck.lines(facts(), now: now)
-        XCTAssertEqual(lines.map(\.status), [.ok, .ok, .ok, .ok])
-        let text = SetupCheck.report(lines)
+        XCTAssertEqual(lines.map(\.status), [.ok, .ok, .ok, .ok, .ok])
+        let text = SetupCheck.report(lines, versions: versions)
         XCTAssertTrue(text.hasSuffix("All good."))
         XCTAssertTrue(text.contains("OK       Last sync: last good sync 2 hours ago"), text)
         XCTAssertTrue(text.contains("Backups: last copy saved 24 hours ago"), text)
     }
 
+    func testTheTextNamesTheAppAndTheKindOfPhone() {
+        let text = SetupCheck.report(SetupCheck.lines(facts(), now: now), versions: versions).split(separator: "\n")
+        XCTAssertEqual(text[0], "Raavu setup check (no readings, names or ids)")
+        XCTAssertEqual(text[1], "Raavu 0.6.0 (202612), iOS 26.1, iPhone16,2")
+        XCTAssertEqual(text.count, 8)
+    }
+
+    func testOvernightLogging() {
+        XCTAssertEqual(statuses(facts(logging: true))["Overnight logging"], .ok)
+        XCTAssertEqual(statuses(facts(logging: false))["Overnight logging"], .check)
+        XCTAssertEqual(statuses(facts(logging: nil))["Overnight logging"], .check)
+    }
+
     func testAFailedTryAfterTheLastGoodSyncIsACheck() {
         let lines = SetupCheck.lines(facts(failedAfter: true), now: now)
         XCTAssertEqual(lines[1], SetupCheck.Line(.check, "Last sync", "last good sync 2 hours ago; the try after it failed"))
-        XCTAssertTrue(SetupCheck.report(lines).hasSuffix("0 problems, 1 to check."))
+        XCTAssertTrue(SetupCheck.report(lines, versions: versions).hasSuffix("0 problems, 1 to check."))
     }
 
     func testOldSyncs() {
@@ -82,8 +98,8 @@ final class SetupCheckTests: XCTestCase {
 
     func testTheTextHoldsOnlyStatusWordsAndAges() {
         // Every line is one of the fixed sentences, with at most a rough age in it: no digits but the age.
-        let text = SetupCheck.report(SetupCheck.lines(facts(failedAfter: true), now: now))
-        for line in text.split(separator: "\n").dropFirst().dropLast() {
+        let text = SetupCheck.report(SetupCheck.lines(facts(failedAfter: true), now: now), versions: versions)
+        for line in text.split(separator: "\n").dropFirst(2).dropLast() {
             let digits = line.filter(\.isNumber)
             XCTAssertLessThanOrEqual(digits.count, 2, String(line))
         }
