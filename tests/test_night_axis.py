@@ -91,10 +91,12 @@ def test_night_clock_axis_draws_lines_and_labels_from_night_axis():
                     r"\s*labelRoom: labelRoom\)\)", labels)
     assert "AxisValueLabel(centered: false, anchor: .top)" in labels and "AxisGridLine" not in labels
     assert "Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)" in labels
-    # The plot's width is the chart's less NightAxis.plotInset; the room is NightAxis.labelRoom.
+    # The plot's width is the chart's less axisPlotInset (NightAxis.plotInset at the default text size, grown
+    # with the label column); the room is NightAxis.labelRoom.
     room = function(design, "nightLabelRoom")
     assert "NightAxis.labelRoom(labelWidth: Double(labelWidth), gap: NightAxis.labelGap," in room
-    assert "plotWidth: Double(chartWidth) - NightAxis.plotInset)" in room
+    assert "plotWidth: Double(chartWidth) - axisPlotInset)" in room
+    assert "var axisPlotInset: Double { NightAxis.plotInset + Double(axisColumnWidth - axisLabelColumn) }" in design
 
 
 def test_the_old_edge_rule_is_gone_from_the_app():

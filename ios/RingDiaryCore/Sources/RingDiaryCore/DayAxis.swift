@@ -46,8 +46,13 @@ public enum DayAxis {
                               trailingRoom: Double = DayAxis.trailingRoom,
                               width: (String) -> Double) -> [Placed] {
         let most = maxCount(labels.count)
-        guard plotWidth > 0, !labels.isEmpty else {
-            return DashboardWording.axisLabels(labels, count: most).map { Placed(label: $0, shift: 0, width: width($0)) }
+        // A width that isn't a finite number (a layout pass that hasn't settled) is treated as unknown.
+        func measured(_ l: String) -> Double {
+            let w = width(l)
+            return w.isFinite ? max(w, 0) : 0
+        }
+        guard plotWidth.isFinite, plotWidth > 0, !labels.isEmpty else {
+            return DashboardWording.axisLabels(labels, count: most).map { Placed(label: $0, shift: 0, width: measured($0)) }
         }
         var index: [String: Int] = [:]
         for (i, l) in labels.enumerated() where index[l] == nil { index[l] = i }
@@ -55,7 +60,9 @@ public enum DayAxis {
         let room = plotWidth + leadingRoom + trailingRoom
         func place(_ l: String) -> Placed {
             let centre = (Double(index[l] ?? 0) + 0.5) * band
-            let w = min(width(l), room)
+            // A label whose width isn't known takes the whole room, so it is never drawn over another.
+            let raw = width(l)
+            let w = raw.isFinite ? min(max(raw, 0), room) : room
             let lo = -leadingRoom + w / 2, hi = plotWidth + trailingRoom - w / 2
             let at = min(max(centre, lo), hi)
             return Placed(label: l, shift: at - centre, width: w)
@@ -71,5 +78,28 @@ public enum DayAxis {
             count -= 1
         }
         return DashboardWording.axisLabels(labels, count: 1).map(place)
+    }
+}
+
+/// The y axis label column on the right of every chart. One width for every chart, so stacked plots
+/// (the hypnogram over the overnight heart rate, the three Through-the-day charts) line up.
+public enum AxisColumn {
+    /// The column at the default text size, in points.
+    public static let base = 40.0
+
+    /// Labels as wide as the widest the charts usually show, in this phone's own number format: a skin
+    /// temperature, a percentage and a step count. Rarer, longer labels ("12,000", "7h 30m") still shrink
+    /// to fit.
+    public static var samples: [String] {
+        [DashboardWording.number(36.5, decimals: 1), DashboardWording.number(98.6, decimals: 1),
+         DashboardWording.number(100, decimals: 0) + "%", "15k"]
+    }
+
+    /// The column's width: `base`, or wider when a sample label measured at the current text size (and
+    /// weight) doesn't fit, plus 2 points so its last digit isn't clipped. Widths that aren't finite count
+    /// as unknown.
+    public static func width(samples: [String], measure: (String) -> Double) -> Double {
+        let widest = samples.map(measure).filter(\.isFinite).max() ?? 0
+        return max(base, widest + 2)
     }
 }

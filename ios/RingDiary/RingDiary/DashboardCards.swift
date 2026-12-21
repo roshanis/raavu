@@ -1054,7 +1054,7 @@ struct LastNightCard: View {
                                     .foregroundStyle(Ink.secondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.6)   // "Awake" stays whole at the largest text sizes
-                                    .frame(width: axisLabelColumn, alignment: .leading)
+                                    .frame(width: axisColumnWidth, alignment: .leading)
                             }
                         }
                     }
@@ -2104,6 +2104,7 @@ struct ScoreTrendRow: View {
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var rowHeight: CGFloat = 56
 
     private var points: [LinePoint<String>] { trendPoints(days) { d in value(d).map { Double($0) } } }
@@ -2179,7 +2180,8 @@ struct ScoreTrendRow: View {
                     + (open ? ". Today's Activity is still in progress." : ""))
                 if showsAxis {
                     chart
-                        .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                        .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
+                                                bold: legibilityWeight == .bold) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                         .frame(height: rowHeight + 18)
                 } else {
@@ -2239,6 +2241,7 @@ struct TrendChart: View {
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     private var unitSuffix: String { unit.isEmpty ? "" : (unit == "%" ? "%" : " " + unit) }
@@ -2275,7 +2278,8 @@ struct TrendChart: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: axis.domain)
-                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
+                                                bold: legibilityWeight == .bold) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                 .chartYAxis { dashYAxis(axis.ticks) { DashboardWording.number($0, decimals: decimals) } }
                 .chartXSelection(value: $scrub)
@@ -2299,6 +2303,7 @@ struct StepsTrend: View {
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     private struct Bar: Identifiable {
@@ -2344,7 +2349,8 @@ struct StepsTrend: View {
                 }
                 .chartXScale(domain: days.map(\.label))
                 .chartYScale(domain: 0...hi)
-                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize) }
+                .chartXAxis { dayAxis(days.map(\.label), chartWidth: chartWidth, typeSize: typeSize,
+                                                bold: legibilityWeight == .bold) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                 .chartYAxis { dashYAxis(ticks) { compactCount($0) } }
                 .chartXSelection(value: $scrub)

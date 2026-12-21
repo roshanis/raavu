@@ -15,13 +15,13 @@ CORE = ROOT / "ios" / "RingDiaryCore"
 
 def _day_axis() -> str:
     code = (APP / "DesignSystem.swift").read_text()
-    start = code.index("func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize)")
+    start = code.index("func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize, bold: Bool)")
     return code[start:code.index("\n}\n", start) + 3]
 
 
 def test_day_axis_asks_core_for_the_dates_that_fit_and_draws_only_those():
     body = _day_axis()
-    assert "DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset,\n" in body
+    assert "DayAxis.labels(labels, plotWidth: Double(chartWidth) - axisPlotInset,\n" in body
     # The rooms are DayAxis's defaults (16 into the card padding, none under the y axis column).
     assert "leadingRoom" not in body and "trailingRoom" not in body
     assert "width: { axisDateWidth($0, font: font) }" in body
@@ -36,10 +36,13 @@ def test_day_axis_asks_core_for_the_dates_that_fit_and_draws_only_those():
 
 def test_dates_are_measured_in_the_weight_the_system_draws():
     code = (APP / "DesignSystem.swift").read_text()
-    start = code.index("func axisDateFont(_ typeSize: DynamicTypeSize) -> UIFont {")
+    start = code.index("func axisDateFont(_ typeSize: DynamicTypeSize, bold: Bool = UIAccessibility.isBoldTextEnabled)")
     body = code[start:code.index("\n}\n", start)]
-    assert "UIAccessibility.isBoldTextEnabled ? .bold : .regular" in body
+    assert "t.legibilityWeight = bold ? .bold : .regular" in body
+    assert "traitsFrom" not in body   # deprecated: built with the mutation initializer instead
     assert "kMonospacedNumbersSelector" in body
+    # The date axes take Bold Text from the view's environment, so turning it on measures again.
+    assert "let font = axisDateFont(typeSize, bold: bold)" in _day_axis()
 
 
 def test_every_day_axis_knows_its_chart_width_and_text_size():
@@ -48,7 +51,8 @@ def test_every_day_axis_knows_its_chart_width_and_text_size():
         code = (APP / name).read_text()
         n = code.count("dayAxis(")
         calls += n
-        assert code.count("chartWidth: chartWidth, typeSize: typeSize)") == n, name
+        assert code.count("chartWidth: chartWidth, typeSize: typeSize,\n") == n, name
+        assert code.count("bold: legibilityWeight == .bold) }") == n, name
         assert code.count("action: { chartWidth = $0 }") == n, name
     assert calls == 4   # the score rows, the recovery charts, the steps bars and Today's week strip
 

@@ -99,18 +99,34 @@ struct ChartTitle: View {
     var info: Explainer? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                Text(title).font(DashFont.moduleTitle).foregroundStyle(Ink.primary)
-                    .accessibilityHidden(true)
-                if let info { ExplainerButton(explainer: info) }
+        // Title and value on one line while both fit whole; otherwise (large text sizes) the value goes
+        // on its own line under the title, so "latest 36.5 °C" is never cut to "latest 36…".
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                heading
+                Spacer(minLength: Space.s)
+                valueText
             }
-            Spacer(minLength: Space.s)
-            if let value {
-                Text(value).font(DashFont.moduleValue).foregroundStyle(color).lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                heading
+                valueText
             }
+        }
+    }
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Text(title).font(DashFont.moduleTitle).foregroundStyle(Ink.primary)
+                .accessibilityHidden(true)
+            if let info { ExplainerButton(explainer: info) }
+        }
+    }
+
+    @ViewBuilder private var valueText: some View {
+        if let value {
+            Text(value).font(DashFont.moduleValue).foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -582,7 +598,23 @@ struct ScrubRule<X: Plottable>: ChartContent {
 
 /// The width of every chart's right-hand label column. One value for every chart, so plots stacked in
 /// one card (the hypnogram over the overnight heart rate, the three Through-the-day charts) line up.
+// The same 40 as `AxisColumn.base` in RingDiaryCore (tests/test_large_text_charts.py checks they match).
 let axisLabelColumn: CGFloat = 40
+
+/// The label column at the phone's text size and weight: `axisLabelColumn` until the usual widest labels
+/// (`AxisColumn.samples`, in this phone's number format) no longer fit in it, then as wide as they are. At
+/// the largest sizes the 40 points cut every temperature to "3…". Still one width for every chart, so
+/// stacked plots keep lining up. Views that use it have a `@ScaledMetric`, so they draw again when the
+/// text size changes.
+var axisColumnWidth: CGFloat {
+    let size = DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large
+    let font = axisDateFont(size)
+    return CGFloat(AxisColumn.width(samples: AxisColumn.samples, measure: { axisDateWidth($0, font: font) }))
+}
+
+/// What the app takes off a chart's width to get its plot's width: `NightAxis.plotInset` at the default
+/// text size, and as much more as the label column has grown.
+var axisPlotInset: Double { NightAxis.plotInset + Double(axisColumnWidth - axisLabelColumn) }
 
 /// The y axis of every chart: labels on the right in a fixed-width column (so stacked plots line up),
 /// a hairline at each tick, no ticks.
@@ -597,7 +629,7 @@ func dashYAxis(_ ticks: [Double], format: @escaping (Double) -> String) -> some 
                     .foregroundStyle(Ink.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(width: axisLabelColumn, alignment: .leading)
+                    .frame(width: axisColumnWidth, alignment: .leading)
             }
         }
     }
@@ -654,7 +686,7 @@ func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Doub
 /// beside it).
 func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
     NightAxis.labelRoom(labelWidth: Double(labelWidth), gap: NightAxis.labelGap,
-                        plotWidth: Double(chartWidth) - NightAxis.plotInset)
+                        plotWidth: Double(chartWidth) - axisPlotInset)
 }
 
 /// The trend charts' x axis: one category per day, a few dates, and no vertical lines (they would fall
@@ -665,9 +697,10 @@ func nightLabelRoom(chartWidth: CGFloat, labelWidth: CGFloat) -> Double {
 /// The picked dates are checked again inside the label, which draws text only for them: on an iPhone the
 /// 30-day charts drew all 30 dates on top of each other, because Swift Charts placed a label at every day
 /// although the values named only 4. `chartWidth` is the whole chart's width, its y axis column included.
-func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize) -> some AxisContent {
-    let font = axisDateFont(typeSize)
-    let placed = DayAxis.labels(labels, plotWidth: Double(chartWidth) - NightAxis.plotInset,
+/// `bold` is the view's own Bold Text setting (`legibilityWeight`), so turning it on measures again.
+func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize, bold: Bool) -> some AxisContent {
+    let font = axisDateFont(typeSize, bold: bold)
+    let placed = DayAxis.labels(labels, plotWidth: Double(chartWidth) - axisPlotInset,
                                 width: { axisDateWidth($0, font: font) })
     let byLabel = Dictionary(placed.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
     return AxisMarks(values: placed.map(\.label)) { value in
@@ -686,11 +719,11 @@ func dayAxis(_ labels: [String], chartWidth: CGFloat, typeSize: DynamicTypeSize)
 
 /// `DashFont.axis` (caption2, digits of equal width) as a UIKit font at `typeSize`, to measure dates. With
 /// Bold Text on, the bold weight the system draws: a bold date is wider than a regular one.
-func axisDateFont(_ typeSize: DynamicTypeSize) -> UIFont {
-    let traits = UITraitCollection(traitsFrom: [
-        UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize)),
-        UITraitCollection(legibilityWeight: UIAccessibility.isBoldTextEnabled ? .bold : .regular),
-    ])
+func axisDateFont(_ typeSize: DynamicTypeSize, bold: Bool = UIAccessibility.isBoldTextEnabled) -> UIFont {
+    let traits = UITraitCollection { t in
+        t.preferredContentSizeCategory = UIContentSizeCategory(typeSize)
+        t.legibilityWeight = bold ? .bold : .regular
+    }
     let base = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
     let digits = base.fontDescriptor.addingAttributes([
         .featureSettings: [[UIFontDescriptor.FeatureKey.type: kNumberSpacingType,

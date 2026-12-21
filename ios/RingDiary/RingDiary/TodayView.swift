@@ -985,6 +985,7 @@ struct WeekStrip: View {
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.legibilityWeight) var legibilityWeight
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 140
 
     /// One line, broken where a day has no score. `offset` keeps the two lines' segments apart.
@@ -1027,7 +1028,8 @@ struct WeekStrip: View {
                     }
                     .chartXScale(domain: labels)
                     .chartYScale(domain: lo...100)
-                    .chartXAxis { dayAxis(labels, chartWidth: chartWidth, typeSize: typeSize) }
+                    .chartXAxis { dayAxis(labels, chartWidth: chartWidth, typeSize: typeSize,
+                                                bold: legibilityWeight == .bold) }
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
                     .chartYAxis { dashYAxis(threeTicks(lo...100)) { DashboardWording.number($0, decimals: 0) } }
                     .frame(height: chartHeight)
