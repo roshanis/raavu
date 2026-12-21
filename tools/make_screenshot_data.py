@@ -133,6 +133,12 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
             store.add_battery(db, t, int(round(level)), False, "sync")
         t -= timedelta(hours=3)
         level += 3 * FAST_DRAIN if t >= fast_until else 3 * (0.9 + rnd.random() * 0.4)
+    # No reading for whole days about three weeks back, with one lone reading in between: the level chart
+    # breaks its line twice and draws the lone reading as a dot.
+    lone = datetime.combine(day - timedelta(days=18), time(12, 0))
+    gap = (datetime.combine(day - timedelta(days=20), time(0)), datetime.combine(day - timedelta(days=16), time(0)))
+    db.execute("DELETE FROM battery_log WHERE ts >= ? AND ts < ?", tuple(g.isoformat(timespec="minutes") for g in gap))
+    store.add_battery(db, lone, 64, False, "sync")
     db.commit()
     db.close()
 

@@ -124,6 +124,33 @@ final class RingScoresModuleTests: XCTestCase {
         XCTAssertNil(none.lastReadingTime)
     }
 
+    /// "charge soon" beside the chart's last level only when the warning is about that very reading.
+    func testChargeSoonGoesWithTheLevelShown() {
+        let t = { WallMinute(iso: $0)! }
+        func shown(_ readings: [BatteryReading]) -> (level: Double?, warn: Bool, hint: Bool) {
+            let b = BatteryOverview.compute(readings: readings, since: t("2026-01-09T00:00"), now: t("2026-01-10T10:00"))
+            return (b.levels.last?.percent, b.projection.warn, b.chargeSoonAtLastLevel)
+        }
+        func at(_ iso: String, _ percent: Int?, _ charging: Bool?) -> BatteryReading {
+            BatteryReading(time: t(iso), percent: percent, charging: charging)
+        }
+        let nine = "2026-01-10T09:00"
+        XCTAssertTrue(shown([at(nine, 25, false)]) == (25, true, true))
+        XCTAssertTrue(shown([at(nine, 25, nil)]) == (25, true, true))
+        XCTAssertTrue(shown([at(nine, 26, false)]) == (26, false, false))
+        // Two sources at the same time, in both orders: the chart shows the last, the warning is about the first.
+        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 26, false)]) == (26, true, false))
+        XCTAssertTrue(shown([at(nine, 26, false), at(nine, 25, false)]) == (25, false, false))
+        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, false)]) == (25, true, true))
+        // On the charger, said by either of them.
+        XCTAssertTrue(shown([at(nine, 25, true)]) == (25, true, false))
+        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, true)]) == (25, true, false))
+        XCTAssertTrue(shown([at(nine, 25, true), at(nine, 25, false)]) == (25, true, false))
+        // The latest reading has no level: the chart's last point is an older one.
+        XCTAssertFalse(shown([at("2026-01-10T08:00", 20, false), at(nine, nil, false)]).hint)
+        XCTAssertTrue(shown([]) == (nil, false, false))
+    }
+
     func testBatteryEdgeCases() {
         XCTAssertEqual(BatteryStats.projection([], now: WallMinute(iso: "2026-01-01T08:00")!), .unavailable)
         XCTAssertTrue(BatteryStats.drainRates([]).isEmpty)
