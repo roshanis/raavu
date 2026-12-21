@@ -293,6 +293,43 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(AskRaavu.sortInstructions.contains("none:"))
     }
 
+    // MARK: which nights Ask answers from
+
+    func testWithoutSamplesAskUsesExactlyThePhonesNightsEvenWhenSparse() {
+        // Two distinctive nights and one tag: nothing like the sample data.
+        let own = [AskNight(day: "2026-12-10", asleepMinutes: 123, inBedMinutes: 130, bedtimeMinute: 1, wakeMinute: 131,
+                            restingHR: 77),
+                   AskNight(day: "2026-12-15", asleepMinutes: 321, inBedMinutes: 330, bedtimeMinute: 2, wakeMinute: 332,
+                            restingHR: 78)]
+        var tags = DayTagLog()
+        tags.toggle(.workout, on: "2026-12-09")
+        for lastNightIn in [false, true] {
+            let input = AskRaavu.inputs(sample: false, today: today, nights: own, tags: tags, lastNightIn: lastNightIn)
+            XCTAssertEqual(input.nights, own)
+            XCTAssertEqual(input.tags, tags)
+            XCTAssertEqual(input.lastNightIn, lastNightIn)
+        }
+        let none = AskRaavu.inputs(sample: false, today: today, nights: [], tags: DayTagLog(), lastNightIn: false)
+        XCTAssertEqual(none.nights, [])
+        XCTAssertEqual(none.tags, DayTagLog())
+    }
+
+    func testSamplesReplaceEverythingAndSwitchingBackGivesThePhonesOwnAgain() {
+        let own = [AskNight(day: "2026-12-15", asleepMinutes: 321, inBedMinutes: 330, bedtimeMinute: 2, wakeMinute: 332,
+                            restingHR: 78)]
+        var tags = DayTagLog()
+        tags.toggle(.workout, on: "2026-12-14")
+        let sample = AskRaavu.inputs(sample: true, today: today, nights: own, tags: tags, lastNightIn: false)
+        XCTAssertEqual(sample.nights, AskRaavu.sampleNights(today: today))
+        XCTAssertEqual(sample.tags, AskRaavu.sampleTags(days: AskRaavu.sampleDays(today: today)))
+        XCTAssertTrue(sample.lastNightIn)
+        XCTAssertFalse(sample.nights.contains(own[0]))
+        let back = AskRaavu.inputs(sample: false, today: today, nights: own, tags: tags, lastNightIn: false)
+        XCTAssertEqual(back.nights, own)
+        XCTAssertEqual(back.tags, tags)
+        XCTAssertFalse(back.lastNightIn)
+    }
+
     // MARK: sample tags
 
     func testSampleTagsGiveBothTagQuestionsAComparison() {

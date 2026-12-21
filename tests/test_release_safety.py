@@ -394,11 +394,27 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
 
 def test_ask_sample_nights_switch_is_debug_only():
     """F.4: a tester's TestFlight build answers Ask from their own nights only. The "Try with sample nights"
-    switch is compiled only into Debug builds, so `sample` can never turn on in Release."""
+    switch is compiled only into Debug builds (under exactly `#if DEBUG`, so Debug keeps it), `sample` can
+    never turn on in Release, and the only way to the made-up data is `AskRaavu.inputs(sample:)`, whose
+    behaviour AskRaavuTests checks both ways."""
     sheet = (IOS / "RingDiary" / "RingDiary" / "AskSheet.swift").read_text(encoding="utf-8")
-    assert "Toggle(AskTexts.sampleToggle" in sheet
+    code = strip_comments(sheet).splitlines()
+    toggle = next(i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line)
+    opener = next(code[i].strip() for i in range(toggle, -1, -1) if code[i].strip().startswith("#if"))
+    assert opener == "#if DEBUG", opener
     release = "\n".join(line for _, line in lines_outside_debug(sheet))
     assert "AskTexts.sampleToggle" not in release
     assert "$sample" not in release
-    # Nothing else in the app turns it on.
-    assert not re.search(r"\bsample\s*=\s*true", release)
+    assert not re.search(r"\bsample\s*=\s*true|\bsample\.toggle\(", release)
+    assert re.search(r"@State private var sample = false\b", release)
+    assert "AskRaavu.inputs(sample: sample," in release
+    # Nothing in the app reaches the made-up data any other way, except sample mode's own line on Today
+    # (`ring.isDemo ? ...`): isDemo is set only in a Debug Simulator build.
+    for path in app_swift_files():
+        if path.name == "AskRaavu.swift":
+            continue
+        for number, line in lines_outside_debug(path.read_text(encoding="utf-8")):
+            if any(name in line for name in ("sampleNights(", "sampleTags(", "sampleDays(")):
+                assert re.search(r"\bring\.isDemo\s*\?", line), f"{path.name}:{number}: {line.strip()}"
+    model = (IOS / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
+    assert not re.search(r"\bisDemo\s*=\s*true", "\n".join(l for _, l in lines_outside_debug(model)))

@@ -183,9 +183,9 @@ struct AskSheet: View {
         busy = true
         let apple = useApple && appleReady
         let sample = sample
-        let nights = sample ? AskRaavu.sampleNights(today: today) : nights
-        let tags = sample ? AskRaavu.sampleTags(days: AskRaavu.sampleDays(today: today)) : tags
-        let today = today, lastNightIn = sample ? true : lastNightIn
+        let input = AskRaavu.inputs(sample: sample, today: today, nights: nights, tags: tags, lastNightIn: lastNightIn)
+        let nights = input.nights, tags = input.tags
+        let today = today, lastNightIn = input.lastNightIn
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in

@@ -460,6 +460,22 @@ public enum AskRaavu {
 
     // MARK: sample mode
 
+    /// What Ask answers from. With `sample` off (always, in a Release build, where the switch does not
+    /// exist): exactly the nights, tags and last-night state the phone gave, however few. With it on: the
+    /// made-up `sampleNights` and `sampleTags`, with last night counted. Nothing is mixed.
+    public struct Inputs: Equatable, Sendable {
+        public var nights: [AskNight]
+        public var tags: DayTagLog
+        public var lastNightIn: Bool
+    }
+
+    public static func inputs(sample: Bool, today: String, nights: [AskNight], tags: DayTagLog,
+                              lastNightIn: Bool) -> Inputs {
+        guard sample else { return Inputs(nights: nights, tags: tags, lastNightIn: lastNightIn) }
+        return Inputs(nights: sampleNights(today: today), tags: sampleTags(days: sampleDays(today: today)),
+                      lastNightIn: true)
+    }
+
     /// Made-up Daily tags for sample mode, so the tag questions have something to compare: Alcohol on
     /// every third day, Travel on every fourth from the second, Nothing to tag on the rest. Never saved.
     public static func sampleTags(days: [String]) -> DayTagLog {
