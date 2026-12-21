@@ -1,7 +1,9 @@
 """SQLite store for ring history (local time, naive ISO timestamps)."""
 import json
 import math
+import os
 import sqlite3
+import urllib.parse
 from pathlib import Path
 from datetime import date, datetime, time, timedelta
 
@@ -71,28 +73,32 @@ def stored_format(db) -> int:
 
 
 def connect(path) -> sqlite3.Connection:
+    """Open (and create or bring up to date) the ring database. A file in a newer format is refused
+    before anything is opened for writing: a read-only look first (it sees committed WAL frames and,
+    being read-only, never checkpoints or removes the -wal file), then again under the write lock. Every
+    migration and the format number go in one BEGIN IMMEDIATE transaction: a failure leaves the file as
+    it was, and a newer version that got there first is never numbered down."""
+    _preflight(path)
     db = sqlite3.connect(path, timeout=30.0)
     try:
-        _check_format(db)
-        old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
-        if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
-            db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
-        _samples_without_rowid(db)
-        db.executescript(SCHEMA)
-        cols = [r[1] for r in db.execute("PRAGMA table_info(sync_runs)")]
-        if "status" not in cols:  # pre-2026-11-15: only successful runs were recorded
-            db.execute("ALTER TABLE sync_runs ADD COLUMN status TEXT DEFAULT 'ok'")
-        if "hid_devices" not in [r[1] for r in db.execute("PRAGMA table_info(link_log)")]:
-            db.execute("ALTER TABLE link_log ADD COLUMN hid_devices INTEGER")  # pre-positive-control table
-        if "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]:
-            db.execute("ALTER TABLE raw_packets ADD COLUMN batch INTEGER")  # NULL for pre-2026-11-15 rows
-        db.executescript(INDEXES)
-        # Number the file under a write lock, checked again there: a newer version that opened the file in
-        # the meantime is never numbered down, and its file is left as it is.
-        db.commit()
+        if db.in_transaction:
+            db.commit()
         db.execute("BEGIN IMMEDIATE")
         try:
             _check_format(db)
+            old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
+            if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
+                db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
+            _samples_without_rowid(db, in_transaction=True)
+            _run_script(db, SCHEMA)
+            cols = [r[1] for r in db.execute("PRAGMA table_info(sync_runs)")]
+            if "status" not in cols:  # pre-2026-11-15: only successful runs were recorded
+                db.execute("ALTER TABLE sync_runs ADD COLUMN status TEXT DEFAULT 'ok'")
+            if "hid_devices" not in [r[1] for r in db.execute("PRAGMA table_info(link_log)")]:
+                db.execute("ALTER TABLE link_log ADD COLUMN hid_devices INTEGER")  # pre-positive-control table
+            if "batch" not in [r[1] for r in db.execute("PRAGMA table_info(raw_packets)")]:
+                db.execute("ALTER TABLE raw_packets ADD COLUMN batch INTEGER")  # NULL for pre-2026-11-15 rows
+            _run_script(db, INDEXES)
             if stored_format(db) < FORMAT_VERSION:
                 db.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
             db.commit()
@@ -105,13 +111,40 @@ def connect(path) -> sqlite3.Connection:
     return db
 
 
+def _run_script(db, script: str) -> None:
+    """Each statement of `script` with execute(), so none of them commits (executescript would)."""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            if statement.strip():
+                db.execute(statement)
+            statement = ""
+    if statement.strip():
+        db.execute(statement)
+
+
+def _preflight(path) -> None:
+    """Refuse a newer file by a read-only look, before any read/write connection exists."""
+    if str(path) == ":memory:" or not os.path.exists(path):
+        return
+    try:
+        look = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30.0)
+    except sqlite3.OperationalError:
+        return  # can't be opened read-only (no file yet): the locked check still runs
+    try:
+        _check_format(look)
+    finally:
+        look.close()
+
+
 def _check_format(db) -> None:
     found = stored_format(db)
     if found > FORMAT_VERSION:
         raise NewerFormatError(found)
 
 
-def _samples_without_rowid(db) -> None:
+def _samples_without_rowid(db, in_transaction: bool = False) -> None:
     """Rebuild a samples table from before 2026-12 as WITHOUT ROWID (about a third smaller).
 
     One transaction: copy, check that every keyed row arrived, then swap. If anything fails the
@@ -121,24 +154,31 @@ def _samples_without_rowid(db) -> None:
     old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='samples'").fetchone()
     if not old or "WITHOUT ROWID" in old[0].upper():
         return
+    if in_transaction:  # connect(): part of its one transaction, which rolls back on any error
+        _rebuild_samples(db)
+        return
     if db.in_transaction:
         db.commit()
     db.execute("BEGIN IMMEDIATE")
     try:
-        db.execute("DROP TABLE IF EXISTS samples_v2")
-        db.execute("CREATE TABLE samples_v2 (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts)) WITHOUT ROWID")
-        db.execute("INSERT INTO samples_v2 (kind, ts, value) "
-                   "SELECT kind, ts, value FROM samples WHERE kind IS NOT NULL AND ts IS NOT NULL")
-        want = db.execute("SELECT COUNT(*) FROM samples WHERE kind IS NOT NULL AND ts IS NOT NULL").fetchone()[0]
-        got = db.execute("SELECT COUNT(*) FROM samples_v2").fetchone()[0]
-        if want != got:
-            raise sqlite3.DatabaseError(f"samples rebuild copied {got} of {want} rows; left as it was")
-        db.execute("DROP TABLE samples")
-        db.execute("ALTER TABLE samples_v2 RENAME TO samples")
+        _rebuild_samples(db)
         db.commit()
     except BaseException:
         db.rollback()
         raise
+
+
+def _rebuild_samples(db) -> None:
+    db.execute("DROP TABLE IF EXISTS samples_v2")
+    db.execute("CREATE TABLE samples_v2 (kind TEXT, ts TEXT, value REAL, PRIMARY KEY (kind, ts)) WITHOUT ROWID")
+    db.execute("INSERT INTO samples_v2 (kind, ts, value) "
+               "SELECT kind, ts, value FROM samples WHERE kind IS NOT NULL AND ts IS NOT NULL")
+    want = db.execute("SELECT COUNT(*) FROM samples WHERE kind IS NOT NULL AND ts IS NOT NULL").fetchone()[0]
+    got = db.execute("SELECT COUNT(*) FROM samples_v2").fetchone()[0]
+    if want != got:
+        raise sqlite3.DatabaseError(f"samples rebuild copied {got} of {want} rows; left as it was")
+    db.execute("DROP TABLE samples")
+    db.execute("ALTER TABLE samples_v2 RENAME TO samples")
 
 
 def add_battery(db, ts: datetime, percent: int, charging, source: str) -> None:

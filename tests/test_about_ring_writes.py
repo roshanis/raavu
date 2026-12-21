@@ -11,7 +11,10 @@ APP = REPO / "ios" / "RingDiary" / "RingDiary"
 
 
 def test_about_names_the_clock_and_the_logging_settings():
-    text = (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    # Since 0.6.0 the About words live in RingDiaryCore (RingTabLayout.about), shown by RingScreen.
+    assert "ForEach(RingTabLayout.about" in (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    text = (REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text(
+        encoding="utf-8")
     assert "The only thing it changes on the ring" not in text
     line = next(l for l in text.splitlines() if "reads your ring over Bluetooth" in l)
     assert "its clock, once a day" in line

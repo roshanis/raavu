@@ -768,7 +768,10 @@ struct TodayView: View {
     @ViewBuilder var noneContent: some View {
         PageHeader(title: "Today", subtitle: nil)
         banners
-        if !model.hasFolder {
+        if ring.syncProblem == .dataFromNewerVersion {
+            // The banner says it: nothing loads and a sync can't start, so no other advice.
+            EmptyView()
+        } else if !model.hasFolder {
             // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync.
             dayNotice(ring.hasRing ? "No ring data yet. Keep the ring close to the phone and pull down to sync."
                                    : "No ring chosen yet. Open the Ring tab and tap Choose my ring.",

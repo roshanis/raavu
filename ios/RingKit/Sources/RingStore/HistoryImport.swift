@@ -243,10 +243,8 @@ extension RingDatabase {
         } catch {
             throw HistoryImportError.cannotRead(String(describing: error))
         }
-        if try ledgerHas(digest) {
-            return HistoryImportReport(sourceName: name, sha256: digest, alreadyImported: true, tables: [:],
-                                       missingTables: [])
-        }
+        // No "already imported" before the file is checked: a file this version can't read (a newer format)
+        // is refused even when its digest is in the ledger. The ledger is read inside the transaction below.
         var extractedDir: URL?
         defer {
             if let extractedDir { try? FileManager.default.removeItem(at: extractedDir) }

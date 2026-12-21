@@ -22,11 +22,34 @@ public final class RingDatabase {
     public let connection: SQLiteConnection
 
     /// Opens the database at `path` (":memory:" for a private in-memory one), sets the busy timeout and
-    /// brings the schema up to date with additive migrations only.
+    /// brings the schema up to date with additive migrations only. A file in a newer format is refused
+    /// (`RingSchemaError.newerFormat`) by a read-only look before it is opened for writing: closing a
+    /// read/write connection can checkpoint or remove a -wal file a newer version left behind, and a
+    /// read-only one never does. `RingSchema.migrate` checks again under the write lock.
     public init(path: String) throws {
+        try Self.refuseNewerFormat(path: path)
         connection = try SQLiteConnection(path: path)
         try connection.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
         try RingSchema.migrate(connection)
+    }
+
+    /// The read-only look. Anything else that goes wrong here (no file yet, not a database) is left to the
+    /// read/write open, which reports it as before.
+    static func refuseNewerFormat(path: String) throws {
+        guard path != ":memory:", FileManager.default.fileExists(atPath: path) else { return }
+        let look: SQLiteConnection
+        do {
+            look = try SQLiteConnection.openConcurrentReader(path: path)
+        } catch {
+            return
+        }
+        do {
+            try RingSchema.checkFormat(look)
+        } catch let refused as RingSchemaError {
+            throw refused
+        } catch {
+            return
+        }
     }
 
     private init(readOnlyConnection: SQLiteConnection) {
