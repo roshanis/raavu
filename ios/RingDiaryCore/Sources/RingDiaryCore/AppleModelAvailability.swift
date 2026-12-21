@@ -18,6 +18,24 @@ public enum AskModelUse {
         switchOn && availability == .available
     }
 
+    /// The model's suggestion for a typed question, with the reason code the sheet logs: the model is asked
+    /// (`model`, given at most 300 characters) only when `asksModel` says so, and once. A failure is
+    /// named by `reason` (the app maps the model's errors and its time limit). The app passes Apple's
+    /// model; the tests pass a made-up one.
+    public static func suggestion(for text: String, switchOn: Bool, availability: AppleModelAvailability,
+                                  model: (String) async throws -> String,
+                                  reason: (Error) -> String) async -> (sorted: AskRaavu.Sorted?, reason: String) {
+        guard asksModel(switchOn: switchOn, availability: availability) else {
+            return (nil, switchOn ? "model_unavailable" : "off")
+        }
+        do {
+            let reply = try await model(String(text.prefix(300)))
+            return (AskRaavu.sorted(of: reply), "ok")
+        } catch {
+            return (nil, reason(error))
+        }
+    }
+
     /// The switch can't be turned on while the model can't run; once on, it can always be turned off.
     public static func switchDisabled(switchOn: Bool, availability: AppleModelAvailability) -> Bool {
         !switchOn && availability != .available

@@ -78,7 +78,15 @@ def connect(path) -> sqlite3.Connection:
     being read-only, never checkpoints or removes the -wal file), then again under the write lock. Every
     migration and the format number go in one BEGIN IMMEDIATE transaction: a failure leaves the file as
     it was, and a newer version that got there first is never numbered down."""
-    _preflight(path)
+    look = _preflight(path)
+    try:
+        return _open(path)
+    finally:
+        if look is not None:
+            look.close()  # only now: after the read/write connection has closed or stays open
+
+
+def _open(path) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=30.0)
     try:
         if db.in_transaction:
@@ -124,18 +132,53 @@ def _run_script(db, script: str) -> None:
         db.execute(statement)
 
 
-def _preflight(path) -> None:
-    """Refuse a newer file by a read-only look, before any read/write connection exists."""
+def _preflight(path):
+    """Refuse a newer file before any read/write connection exists. Returns the read-only connection, which
+    the caller keeps open until its own read/write connection is closed: while it is open, closing the
+    read/write one never checkpoints or removes a -wal file (a newer version may commit one meanwhile)."""
     if str(path) == ":memory:" or not os.path.exists(path):
-        return
+        return None
     try:
         look = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30.0)
     except sqlite3.OperationalError:
-        return  # can't be opened read-only (no file yet): the locked check still runs
+        return None  # can't be opened read-only: the locked check still runs
     try:
         _check_format(look)
-    finally:
+        return look
+    except NewerFormatError:
         look.close()
+        raise
+    except sqlite3.Error:
+        # The read-only look can't read the file as it stands: it needs recovery (a hot rollback journal
+        # or a WAL that needs its -shm). Recover a private copy, never the original, and read the format
+        # there: a newer file is refused untouched; anything else goes on to the read/write open.
+        look.close()
+        _probe_copy(path)
+        return None
+
+
+def _probe_copy(path) -> None:
+    import shutil
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="ring-format-probe-") as tmp:
+        copy = os.path.join(tmp, "probe.db")
+        try:
+            shutil.copyfile(path, copy)
+            for side in ("-wal", "-journal"):
+                if os.path.exists(f"{path}{side}"):
+                    shutil.copyfile(f"{path}{side}", f"{copy}{side}")
+            probe = sqlite3.connect(copy, timeout=30.0)
+        except (OSError, sqlite3.Error):
+            return
+        try:
+            _check_format(probe)
+        except NewerFormatError:
+            raise
+        except sqlite3.Error:
+            return
+        finally:
+            probe.close()
 
 
 def _check_format(db) -> None:

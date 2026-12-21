@@ -20,19 +20,19 @@ enum AskWriter {
 
     /// What the model made of `text`, or nil when the model is unavailable or fails. A "none" reply comes back as
     /// `.declined`, so the caller can tell a refusal from a missing model.
-    static func sort(_ text: String) async -> (sorted: AskRaavu.Sorted?, reason: String) {
+    /// The switch and availability decide in RingDiaryCore (`AskModelUse.suggestion`, tested there with a
+    /// made-up model); this only hands it Apple's model.
+    static func sort(_ text: String, switchOn: Bool) async -> (sorted: AskRaavu.Sorted?, reason: String) {
 #if canImport(FoundationModels)
-        guard #available(iOS 26.0, *), available else { return (nil, "model_unavailable") }
-        do {
-            let reply = try await AppleModel.withTimeout(sortSeconds) {
-                try await ask(instructions: AskRaavu.sortInstructions, prompt: String(text.prefix(300)), tokens: 16)
-            }
-            return (AskRaavu.sorted(of: reply), "ok")
-        } catch is AppleModel.TimedOut {
-            return (nil, "timeout")
-        } catch {
-            return (nil, AppleModel.reasonCode(error))
-        }
+        guard #available(iOS 26.0, *) else { return (nil, "model_unavailable") }
+        return await AskModelUse.suggestion(
+            for: text, switchOn: switchOn, availability: availability,
+            model: { prompt in
+                try await AppleModel.withTimeout(sortSeconds) {
+                    try await ask(instructions: AskRaavu.sortInstructions, prompt: prompt, tokens: 16)
+                }
+            },
+            reason: { $0 is AppleModel.TimedOut ? "timeout" : AppleModel.reasonCode($0) })
 #else
         return (nil, "model_unavailable")
 #endif

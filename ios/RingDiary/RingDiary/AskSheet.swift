@@ -195,7 +195,7 @@ struct AskSheet: View {
             // A switch or a newer question since: this answer must not show, and the newer one owns `busy`.
             guard let outcome = await AskQuestions.resolve(
                 q, tapped: query, apple: apple,
-                sort: { await AskWriter.sort($0).sorted },
+                sort: { await AskWriter.sort($0, switchOn: apple).sorted },
                 stillWanted: { requests.isCurrent(id) && !Task.isCancelled }) else { return }
             switch outcome {
             case .answer(let found):

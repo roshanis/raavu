@@ -136,6 +136,47 @@ final class FormatVersionTests: XCTestCase {
         _ = writer
     }
 
+    /// A DELETE-mode file whose writer stopped mid-transaction after dirty pages spilled to the main file:
+    /// the copy has a hot rollback journal, so its first read needs recovery. Committed format: `format`.
+    private func hotJournalCopy(format: Int, name: String) throws -> String {
+        let live = try makeRingFile("\(name)-live.db")
+        let writer = try SQLiteConnection(path: live)
+        try writer.execute("PRAGMA journal_mode = DELETE")
+        try writer.execute(SQL(trusted: "PRAGMA user_version = \(format)"))
+        try writer.execute("PRAGMA cache_size = 1")
+        try writer.execute("BEGIN IMMEDIATE")
+        for i in 0..<3000 {
+            try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-02-01T\(i)', 61)"))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: live + "-journal"))
+        let copy = path("\(name).db")
+        try FileManager.default.copyItem(atPath: live, toPath: copy)
+        try FileManager.default.copyItem(atPath: live + "-journal", toPath: copy + "-journal")
+        try writer.execute("ROLLBACK")
+        return copy
+    }
+
+    func testAFileThatNeedsRecoveryStillOpens() throws {
+        let copy = try hotJournalCopy(format: RingSchema.formatVersion, name: "hot-current")
+        let db = try RingDatabase(path: copy)
+        XCTAssertEqual(try RingSchema.storedFormat(db.connection), RingSchema.formatVersion)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy + "-journal"))  // recovered as usual
+    }
+
+    func testANewerFileThatNeedsRecoveryIsRefusedUntouched() throws {
+        // Codex: the format is read from a recovered private copy, so this version never plays a newer
+        // file's journal back into the original.
+        let copy = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "hot-newer")
+        let mainBefore = try ImportFixtures.bytes(copy)
+        let journalBefore = try ImportFixtures.bytes(copy + "-journal")
+        XCTAssertThrowsError(try RingDatabase(path: copy)) { error in
+            XCTAssertEqual(error as? RingSchemaError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
+        XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
+    }
+
     func testCheckFormatAcceptsCurrentAndOlder() throws {
         let db = try SQLiteConnection(path: ":memory:")
         for value in [0, RingSchema.formatVersion] {
