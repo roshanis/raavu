@@ -27,13 +27,19 @@ PROJECT = IOS / "RingDiary" / "RingDiary.xcodeproj" / "project.pbxproj"
 # The packages the app may use: exactly these two folders in this repository.
 KNOWN_PACKAGES = {IOS / "RingKit", IOS / "RingDiaryCore"}
 
+# Not a member: the name is not right after a single `.` (`model.print`, `.print`). After a range operator
+# (`0...print(x)`, `0..<dump(x)`) it is a call.
+NOT_MEMBER = r"(?<!\w)(?<![^.]\.)(?<!^\.)"
 # A logging function named in code (string contents are blanked first), plain, module-qualified
-# (`Swift.print`) or in brackets (`(print)("x")`). Only a member (`model.print`) or a label (`print:`) is
-# left alone.
-LOG_CALL = re.compile(r"(?<![\w.])(?:(?:Swift|Foundation|os|OSLog)\.)?(print|debugPrint|NSLog|dump|os_log)\b(?!\s*:)")
+# (`Swift.print`), in brackets (`(print)("x")`) or after a range operator (`0 ... dump(x)`). Only a member
+# (`model.print`) or a label (`print:`) is left alone.
+LOG_CALL = re.compile(NOT_MEMBER + r"(?:(?:Swift|Foundation|os|OSLog)\.)?(print|debugPrint|NSLog|dump|os_log)\b(?!\s*:)",
+                      re.M)
 # Any use of the unified logging types, however it is made (`Logger(...)`, `Logger.init(...)`,
 # `let log: Logger = .init(...)`, `OSLog(...)`): the word alone is enough.
-LOG_TYPE = re.compile(r"(?<![\w.])(?:(?:os|OSLog)\.)?(Logger|OSLog|OSLogPrivacy)\b")
+LOG_TYPE = re.compile(NOT_MEMBER + r"(?:(?:os|OSLog)\.)?(Logger|OSLog|OSLogPrivacy)\b", re.M)
+# `import OSLog` (or `@preconcurrency import os.log`) only makes the names available: it logs nothing.
+IMPORT_LINE = re.compile(r"^[ \t]*(?:@\w+[ \t]+)*import\b.*$")
 # A value marked public in a log line, whatever the spacing: `privacy: .public`, `privacy :.public`,
 # `privacy: OSLogPrivacy.public`, `privacy: os.OSLogPrivacy.public`, `%{public}`, `%{public, ...}`.
 PUBLIC_LOG = re.compile(r"\bprivacy\s*:\s*(?:(?:(?:os|OSLog)\s*\.\s*)?OSLogPrivacy\s*)?\.\s*public\b"
@@ -110,6 +116,7 @@ def strip_comments(text: str, blank_strings: bool = False) -> str:
                     if text[j] == "\n":
                         out.append("\n")
                     j += 1
+            out.append(" ")   # `return/* x */print(y)` is `return print(y)`, not `returnprint(y)`
             return j
         m = re.match(r'(#*)("""|")', text[i:i + 64])
         if m and (m.group(1) or text[i] == '"'):
@@ -227,22 +234,24 @@ def is_manifest(path: Path) -> bool:
     return MANIFEST.fullmatch(path.name) is not None
 
 
-def app_swift_files():
+def app_swift_files(ios: Path = IOS, test_roots=None, minimum: int = 100):
     """Every Swift file that can end up in the app: all of ios/ except the packages' test targets, their
     manifests and build output."""
-    files = sorted(p for p in IOS.rglob("*.swift")
-                   if ".build" not in p.relative_to(IOS).parts
-                   and not any(p.is_relative_to(root) for root in TEST_ROOTS)
+    roots = TEST_ROOTS if test_roots is None else test_roots
+    files = sorted(p for p in ios.rglob("*.swift")
+                   if ".build" not in p.relative_to(ios).parts
+                   and not any(p.is_relative_to(root) for root in roots)
                    and not is_manifest(p))
-    assert len(files) > 100, "the app's sources were not found"
+    assert len(files) >= minimum, "the app's sources were not found"
     return files
 
 
 def release_code(text: str):
     """The code a Release build compiles, as one text (debug-only lines blanked, so line numbers stay),
-    with the spaces and line breaks around every `.` taken out (`Swift\n.print` is `Swift.print`).
+    with the spaces and line breaks around every member-access `.` taken out (`Swift\n.print` is
+    `Swift.print`; the dots of `...` and `..<` are left as they are). Import lines are left out.
     Returns the text and, for each of its characters, the line it came from."""
-    keep = dict(lines_outside_debug(text))
+    keep = {n: line for n, line in lines_outside_debug(text) if not IMPORT_LINE.match(line)}
     lines = [keep.get(n, "") for n in range(1, len(code_only(text).splitlines()) + 1)]
     out, line_of = [], []
     for number, line in enumerate(lines, start=1):
@@ -250,7 +259,8 @@ def release_code(text: str):
         line_of += [number] * (len(line) + 1)
     joined = "".join(out)
     text_out, lines_out, last = [], [], 0
-    for m in re.finditer(r"\s*\.\s*", joined):
+    # A `.` that is one dot alone (member access), not part of `...` or `..<`.
+    for m in re.finditer(r"\s*(?<!\.)\.(?![.<])\s*", joined):
         text_out.append(joined[last:m.start()])
         lines_out += line_of[last:m.start()]
         text_out.append(".")
@@ -332,6 +342,15 @@ def test_the_scanner_leaves_out_debug_branches_only():
     ('let a = model\n    .print(x)\n', []),
     ('#if DEBUG\nSwift\n.print("x")\n#endif\n', []),
     ('let s = """\nline \\\nmore\n"""\nprint("x")\n', [5]),
+    ('let r = 0 ... dump(maximum)\n', [1]),
+    ('let r = 0 ... Swift.dump(maximum)\n', [1]),
+    ('let r = 0...dump(maximum)\n', [1]),
+    ('let r = 0..<Swift.print(x)\n', [1]),
+    ('let r = 0 ... maximum\n', []),
+    ('func f() { return/* action */print("probe") }\n', [1]),
+    ('import OSLog\n#if DEBUG\nlet log = Logger()\n#endif\n', []),
+    ('@preconcurrency import os.log\nlet x = 1\n', []),
+    ('import OSLog\nlet log = Logger()\n', [2]),
 ])
 def test_qualified_logging_split_over_lines_is_found_on_its_line(text, lines):
     assert log_hits(text) == lines
@@ -342,15 +361,26 @@ def test_an_escaped_line_end_in_a_string_keeps_line_numbers():
     assert code_only(text).count("\n") == text.count("\n")
 
 
-def test_only_the_packages_test_targets_are_left_out(tmp_path, monkeypatch):
-    """A Tests folder inside Sources is app code, and so is a file whose name only starts with Package."""
+def test_only_the_packages_test_targets_are_left_out(tmp_path):
+    """A Tests folder inside Sources is app code, and so is a file whose name only starts with Package.
+    Runs the real file search on a made-up ios/ folder."""
     files = {str(p.relative_to(IOS)) for p in app_swift_files()}
     assert not any(f.startswith(("RingKit/Tests/", "RingDiaryCore/Tests/")) for f in files)
     assert not any(is_manifest(Path(f)) for f in files)
     assert is_manifest(Path("Package.swift")) and is_manifest(Path("Package" + "@swift-6.1.swift"))
     assert not is_manifest(Path("PackageInfo.swift")) and not is_manifest(Path("PackageHelper.swift"))
-    probe = IOS / "RingKit" / "Sources" / "RingTime" / "Tests" / "Probe.swift"
-    assert not any(p.is_relative_to(root) for root in TEST_ROOTS for p in [probe])
+    ios = tmp_path / "ios"
+    made = ["RingKit/Sources/RingTime/Tests/Probe.swift", "RingKit/Sources/RingTime/PackageInfo.swift",
+            "RingDiary/RingDiary/AppTests/Screen.swift", "RingKit/Tests/RingKitTests/Real.swift",
+            "RingDiaryCore/Tests/CoreTests/Real.swift", "RingKit/Package.swift",
+            "RingKit/Package" + "@swift-6.1.swift", "RingKit/.build/checkouts/x/Thing.swift"]
+    for name in made:
+        (ios / name).parent.mkdir(parents=True, exist_ok=True)
+        (ios / name).write_text("let x = 1\n")
+    found = {str(p.relative_to(ios)) for p in
+             app_swift_files(ios, [ios / "RingKit" / "Tests", ios / "RingDiaryCore" / "Tests"], minimum=1)}
+    assert found == {"RingKit/Sources/RingTime/Tests/Probe.swift", "RingKit/Sources/RingTime/PackageInfo.swift",
+                     "RingDiary/RingDiary/AppTests/Screen.swift"}
 
 
 def test_text_in_a_string_is_not_code():
@@ -454,32 +484,42 @@ def test_P1_the_only_swift_packages_are_the_two_known_ones():
 
 
 def test_P1_every_swift_package_depends_only_on_the_known_folders():
+    problems = []
+    known = {p.resolve() for p in KNOWN_PACKAGES}
     for manifest in swift_manifests():
         text = strip_comments(manifest.read_text(encoding="utf-8"))
-        assert not re.search(r"\burl\s*:", text), f"{manifest} names a package or binary by URL"
+        if re.search(r"\burl\s*:", text):
+            problems.append(f"{rel(manifest)}: names a package or binary by URL")
         for call in re.findall(r"\.package\s*\((.*?)\)", text, flags=re.S):
             m = re.match(r"\s*(?:name\s*:\s*\"[^\"]*\"\s*,\s*)?path\s*:\s*\"([^\"]+)\"\s*$", call)
-            assert m, f"{manifest}: a .package that is not a plain path"
-            target = (manifest.parent / m.group(1)).resolve()
-            assert target in {p.resolve() for p in KNOWN_PACKAGES}, f"{manifest}: {m.group(1)}"
+            if not m:
+                problems.append(f"{rel(manifest)}: a .package that is not a plain path")
+            elif (manifest.parent / m.group(1)).resolve() not in known:
+                problems.append(f"{rel(manifest)}: a .package outside the two known folders")
+    assert not problems, "\n".join(problems)
 
 
 def test_no_swift_package_adds_compilation_flags():
     """A Swift package's own settings reach Release builds too: no defines, no unsafe flags. Linking a
     system library or framework (`linkerSettings: [.linkedLibrary("z")]`) is allowed."""
+    problems = []
     for manifest in swift_manifests():
         text = strip_comments(manifest.read_text(encoding="utf-8"))
-        for word in ("swiftSettings", "cSettings", "cxxSettings", "unsafeFlags", ".define("):
-            assert word not in text, f"{manifest}: {word}"
+        problems += [f"{rel(manifest)}: {word}" for word in
+                     ("swiftSettings", "cSettings", "cxxSettings", "unsafeFlags", ".define(") if word in text]
+    assert not problems, "\n".join(problems)
 
 
 def test_P1_there_is_no_package_resolved_file_pinning_remote_code():
+    problems = []
     for pin in IOS.rglob("Package.resolved"):
         if ".build" in pin.parts:
             continue
         data = json.loads(pin.read_text(encoding="utf-8"))
         pins = data.get("pins") or data.get("object", {}).get("pins") or []
-        assert pins == [], f"{pin} pins {len(pins)} package(s)"
+        if pins:
+            problems.append(f"{rel(pin)} pins {len(pins)} package(s)")
+    assert not problems, "\n".join(problems)
 
 
 # ------------------------------------------------------------------ a TestFlight build has no test switch
@@ -509,19 +549,32 @@ def test_only_the_debug_configuration_defines_debug():
     assert conditions and all(c == ["DEBUG", "$(inherited)"] for c in conditions), conditions
 
 
+FLAG_SETTINGS = ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS")
+
+def tracked_settings_files():
+    """The .xcconfig files git tracks (Shared.xcconfig and the Local.xcconfig example). The person's own
+    Local.xcconfig and any copy of it (Local.xcconfig.bak) are not in git and are never read."""
+    import subprocess
+    out = subprocess.run(["git", "ls-files", "-z", "--", "ios"], cwd=ROOT, capture_output=True, check=True).stdout
+    names = [n for n in out.decode().split("\0") if n and ".xcconfig" in Path(n).name]
+    return sorted(ROOT / n for n in names)
+
+
 def test_no_settings_file_adds_flags():
-    """Every .xcconfig in the repository (Shared.xcconfig and the Local.xcconfig example), so a new one
-    can't bring flags in either."""
-    local = IOS / "RingDiary" / "Config" / "Local.xcconfig"   # the person's own, not in git: never read
-    files = sorted(p for p in IOS.rglob("*.xcconfig*") if ".build" not in p.parts and p != local)
-    assert any(p.name == "Shared.xcconfig" for p in files)
+    """Every tracked .xcconfig, so a new one can't bring flags in either. A failure names the file and the
+    setting only, never a line of it (the person's team or bundle id must not reach a log)."""
+    files = tracked_settings_files()
+    assert IOS / "RingDiary" / "Config" / "Shared.xcconfig" in files
+    assert IOS / "RingDiary" / "Config" / "Local.xcconfig" not in files
+    problems = []
     # Shared.xcconfig brings in only the person's own Local.xcconfig (team and bundle id, not in git).
     shared = (IOS / "RingDiary" / "Config" / "Shared.xcconfig").read_text(encoding="utf-8")
-    assert re.findall(r"^[ \t]*#include.*$", shared, flags=re.M) == ['#include? "Local.xcconfig"']
+    if re.findall(r"^[ \t]*#include.*$", shared, flags=re.M) != ['#include? "Local.xcconfig"']:
+        problems.append("ios/RingDiary/Config/Shared.xcconfig: includes something other than Local.xcconfig")
     for path in files:
         text = path.read_text(encoding="utf-8")
-        for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS"):
-            assert key not in text, f"{rel(path)}: {key}"
+        problems += [f"{rel(path)}: {key}" for key in FLAG_SETTINGS if key in text]
+    assert not problems, "\n".join(problems)
 
 
 ARCHIVE_COMMAND = (
@@ -537,6 +590,9 @@ def test_the_testflight_upload_archives_release_with_no_extra_flags():
     commands = [m.group(0) for m in re.finditer(r"xcodebuild\s+archive(?:[^\n]*\\\n)*[^\n]*", text)]
     assert len(commands) == 1, "expected one xcodebuild archive"
     line = re.sub(r"\s*\\\n\s*", " ", commands[0]).strip()
+    # Xcode also reads a settings file named in the environment: the line before the archive clears it.
+    before = text[:text.index(commands[0])].rstrip().splitlines()[-1].strip()
+    assert before == "unset XCODE_XCCONFIG_FILE", before
     # Nothing between the command and its log, and nothing after the log but the failure branch.
     assert line == ARCHIVE_COMMAND + ' > "$WORK/archive.log" 2>&1 || {', line
     # tests/test_testflight_upload.py also runs the script with a stand-in xcodebuild and checks the
@@ -549,9 +605,11 @@ def test_the_testflight_upload_archives_release_with_no_extra_flags():
 # ------------------------------------------------------------------ CI builds the app on every pull request
 
 
+# Build settings, and the environment variable that names a settings file Xcode reads on top of the
+# project's (it could bring any of them in).
+ENV_SETTINGS = ("XCODE_XCCONFIG_FILE",)
 CI_BUILD = ("xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration {config} "
             "-destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build")
-FLAG_SETTINGS = ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS")
 
 
 def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
@@ -572,12 +630,18 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
     # No build setting comes in through the environment either.
     for scope in [data, job] + job["steps"]:
         env = scope.get("env") or {}
-        assert not [k for k in env if k in FLAG_SETTINGS], "a build flag set in the workflow's env"
+        assert not [k for k in env if k in FLAG_SETTINGS + ENV_SETTINGS], "a build setting in the workflow's env"
+    # The job waits on no other job (one that is skipped on pull requests would skip it too), and every
+    # step runs in the default shell (`shell: echo {0}` would only print the command).
+    assert "needs" not in job, job.get("needs")
+    for scope in (data, job):
+        assert "shell" not in ((scope.get("defaults") or {}).get("run") or {}), "a default shell is set"
     for config in ("Debug", "Release"):
         steps = [st for st in job["steps"] if f"-configuration {config}" in str(st.get("run", ""))
                  and "RingDiary.xcodeproj" in str(st.get("run", ""))]
         assert len(steps) == 1, config
         step = steps[0]
         assert "if" not in step and not step.get("continue-on-error"), config
+        assert "shell" not in step, config
         # The command itself, word for word: a real xcodebuild (not echoed), no added setting.
         assert re.sub(r"\s+", " ", step["run"]).strip() == CI_BUILD.format(config=config), config
