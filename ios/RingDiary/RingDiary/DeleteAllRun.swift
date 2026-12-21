@@ -26,8 +26,9 @@ final class DeleteAllRun: ObservableObject {
         let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                    appropriateFor: nil, create: true)
         mark = support.map { DeleteAllMark(in: $0) }
-        state = .atStart(markSet: mark?.isSet ?? false)
-        opened = state == .none
+        let atStart = DeleteAllState.atStart(markSet: mark?.isSet ?? false)
+        opened = atStart == .none
+        state = atStart
     }
 
     var blocksWork: Bool { state.blocksWork }
