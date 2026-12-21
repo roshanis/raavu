@@ -202,19 +202,19 @@ def test_a_read_only_look_that_cant_read_falls_back_to_the_private_copy_and_the_
         store.connect(path)
 
 
-def test_a_read_only_look_that_cant_be_opened_refuses_the_file(tmp_path, monkeypatch):
-    """Codex: a read-only open that failed went on to the read/write open. Now it is refused as unknown."""
+def test_a_look_that_cant_be_opened_refuses_the_file(tmp_path, monkeypatch):
+    """Codex: a look that failed to open went on to the read/write open. Now it is refused as unknown."""
     path = tmp_path / "ring.db"
     store.connect(path).close()
     before = path.read_bytes()
     real = sqlite3.connect
 
-    def no_read_only(target, *a, **k):
-        if "mode=ro" in str(target) and "immutable" not in str(target):
+    def no_look(target, *a, **k):
+        if "mode=rw" in str(target):
             raise sqlite3.OperationalError("unable to open database file")
         return real(target, *a, **k)
 
-    monkeypatch.setattr(store.sqlite3, "connect", no_read_only)
+    monkeypatch.setattr(store.sqlite3, "connect", no_look)
     with pytest.raises(store.FormatUnknownError):
         store.connect(path)
     assert path.read_bytes() == before
@@ -364,7 +364,7 @@ def test_a_newer_version_that_stops_midway_after_the_format_check_is_refused_unt
     seen = {}
 
     def newer_before_the_look(target, *a, **k):
-        if "mode=ro" in str(target) and "immutable" not in str(target) and not seen:
+        if "mode=rw" in str(target) and not seen:
             done = _newer_version_stops_midway(path)
             assert done.returncode == 0, done.stderr
             journal = path.with_name("ring.db-journal")
