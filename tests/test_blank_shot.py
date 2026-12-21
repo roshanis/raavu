@@ -113,10 +113,42 @@ def test_unsupported_pngs_are_refused(tmp_path):
         blank_shot.is_blank(p)
 
 
-def test_every_shot_is_checked_and_retaken():
+def _shot_function():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
-    shot = shots[shots.index("shot() {"):]
-    shot = shot[:shot.index("\n}\n")]
-    assert shot.count('xcrun simctl io "$UDID" screenshot "$OUT/$1.png"') == 2
-    assert 'while python3 -I tools/blank_shot.py "$OUT/$1.png" && [ "$tries" -lt 2 ]; do' in shot
-    assert 'echo "warning: $1 is still blank" >&2' in shot
+    start = shots.index("shot() {")
+    return shots[start:shots.index("\n}\n", start) + 3]
+
+
+def _run_shot(tmp_path, blanks):
+    """Runs the script's real `shot` with `xcrun`, `sleep` and `python3` stubbed: the first `blanks` checks
+    say blank. Returns (checks made, screenshots taken, stderr)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = tmp_path / "log"
+    log.write_text("")
+    (bin_dir / "xcrun").write_text(f'#!/bin/sh\ncase "$*" in *screenshot*) echo shot >> "{log}";; esac\n')
+    (bin_dir / "sleep").write_text("#!/bin/sh\n")
+    (bin_dir / "python3").write_text(
+        f'#!/bin/sh\necho check >> "{log}"\n'
+        f'[ "$(grep -c check "{log}")" -le {blanks} ] && exit 0\nexit 1\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    script = _shot_function() + 'UDID=u BUNDLE=b OUT=out\nshot 07-test day\n'
+    out = subprocess.run(["bash", "-c", script], env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+                         cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    lines = log.read_text().split()
+    return lines.count("check"), lines.count("shot"), out.stderr
+
+
+@pytest.mark.parametrize("blanks, checks, shots, warned", [
+    (0, 1, 1, False),   # a good first shot: one check (Codex: it was checked twice)
+    (1, 2, 2, False),
+    (2, 3, 3, False),
+    (3, 3, 3, True),    # still blank after two retakes: warn and carry on
+    (9, 3, 3, True),
+])
+def test_a_blank_shot_is_retaken_twice_at_most(tmp_path, blanks, checks, shots, warned):
+    made, taken, err = _run_shot(tmp_path, blanks)
+    assert (made, taken) == (checks, shots)
+    assert ("warning: 07-test is still blank" in err) == warned

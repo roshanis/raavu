@@ -918,9 +918,16 @@ def _after_declaration(extra: str):
 
 def _unbound_switch(sheet: str) -> str:
     lines, _, toggle, _, _ = _ask_positions(sheet)
-    check("isOn: $sample)" in lines[toggle], "AskSheet.swift: the switch line has no binding to replace")
-    lines[toggle] = lines[toggle].replace("isOn: $sample)", "isOn: .constant(ZZMARKER0042 == 1))", 1)
-    return "\n".join(lines)
+    # The binding the compiler reads: a commented copy earlier on the same line must not be the one replaced
+    # (Codex on 188: `/* isOn: $sample) */` before the live binding).
+    line, binding = lines[toggle], "isOn: $sample)"
+    live = code_only(line).count(binding)
+    for at in [m.start() for m in re.finditer(re.escape(binding), line)]:
+        edited = line[:at] + "isOn: .constant(ZZMARKER0042 == 1))" + line[at + len(binding):]
+        if code_only(edited).count(binding) == live - 1:
+            lines[toggle] = edited
+            return "\n".join(lines)
+    check(False, "AskSheet.swift: the switch line has no binding to replace")
 
 
 def _renamed_guard(sheet: str) -> str:
@@ -949,20 +956,27 @@ ASK_MUTANTS = (
 )
 
 
-def test_ask_mutants_ignore_commented_copies():
-    """Codex: a commented copy of the switch or its binding, or a closed #if block before the guard, must not
-    move where a mutant edits. Each mutant on a sheet with such decoys changes the same code lines."""
+def test_ask_mutants_ignore_commented_copies(tmp_path):
+    """Codex: a commented copy of the switch or its binding (also on the switch's own line), or a closed #if
+    block before the guard, must not move where a mutant edits. Each mutant on a sheet with such decoys
+    changes the same code lines, and the real check fails on it with that mutant's own rule."""
     sheet, _, _ = _ask_inputs()
     _, _, toggle, _, _ = _ask_positions(sheet)
     decoys = ("// Toggle(AskTexts.sampleToggle, isOn: $sample)\n// @State private var sample = false\n"
               "#if os(iOS)\n#endif\n")
     lines = sheet.split("\n")
-    lines[toggle] = "#if canImport(Foundation)\n#endif\n" + lines[toggle]
+    indent = lines[toggle][:len(lines[toggle]) - len(lines[toggle].lstrip())]
+    lines[toggle] = ("#if canImport(Foundation)\n#endif\n" + indent + "/* isOn: $sample) */ "
+                     + lines[toggle].lstrip())
     decoyed = decoys + "\n".join(lines)
-    for number, (mutate, _) in enumerate(ASK_MUTANTS, start=1):
+    check(_run_ask_probe(tmp_path, decoyed).returncode == 0, "the Ask probe fails on the decoyed sheet")
+    for number, (mutate, rule) in enumerate(ASK_MUTANTS, start=1):
         plain, tricky = mutate(sheet), mutate(decoyed)
         check(code_only(plain).count("ZZMARKER0042") == code_only(tricky).count("ZZMARKER0042") >= 1,
               f"Ask mutant {number} edited a commented copy or the wrong block")
+        out = _run_ask_probe(tmp_path, tricky)
+        check(out.returncode == 1 and rule in out.stdout + out.stderr,
+              f"Ask mutant {number} on the decoyed sheet does not break its own rule")
 
 
 def _run_ask_probe(tmp_path, sheet_text: str):
