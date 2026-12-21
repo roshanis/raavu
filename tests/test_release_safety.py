@@ -14,6 +14,7 @@ These keep three things true by test, not by habit:
 
 The source is read as text with comments removed; no app code runs here.
 """
+import json
 import re
 from pathlib import Path
 
@@ -26,14 +27,93 @@ PROJECT = IOS / "RingDiary" / "RingDiary.xcodeproj" / "project.pbxproj"
 APP_ROOTS = [IOS / "RingDiary" / "RingDiary", IOS / "RingDiary" / "RingWidget", IOS / "RingDiary" / "Shared",
              IOS / "RingDiaryCore" / "Sources", IOS / "RingKit" / "Sources"]
 
-LOG_CALL = re.compile(r"(?<![\w.])(print|debugPrint|NSLog|dump|os_log)\s*\(|(?<![\w.])Logger\s*\(")
-PUBLIC_LOG = ("privacy: .public", "privacy:.public", "%{public}")
+# A call to a logging function, plain or module-qualified (`Swift.print`, `Foundation.NSLog`, `os.os_log`).
+LOG_CALL = re.compile(r"(?<![\w.])(?:(?:Swift|Foundation|os|OSLog)\.)?(print|debugPrint|NSLog|dump|os_log)\s*\(")
+# Any use of the unified logging types, however it is made (`Logger(...)`, `Logger.init(...)`,
+# `let log: Logger = .init(...)`, `OSLog(...)`): the word alone is enough.
+LOG_TYPE = re.compile(r"(?<![\w.])(?:(?:os|OSLog)\.)?(Logger|OSLog|OSLogPrivacy)\b")
+# A value marked public in a log line, whatever the spacing: `privacy: .public`, `privacy :.public`,
+# `privacy: OSLogPrivacy.public`, `%{public}`, `%{public, ...}`.
+PUBLIC_LOG = re.compile(r"\bprivacy\s*:\s*(?:OSLogPrivacy)?\.public\b|%\{\s*public\b")
 
 
 def strip_comments(text: str) -> str:
-    """The Swift text without /* */ and // comments. String contents are kept as they are."""
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    """The Swift text without /* */ (nested, as Swift allows) and // comments. String literals ("...",
+    \"\"\"...\"\"\", raw #"..."#) are kept as they are, `//` inside them included, and so is the code in a
+    `\\( )` interpolation. Every newline is kept, so line numbers stay the same."""
+    out = []
+    i, n = 0, len(text)
+
+    def string_end(i: int, hashes: int, multi: bool) -> int:
+        """`i` is just past the opening quote(s); returns the index just past the closing ones."""
+        close = ('"""' if multi else '"') + "#" * hashes
+        while i < n:
+            if text.startswith(close, i):
+                out.append(close)
+                return i + len(close)
+            c = text[i]
+            if c == "\\" and text.startswith("#" * hashes, i + 1):
+                j = i + 1 + hashes
+                out.append(text[i:j])
+                if j < n and text[j] == "(":
+                    out.append("(")
+                    i = code_until_close(j + 1)
+                    continue
+                if j < n:
+                    out.append(text[j])
+                i = j + 1
+                continue
+            if c == "\n" and not multi:
+                out.append(c)
+                return i + 1  # an unclosed single-line string ends at the line's end
+            out.append(c)
+            i += 1
+        return i
+
+    def code_until_close(i: int) -> int:
+        """Code inside an interpolation, up to and including its closing parenthesis."""
+        depth = 0
+        while i < n:
+            c = text[i]
+            if c == ")" and depth == 0:
+                out.append(c)
+                return i + 1
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            i = code_step(i)
+        return i
+
+    def code_step(i: int) -> int:
+        """One piece of code at `i`: a comment (dropped), a string (kept) or one character."""
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            return n if j < 0 else j
+        if text.startswith("/*", i):
+            depth, j = 0, i
+            while j < n:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                    if depth == 0:
+                        break
+                else:
+                    if text[j] == "\n":
+                        out.append("\n")
+                    j += 1
+            return j
+        m = re.match(r'(#*)("""|")', text[i:i + 64])
+        if m and (m.group(1) or text[i] == '"'):
+            out.append(m.group(0))
+            return string_end(i + len(m.group(0)), len(m.group(1)), m.group(2) == '"""')
+        out.append(text[i])
+        return i + 1
+
+    while i < n:
+        i = code_step(i)
+    return "".join(out)
 
 
 def lines_outside_debug(text: str):
@@ -63,11 +143,14 @@ def lines_outside_debug(text: str):
 
 
 def _needs_debug(condition: str) -> bool:
-    """True when every way into this branch needs DEBUG: `DEBUG`, `DEBUG && x`, `(DEBUG && x)`."""
-    condition = condition.strip()
-    if "!DEBUG" in condition.replace(" ", "") or "||" in condition:
+    """True only when every way into this branch needs DEBUG: `DEBUG`, `DEBUG && x`, `(DEBUG && x)`.
+    Anything with a `!` or `||` anywhere (`!DEBUG`, `!(DEBUG)`, `!(DEBUG && x)`, `DEBUG || x`) counts as
+    compiled into Release, so its lines are checked."""
+    condition = re.sub(r"\s+", "", condition)
+    if "!" in condition or "||" in condition:
         return False
-    return re.search(r"\bDEBUG\b", condition) is not None
+    terms = [t.strip("()") for t in condition.split("&&")]
+    return "DEBUG" in terms
 
 
 def _else_needs_debug(branch_needed_debug: bool, condition: str) -> bool:
@@ -120,13 +203,27 @@ def test_the_scanner_leaves_out_debug_branches_only():
         "#if DEBUG || RING_GESTURE_TEST",
         "print(\"not debug-only\")",
         "#endif",
+        "#if !(DEBUG)",
+        "print(\"negated in brackets\")",
+        "#endif",
+        "#if !(DEBUG && targetEnvironment(simulator))",
+        "print(\"negated conjunction\")",
+        "#endif",
+        "#if (DEBUG && targetEnvironment(simulator))",
+        "print(\"bracketed conjunction\")",
+        "#endif",
         "print(\"always\") // print(\"in a comment\")",
         "/* print(\"in a block comment\") */",
+        "let u = \"https://example.com\"; print(\"after a url\")",
     ])
     kept = [line for _, line in lines_outside_debug(source)]
     assert "let a = 1" in kept and "let release = 2" in kept and "let releaseOnly = 3" in kept
     assert not any("debug only" in l or "simulator" in l or "debug else" in l for l in kept)
+    assert not any("bracketed conjunction" in l for l in kept)
     assert any("not debug-only" in l for l in kept)
+    assert any("negated in brackets" in l for l in kept)
+    assert any("negated conjunction" in l for l in kept)
+    assert any("after a url" in l for l in kept)
     assert any("always" in l for l in kept)
     assert not any("comment" in l for l in kept)
 
@@ -134,10 +231,45 @@ def test_the_scanner_leaves_out_debug_branches_only():
 @pytest.mark.parametrize("line, hit", [
     ('print("x")', True), ('debugPrint(x)', True), ('NSLog("x")', True), ('dump(x)', True),
     ('os_log("x")', True), ('let log = Logger(subsystem: "a", category: "b")', True),
+    ('Swift.print("x")', True), ('Swift.debugPrint(x)', True), ('Swift.dump(x)', True),
+    ('Foundation.NSLog("x")', True), ('os.os_log("x")', True), ('let l = os.Logger()', True),
+    ('let l = Logger.init(subsystem: "a", category: "b")', True), ('let log: Logger = .init()', True),
+    ('let l = OSLog(subsystem: "a", category: "b")', True),
     ('blueprint(x)', False), ('model.print(x)', False), ('let printed = 1', False), ('dumpTruck()', False),
+    ('let loggerName = 1', False), ('struct SyncLogger {}', False),
 ])
 def test_the_log_pattern_finds_calls_and_nothing_else(line, hit):
-    assert (LOG_CALL.search(line) is not None) == hit
+    assert (LOG_CALL.search(line) is not None or LOG_TYPE.search(line) is not None) == hit
+
+
+@pytest.mark.parametrize("text, hit", [
+    ('"\\(x, privacy: .public)"', True), ('"\\(x, privacy:  .public)"', True), ('"\\(x, privacy :\n .public)"', True),
+    ('"\\(x, privacy: OSLogPrivacy.public)"', True), ('"%{public}s"', True), ('"%{public, x}s"', True),
+    ('"\\(x, privacy: .private)"', False), ('let publicKey = 1', False),
+])
+def test_the_public_pattern_finds_every_spelling(text, hit):
+    assert (PUBLIC_LOG.search(text) is not None) == hit
+
+
+def test_comments_are_dropped_but_strings_are_kept():
+    source = "\n".join([
+        'let u = "https://example.com"; print("a") // gone',
+        'log("https://x \\(y, privacy: .public)")',
+        'let s = "a \\("b // c") d" // gone too',
+        'let r = #"raw // "kept""#',
+        'let m = """',
+        'line // kept',
+        '"""',
+        '/* outer /* inner */ still comment */ let after = 1',
+    ])
+    stripped = strip_comments(source)
+    assert stripped.count("\n") == source.count("\n")
+    assert 'print("a")' in stripped and "gone" not in stripped
+    assert "privacy: .public" in stripped
+    assert '"b // c"' in stripped
+    assert 'raw // "kept"' in stripped
+    assert "line // kept" in stripped
+    assert "still comment" not in stripped and "let after = 1" in stripped
 
 
 # ------------------------------------------------------------------ P3: no logging in a Release build
@@ -147,14 +279,14 @@ def test_P3_release_builds_log_nothing():
     hits = []
     for path in app_swift_files():
         for number, line in lines_outside_debug(path.read_text(encoding="utf-8")):
-            if LOG_CALL.search(line):
+            if LOG_CALL.search(line) or LOG_TYPE.search(line):
                 hits.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     assert hits == [], "logging outside #if DEBUG:\n" + "\n".join(hits)
 
 
 def test_P3_nothing_is_ever_logged_as_public():
-    hits = [f"{p.relative_to(ROOT)}: {w}" for p in app_swift_files()
-            for w in PUBLIC_LOG if w in strip_comments(p.read_text(encoding="utf-8"))]
+    hits = [f"{p.relative_to(ROOT)}: {m.group(0)}" for p in app_swift_files()
+            for m in PUBLIC_LOG.finditer(strip_comments(p.read_text(encoding="utf-8")))]
     assert hits == []
 
 
@@ -168,20 +300,36 @@ def test_P1_the_xcode_project_uses_only_local_packages():
     assert text.count("isa = XCLocalSwiftPackageReference;") >= 2
 
 
+def swift_manifests():
+    return sorted(p for p in IOS.rglob("Package.swift") if ".build" not in p.parts)
+
+
 def test_P1_every_swift_package_depends_only_on_folders_in_this_repository():
-    manifests = sorted(IOS.glob("*/Package.swift"))
+    manifests = swift_manifests()
     assert len(manifests) >= 2
     for manifest in manifests:
         text = strip_comments(manifest.read_text(encoding="utf-8"))
         for call in re.findall(r"\.package\s*\((.*?)\)", text, flags=re.S):
-            assert re.match(r"\s*(name:\s*\"[^\"]*\"\s*,\s*)?path:", call), f"{manifest}: .package({call})"
-        assert "url:" not in text, f"{manifest} names a package by URL"
+            assert re.match(r"\s*(name\s*:\s*\"[^\"]*\"\s*,\s*)?path\s*:", call), f"{manifest}: .package({call})"
+        assert not re.search(r"\burl\s*:", text), f"{manifest} names a package or binary by URL"
+
+
+def test_no_swift_package_adds_compilation_flags():
+    """A Swift package's own settings reach Release builds too: no defines, no unsafe flags. Linking a
+    system library or framework (`linkerSettings: [.linkedLibrary("z")]`) is allowed."""
+    for manifest in swift_manifests():
+        text = strip_comments(manifest.read_text(encoding="utf-8"))
+        for word in ("swiftSettings", "cSettings", "cxxSettings", "unsafeFlags", ".define("):
+            assert word not in text, f"{manifest}: {word}"
 
 
 def test_P1_there_is_no_package_resolved_file_pinning_remote_code():
-    pins = [p for p in IOS.rglob("Package.resolved")]
-    for pin in pins:
-        assert '"location" : "http' not in pin.read_text(encoding="utf-8").replace(" ", " "), pin
+    for pin in IOS.rglob("Package.resolved"):
+        if ".build" in pin.parts:
+            continue
+        data = json.loads(pin.read_text(encoding="utf-8"))
+        pins = data.get("pins") or data.get("object", {}).get("pins") or []
+        assert pins == [], f"{pin} pins {len(pins)} package(s)"
 
 
 # ------------------------------------------------------------------ a TestFlight build has no test switch
@@ -205,14 +353,21 @@ def test_release_configurations_add_no_compilation_conditions_or_swift_flags():
 def test_only_the_debug_configuration_defines_debug():
     text = PROJECT.read_text(encoding="utf-8")
     assert "RING_GESTURE_TEST" not in text
-    conditions = re.findall(r"SWIFT_ACTIVE_COMPILATION_CONDITIONS = \"?([^\";]*)\"?;", text)
-    assert conditions and all(c.split() == ["DEBUG", "$(inherited)"] for c in conditions)
+    # Scalar ("DEBUG $(inherited)") or Xcode's array form ((DEBUG, "$(inherited)",)).
+    values = re.findall(r"SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=\s*(\(.*?\)|\"[^\"]*\"|[^;]*);", text, flags=re.S)
+    conditions = [re.findall(r"\$\(inherited\)|[^\s(),\"]+", v) for v in values]
+    assert conditions and all(c == ["DEBUG", "$(inherited)"] for c in conditions), conditions
 
 
-def test_the_shared_settings_file_adds_no_flags():
-    text = (IOS / "RingDiary" / "Config" / "Shared.xcconfig").read_text(encoding="utf-8")
-    for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS"):
-        assert key not in text
+def test_no_settings_file_adds_flags():
+    """Every .xcconfig in the repository (Shared.xcconfig and the Local.xcconfig example), so a new one
+    can't bring flags in either."""
+    files = sorted(p for p in IOS.rglob("*.xcconfig*") if ".build" not in p.parts)
+    assert any(p.name == "Shared.xcconfig" for p in files)
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS"):
+            assert key not in text, f"{path}: {key}"
 
 
 def test_the_testflight_upload_archives_release_with_no_extra_flags():
@@ -221,7 +376,8 @@ def test_the_testflight_upload_archives_release_with_no_extra_flags():
     assert archive, "the upload script no longer archives with xcodebuild"
     command = archive.group(1)
     assert "-configuration Release" in command
-    for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "-D", "Local.xcconfig"):
+    for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS",
+                "-D", "-xcconfig", "Local.xcconfig"):
         assert key not in command
 
 

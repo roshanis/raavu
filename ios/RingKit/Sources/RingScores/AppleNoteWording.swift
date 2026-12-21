@@ -14,8 +14,9 @@
 //   NoteWordingAppleTests checks that both examples pass every check.
 // - The reply is plain text, never guided generation: Apple says guided generation makes refusals
 //   more likely.
-// Pure: no model, no network, no file, no clock. The app's AppleNoteWriter (iOS 26 and later only)
-// is the one place that hands these to the model.
+// Pure: no model, no network, no file, no clock. The iPhone app no longer uses these: its
+// AppleNoteWriter was retired in 0.6.0 and Today shows the plain note. They stay for
+// tools/apple-note-trial and the reference tests.
 
 public enum AppleNoteWording {
     /// The note's instructions for Apple's model. No digit, no sensitive topic, ASCII only.

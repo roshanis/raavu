@@ -738,14 +738,14 @@ extension RingWording {
     /// The ring was not found. While the Mac is still connected to the ring, the ring doesn't advertise,
     /// so this is what the phone sees then; the line says so.
     public static let notFound =
-        "Raavu couldn't find your ring. While your Mac is still connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
+        "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
     public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or Settings > Bluetooth."
     public static let bluetoothNotAllowed =
         "Raavu isn't allowed to use Bluetooth. Turn it on in Settings > Raavu > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
     public static let interrupted = "The sync stopped early. What arrived is saved."
-    public static let cannotOpenData = "Raavu couldn't open its ring data on this phone. The Mac's summary still works."
+    public static let cannotOpenData = "Raavu couldn't open its ring data on this phone."
     public static let dataFromNewerVersion =
         "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
 
@@ -765,7 +765,7 @@ extension RingWording {
         }
     }
     public static let nothingFound =
-        "No ring showed up. While your Mac is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
+        "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
 
     /// Choose my ring found more than one ring that could be the chosen one: the app does not guess, and
     /// names them all.

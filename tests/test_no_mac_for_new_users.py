@@ -26,25 +26,63 @@ def test_first_screen_has_only_set_up_with_my_ring():
     assert "Mac" not in setup
 
 
+def _block(code: str, opener: str) -> str:
+    """The text from `opener` (which ends with "{") to its matching "}", by brace count."""
+    start = code.index(opener)
+    depth = 0
+    for i in range(start, len(code)):
+        if code[i] == "{":
+            depth += 1
+        elif code[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return code[start:i + 1]
+    raise AssertionError(f"{opener} is not closed")
+
+
 def test_your_mac_section_only_when_a_folder_was_chosen():
     screen = _code(APP / "RingScreen.swift")
-    gate = screen.index("if model.hasFolder {")
-    section = screen.index('Text("Your Mac")')
-    imports = screen.index("MacImportRows()")
-    # The section and its rows sit inside the hasFolder gate, which closes before the backups section.
-    end = screen.index("BackupSection(", gate)
-    assert gate < imports < section < end
-    assert screen.count("MacImportRows()") == 1
-    assert screen.count('Text("Your Mac")') == 1
+    gated = _block(screen, "if model.hasFolder {")
+    for part in ("MacImportRows()", 'ValueRow("Backups folder"', '"Choose the folder again"', 'Text("Your Mac")'):
+        assert part in gated, part
+        assert screen.count(part) == 1, part  # and nowhere else on the screen
+
+
+def _about(screen: str) -> str:
+    """The About section: from the last `Section {` before `Text("About")` to the end of that section."""
+    header = screen.index('Text("About")')
+    start = screen.rindex("Section {", 0, header)
+    end = screen.index(".listRowBackground(Surface.card)", header)
+    return screen[start:end]
 
 
 def test_about_says_nothing_about_a_mac_or_xcode():
-    screen = _code(APP / "RingScreen.swift")
-    about = screen[screen.index('Text("About")') - 3000 : screen.index('Text("About")')]
-    assert "Mac folder" not in about
-    assert "Xcode" not in about
-    assert "free-Apple-ID" not in about
-    assert "7 days" not in about
+    about = _about(_code(APP / "RingScreen.swift"))
+    assert "Raavu reads your ring over Bluetooth" in about and "Wording.notMedical" in about
+    for word in ("Mac", "Xcode", "free-Apple-ID", "7 days"):
+        assert word not in about, word
+
+
+def test_ring_and_nearby_wording_does_not_assume_a_mac():
+    """Lines any new person can see (finding the ring, Ring nearby, the Ring section, a store that won't
+    open) say "another phone or computer", never "your Mac"."""
+    core = ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore"
+    sync = _code(core / "PhoneSync.swift")
+    for name in ("notFound", "nothingFound", "cannotOpenData"):
+        line = re.search(rf"static let {name}\s*=\s*(?:\n\s*)?(\"[^\n]*\")", sync)
+        assert line, name
+        assert "Mac" not in line.group(1), name
+    nearby = _code(core / "NearbySignal.swift")
+    assert "your Mac" not in nearby
+    assert nearby.count("another phone or computer") >= 3
+    settings = _code(APP / "RingSettingsSection.swift")
+    ring_footer = settings[settings.index('Text("Ring")'):settings.index(".listRowBackground", settings.index('Text("Ring")'))]
+    assert "Mac" not in ring_footer
+
+
+def test_first_screen_needs_no_mac_summary():
+    setup = _code(APP / "SetupView.swift")
+    assert "SummaryModel" not in setup and "model." not in setup
 
 
 def test_old_phones_keep_their_mac_folder():

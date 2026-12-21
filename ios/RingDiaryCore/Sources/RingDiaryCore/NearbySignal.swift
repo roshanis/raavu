@@ -364,10 +364,10 @@ public enum NearbyWording {
     public static let about =
         "Walk around slowly with your phone. About once a second, Raavu reads how strong your ring's Bluetooth signal is and gives a rough idea whether you are getting closer or further. Raavu sends no command to the ring for this."
     public static let limits =
-        "It works only while your ring is paired to this iPhone and within Bluetooth range. It shows no map and no distance, and it can't find a ring that is out of range, out of battery or connected to your Mac. Walls, your body and how you hold the phone change the signal, so give it a few seconds."
+        "It works only while your ring is paired to this iPhone and within Bluetooth range. It shows no map and no distance, and it can't find a ring that is out of range, out of battery or connected to another phone or computer. Walls, your body and how you hold the phone change the signal, so give it a few seconds."
     public static let inRange = "This iPhone is connected to your ring now, so it is within Bluetooth range."
     public static let notInRange =
-        "This iPhone isn't connected to your ring right now. It may be out of range, out of battery or connected to your Mac."
+        "This iPhone isn't connected to your ring right now. It may be out of range, out of battery or connected to another phone or computer."
     public static let rangeUnknown = "Checking whether this iPhone is connected to your ring…"
     public static let start = "Start looking"
     public static let again = "Look again"
@@ -381,7 +381,7 @@ public enum NearbyWording {
     public static let hintSteady = "Move a few steps and watch the word."
     public static let timeUp = "Stopped after 3 minutes to save battery. Tap Look again to go on."
     public static let notReached =
-        "Raavu couldn't reach your ring. It may be out of range, out of battery or connected to your Mac. Try again from another room."
+        "Raavu couldn't reach your ring. It may be out of range, out of battery or connected to another phone or computer. Try again from another room."
     public static let linkLost =
         "The connection to your ring dropped. It may now be out of range. Go back to where the signal was stronger and tap Look again."
     public static let unreadable =

@@ -110,7 +110,7 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   cover stands in their place.)
 - **P3** Diagnostics and the repository's files carry no personal readings or identifiers.
 - **P4** Every optional extra is off until you turn it on: sharing, reminders, check-in first,
-  Apple AI wording and the early-warning notice. (The look, Ambient or Plain, is a display choice,
+  Ask Raavu's Apple Intelligence suggestions and the early-warning notice. (The look, Ambient or Plain, is a display choice,
   not an extra: Ambient is the default, the owner's choice on 2026-12-14. It changes no reading and
   sends nothing anywhere.)
 
@@ -159,7 +159,7 @@ Use a clean test installation and synthetic data. Record the build, OS version a
    the app open and check that a new prompt offers Skip. A failed check-in read must reveal the scores.
 5. Cover Today and Trends with privacy mode. Inspect the app switcher, spoken actions, widget gallery,
    Lock Screen and existing widgets during refresh. Check transitions and stale timelines for readings.
-6. Reject a note rewrite and preview missing-data, report and notification fallbacks. Check the visible
+6. Preview missing-data, report and notification fallbacks. Check the visible
    and spoken words against W1. The automated vocabulary checks can miss new wording.
 
 ## Internal checks (not promises)

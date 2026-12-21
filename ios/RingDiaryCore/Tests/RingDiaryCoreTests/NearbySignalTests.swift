@@ -423,7 +423,7 @@ final class NearbyRefusalTests: XCTestCase {
         XCTAssertEqual(refusal(left: -1),
                        "That's 10 looks today. To save your ring's battery, Ring nearby can look again tomorrow.")
         XCTAssertEqual(refusal(range: .notInRange),
-                       "This iPhone isn't connected to your ring right now. It may be out of range, out of battery or connected to your Mac.")
+                       "This iPhone isn't connected to your ring right now. It may be out of range, out of battery or connected to another phone or computer.")
         XCTAssertEqual(refusal(range: .unknown), "Checking whether this iPhone is connected to your ring…")
         XCTAssertEqual(refusal(range: .off), "Bluetooth is off. Turn it on in Control Center or Settings > Bluetooth.")
         XCTAssertEqual(refusal(range: .allowedNot),
