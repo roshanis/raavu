@@ -4,7 +4,7 @@
 import Foundation
 import XCTest
 import RingKit
-import RingStore
+@testable import RingStore
 
 /// XOR with the key and a 16-byte check over key, additional data and bytes: enough to tell a wrong key
 /// or a changed byte, as AES-GCM does.
@@ -88,6 +88,37 @@ final class LockedBackupRestoreTests: XCTestCase {
         let report = try fresh.importPhoneBackup(atPath: locked.path, keys: [otherKey, key], sealer: StandInSealer(), now: now)
         XCTAssertEqual(report.sourceName, "ring-phone-2026-11-18.db.gz.locked")
         XCTAssertEqual(try heartRates(fresh), 12)
+    }
+
+    func testALockedZippedBackupFromANewerVersionIsRefusedEvenWhenListed() throws {
+        let phone = try RingHistory(path: path("newer.db"))
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-18"))
+        try phone.database.upsertSeries(kind: "hr", rows: (0..<3).map {
+            SeriesPoint(ts: day.midnight.adding(minutes: 30 * $0)!, value: 60)
+        })
+        // A backup as a newer version would write it: this version won't write one, so its own backup is
+        // unzipped, given the next format number and zipped again.
+        let current = try phone.writeBackup(toPath: path("current.db.gz"))
+        let unzipped = path("unzipped.db")
+        try BackupGzip.decompress(from: current.path, to: unzipped)
+        try SQLiteConnection(path: unzipped).execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+        let zipped = path("ring-phone-2026-11-18.db.gz")
+        try BackupGzip.compress(from: unzipped, to: zipped)
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: zipped)[.size] as? NSNumber).int64Value
+        let plain = PhoneBackupCopy(path: zipped, bytes: size, sha256: try RingSHA256.hex(fileAtPath: zipped))
+        let locked = try BackupLock.lockCopy(plain, key: key, sealer: StandInSealer())
+        let fresh = try RingHistory(path: path("fresh-newer.db"))
+        // Even with the locked file's digest already in the ledger, the format is checked first.
+        try fresh.database.connection.executeScript(RingSchema.phoneImportsTable)
+        try fresh.database.connection.execute("""
+            INSERT INTO phone_imports (sha256, imported_at, kind, source_name, counts) VALUES (?,?,?,?,?)
+            """, [.text(locked.sha256), .text("2026-11-18T09:00"), .text("phone-backup"), .text("x"), .text("{}")])
+        XCTAssertThrowsError(try fresh.importPhoneBackup(atPath: locked.path, keys: [key], sealer: StandInSealer(),
+                                                         now: now)) {
+            XCTAssertEqual($0 as? HistoryImportError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        XCTAssertEqual(try heartRates(fresh), 0)
     }
 
     func testRestoreFailsWithoutTheKey() throws {

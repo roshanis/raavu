@@ -43,7 +43,10 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.hasFolder || ring.startedWithRing || ring.hasRing || ring.phoneSummary != nil || ring.phoneHasData {
+            // A ring database from a newer version also opens the tabs, so Today can say to update Raavu
+            // (the first screen has nowhere to say it).
+            if model.hasFolder || ring.startedWithRing || ring.hasRing || ring.phoneSummary != nil || ring.phoneHasData
+                || ring.syncProblem == .dataFromNewerVersion {
                 MainTabs()
             } else {
                 SetupView()

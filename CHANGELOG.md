@@ -7,7 +7,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Added
 
 - Release safety checks (0.6.0 pilot plan, issue 178): tests that the app uses only local Swift packages, logs nothing outside `#if DEBUG` and never marks a log value public, and that Release builds and the TestFlight upload add no test flags. CI now builds the app on every pull request, in Debug and in Release.
-- The ring database has a format number (`PRAGMA user_version` = 1, in `RingSchema.formatVersion` and `store.py`). Older files are numbered when opened. A file or backup from a newer version is refused with nothing changed, and the app says "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed." Today and Trends show only that line, with no spinner; Import and Restore say it too, and forgetting or switching the ring keeps it.
+- The ring database has a format number (`PRAGMA user_version` = 1, in `RingSchema.formatVersion` and `store.py`). Older files are numbered when opened. A file or backup from a newer version is refused with nothing changed, and the app says "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed." Today and Trends show only that line, with no spinner; Import and Restore say it too, and forgetting or switching the ring keeps it. The refusal is read-only first, so a -wal file the newer version left is never checkpointed or removed, and store.py does every migration and the number in one transaction. This guard starts with 0.6.0: builds before it can't refuse a newer file.
 
 ### Removed
 
