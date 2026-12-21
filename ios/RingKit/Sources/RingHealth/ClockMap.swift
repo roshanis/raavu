@@ -60,7 +60,8 @@ public enum Placement: Equatable, Sendable {
 ///
 /// A set the ring may have taken (written, never answered; `ClockSetLog.parseUnsure`) whose offset is not
 /// the one of the segment it falls in adds a span of its own, from its moment to the next set the ring took,
-/// beside the segments: until that set the ring kept one offset or the other. A slot either offset fits is
+/// beside the segments: until that set the ring kept one offset or the other. When that next set has the same
+/// offset, the span goes on to the end of its segment, so a night across it is weighed whole. A slot either offset fits is
 /// then `.ambiguous`, and so is a night that started before such a set and, by its offset, ended after it.
 public struct RingClockMap: Sendable {
     /// The slack at each edge of a segment when a night must lie inside it: ring drift between daily sets
@@ -175,7 +176,13 @@ public struct RingClockMap: Sendable {
                 (span.from.map { set.moment >= $0 } ?? true) && (span.to.map { set.moment < $0 } ?? true)
             }
             guard now?.offset != set.secondsFromGMT, until.map({ $0 > set.moment }) ?? true else { return nil }
-            return Span(from: set.moment, to: until, offset: set.secondsFromGMT)
+            // The segment the next set starts, or falls in; with the same offset the ring's clock only went on.
+            let next = until.flatMap { until in
+                certain.first { span in
+                    (span.from.map { until >= $0 } ?? true) && (span.to.map { until < $0 } ?? true)
+                }
+            }
+            return Span(from: set.moment, to: next?.offset == set.secondsFromGMT ? next?.to : until, offset: set.secondsFromGMT)
         }
     }
 

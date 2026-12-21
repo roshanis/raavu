@@ -73,6 +73,24 @@ final class ClockMapTests: XCTestCase {
         XCTAssertEqual(slot(unmarked, "2026-11-16T11:00"), .placed(offset: -21600), "what the mark prevents")
     }
 
+    /// The same with the retry in the middle of a night: the ring at UTC-5, a set at 20:00 UTC-7 never answered, and
+    /// one it took at 06:30. A night from 23:00 to 07:00 is all on the old clock (it ended at 05:00 UTC-7), or on
+    /// the new one, which the retry only went on with. So it is left out, not sent two hours off.
+    func testANightAcrossTheRetryOfASetTheRingMayHaveTaken() {
+        let old = H.set("2026-11-15T07:40:00", -18000), maybe = H.set("2026-11-16T20:00:00", -25200)
+        let map = RingClockMap(sets: [old, H.set("2026-11-17T06:30:00", -25200)], unsure: [maybe], zone: H.central)
+        XCTAssertEqual(night(map, "2026-11-16T23:00", "2026-11-17T07:00"), .ambiguous)
+        XCTAssertEqual(night(map, "2026-11-17T23:00", "2026-11-18T07:00"), .placed(offset: -25200), "the next one")
+        // A later set in another zone ends it: the night after that one has only its zone.
+        let on = RingClockMap(sets: [old, H.set("2026-11-17T06:30:00", -25200), H.set("2026-11-17T12:00:00", -18000)],
+                              unsure: [maybe], zone: H.central)
+        XCTAssertEqual(night(on, "2026-11-16T23:00", "2026-11-17T07:00"), .ambiguous)
+        XCTAssertEqual(night(on, "2026-11-17T23:00", "2026-11-18T07:00"), .placed(offset: -18000))
+        // The retry back in the old zone: the night runs past it only on the new clock, which it ended.
+        let back = RingClockMap(sets: [old, H.set("2026-11-17T08:30:00", -18000)], unsure: [maybe], zone: H.central)
+        XCTAssertEqual(night(back, "2026-11-16T23:00", "2026-11-17T07:00"), .placed(offset: -18000))
+    }
+
     func testSpringForwardNightAndMorningSet() {
         // The zone moves to -18000 at 02:00; the ring keeps -21600 until the set at 07:35 new time
         // (06:35 on the ring's old clock), which comes after the night was pulled.

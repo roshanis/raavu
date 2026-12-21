@@ -59,7 +59,9 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     private var peripheral: CBPeripheral?
     private var restoredPeripherals: [CBPeripheral] = []
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
-    private var events: [RingLinkEvent] = []
+    private var events: [RingArrival] = []
+    /// The phone's clock for `RingArrival.at`. On the queue.
+    private var arrivalClock: (@Sendable () -> PhoneTime)?
     private var candidates: [UUID: RingCandidate] = [:]
     private var scanningForPin: RingPin?
     /// The app asked for a pending connect to the pinned ring (`armPendingConnect`).
@@ -490,7 +492,15 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     public func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {
-        try await waits.perform(timeout: timeout, onTimeout: .success(nil)) { (shot: OneShot<RingLinkEvent?>) in
+        try await nextArrival(timeout: timeout)?.event
+    }
+
+    public func stampArrivals(with phoneNow: @escaping @Sendable () -> PhoneTime) {
+        queue.async { self.arrivalClock = phoneNow }
+    }
+
+    public func nextArrival(timeout: Duration) async throws -> RingArrival? {
+        try await waits.perform(timeout: timeout, onTimeout: .success(nil)) { (shot: OneShot<RingArrival?>) in
             if !self.events.isEmpty {
                 shot.resume(.success(self.events.removeFirst()))
             } else {
@@ -711,11 +721,12 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     private func deliver(_ event: RingLinkEvent) {
-        let waiter: OneShot<RingLinkEvent?>? = waits.take(.event)
+        let arrival = RingArrival(event: event, at: arrivalClock?())
+        let waiter: OneShot<RingArrival?>? = waits.take(.event)
         if let waiter, !waiter.isDone {
-            waiter.resume(.success(event))
+            waiter.resume(.success(arrival))
         } else {
-            events.append(event)
+            events.append(arrival)
         }
     }
 

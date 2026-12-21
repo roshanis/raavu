@@ -141,7 +141,7 @@ def test_the_phone_keeps_every_temperature_frame():
     assert re.search(r"case \.temperature: return \.bigDataDayFrames\(type\)", completion)
     assert re.search(r"case \.sleep, \.spo2: return \.bigDataFrame\(type\)", completion)
     fake = _swift(RINGSYNC / "FakeRing.swift")
-    assert "[2, 1, 0].map { temperatureFrame(daysAgo: $0) }" in fake
+    assert "[2, 1, 0].map { temperatureFrame(daysAgo: $0, midnights: midnights) }" in fake
     timeouts = _swift(RINGSYNC / "SyncTypes.swift")
     gap = int(re.search(r"bigDataFrameGap: Duration = \.seconds\((\d+)\)", timeouts).group(1))
     stall = int(re.search(r"stall: Duration = \.seconds\((\d+)\)", timeouts).group(1))
@@ -437,18 +437,13 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
     assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
     assert "d.set(memory.confirmed, forKey: clockConfirmedKey)" in save
-    # The sync gets what is kept as it is, known for sure or not; with nothing kept, an assumed zone is kept
-    # only after the sync, and only when the sync says the ring's date agreed with it.
+    # The sync gets what is kept as it is, known for sure or not; a zone only assumed is never kept.
     zone = text[text.index("    static func ringClockZone() -> RingClockZone {\n"):]
     zone = zone[:zone.index("\n    }\n")]
     assert "RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed" in zone
-    assert "saveClockMemory" not in zone and "assuming" not in zone
-    assert "let result = await engine.run(options)\n        PhoneRingStore.keepAssumedOffset(result)\n" in text
-    keep = text[text.index("    static func keepAssumedOffset(_ result: SyncResult) {\n"):]
-    keep = keep[:keep.index("\n    }\n")]
-    assert "guard let offset = result.assumedRingOffset else { return }" in keep
-    assert "saveClockMemory(clockMemory().assuming(phoneOffset: offset))" in keep
-    assert text.count(".assuming(") == 1
+    assert "saveClockMemory" not in zone
+    assert text.count("saveClockMemory(") == 2, "its definition and recordClockWrite"
+    assert "return await engine.run(options)\n" in text
     # Apple Health's map also gets the sets the ring may have taken.
     runner = _swift(HEALTH_RUNNER)
     assert "RingClockMap(sets: ClockSetLog.parse(clockLog), unsure: ClockSetLog.parseUnsure(clockLog)" in runner

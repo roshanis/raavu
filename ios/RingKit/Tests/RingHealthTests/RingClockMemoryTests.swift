@@ -48,16 +48,40 @@ final class RingClockMemoryTests: XCTestCase {
         XCTAssertEqual(logged.log, [earlier])
     }
 
-    /// With no offset kept, a sync's assumed one is kept as not known, and a day kept without its offset goes, so
-    /// the clock is still due. One kept, or an offset no zone has (also the smallest number there is), changes nothing.
-    func testAssumingAZoneOnlyWhenNoneIsKept() {
-        XCTAssertEqual(RingClockMemory().assuming(phoneOffset: west), RingClockMemory(offsetSeconds: west, confirmed: false))
-        XCTAssertEqual(RingClockMemory(offsetSeconds: east).assuming(phoneOffset: west).offsetSeconds, east)
-        for bad in [nil, 19 * 3600, -19 * 3600, Int.min, Int.max] {
-            XCTAssertEqual(RingClockMemory(day: "2026-11-09").assuming(phoneOffset: bad), RingClockMemory(day: "2026-11-09"))
+    /// The older keys' day, and a write that morning in another zone: the noon seed would come after it, so the old
+    /// zone goes in at the second before the write, and stays whatever the answer is. Without it the hours
+    /// before the write would be read in the new zone once the set is the log's only entry: here 11:00 fits
+    /// both the old zone and an unanswered new one, so it is not placed.
+    func testAnOldZoneBeforeAMorningWriteIsKept() throws {
+        let morning = WallSecond(iso: "2026-11-10T02:00:00")!   // UTC+11; the day before, 09:00, at UTC-6
+        let legacy = RingClockMemory(log: [], day: "2026-11-09", offsetSeconds: west)
+        let before = try XCTUnwrap(ClockSet(wall: WallSecond(iso: "2026-11-09T08:59:59")!, secondsFromGMT: west)).text
+        let entry = try XCTUnwrap(ClockSet(wall: morning, secondsFromGMT: east)).text
+        let sending = legacy.applying(wall: morning, offset: east, kept: (nil, east, false, false, true))
+        XCTAssertEqual(sending.log, [before, entry + "?"])
+        XCTAssertEqual(sending.applying(wall: morning, offset: east, kept: ("2026-11-10", east, true, true, false)).log, [before, entry])
+        XCTAssertEqual(sending.applying(wall: morning, offset: east, kept: (nil, west, true, false, false)).log, [before])
+        // The phone's rules know only the new zone.
+        let map = RingClockMap(sets: ClockSetLog.parse(sending.log), unsure: ClockSetLog.parseUnsure(sending.log),
+                               zone: FixedRulesZone(identifier: "new", steps: [(fromUnix: 0, offset: east)]))
+        XCTAssertEqual(map.placeSlot(start: WallMinute(iso: "2026-11-10T11:00")!, minutes: 15), .ambiguous)
+    }
+
+    /// A full log: a write with no answer yet takes no entry out, so a rejection leaves the log as it was. A set
+    /// the ring took takes the oldest one's place.
+    func testARejectedWriteTakesNothingFromAFullLog() throws {
+        let start = WallSecond(iso: "2026-01-01T08:00:00")!.secondsSince1970
+        let full = try (0..<ClockSetLog.keep).map { n in
+            try XCTUnwrap(ClockSet(wall: try XCTUnwrap(WallSecond(secondsSince1970: start + Int64(n) * 86_400)), secondsFromGMT: west)).text
         }
-        let assumed = RingClockMemory(log: ["x"], day: "2026-11-09").assuming(phoneOffset: west)
-        XCTAssertEqual(assumed, RingClockMemory(log: ["x"], day: nil, offsetSeconds: west, confirmed: false))
+        let entry = try XCTUnwrap(ClockSet(wall: wall, secondsFromGMT: east)).text
+        let sending = RingClockMemory(log: full, day: "2026-11-09", offsetSeconds: west)
+            .applying(wall: wall, offset: east, kept: (nil, east, false, false, true))
+        XCTAssertEqual(sending.log, full + [entry + "?"])
+        XCTAssertEqual(sending.applying(wall: wall, offset: east, kept: (nil, east, false, false, true)).log, sending.log)
+        XCTAssertEqual(sending.applying(wall: wall, offset: east, kept: (nil, west, true, false, false)).log, full)
+        XCTAssertEqual(sending.applying(wall: wall, offset: east, kept: ("2026-11-11", east, true, true, false)).log,
+                       Array(full.dropFirst()) + [entry])
     }
 
     /// What an older app kept: a day with its offset is a set the ring took; an offset alone, or none, is not known.

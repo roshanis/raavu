@@ -99,8 +99,8 @@ public final class RingSyncSession {
     /// `ringMinutes`, how far the ring's clock was ahead of the phone's then, is added to the label when it
     /// is not zero (`RingLabel`); a value that is not a whole number of quarter hours within 26 hours throws.
     /// `hold`: keep the reply raw only, under its label with "held:" in front (`RingLabel.heldPrefix`),
-    /// which ingest and a replay never decode (the engine holds a V2 reply that spanned the ring's
-    /// midnight). Returns nil, and stores nothing, for a request whose reply is not history.
+    /// which ingest and a replay never decode (the engine holds an HRV, stress or V2 reply while the
+    /// ring's date it counts back from is not certain). Returns nil, and stores nothing, for a request whose reply is not history.
     @discardableResult
     public func record(_ command: RingCommand, packets: [[UInt8]], requestedAt: WallMinute,
                        receivedAt: WallMinute, ringMinutes: Int = 0,

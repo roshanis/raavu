@@ -169,9 +169,7 @@ actor PhoneRingStore {
             options = SyncOptions(scope: scope, liveOpen: false, readSettings: true, settingsProfile: profile,
                                   setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight)
         }
-        let result = await engine.run(options)
-        PhoneRingStore.keepAssumedOffset(result)
-        return result
+        return await engine.run(options)
     }
 
     /// The mode this build is approved for: owner (the owner's yes, 2026-11-18, for the ring's clock).
@@ -220,18 +218,12 @@ actor PhoneRingStore {
     /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
     /// (issue 191), with the phone's clock and offset read together, and whether the ring is known to keep it.
     /// No offset before the first clock set, after a reinstall or after a switch to another ring
-    /// (`RingSyncModel` clears it): the sync then assumes the phone's, and checks it against the ring's own
-    /// date before it dates by it. Nothing is kept until the sync ends (`keepAssumedOffset`).
+    /// (`RingSyncModel` clears it): the sync then dates by the ring's own date, as its activity
+    /// replies show it, and a full one sets the clock.
     static func ringClockZone() -> RingClockZone {
         let memory = clockMemory()
         return RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed,
                              phoneNow: { PhoneRingStore.phoneNow() })
-    }
-
-    /// Keeps the offset a sync assumed and the ring's date agreed with, when none is kept.
-    static func keepAssumedOffset(_ result: SyncResult) {
-        guard let offset = result.assumedRingOffset else { return }
-        saveClockMemory(clockMemory().assuming(phoneOffset: offset))
     }
 
     /// The clock-set log, day, offset and whether it is known, as kept in UserDefaults.

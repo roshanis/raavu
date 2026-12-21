@@ -225,9 +225,10 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
     /// passed), so some replies may be dated a day off or were held raw; the clock was not set, and the next
     /// full pull reads the days again (issue 191).
     case ringDateChanged
-    /// The sync reached its end, but the zone the ring's clock keeps is not known, and the ring's own date
-    /// (from its activity replies) did not come in time or was another than assumed, so readings dated
-    /// only as "days ago" were held raw. The clock may have been set; the next full pull reads them again.
+    /// The sync reached its end, but the zone the ring's clock keeps is not known, and the ring's activity
+    /// replies did not show its date for every other reply (`RingDateProof`), so readings dated only as
+    /// "days ago" were held raw, or the clock was not set because the ring's midnight could have passed. The next full
+    /// pull reads them again.
     case ringDateUnknown
     /// Another sync on this engine is still running.
     case alreadyRunning
@@ -291,9 +292,6 @@ public struct SyncResult: Sendable, Equatable {
     /// never came, for example on a cancel), with the phone's UTC offset at that moment. The app keeps
     /// that offset as the ring's zone (issue 191).
     public var clockWrite: ClockWrite?
-    /// The UTC offset this sync took the ring's clock to keep, when none was remembered, the ring's date
-    /// agreed with it and no clock set was written: the app keeps it, as a zone not known for sure.
-    public var assumedRingOffset: Int?
     /// Whether the ring still looked connected at system level after the disconnect.
     public var systemHold: Bool
     /// Unsolicited packets seen during the sync (device events, packet size; §8).
@@ -496,7 +494,7 @@ public struct ClockWrite: Sendable, Equatable {
     /// The phone's UTC offset when `wall` was read, when known.
     public var offsetSeconds: Int?
     /// The offset the ring's clock was taken to keep before this write (`RingClockZone.ringOffsetSeconds`).
-    /// Nil when that zone was only assumed and the ring's date did not agree with it.
+    /// Nil when none was remembered.
     public var previousOffsetSeconds: Int?
     /// Whether the ring was known to keep `previousOffsetSeconds` (`RingClockZone.confirmed`).
     public var previousConfirmed: Bool
