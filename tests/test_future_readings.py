@@ -65,3 +65,17 @@ def test_a_reparse_drops_them_too(db):
     assert stored_steps(db) == ["2025-06-19T01:00"]
     # The raw reply is kept as it came.
     assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == len(packets)
+
+
+def test_a_label_with_the_rings_time_checks_against_it_live_and_on_reparse(db):
+    """Issue 191: after a zone change the ring's clock is ahead of the phone's; the label carries the ring's
+    time, and the not-in-the-future check uses it, the same on a re-parse."""
+    phone = datetime(2025, 6, 18, 23, 0)  # synced_at: the phone's clock, over a day before the reading
+    packets = steps_reply((25, 6, 20))
+    label = "steps:0@2025-06-20T09:30"
+    store.add_raw(db, phone, label, packets)
+    assert ingest.ingest(db, label, packets, phone) == {"steps": 1}
+    assert stored_steps(db) == ["2025-06-20T01:00"]
+    ingest.reparse(db)
+    assert stored_steps(db) == ["2025-06-20T01:00"]
+    assert ingest.ingest(db, "steps:0", packets, phone) == {"steps": 0}  # without it: a day too far ahead

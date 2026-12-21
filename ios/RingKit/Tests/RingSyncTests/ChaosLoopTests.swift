@@ -124,6 +124,11 @@ final class ChaosLoopTests: XCTestCase {
             }
             XCTAssertEqual(now.nights, reference.nights, "\(at): nights"
                            + ([-1, 1].contains { Self.moved(reference.nights, days: $0) == now.nights } ? " (a day off)" : ""))
+            // A replay of the stored replies dates them the same: the ring's time is in their labels.
+            _ = try world.history.reparse()
+            let replayed = try ChaosState.read(world.history.database)
+            XCTAssertEqual(replayed.samples, now.samples, "\(at): the replay")
+            XCTAssertEqual(replayed.nights, now.nights, "\(at): the replay's nights")
         }
     }
 

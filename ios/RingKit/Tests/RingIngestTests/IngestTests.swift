@@ -29,6 +29,24 @@ final class IngestTests: XCTestCase {
         XCTAssertEqual(RingLabel.kind(of: ""), "")
     }
 
+    /// Issue 191: a label may end in "@<time>", the ring's wall clock when the reply arrived.
+    func testALabelCarriesTheRingsTimeWhenItDiffers() {
+        let ring = WallMinute(iso: "2026-11-11T01:30")!
+        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringTime: ring, receivedAt: at), "hrv:2026-11-10@2026-11-11T01:30")
+        XCTAssertEqual(RingLabel.text("hrv:2026-11-10", ringTime: at, receivedAt: at), "hrv:2026-11-10")
+        XCTAssertEqual(RingLabel.text("big:sleep", ringTime: nil, receivedAt: at), "big:sleep")
+        for label: RingLabel in [.steps(daysAgo: 3), .heartRate(day), .hrv(day), .stress(day), .big("sleep")] {
+            let text = RingLabel.text(label.text, ringTime: ring, receivedAt: at)
+            XCTAssertEqual(RingLabel(text: text), label, text)
+            XCTAssertEqual(RingLabel.base(text), label.text)
+            XCTAssertEqual(RingLabel.ringTime(in: text), ring)
+            XCTAssertEqual(RingLabel.kind(of: text), RingLabel.kind(of: label.text))
+        }
+        XCTAssertEqual(RingLabel.day(in: "hr:2026-11-10@2026-11-11T01:30"), day)
+        XCTAssertNil(RingLabel.ringTime(in: "big:sleep"))
+        XCTAssertNil(RingLabel.ringTime(in: "big:sleep@not-a-time"))
+    }
+
     func testDayForCountsBackFromTheRequestTime() {
         let late = WallMinute(iso: "2026-11-10T23:59")!
         XCTAssertEqual(RingLabel.dayFor(daysAgo: 0, at: late), day)

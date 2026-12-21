@@ -151,6 +151,7 @@ actor PhoneRingStore {
                                 settingsWrites: profile != nil,
                                 markerMode: { PhoneRingStore.markerMode() },
                                 wallNow: { PhoneRingStore.wallNow() },
+                                ringClock: PhoneRingStore.ringClockZone(),
                                 onProgress: progress)
         running.set(engine)
         defer { running.set(nil) }
@@ -205,6 +206,13 @@ actor PhoneRingStore {
         let d = UserDefaults.standard
         return RingClockPolicy(lastSetDay: d.string(forKey: clockDayKey),
                                lastSetOffset: d.object(forKey: clockOffsetKey) as? Int)
+    }
+
+    /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set, with the phone's offset
+    /// now (issue 191). Nil before the first clock set: the sync then takes the phone's clock as the ring's.
+    static func ringClockZone() -> RingClockZone? {
+        guard let offset = UserDefaults.standard.object(forKey: clockOffsetKey) as? Int else { return nil }
+        return RingClockZone(ringOffsetSeconds: offset, phoneOffsetNow: { TimeZone.current.secondsFromGMT(for: Date()) })
     }
 
     /// Whether a full sync now should set the ring's clock.
