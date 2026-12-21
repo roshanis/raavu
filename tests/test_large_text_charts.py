@@ -80,8 +80,16 @@ def test_every_label_column_uses_the_grown_width_and_shrinks_long_labels():
     stages = cards[cards.index("Text(Self.rowLabel(d))"):][:600]
     assert ".frame(width: axisText.columnWidth, alignment: .leading)" in stages
     assert ".minimumScaleFactor(0.6)" in stages
+    # Chart labels only: other controls may well be 36 or 40 points wide.
     for path in sorted(APP.glob("*.swift")):
-        assert not re.search(r"\.frame\(width: (?:axisLabelColumn|36|40)\b", path.read_text()), path.name
+        code = path.read_text()
+        assert ".frame(width: axisLabelColumn" not in code, path.name
+        labels = [code[s:e] for opener in (".chartXAxis {", ".chartYAxis {", "AxisValueLabel(", "func dashYAxis(")
+                  for s, e in _blocks(code, opener)]
+        if "Text(Self.rowLabel(d))" in code:
+            labels.append(code[code.index("Text(Self.rowLabel(d))"):][:600])
+        for label in labels:
+            assert not re.search(r"\.frame\(width: (?:36|40)\b", label), path.name
     assert "plotWidth: Double(chartWidth) - NightAxis.plotInset" not in DESIGN
     assert "plotWidth: Double(chartWidth) - text.plotInset" in DESIGN
 
@@ -137,16 +145,29 @@ def test_time_axis_labels_thin_out_instead_of_running_together():
 
 
 def test_annotations_stay_inside_the_plot():
-    """Codex: at AX5 "14-day avg 54" ran over the 55 tick and "now" at 23:30 into "3,000". Both are kept
-    inside the plot across, and inside the chart's frame up and down."""
+    """Codex: at AX5 "now" at 23:30 ran into "3,000": it is kept inside the plot across, and inside the
+    chart's frame up and down."""
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
-    avg = cards[cards.index('RuleMark(y: .value("14-day average", usual))'):][:1000]
     now = cards[cards.index('RuleMark(x: .value("Now", now))'):][:700]
-    for part in (avg, now):
-        assert "overflowResolution: .init(x: .fit(to: .plot), y: .fit(to:" in part
-    # The 14-day average sits under its line at the right end, away from the lowest point's number.
-    assert ".annotation(position: .bottom, alignment: .trailing," in avg
-    assert '"14-day avg\\u{00A0}' in avg
+    assert "overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))" in now
+
+
+def test_the_average_line_number_is_never_in_the_plot():
+    """Codex (PR 189): inside the plot, "14-day avg 54" printed over the lowest point's "54" when the two
+    values were equal or close. The number moved to its own row under the chart."""
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    chart = _function(cards, "    private func overnightChart(low: ChartPoint?) -> some View {".lstrip())
+    rule = chart[chart.index('RuleMark(y: .value("14-day average", usual))'):]
+    rule = rule[:rule.index("if let low {")]
+    assert ".annotation(" not in rule and "14-day avg" not in rule
+    plot_end = chart.index(".frame(height: hrHeight)\n            if let usual { AverageLineKey(value: usual) }")
+    assert plot_end < chart.index("ChartCaption(DashboardWording.Caption.overnightHR)")
+    key = _function(cards, "struct AverageLineKey: View {")
+    assert '"14-day avg\\u{00A0}\\(DashboardWording.number(value, decimals: 0))"' in key
+    assert "dash: [3, 3]" in key   # the same dash as the line it explains
+    assert ".lineLimit(" not in key and "minimumScaleFactor" not in key   # wraps at the largest sizes, never cut
+    # The lowest point's number stays under its dot; nothing else is written in the plot.
+    assert chart.count(".annotation(") == 1
 
 
 def test_a_unit_stays_with_its_number():
@@ -177,3 +198,61 @@ def test_the_other_charts_have_largest_text_screenshots():
     assert "default: proxy.scrollTo(screen, anchor: .top)" in scroll
     start = shots.index('content_size accessibility-extra-extra-extra-large')
     assert start < shots.index('shot "08f-') < shots.index('content_size large', start)
+
+
+def _blocks(code: str, opener: str):
+    """(start, end) of every `opener {` ... matching `}` in the code (braces counted, strings ignored)."""
+    at = 0
+    while (start := code.find(opener, at)) != -1:
+        i = code.index("{", start)
+        depth = 0
+        for j in range(i, len(code)):
+            if code[j] == "{":
+                depth += 1
+            elif code[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+        yield start, j + 1
+        at = j + 1
+
+
+OBSERVER = "\n.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }"
+
+
+def test_every_chart_measures_the_width_its_axis_is_given():
+    """Codex (PR 189): removing one chart's width observer, or passing `chartWidth: 0`, left every test
+    green, and at zero width the clock keeps every label. Each x axis that takes a width gets it from its
+    own chart: the next modifier after its `.chartXAxis` measures that chart, or a GeometryReader around
+    it gives `geo.size.width`."""
+    seen = 0
+    for path in sorted(APP.glob("*.swift")):
+        code = path.read_text(encoding="utf-8")
+        assert not re.search(r"chartWidth: (?:\d|CGFloat\(|\.zero)", code), path.name
+        for start, end in _blocks(code, ".chartXAxis {"):
+            axis = code[start:end]
+            widths = re.findall(r"chartWidth: ([\w.]+)", axis)
+            if not widths:
+                continue
+            seen += 1
+            line = code[code.rindex("\n", 0, start) + 1:start]
+            assert set(widths) in ({"chartWidth"}, {"geo.size.width"}), (path.name, widths)
+            if widths[0] == "chartWidth":
+                assert code.startswith("\n" + line + OBSERVER[1:], end), (path.name, axis[:80])
+            else:
+                reader = code.rfind("GeometryReader { geo in", 0, start)
+                assert reader != -1 and code.count("Chart {", reader, start) == 1, (path.name, axis[:80])
+    # Steps, battery (2), score rows, recovery, steps trend, week strip, both night charts, steps by hour
+    assert seen >= 9, seen
+
+
+def test_each_time_axis_keeps_its_gridlines():
+    """Codex (PR 189): removing the Steps or the Battery gridline passed. Each is checked on its own."""
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    grid = "AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))"
+    steps = next(cards[s:e] for s, e in _blocks(cards, ".chartXAxis {") if "thinnedLabels([0.0, 6.0, 12.0, 18.0]" in cards[s:e])
+    battery = _function(cards, "func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
+    for name, body, marks in (("steps", steps, "AxisMarks(values: [0.0, 6.0, 12.0, 18.0]) { _ in"),
+                              ("battery", battery, "AxisMarks(values: weeks) { _ in")):
+        assert body.count(grid) == 1, name
+        assert body.index(marks) < body.index(grid) < body.index(marks) + len(marks) + 80, name

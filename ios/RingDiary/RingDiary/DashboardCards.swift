@@ -1133,14 +1133,8 @@ struct LastNightCard: View {
                         RuleMark(y: .value("14-day average", usual))
                             .foregroundStyle(Ink.secondary.opacity(0.6))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            // Under the line at its right end, inside the plot: never over the y axis numbers,
-                            // and away from the lowest point's number, which sits under its dot (they ran
-                            // together at the largest text size).
-                            .annotation(position: .bottom, alignment: .trailing,
-                                        overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .plot))) {
-                                Text("14-day avg\u{00A0}\(DashboardWording.number(usual, decimals: 0))")
-                                    .font(DashFont.axis).foregroundStyle(Ink.secondary)
-                            }
+                        // Its number is in the key under the chart, not in the plot: inside the plot it could
+                        // print over the lowest point's number when the two are close (Codex, PR 189).
                     }
                     if let low {
                         PointMark(x: .value("Time", low.time), y: .value("Heart rate", low.value))
@@ -1170,8 +1164,31 @@ struct LastNightCard: View {
                     + (low.map { ". " + DashboardWording.lowestHeartRate($0.value, at: $0.iso) } ?? ""))
             }
             .frame(height: hrHeight)
+            if let usual { AverageLineKey(value: usual) }
             ChartCaption(DashboardWording.Caption.overnightHR)
         }
+    }
+}
+
+/// The key to the overnight chart's dashed line: a short dash and "14-day avg 49", on its own row under the
+/// plot, so it never meets the lowest point's number however close the two values are.
+struct AverageLineKey: View {
+    let value: Double
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: 0.5))
+                p.addLine(to: CGPoint(x: 18, y: 0.5))
+            }
+            .stroke(Ink.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            .frame(width: 18, height: 1)
+            Text("14-day avg\u{00A0}\(DashboardWording.number(value, decimals: 0))")
+                .font(DashFont.axis).foregroundStyle(Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Dashed line: 14-day average \(DashboardWording.number(value, decimals: 0)) bpm")
     }
 }
 
