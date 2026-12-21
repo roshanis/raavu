@@ -380,7 +380,7 @@ struct TodayView: View {
             .privacyCover(privacyMode)
             .allowsHitTesting(!waiting)
             .accessibilityHidden(waiting)
-        } else if dash.failed {
+        } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
             dayNotice(Self.readFailed, spinning: false)

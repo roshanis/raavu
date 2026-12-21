@@ -134,6 +134,12 @@ def _preflight(path) -> None:
         return  # can't be opened read-only (no file yet): the locked check still runs
     try:
         _check_format(look)
+    except NewerFormatError:
+        raise
+    except sqlite3.Error:
+        # A read-only look can't always read a WAL file (Apple's SQLite can't make the -shm file
+        # read-only): the check inside the locked read/write open still runs.
+        return
     finally:
         look.close()
 

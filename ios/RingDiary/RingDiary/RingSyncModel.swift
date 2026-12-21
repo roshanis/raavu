@@ -594,7 +594,7 @@ final class RingSyncModel: ObservableObject {
         guard !isDemo else { return }
         start()
         if syncProblem == .dataFromNewerVersion {
-            message = RingWording.dataFromNewerVersion  // no sync can start until Raavu is updated
+            message = nil  // no sync can start until Raavu is updated; the problem line already says so
             return
         }
         guard !exclusiveLinkUse else {
