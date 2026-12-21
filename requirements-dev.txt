@@ -3,3 +3,5 @@
 pytest>=9.2.0
 # Optional: without hypothesis, only tests/test_decoder_fuzz.py is skipped.
 hypothesis>=6.170.40
+# tests/test_release_safety.py reads .github/workflows/ci.yml as YAML.
+pyyaml>=6.0.2
