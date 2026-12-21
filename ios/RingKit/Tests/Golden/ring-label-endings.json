@@ -30,6 +30,10 @@
    "ring_minutes": 60
   },
   {
+   "label": "steps@ring+60",
+   "ring_minutes": 60
+  },
+  {
    "label": "steps:0@ring+0",
    "bad": true
   },
@@ -95,6 +99,10 @@
   },
   {
    "label": "big:sleep@ring+9999999999999999999999",
+   "bad": true
+  },
+  {
+   "label": "steps:0@\u0301ring+60",
    "bad": true
   }
  ],
@@ -172,6 +180,21 @@
    "steps": [
     "2025-06-19T01:00",
     "2025-06-20T07:30"
+   ]
+  },
+  {
+   "note": "no ':' in the label: routed on the base label 'steps', both sides; ring 1 h ahead",
+   "label": "steps@ring+60",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "432506212a010307002c01fa000000eb",
+    "432506212b020307002c01fa000000ed"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-21T10:30"
    ]
   }
  ]

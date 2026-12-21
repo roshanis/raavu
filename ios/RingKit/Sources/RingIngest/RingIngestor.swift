@@ -123,7 +123,7 @@ public struct RingIngestor {
         guard let parts = RingLabel.split(label) else { throw IngestError.badLabel(label) }
         let ringAt: WallMinute? = parts.ringMinutes.map { at.adding(minutes: $0) } ?? at
         guard let at = ringAt else { throw IngestError.badLabel(label) }
-        switch RingLabel.kind(of: label) {
+        switch RingLabel.kind(of: parts.base) {
         case "steps":
             return ["steps": try store.upsertSteps(Self.plausibleSteps(Self.notFuture(decoder.steps(packets), at: at) { $0.start }))]
         case "hr":

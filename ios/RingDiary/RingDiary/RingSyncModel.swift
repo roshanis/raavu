@@ -494,6 +494,8 @@ final class RingSyncModel: ObservableObject {
         if switchedRing {
             resetDeviceSyncState()
         } else {
+            // A first pin: a clock-set zone kept from before (0.5.2's Forget left it) is no ring's now.
+            if previousPin == nil { PhoneRingStore.forgetClockSet() }
             log = PhoneSyncLog(lastGoodSync: log.lastGoodSync, lastFullSync: log.lastFullSync, stepsReadAt: log.stepsReadAt,
                                yesterdaysStepsReadAt: log.yesterdaysStepsReadAt, nightRereads: log.nightRereads,
                                nightTriedAt: log.nightTriedAt, nightEndBeforeReread: log.nightEndBeforeReread)

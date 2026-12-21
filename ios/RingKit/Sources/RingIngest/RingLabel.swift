@@ -8,7 +8,7 @@
 //   big:<name>            big-data V2 frames/chunks; days_ago is relative to the moment the reply arrived
 //
 // Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
-// the phone's (raw_packets.synced_at) when the request went out, written only when it is not zero, after
+// the phone's when the reply began to arrive (raw_packets.synced_at, read with the same instant), written only when it is not zero, after
 // the phone's zone changed since it set the ring's clock (issue 191). A whole number of quarter hours, at
 // most 26 hours either way; any other "@" ending makes the label bad (the batch stays raw and is
 // reported). Ingest then reads synced_at on the ring's clock (synced_at plus the difference): big-data
@@ -46,15 +46,19 @@ public enum RingLabel: Hashable, Sendable {
     /// it has no ending). Nil for a malformed ending: anything after "@" but "ring", a sign and a whole
     /// number of quarter hours, not zero, at most `maxRingMinutes`.
     public static func split(_ label: String) -> (base: String, ringMinutes: Int?)? {
-        guard let at = label.firstIndex(of: "@") else { return (label, nil) }
-        let ending = label[label.index(after: at)...]
-        guard ending.hasPrefix("ring"), ending.count > 5 else { return nil }
-        let signed = ending.dropFirst(4)
-        guard let sign = signed.first, sign == "+" || sign == "-" else { return nil }
-        let digits = signed.dropFirst()
-        guard !digits.isEmpty, digits.count <= 4, digits.allSatisfy({ ("0"..."9").contains($0) }),
-              let n = Int(digits), n != 0, n <= maxRingMinutes, n % 15 == 0 else { return nil }
-        return (String(label[..<at]), sign == "-" ? -n : n)
+        // By bytes, as ingest.py splits: an "@" followed by a combining mark is still the delimiter.
+        let bytes = Array(label.utf8)
+        guard let at = bytes.firstIndex(of: UInt8(ascii: "@")) else { return (label, nil) }
+        let ending = bytes[(at + 1)...]
+        guard ending.count > 5, ending.prefix(4).elementsEqual("ring".utf8) else { return nil }
+        let sign = ending[at + 5]
+        guard sign == UInt8(ascii: "+") || sign == UInt8(ascii: "-") else { return nil }
+        let digits = ending.dropFirst(5)
+        guard !digits.isEmpty, digits.count <= 4,
+              digits.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+              let n = Int(String(decoding: digits, as: UTF8.self)), n != 0, n <= maxRingMinutes,
+              n % 15 == 0 else { return nil }
+        return (String(decoding: bytes[..<at], as: UTF8.self), sign == UInt8(ascii: "-") ? -n : n)
     }
 
     /// The label without its ending (the label itself when the ending is malformed).

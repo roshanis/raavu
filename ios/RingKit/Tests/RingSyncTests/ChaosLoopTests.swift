@@ -107,8 +107,7 @@ final class ChaosLoopTests: XCTestCase {
             let box = world.phoneShift
             let fake = world.fake
             fake.onWrite = { _ in if fake.writes.count == shift.atWrite { box.seconds = shift.seconds } }
-            // A whole day apart takes zones at both ends (UTC-12 and UTC+12).
-            let ringOffset = shift.seconds == 86_400 ? -12 * 3600 : shift.seconds == -86_400 ? 12 * 3600 : 0
+            let ringOffset = ChaosWorld.ringOffset(for: shift.seconds)
             let result = await world.engine(ringOffset: ringOffset).run()
             fake.onWrite = nil
             let at = "phone zone \(shift.seconds) s from request \(shift.atWrite)"
@@ -126,8 +125,22 @@ final class ChaosLoopTests: XCTestCase {
             }
             XCTAssertEqual(now.nights, reference.nights, "\(at): nights"
                            + ([-1, 1].contains { Self.moved(reference.nights, days: $0) == now.nights } ? " (a day off)" : ""))
-            // A replay of the stored replies dates them the same: the ring's time is in their labels.
-            _ = try world.history.reparse()
+            // The heart-rate days asked for were the ring's seven, each once.
+            let hrDays = fake.writes.compactMap { w -> String? in
+                if case .hrLog(let day) = w.command { return day.iso } else { return nil }
+            }
+            XCTAssertEqual(hrDays.sorted(), (0...6).map { SyncFixture.day($0).iso }.sorted(), "\(at): heart-rate days asked for")
+            // Every stored label ends in the difference in force when its reply arrived: none before a
+            // mid-sync move, the move's after it (and at least one has it).
+            let difference = -Int((Double(shift.seconds) / 900).rounded()) * 15
+            let endings = try world.history.database.connection.query("SELECT label FROM raw_packets ORDER BY id")
+                .compactMap { $0.first?.string }.map { RingLabel.split($0)?.ringMinutes ?? 0 }
+            XCTAssertTrue(endings.allSatisfy { $0 == 0 || $0 == difference }, "\(at): label endings \(Set(endings))")
+            XCTAssertTrue(endings.contains(difference), "\(at): no label carries the difference \(difference)")
+            if shift.atWrite == 0 { XCTAssertTrue(endings.allSatisfy { $0 == difference }, "\(at): every label") }
+            // A replay of the stored replies dates them the same, with no error: the difference is in the labels.
+            let replay = try world.history.reparse()
+            XCTAssertEqual(replay.errors, [], "\(at): replay errors")
             let replayed = try ChaosState.read(world.history.database)
             XCTAssertEqual(replayed.samples, now.samples, "\(at): the replay")
             XCTAssertEqual(replayed.nights, now.nights, "\(at): the replay's nights")
@@ -161,54 +174,138 @@ final class ChaosLoopTests: XCTestCase {
         let world = try ChaosWorld(round: 9200)
         defer { world.removeFiles() }
         let at = try XCTUnwrap(WallSecond(iso: "2026-11-10T23:59:58"))
-        func ringWall(_ ring: Int?, _ phone: Int?) -> String {
+        func ringWall(_ ring: Int?, _ phone: Int?) async -> String {
             let now = PhoneTime(wall: at, offsetSeconds: phone)
             let engine = SyncEngine(link: world.fake, history: world.history, markerMode: { .owner },
                                     wallNow: { SyncFixture.start },
                                     ringClock: RingClockZone(ringOffsetSeconds: ring, phoneNow: { now }))
-            return engine.ringWall(now).description
+            return await engine.ringWall(now).description
         }
         let same = at.description
-        XCTAssertEqual(ringWall(-6 * 3600, -6 * 3600), same)
-        XCTAssertEqual(ringWall(-6 * 3600, -5 * 3600), WallSecond(iso: "2026-11-10T22:59:58")!.description)
-        XCTAssertEqual(ringWall(-6 * 3600, 19_800), WallSecond(iso: "2026-11-10T12:29:58")!.description)
-        XCTAssertEqual(ringWall(19_800, -6 * 3600), WallSecond(iso: "2026-11-11T11:29:58")!.description)
-        XCTAssertEqual(ringWall(14 * 3600, -12 * 3600), WallSecond(iso: "2026-11-12T01:59:58")!.description, "26 hours: the most")
-        XCTAssertEqual(ringWall(nil, 19_800), same, "no clock set remembered")
-        XCTAssertEqual(ringWall(19_800, nil), same, "no phone offset")
-        XCTAssertEqual(ringWall(14 * 3600, -13 * 3600), same, "27 hours apart: no two zones are")
-        XCTAssertEqual(ringWall(-6 * 3600, -6 * 3600 + 7), same, "not a whole quarter hour")
-        XCTAssertEqual(ringWall(Int.max, Int.min), same, "no overflow trap")
-        XCTAssertEqual(ringWall(Int.min, 0), same)
-        XCTAssertEqual(ringWall(19 * 3600, 0), same, "no zone is 19 hours from UTC")
+        do { let got = await ringWall(-6 * 3600, -6 * 3600); XCTAssertEqual(got, same) }
+        do { let got = await ringWall(-6 * 3600, -5 * 3600); XCTAssertEqual(got, WallSecond(iso: "2026-11-10T22:59:58")!.description) }
+        do { let got = await ringWall(-6 * 3600, 19_800); XCTAssertEqual(got, WallSecond(iso: "2026-11-10T12:29:58")!.description) }
+        do { let got = await ringWall(19_800, -6 * 3600); XCTAssertEqual(got, WallSecond(iso: "2026-11-11T11:29:58")!.description) }
+        do { let got = await ringWall(14 * 3600, -12 * 3600); XCTAssertEqual(got, WallSecond(iso: "2026-11-12T01:59:58")!.description, "26 hours: the most") }
+        do { let got = await ringWall(nil, 19_800); XCTAssertEqual(got, same, "no clock set remembered") }
+        do { let got = await ringWall(19_800, nil); XCTAssertEqual(got, same, "no phone offset") }
+        do { let got = await ringWall(14 * 3600, -13 * 3600); XCTAssertEqual(got, same, "27 hours apart: no two zones are") }
+        do { let got = await ringWall(-6 * 3600, -6 * 3600 + 7); XCTAssertEqual(got, same, "not a whole quarter hour") }
+        do { let got = await ringWall(Int.max, Int.min); XCTAssertEqual(got, same, "no overflow trap") }
+        do { let got = await ringWall(Int.min, 0); XCTAssertEqual(got, same) }
+        do { let got = await ringWall(19 * 3600, 0); XCTAssertEqual(got, same, "no zone is 19 hours from UTC") }
     }
 
     /// Issue 191 (Codex on PR 192): the clock set's wall time and the phone's offset are read together and
-    /// returned once written, confirmed or not: a cancel after the write still reports it, unconfirmed.
-    func test_clockWrite_carriesItsOffsetAndIsReportedEvenWhenUnconfirmed() async throws {
-        let world = try ChaosWorld(round: 9300)
+    /// passed on as written, then again as the ring's answer settles it: acknowledged, sent with no reply
+    /// (the usual), rejected (an error reply), or unknown (cancel, disconnect, timeout). What the phone keeps
+    /// (`ClockWrite.kept`) is then the zone the next sync dates by: after a rejection the ring still keeps
+    /// its old zone, so the next sync must still date every reading right; after the others, the new one.
+    func test_clockWrite_eachOutcomeAndTheNextSyncDatesRight() async throws {
+        let reference = try await ChaosWorld.referenceState()
+        let east = 17 * 3600   // the phone flew from UTC-6 to UTC+11 since the last clock set: its date is a day on
+        let old = ChaosWorld.ringOffset(for: Int64(east))
+        let ways: [(name: String, outcome: ClockWrite.Outcome, reply: [FakeRing.Reply]?, cancel: Bool)] = [
+            ("acknowledged", .acknowledged, [.uart(SyntheticRing.packet(RingCommandID.setTime, []))], false),
+            ("silent", .sent, nil, false),
+            ("rejected", .rejected, [.uart(SyntheticRing.errorReply(RingCommandID.setTime))], false),
+            ("cancelled", .unconfirmed, nil, true),
+            ("disconnected", .unconfirmed, [.disconnect("chaos: gone after the clock set")], false)]
+        for way in ways {
+            let world = try ChaosWorld(round: 9300)
+            defer { world.removeFiles() }
+            world.phoneShift.reset()
+            world.phoneShift.seconds = Int64(east)
+            let fake = world.fake
+            if let reply = way.reply { fake.script(where: { if case .setTime = $0 { return true } else { return false } }, reply) }
+            let seen = ClockWriteLog()
+            let engine = world.engine(ringOffset: old, onClockWrite: { seen.add($0) })
+            if way.cancel { fake.onWrite = { command in if case .setTime = command { engine.cancel() } } }
+            let result = await engine.run(SyncOptions(setClock: true))
+            fake.onWrite = nil
+            let at = way.name
+            let writes = seen.all
+            XCTAssertEqual(writes.map(\.outcome), [.sending, way.outcome], "\(at): passed on as written, then settled once")
+            XCTAssertEqual(writes.first?.offsetSeconds, old + east, "\(at): the phone's offset with the wall")
+            XCTAssertEqual(writes.first?.previousOffsetSeconds, old, at)
+            XCTAssertEqual(result.clockWrite, writes.last, "\(at): the result carries the same")
+            let took = way.outcome == .acknowledged || way.outcome == .sent
+            let kept = try XCTUnwrap(writes.last).kept
+            XCTAssertEqual(kept.offsetSeconds, way.outcome == .rejected ? old : old + east, "\(at): zone kept")
+            XCTAssertEqual(kept.log, took, "\(at): logged")
+            XCTAssertEqual(kept.day == nil, !took, "\(at): day cleared, so the next full sync sets the clock")
+
+            // The next sync on a fresh phone that holds only `kept`, the phone still 3 hours east. The ring
+            // keeps the old zone after a rejection, the new one otherwise (for "unconfirmed", the likely
+            // case: the write went out). Every reading must land on its own date.
+            let ringNow = way.outcome == .rejected ? old : old + east
+            let next = try ChaosWorld(round: 9310)
+            defer { next.removeFiles() }
+            next.phoneShift.reset()
+            next.phoneShift.seconds = Int64(old + east - ringNow)
+            let synced = await next.engine(ringOffset: kept.offsetSeconds, phoneBase: ringNow).run()
+            XCTAssertEqual(synced.outcome, .complete, "\(at): the next sync")
+            let state = try ChaosState.read(next.history.database)
+            XCTAssertEqual(state.samples, reference.samples, "\(at): the next sync's readings")
+            XCTAssertEqual(state.nights, reference.nights, "\(at): the next sync's nights")
+        }
+    }
+
+    /// Issue 191 (Codex on PR 192): a reply's receipt time is when it began to arrive, not after the quiet
+    /// gap and settle wait. A temperature reply holding only yesterday's frame arrives at 23:59:58; its wait
+    /// ends 4 seconds later, after midnight. Dated from the arrival, its readings stay on yesterday's date.
+    /// The same sync crosses midnight, so the pull is not whole and the clock is not set.
+    func test_receiptIsWhenTheReplyArrived_andAPullAcrossMidnightSetsNoClock() async throws {
+        // When the temperature request goes out in an ordinary sync, by the fake's clock.
+        let probe = try ChaosWorld(round: 9500)
+        defer { probe.removeFiles() }
+        let probeFake = probe.fake
+        let sentAt = ElapsedBox()
+        probeFake.onWrite = { command in if command == .v2(.temperature) { sentAt.set(probeFake.clock.elapsed) } }
+        _ = await probe.engine().run()
+        let t = try XCTUnwrap(sentAt.value).components.seconds
+
+        let world = try ChaosWorld(round: 9501)
+        defer { world.removeFiles() }
+        let fake = world.fake
+        fake.script(.v2(.temperature), SyntheticRing.chunks(SyntheticRing.temperatureFrame(daysAgo: 1)).map { .bigData($0) })
+        world.phoneShift.reset()
+        world.phoneShift.seconds = 16 * 3600 - 2 - t   // the phone (and ring) at 23:59:58 when it goes out
+        let shift = Int((Double(16 * 3600 - 2 - t) / 900).rounded()) * 900
+        let result = await world.engine(ringOffset: -6 * 3600, phoneBase: -6 * 3600 - shift).run(SyncOptions(setClock: true))
+        let rows = try world.history.database.connection.query(
+            "SELECT synced_at FROM raw_packets WHERE label LIKE 'big:%' ORDER BY id DESC LIMIT 1")
+        XCTAssertEqual(rows.first?.first?.string, "2026-11-10T23:59", "receipt time: the arrival")
+        let yesterday = SyncFixture.day(1).iso
+        let want = try await ChaosWorld.referenceState().samples.filter { $0.kind == "temp" && $0.ts.hasPrefix(yesterday) }
+        let got = try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }
+        XCTAssertFalse(want.isEmpty)
+        XCTAssertEqual(got, want, "yesterday's frame on yesterday's date")
+        XCTAssertNil(result.clockSetTo, "a pull across the ring's midnight sets no clock")
+        XCTAssertNil(result.clockWrite)
+    }
+
+    /// Issue 191 (Codex on PR 192): with no zone remembered (a reinstall), the ring's clock is taken as the
+    /// phone's at the start of the sync, so a zone change during it is still followed.
+    func test_finding6_noZoneRememberedButAChangeMidSyncIsFollowed() async throws {
+        let reference = try await ChaosWorld.referenceState()
+        let world = try ChaosWorld(round: 9400)
         defer { world.removeFiles() }
         world.phoneShift.reset()
-        world.phoneShift.seconds = 3 * 3600   // the phone flew 3 hours east since the last clock set
-        let options = SyncOptions(setClock: true)
-        let done = await world.engine().run(options)
-        XCTAssertEqual(done.outcome, .complete)
-        let write = try XCTUnwrap(done.clockWrite)
-        XCTAssertTrue(write.confirmed)
-        XCTAssertEqual(write.wall, done.clockSetTo)
-        XCTAssertEqual(write.offsetSeconds, ChaosWorld.zone + 3 * 3600)
-
-        // The sync is cancelled right after the clock set goes out: no reply confirms it.
-        let fake = world.fake
-        let engine = world.engine()
-        fake.onWrite = { command in if case .setTime = command { engine.cancel() } }
-        let cancelled = await engine.run(options)
+        let box = world.phoneShift, fake = world.fake
+        let move = Int64(17 * 3600)   // UTC-6 to UTC+11 at request 12
+        fake.onWrite = { _ in if fake.writes.count == 12 { box.seconds = move } }
+        let result = await world.engine(ringOffset: nil, phoneBase: -6 * 3600).run()
         fake.onWrite = nil
-        XCTAssertEqual(cancelled.outcome, .cancelled)
-        XCTAssertNil(cancelled.clockSetTo)
-        let sent = try XCTUnwrap(cancelled.clockWrite, "a written clock set is reported")
-        XCTAssertFalse(sent.confirmed)
-        XCTAssertEqual(sent.offsetSeconds, ChaosWorld.zone + 3 * 3600)
+        XCTAssertEqual(result.outcome, .complete)
+        XCTAssertTrue(box.applied)
+        let now = try ChaosState.read(world.history.database)
+        XCTAssertEqual(now.samples, reference.samples, "every reading on its own date")
+        XCTAssertEqual(now.past, reference.past, "nothing replaced")
+        XCTAssertEqual(now.nights, reference.nights)
+        let replay = try world.history.reparse()
+        XCTAssertEqual(replay.errors, [])
+        XCTAssertEqual(try ChaosState.read(world.history.database).samples, now.samples, "the replay")
     }
 
     private static func shifted(_ ts: String, days: Int) -> String {
@@ -450,23 +547,37 @@ final class ChaosWorld {
         try history.database.enableWAL()
     }
 
-    /// The UTC offset the ring's clock was set in, unless a test gives another; only differences matter,
-    /// and UTC leaves room for every real shift either way (an offset over 18 hours is no zone's).
-    static let zone = 0
+    /// The UTC offset the ring's clock was set in when a test gives none (no shift).
+    static let zone = -6 * 3600
 
-    func engine(ringOffset: Int = ChaosWorld.zone, onProgress: (@Sendable (SyncProgress) -> Void)? = nil) -> SyncEngine {
+    /// The zone the ring's clock keeps for a test whose phone moves `shift` seconds from it: both offsets
+    /// real ones (UTC-12 to UTC+14), the ring at UTC-6 or UTC+1 where that allows.
+    static func ringOffset(for shift: Int64) -> Int {
+        let move = Int((Double(shift) / 900).rounded()) * 900
+        if move >= 0 { return -6 * 3600 + move <= 14 * 3600 ? -6 * 3600 : 14 * 3600 - move }
+        return 3600 + move >= -12 * 3600 ? 3600 : -12 * 3600 - move
+    }
+
+    /// `ringOffset`: the zone the phone believes the ring keeps (nil: none remembered). `phoneBase`: the
+    /// phone's offset before any shift (the ring's real zone; `ringOffset` when not given). The phone's
+    /// offset is `phoneBase` plus the shift, rounded to a quarter hour.
+    func engine(ringOffset: Int? = ChaosWorld.zone, phoneBase: Int? = nil,
+                onProgress: (@Sendable (SyncProgress) -> Void)? = nil,
+                onClockWrite: (@Sendable (ClockWrite) -> Void)? = nil) -> SyncEngine {
         let clock = fake.clock
         let shift = phoneShift
         // The ring's clock was set in the fixture's zone; a shift is the phone's zone changing since.
         // Zones move in whole quarter hours: the offset moves by the shift rounded to one, and any seconds
         // left over are the phone's clock being that far off the ring's.
-        let wall = { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) }
+        let wall: @Sendable () -> WallSecond = { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) }
+        let base = phoneBase ?? ringOffset ?? 0
         let zone = RingClockZone(ringOffsetSeconds: ringOffset, phoneNow: {
-            PhoneTime(wall: wall(), offsetSeconds: ringOffset + Int((Double(shift.seconds) / 900).rounded()) * 900)
+            PhoneTime(wall: wall(), offsetSeconds: base + Int((Double(shift.seconds) / 900).rounded()) * 900)
         })
         return SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
                           markerMode: { .owner }, wallNow: wall,
-                          ringClock: zone, clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress)
+                          ringClock: zone, clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress,
+                          onClockWrite: onClockWrite)
     }
 
     func plainSync() async -> SyncResult {
@@ -491,7 +602,8 @@ final class ChaosWorld {
             fake.script(command, ChaosWorld.replies(for: command, fault: fault, rng: &rng))
         }
         let progress = ChaosProgress(history: history)
-        let engine = self.engine(onProgress: progress.record)
+        let engine = self.engine(ringOffset: ChaosWorld.ringOffset(for: trouble.clockShift?.seconds ?? 0),
+                                 onProgress: progress.record)
         let kills = KillBox()
         let fakeRef = fake
         let dbPath = path
@@ -767,6 +879,22 @@ final class ChaosProgress: @unchecked Sendable {
 
 /// The phone clock's distance from the ring's, read by the engine's wall clock. `applied` says whether a
 /// move was made in the last sync.
+/// A virtual time, set from a write callback.
+final class ElapsedBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Duration?
+    var value: Duration? { lock.lock(); defer { lock.unlock() }; return _value }
+    func set(_ v: Duration) { lock.lock(); if _value == nil { _value = v }; lock.unlock() }
+}
+
+/// The clock sets a sync passed on, in order.
+final class ClockWriteLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var writes: [ClockWrite] = []
+    var all: [ClockWrite] { lock.lock(); defer { lock.unlock() }; return writes }
+    func add(_ write: ClockWrite) { lock.lock(); writes.append(write); lock.unlock() }
+}
+
 final class ShiftBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _seconds: Int64 = 0

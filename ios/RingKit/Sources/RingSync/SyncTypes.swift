@@ -462,18 +462,49 @@ public enum SyncPlan {
     }
 }
 
-/// A clock set the sync wrote to the ring (`SyncResult.clockWrite`).
+/// A clock set the sync wrote to the ring (`SyncResult.clockWrite`, and `SyncEngine`'s `onClockWrite` as it
+/// happens).
 public struct ClockWrite: Sendable, Equatable {
+    public enum Outcome: String, Sendable, Equatable {
+        /// Written; no answer yet. The ring may already have taken it.
+        case sending
+        /// The ring answered with its set-time reply.
+        case acknowledged
+        /// The ring sent no reply in time, which the set-time request allows: the usual success.
+        case sent
+        /// The ring answered with an error reply: it kept its old clock.
+        case rejected
+        /// The wait ended without an answer some other way (timeout, stall, cancel, disconnect): unknown.
+        case unconfirmed
+    }
+
     /// The wall time written.
     public var wall: WallSecond
     /// The phone's UTC offset when `wall` was read, when known.
     public var offsetSeconds: Int?
-    /// Whether the ring's reply confirmed it.
-    public var confirmed: Bool
+    /// The offset the ring's clock was taken to keep before this write (`RingClockZone.ringOffsetSeconds`).
+    public var previousOffsetSeconds: Int?
+    public var outcome: Outcome
 
-    public init(wall: WallSecond, offsetSeconds: Int?, confirmed: Bool) {
+    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, outcome: Outcome) {
         self.wall = wall
         self.offsetSeconds = offsetSeconds
-        self.confirmed = confirmed
+        self.previousOffsetSeconds = previousOffsetSeconds
+        self.outcome = outcome
+    }
+
+    /// What the phone keeps about the ring's clock after this write: the day of the last clock set the
+    /// ring took (nil: the next full sync sets the clock again), the offset its clock keeps, and whether
+    /// the write goes in the clock-set log. Written but unanswered (or the app stopped before the answer):
+    /// the ring most likely took it, so its offset is kept, and the day is cleared so the clock is set
+    /// again. Rejected: the ring kept its old clock, so the previous offset stays. Pure, so it is tested
+    /// through the next sync (`ChaosLoopTests`).
+    public var kept: (day: String?, offsetSeconds: Int?, log: Bool) {
+        let offset = offsetSeconds ?? previousOffsetSeconds
+        switch outcome {
+        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, true)
+        case .sending, .unconfirmed: return (nil, offset, false)
+        case .rejected: return (nil, previousOffsetSeconds, false)
+        }
     }
 }

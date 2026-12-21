@@ -158,7 +158,8 @@ actor PhoneRingStore {
                                 markerMode: { PhoneRingStore.markerMode() },
                                 wallNow: { PhoneRingStore.wallNow() },
                                 ringClock: PhoneRingStore.ringClockZone(),
-                                onProgress: progress)
+                                onProgress: progress,
+                                onClockWrite: { PhoneRingStore.recordClockWrite($0) })
         running.set(engine)
         defer { running.set(nil) }
         let options: SyncOptions
@@ -169,7 +170,6 @@ actor PhoneRingStore {
                                   setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight)
         }
         let result = await engine.run(options)
-        if let write = result.clockWrite { PhoneRingStore.recordClockWrite(write) }
         return result
     }
 
@@ -232,14 +232,21 @@ actor PhoneRingStore {
         return PhoneTime(wall: wall, offsetSeconds: zone.secondsFromGMT(for: now))
     }
 
-    /// Records a clock set the sync wrote (`SyncResult.clockWrite`), with the phone's UTC offset read with
-    /// the time written. A confirmed one is recorded as before (`recordClockSet`). An unconfirmed one (no
-    /// reply, or the sync was cancelled) may still have reached the ring, so its offset is kept as the
-    /// ring's zone, and the day is cleared so the next full sync sets the clock again.
+    /// Keeps a clock set the sync wrote, as it happens (`SyncEngine`'s `onClockWrite`: once when written,
+    /// once more when the ring's answer settles it), so it holds even if the app is stopped mid-sync.
+    /// `ClockWrite.kept` decides: one the ring took goes in the log with its day and offset
+    /// (`recordClockSet`); one written but not answered keeps its offset and clears the day, so the next
+    /// full sync sets the clock again; a rejected one puts back the offset from before and clears the day.
     static func recordClockWrite(_ write: ClockWrite) {
-        let offset = write.offsetSeconds ?? TimeZone.current.secondsFromGMT(for: Date())
-        recordClockSet(wall: write.wall, offset: offset)
-        if !write.confirmed { UserDefaults.standard.removeObject(forKey: clockDayKey) }
+        let kept = write.kept
+        if kept.log, let offset = kept.offsetSeconds {
+            recordClockSet(wall: write.wall, offset: offset)
+            return
+        }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: clockDayKey)
+        if let offset = kept.offsetSeconds { defaults.set(offset, forKey: clockOffsetKey) }
+        else { defaults.removeObject(forKey: clockOffsetKey) }
     }
 
     /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.

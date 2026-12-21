@@ -34,7 +34,7 @@ final class LabelEndingGoldenTests: XCTestCase {
 
     func testTheTwentyFourHourCheckCountsOnTheRingsClockLiveAndOnReparse() throws {
         let cases = try Golden.load("ring-label-endings.json")["replays"].array
-        XCTAssertEqual(cases.count, 5)
+        XCTAssertEqual(cases.count, 6)
         for c in cases {
             let label = try XCTUnwrap(c["label"].string)
             let at = try XCTUnwrap(c["synced_at"].string.flatMap(WallMinute.init(iso:)))

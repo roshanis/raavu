@@ -10,7 +10,7 @@ Labels (as stored in raw_packets):
                         the moment the reply arrived (not the sync start)
 
 Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
-the phone's (synced_at) when the request went out. The phone writes it only when it is not zero, after
+the phone's when the reply began to arrive (synced_at, read with the same instant). The phone writes it only when it is not zero, after
 its zone changed since it set the ring's clock (issue 191). It is a whole number of quarter hours, at
 most 26 hours either way; any other "@" ending is a bad label (ValueError: the batch stays raw and is
 reported). `at` is then read on the ring's clock (synced_at plus the difference). Part of database
