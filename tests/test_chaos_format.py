@@ -173,9 +173,7 @@ def test_finding5_no_room_for_the_private_copy_changes_nothing(tmp_path, monkeyp
     blocker = tmp_path / "not-a-folder"
     blocker.write_bytes(b"x")
     monkeypatch.setattr(tempfile, "tempdir", str(blocker / "inner"))
-    # Refused before anything is opened for writing. (store.py raises the temporary folder's own OSError
-    # here, when the folder itself can't be made, and FormatUnknownError when the copy can't be.)
-    with pytest.raises((store.FormatUnknownError, OSError)):
+    with pytest.raises(store.FormatUnknownError):
         store.connect(path)
     assert _snapshot(path) == before
     monkeypatch.undo()
