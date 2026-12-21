@@ -695,8 +695,9 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
                 return SyntheticRing.heartRateLogNoData().map { .uart($0) }
             }
             return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
-        case .hrv:
-            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30).map { .uart($0) }
+        case .hrv(let daysAgo):
+            // Each day its own values, so a reading saved on the wrong day shows (issue 191).
+            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(daysAgo, 30))).map { .uart($0) }
         case .stress:
             return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .settingsRead(let kind):

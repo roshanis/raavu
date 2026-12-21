@@ -92,18 +92,22 @@ final class ChaosLoopTests: XCTestCase {
     /// for the phone's days, so one of the ring's days can go unread; a move mid-sync can date later
     /// requests a day on, so two days' readings land on one date (one lost); and a reply dated before the
     /// move can be checked against the moved receipt time, so its last hours count as "in the future".
-    /// Each case checks that its clock move happened, then compares every saved reading and night with
-    /// the reference. Anything outside the gap fails at once: a kind with its own dates (steps, calories,
-    /// distance) changed, heart rate saved on a day it wasn't read for (it carries explicit dates: it may
-    /// only lose rows), a reading not in the reference even a day off, the past tables changed. For the
-    /// "days ago" kinds and nights the skip only counts, per kind, the reference rows missing and the
-    /// extra rows: it does not check them exactly, so it can't tell a whole-day move from other loss.
-    /// PR 192 (the fix) replaces this test with one that compares every row exactly. The random loop uses
-    /// only clock moves that keep the phone's date.
+    /// Each case checks that its clock move happened, then checks every saved row exactly, as far as the gap
+    /// allows: kinds with their own dates (steps, calories, distance) and the past tables unchanged; heart
+    /// rate exactly the reference's rows on the days asked for that the ring keeps; sleep (with its stages),
+    /// SpO2 and temperature each exactly the reference's whole set, unchanged or moved by one day; HRV and
+    /// stress the same, except in the one case each where the docs name a loss (+17 h at request 12: 48 HRV;
+    /// −13 h at request 10: 9 stress), where what is saved must be reference rows a day off at most and
+    /// exactly that many must be missing. Then it skips, listing what moved. PR 192 (the fix) replaces this
+    /// test with one that compares every row with the reference unmoved. The random loop uses only clock
+    /// moves that keep the phone's date.
     func test_finding6_knownGap_aPhoneDateOffTheRingsMovesTheDates() async throws {
         let reference = try await ChaosWorld.referenceState()
         let cases: [(atWrite: Int, seconds: Int64)] = [(0, -13 * 3600), (0, 17 * 3600), (0, -86_400), (0, 86_400),
                                                          (10, -13 * 3600), (12, 17 * 3600)]
+        // The losses the docs name (CHAOS.md finding 6), by case index and kind.
+        let namedLoss: [Int: (kind: String, rows: Int)] = [4: ("stress", 9), 5: ("hrv", 48)]
+        let ringDays = Set((0...6).map { SyncFixture.day($0) })
         var moved: [String] = []
         for (i, shift) in cases.enumerated() {
             let world = try ChaosWorld(round: 9000 + i)
@@ -119,42 +123,95 @@ final class ChaosLoopTests: XCTestCase {
             XCTAssertEqual(result.outcome, .complete, at)
             XCTAssertTrue(box.applied, "\(at): the clock move never happened")
             let now = try ChaosState.read(world.history.database)
-            XCTAssertEqual(now.past, reference.past, "\(at): the past readings changed")
+            // The past tables change only where a reading was replaced by another day's on the same time
+            // (the store keeps the replaced one there): the named HRV loss, checked below.
+            let extraPast = now.past.subtracting(reference.past)
+            XCTAssertTrue(reference.past.isSubset(of: now.past), "\(at): past readings were removed")
+            if namedLoss[i]?.kind != "hrv" { XCTAssertTrue(extraPast.isEmpty, "\(at): the past readings changed") }
             XCTAssertEqual(now.pastNights, reference.pastNights, "\(at): the past nights changed")
-            for kind in Set(reference.samples.map(\.kind)).union(now.samples.map(\.kind)).sorted() {
+            // Heart rate: exactly the reference's rows on the days asked for that the ring keeps.
+            let asked = Set(fake.writes.compactMap { w -> RingDay? in
+                if case .hrLog(let day) = w.command { return day } else { return nil }
+            })
+            let hrDays = Set(asked.intersection(ringDays).map(\.iso))
+            let wantHR = reference.samples.filter { $0.kind == "hr" && hrDays.contains(String($0.ts.prefix(10))) }
+            let gotHR = now.samples.filter { $0.kind == "hr" }
+            XCTAssertEqual(gotHR, wantHR, "\(at): heart rate: \(wantHR.subtracting(gotHR).count) missing, "
+                           + "\(gotHR.subtracting(wantHR).count) not asked for or not the ring's")
+            if gotHR != reference.samples.filter({ $0.kind == "hr" }) {
+                moved.append("\(at): hr \(reference.samples.filter { $0.kind == "hr" }.count - gotHR.count) rows unread")
+            }
+            for kind in Set(reference.samples.map(\.kind)).union(now.samples.map(\.kind)).sorted() where kind != "hr" {
                 let want = reference.samples.filter { $0.kind == kind }
                 let got = now.samples.filter { $0.kind == kind }
                 if got == want { continue }
-                // Only the kinds dated from the phone's date may differ. Nothing saved may be made up or
-                // changed: every reading is a reference reading at the same time of day, at most a day off.
                 guard Self.phoneDated.contains(kind) else {
                     XCTFail("\(at): \(kind) changed (\(want.subtracting(got).count) missing, "
                             + "\(got.subtracting(want).count) not in the reference)")
                     continue
                 }
-                if kind == "hr" {
-                    XCTAssertTrue(got.isSubset(of: want), "\(at): heart rate saved on a day it wasn't read for")
-                } else {
+                let shifts = [-1, 1].filter { Self.moved(want, days: $0) == got }
+                let direction = shift.seconds > 0 ? 1 : -1
+                if let d = shifts.first {
+                    moved.append("\(at): \(kind) all \(d > 0 ? "a day on" : "a day back")")
+                } else if shift.atWrite > 0, let days = Self.daysMovedAsBlocks(want, got, days: direction) {
+                    // Mid-sync: the replies asked for after the move are dated a day on (or back), whole days.
+                    moved.append("\(at): \(kind) \(days) of \(Set(want.map { $0.ts.prefix(10) }).count) days "
+                                 + (direction > 0 ? "a day on" : "a day back"))
+                } else if let loss = namedLoss[i], loss.kind == kind {
                     let known = Set([-1, 0, 1].flatMap { Self.moved(want, days: $0) })
-                    XCTAssertTrue(got.subtracting(known).isEmpty,
-                                  "\(at): \(kind): \(got.subtracting(known).count) rows not in the reference even a day off")
+                    XCTAssertTrue(got.isSubset(of: known), "\(at): \(kind): \(got.subtracting(known).count) rows not in the reference even a day off")
+                    XCTAssertEqual(want.count - got.count, loss.rows, "\(at): \(kind): the loss the docs name")
+                    if kind == "hrv" {
+                        // Two days' replies on one date: the later one replaced the earlier, which the store
+                        // kept in past_samples, each at a time still saved.
+                        XCTAssertEqual(extraPast.count, loss.rows, "\(at): the replaced HRV readings kept")
+                        XCTAssertTrue(extraPast.allSatisfy { p in p.kind == "hrv" && known.contains(p)
+                                                             && got.contains { $0.ts == p.ts } },
+                                      "\(at): past rows that are not replaced HRV readings")
+                    }
+                    moved.append("\(at): \(kind) \(want.count - got.count) rows "
+                                 + (kind == "hrv" ? "replaced (kept in past_samples)" : "lost"))
+                } else {
+                    XCTFail("\(at): \(kind) is neither the reference's whole set nor it moved a day "
+                            + "(\(want.subtracting(got).count) missing, \(got.subtracting(want).count) extra)")
                 }
-                moved.append("\(at): \(kind) \(want.subtracting(got).count) reference rows missing, "
-                             + "\(got.subtracting(want).count) extra rows")
             }
             if now.nights != reference.nights {
-                let known = Set([-1, 0, 1].flatMap { Self.moved(reference.nights, days: $0) })
-                XCTAssertTrue(now.nights.subtracting(known).isEmpty, "\(at): a night not in the reference even a day off")
-                moved.append("\(at): nights \(reference.nights.subtracting(now.nights).count) missing, "
-                             + "\(now.nights.subtracting(reference.nights).count) extra")
+                let shifts = [-1, 1].filter { Self.moved(reference.nights, days: $0) == now.nights }
+                XCTAssertFalse(shifts.isEmpty, "\(at): the nights are neither the reference's nor them moved a day "
+                               + "(\(now.nights.count) saved, \(reference.nights.count) in the reference)")
+                moved.append("\(at): nights moved \(shifts.first.map(String.init) ?? "?") day")
             }
         }
         try XCTSkipIf(!moved.isEmpty, "known gap (issue 191, fixed in PR 192): \(moved.joined(separator: "; "))")
     }
 
-    /// The kinds whose dates come from the phone's date: heart rate (which days are asked for) and the
-    /// "days ago" kinds.
-    private static let phoneDated: Set<String> = ["hr", "hrv", "stress", "spo2", "temp"]
+    /// When `got` is `want` with some of its days moved `days` days as whole blocks and nothing else (no row
+    /// lost, made up or changed), how many days moved; otherwise nil.
+    private static func daysMovedAsBlocks(_ want: Set<ChaosState.Sample>, _ got: Set<ChaosState.Sample>,
+                                          days: Int) -> Int? {
+        let byDay = Dictionary(grouping: want) { String($0.ts.prefix(10)) }
+        var rebuilt = Set<ChaosState.Sample>()
+        var count = 0
+        for (_, rows) in byDay {
+            let block = Set(rows)
+            let shifted = moved(block, days: days)
+            if block.isSubset(of: got) && !(shifted.isSubset(of: got) && shifted != block) {
+                rebuilt.formUnion(block)
+            } else if shifted.isSubset(of: got) {
+                rebuilt.formUnion(shifted)
+                count += 1
+            } else {
+                return nil
+            }
+        }
+        guard rebuilt == got, rebuilt.count == want.count, count > 0 else { return nil }
+        return count
+    }
+
+    /// The kinds dated from the phone's date ("days ago"); heart rate is checked on its own.
+    private static let phoneDated: Set<String> = ["hrv", "stress", "spo2", "temp"]
 
     private static func shifted(_ ts: String, days: Int) -> String {
         guard let m = WallMinute(iso: ts), let s = m.adding(minutes: days * 1440) else { return "?" + ts }
@@ -508,7 +565,7 @@ final class ChaosWorld {
         case .battery: return [.uart(SyntheticRing.battery(BatteryStatus(percent: 76, charging: false)))]
         case .activity(let d): return SyntheticRing.activity(day: today.adding(days: -d)).map { .uart($0) }
         case .hrLog(let day): return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
-        case .hrv: return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30).map { .uart($0) }
+        case .hrv(let d): return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(d, 30))).map { .uart($0) }
         case .stress: return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .v2(.sleep): return SyntheticRing.chunks(SyntheticRing.sleepFrame()).map { .bigData($0) }
         case .v2(.spo2): return SyntheticRing.chunks(SyntheticRing.spo2Frame()).map { .bigData($0) }

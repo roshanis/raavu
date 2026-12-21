@@ -74,14 +74,16 @@ def _base(path, rng, count):
 def _content(db):
     """Every sample {"kind ts": value}, every raw reply row and the format. A failed query raises."""
     samples = {f"{k} {t}": v for k, t, v in db.execute("SELECT kind, ts, value FROM samples")}
-    raw = set(db.execute("SELECT label, hex FROM raw_packets"))
+    # Whole rows in order: a replay reads them by id, time and batch, so a renumbered, re-timed or doubled
+    # reply counts as a change.
+    raw = db.execute("SELECT id, synced_at, label, hex, batch FROM raw_packets ORDER BY id").fetchall()
     return samples, raw, db.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _base_raw(readings) -> set:
-    """The raw reply row `_base` wrote, from its stress readings' count (an empty file has none)."""
+def _base_raw(readings) -> list:
+    """The raw reply row `_base` wrote, whole, from its stress readings' count (an empty file has none)."""
     count = sum(1 for k in readings if k.startswith("stress "))
-    return {("hr:2026-01-01", f"15{count % 256:02x}")} if count else set()
+    return [(1, "2026-01-01T00:00", "hr:2026-01-01", f"15{count % 256:02x}", 1)] if count else []
 
 
 def _raw(path):
