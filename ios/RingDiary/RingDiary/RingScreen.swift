@@ -62,7 +62,6 @@ struct RingScreen: View {
 
                     RingSettingsSection()
 
-
                     HealthSection()
 
                     DoctorReportSection()

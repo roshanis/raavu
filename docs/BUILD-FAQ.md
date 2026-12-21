@@ -103,7 +103,7 @@ The $99 a year developer account would make the signature last a year.
 
 The biggest one: for 2 days the ring would not connect. We were working with the ring from the Mac. In the end we found the Mac had paired the ring as an input device, like a mouse or keyboard, and kept holding it. While the Mac held it, the ring stopped showing up. Now the app asks only for the ring's data service. Smaller things:
 
-- Apple's on-phone AI copied my example notes. 17 of 30 test notes passed and I needed 27, so it's off by default.
+- Apple's on-phone AI copied my example notes. 17 of 30 test notes passed and I needed 27, so it stayed off by default, and in 0.6.0 it was removed.
 - With a free Apple ID the app has to be reinstalled every 7 days.
 - GitHub Actions stopped for a while over billing, so tests ran in the cloud and on the Mac.
 - Once we hit a usage limit and a thread stopped for 22 hours.
@@ -114,7 +114,7 @@ The biggest one: for 2 days the ring would not connect. We were working with the
 
 **What does Claude see in the morning note?** Nothing from the phone. The phone's note uses fixed rules. Earlier I tried a Claude note from the Mac with my own key. It got a few phrases about the night, without the numbers. That Mac feature is removed.
 
-**Why not run the AI on the phone?** I tried Apple's on-device model so nothing would leave the phone. Replies took under 2.5 seconds, but it copied the examples in its instructions. When I took the examples out, it copied the instructions instead. It's in the app as a switch, off by default.
+**Why not run the AI on the phone?** I tried Apple's on-device model so nothing would leave the phone. Replies took under 2.5 seconds, but it copied the examples in its instructions. When I took the examples out, it copied the instructions instead. It was a switch, off by default, until 0.6.0 removed it. The note is always the plain one now.
 
 **Is the ring secure?** Not fully. The R09 has no pairing security. Someone nearby with the right software could read its stored history while it isn't connected to your phone. The docs say this.
 
