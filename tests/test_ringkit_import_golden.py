@@ -165,6 +165,19 @@ def test_reference_refuses_bad_files(tmp_path):
     db.commit()
     db.close()
     assert _refused(tool, tmp_path, newer, "newer_format").detail == tool.store.FORMAT_VERSION + 1
+    # Codex: the source is checked before the phone's database is opened, so a refused file neither
+    # creates nor changes (numbers, migrates) the destination.
+    absent = tmp_path / "absent" / "phone.db"
+    absent.parent.mkdir()
+    with pytest.raises(tool.ImportRefused):
+        tool.reference_import(absent, newer, "2026-11-16T07:30")
+    assert not absent.exists()
+    old = tmp_path / "old-phone.db"
+    sqlite3.connect(old).execute("CREATE TABLE t (x)").connection.close()
+    old_before = old.read_bytes()
+    with pytest.raises(tool.ImportRefused):
+        tool.reference_import(old, newer, "2026-11-16T07:30")
+    assert old.read_bytes() == old_before
     phone = _ring_file(tmp_path / "own.db")
     with pytest.raises(tool.ImportRefused) as same:
         tool.reference_import(phone, tmp_path / "." / "own.db", "2026-11-16T07:30")
