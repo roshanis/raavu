@@ -80,8 +80,6 @@ public actor SyncEngine {
         let startedAtWall = wallNow()
         let started = clock.elapsed
         let state = RunState(mode: effectiveMode)
-        state.startedAtWall = startedAtWall.minute
-        state.startedElapsed = started
         guard !running else {
             return result(state, options: options, startedAt: startedAtWall.minute, started: started,
                           failure: .alreadyRunning)
@@ -318,7 +316,6 @@ public actor SyncEngine {
 
         report(.request(command), state)
         let requestedAt = wallNow().minute
-        let requestedElapsed = clock.elapsed
         do {
             try await link.write(request)
         } catch let error as RingLinkError {
@@ -386,13 +383,7 @@ public actor SyncEngine {
         }
 
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
-        if command == .activity(daysAgo: 0),
-           let phoneNow = state.ringClockMinute(at: requestedElapsed, offsetDays: 0),
-           let offset = RingDayOffset.days(activityPackets: wait.packets, phoneDay: phoneNow.ringDay) {
-            state.ringDayOffset = offset
-        }
-        let rows = try store(command, packets: wait.packets, requestedAt: requestedAt,
-                             requestedElapsed: requestedElapsed, state: state, session: session)
+        let rows = try store(command, packets: wait.packets, requestedAt: requestedAt, session: session)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
         if let ending { throw ending }
 
@@ -410,26 +401,12 @@ public actor SyncEngine {
     }
 
     /// Stores one reply raw, then decoded, through the sync session. Non-history replies store nothing.
-    /// A reply dated only as days back from the ring's today (`RingDayOffset.followsRingDay`) is counted
-    /// back from the ring's clock, not the phone's (chaos loop finding 6): the phone's clock at the start
-    /// of the sync plus the time the sync has run (so a phone clock that moves during the sync does not move
-    /// it), plus the whole days this sync's activity reply showed the ring's date is from the phone's
-    /// (`RunState.ringDayOffset`).
     private func store(_ command: RingCommand, packets: [[UInt8]], requestedAt: WallMinute,
-                       requestedElapsed: Duration, state: RunState,
                        session: RingSyncSession) throws -> [String: Int] {
         guard !packets.isEmpty else { return [:] }
-        var asked = requestedAt
-        var received = wallNow().minute
-        if RingDayOffset.followsRingDay(command),
-           let a = state.ringClockMinute(at: requestedElapsed, offsetDays: state.ringDayOffset),
-           let r = state.ringClockMinute(at: clock.elapsed, offsetDays: state.ringDayOffset) {
-            asked = a
-            received = r
-        }
         do {
-            return try session.record(command, packets: packets, requestedAt: asked,
-                                      receivedAt: received)?.rows ?? [:]
+            return try session.record(command, packets: packets, requestedAt: requestedAt,
+                                      receivedAt: wallNow().minute)?.rows ?? [:]
         } catch {
             throw SyncFailure.storage("\(error)")
         }
@@ -529,20 +506,6 @@ final class RunState {
     var badPackets = 0
     /// Requests in a row that got no packet at all. A silent extra is left out (`SyncPlan.extraCommands`).
     var silentInARow = 0
-    /// The ring's today minus the phone's, in days, from this sync's activity reply for days_ago 0
-    /// (`RingDayOffset`); 0 until that reply shows otherwise.
-    var ringDayOffset = 0
-    /// The phone's wall clock and the sync clock when the sync started.
-    var startedAtWall: WallMinute?
-    var startedElapsed: Duration = .zero
-
-    /// The wall minute `elapsed` into the sync, counted from the start on the sync clock (which a change
-    /// of the phone's clock does not move), plus `offsetDays` whole days.
-    func ringClockMinute(at elapsed: Duration, offsetDays: Int) -> WallMinute? {
-        guard let start = startedAtWall else { return nil }
-        let minutes = Int((elapsed - startedElapsed).components.seconds / 60)
-        return start.adding(minutes: minutes + offsetDays * WallMinute.perDay)
-    }
 
     init(mode: GuardMode) {
         self.mode = mode

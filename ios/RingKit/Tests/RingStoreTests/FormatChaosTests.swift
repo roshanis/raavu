@@ -67,7 +67,9 @@ final class FormatChaosTests: XCTestCase {
         }
         XCTAssertEqual(Self.probeLeftovers(), tempBefore, "C12: a format probe left a folder in the temporary folder")
         print("FormatChaos: \(rounds) files, \(counts.sorted { $0.key < $1.key })")
-        // Every outcome came up at least once, so the loop really tried each.
+        // Every outcome came up at least once, so the loop really tried each (checked on full-length runs
+        // only: a short replay of one seed may not draw every shape).
+        guard rounds >= 100 else { return }
         for outcome in ["refused newer", "opened", "not a database"] {
             XCTAssertGreaterThan(counts[outcome] ?? 0, 0, "the loop never produced \(outcome)")
         }
@@ -138,17 +140,31 @@ final class FormatChaosTests: XCTestCase {
             readings[extra] = 77
             if shape == .walTornTail {
                 // A spilled, uncommitted change: another format and many rows, never committed.
+                // Larger rows and cache_spill force uncommitted frames into the -wal (Codex: on Apple's
+                // SQLite many small rows never spilled).
+                let walBefore = (try? Data(contentsOf: URL(fileURLWithPath: live + "-wal")).count) ?? 0
                 try writer.execute("PRAGMA cache_size = 1")
+                try writer.execute("PRAGMA cache_spill = 1")
                 try writer.execute("BEGIN IMMEDIATE")
                 let other = Self.formats[rng.below(Self.formats.count)]
                 try setFormat(other, writer)
-                for i in 0..<2000 {
-                    try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', 'torn-\(i)', 1)"))
+                let filler = String(repeating: "x", count: 200)
+                for i in 0..<500 {
+                    try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', 'torn-\(i)\(filler)', 1)"))
                 }
+                let walAfter = (try? Data(contentsOf: URL(fileURLWithPath: live + "-wal")).count) ?? 0
+                XCTAssertGreaterThan(walAfter, walBefore, "walTornTail: no uncommitted frames reached the -wal")
             }
             let p = path("\(name).db")
             let withShm = shape == .walWithShm || shape == .walTornTail
-            try copy(live, p, sides: withShm ? ["-wal", "-shm"] : ["-wal"])
+            let sides = withShm ? ["-wal", "-shm"] : ["-wal"]
+            // The writer stays open through the copy, so its -wal (and -shm) are still there.
+            try withExtendedLifetime(writer) {
+                try copy(live, p, sides: sides)
+            }
+            for side in sides {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: p + side), "\(shape): \(side) was not copied")
+            }
             if shape == .walTornTail { try writer.execute("ROLLBACK") }
             if shape == .walStaleShm {
                 try Data(rng.bytes(32_768)).write(to: URL(fileURLWithPath: p + "-shm"))
@@ -161,18 +177,22 @@ final class FormatChaosTests: XCTestCase {
             try writer.execute("PRAGMA journal_mode = DELETE")
             try setFormat(format, writer)
             try writer.execute("PRAGMA cache_size = 1")
+            try writer.execute("PRAGMA cache_spill = 1")
             try writer.execute("BEGIN IMMEDIATE")
             let other = Self.formats[rng.below(Self.formats.count)]
             try setFormat(other, writer)
-            for i in 0..<3000 {
-                try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', 'hot-\(i)', 1)"))
+            let filler = String(repeating: "x", count: 200)
+            for i in 0..<500 {
+                try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', 'hot-\(i)\(filler)', 1)"))
             }
+            // A hot journal starts with SQLite's journal header; one of zeros is not hot (as PR 185's test).
+            let header = Array(try Data(contentsOf: URL(fileURLWithPath: live + "-journal")).prefix(8))
+            XCTAssertEqual(header, [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7], "hotJournal: the journal is not hot")
             let p = path("\(name).db")
-            try copy(live, p, sides: ["-journal"])
-            try writer.execute("ROLLBACK")
-            guard FileManager.default.fileExists(atPath: p + "-journal") else {
-                throw XCTSkip("the writer did not spill to the file")
+            try withExtendedLifetime(writer) {
+                try copy(live, p, sides: ["-journal"])
             }
+            try writer.execute("ROLLBACK")
             return Made(path: p, shape: shape, committedFormat: format, readings: readings)
         case .garbage:
             let p = path("\(name).db")
@@ -236,6 +256,19 @@ final class FormatChaosTests: XCTestCase {
             return "refused newer"
         }
 
+        // The reader beside the writer, on a sound file whose -wal (if any) it can read: every committed
+        // reading, nothing migrated, nothing changed.
+        if let f = committed, [.plain, .walCheckpointed, .walWithShm, .walTornTail].contains(made.shape) {
+            let reader = try RingDatabase.openConcurrentReader(path: p)
+            var seen: [String: Double] = [:]
+            for row in try reader.connection.query("SELECT ts, value FROM samples WHERE kind = 'hr'") {
+                if let t = row[0].string, let v = row[1].double { seen[t] = v }
+            }
+            XCTAssertEqual(seen, made.readings, "C12 \(label): the reader's readings")
+            XCTAssertEqual(try RingSchema.storedFormat(reader.connection), f, "C12 \(label): the reader numbered the file")
+            XCTAssertEqual(snapshot(p), before, "C12 \(label): the reader changed the file")
+        }
+
         let opened: RingDatabase
         do {
             opened = try RingDatabase(path: p)
@@ -246,11 +279,9 @@ final class FormatChaosTests: XCTestCase {
             return "not a database"
         }
         guard committed != nil else {
-            // A damaged file that SQLite opened anyway: it must not be passed off as sound and numbered.
-            let ok = (try? opened.connection.scalar("PRAGMA integrity_check")?.string) ?? "error"
-            if ok != "ok" {
-                XCTAssertEqual(snapshot(p), before, "C12 \(label): a damaged file was opened and written to")
-            }
+            // A damaged file that SQLite opened anyway is never written to or replaced.
+            _ = try? opened.connection.scalar("PRAGMA integrity_check")
+            XCTAssertEqual(snapshot(p), before, "C12 \(label): a damaged file was opened and changed")
             return "damaged, opened"
         }
         let db = opened.connection
@@ -264,15 +295,31 @@ final class FormatChaosTests: XCTestCase {
         return "opened"
     }
 
+    private func hrRows(_ db: RingDatabase) throws -> [String: Double] {
+        var out: [String: Double] = [:]
+        for row in try db.connection.query("SELECT ts, value FROM samples WHERE kind = 'hr'") {
+            if let t = row[0].string, let v = row[1].double { out[t] = v }
+        }
+        return out
+    }
+
     private func checkImport(_ made: Made, label: String) throws {
+        // A phone with readings of its own (2025, so they never meet the backup's).
         let phone = try RingDatabase(path: path(URL(fileURLWithPath: made.path).lastPathComponent + "-phone.db"))
-        let rowsBefore = try phone.connection.scalar("SELECT COUNT(*) FROM samples")?.int
+        let own = [SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:00")!, value: 51),
+                   SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:15")!, value: 52)]
+        try phone.upsertSeries(kind: "hr", rows: own)
+        let phoneBefore = try hrRows(phone)
+        let ledgerBefore = try phone.historyImports().count
         do {
             let report = try phone.importHistory(fromBackupAt: made.path, now: now)
             if let f = made.committedFormat, f > RingSchema.formatVersion {
                 XCTFail("C12 \(label): a newer backup was imported (\(report.tables))")
             }
             XCTAssertNotNil(made.committedFormat, "C12 \(label): a damaged backup was imported")
+            // Every reading of the backup arrived, and the phone's own stayed.
+            XCTAssertEqual(try hrRows(phone), phoneBefore.merging(made.readings) { mine, _ in mine },
+                           "C12 \(label): the imported readings")
         } catch let error as HistoryImportError {
             if let f = made.committedFormat, f > RingSchema.formatVersion {
                 XCTAssertEqual(error, .newerFormat(found: f, supported: RingSchema.formatVersion),
@@ -280,8 +327,8 @@ final class FormatChaosTests: XCTestCase {
             } else if made.committedFormat != nil, made.shape != .emptyFile {
                 XCTFail("C12 \(label): a sound backup was refused: \(error)")
             }
-            XCTAssertEqual(try phone.connection.scalar("SELECT COUNT(*) FROM samples")?.int, rowsBefore,
-                           "C12 \(label): a refused import changed the phone")
+            XCTAssertEqual(try hrRows(phone), phoneBefore, "C12 \(label): a refused import changed the phone")
+            XCTAssertEqual(try phone.historyImports().count, ledgerBefore, "C12 \(label): a refused import was logged")
         }
     }
 
@@ -306,37 +353,3 @@ struct FormatRng {
     mutating func bytes(_ n: Int) -> [UInt8] { (0..<n).map { _ in UInt8(truncatingIfNeeded: next()) } }
 }
 
-extension FormatChaosTests {
-    /// The private copy for reading a file that needs recovery can't be made (the temporary folder is full or
-    /// missing): a newer file behind a hot journal must still be refused untouched.
-    func test_C12_newerFileNeedingRecoveryWhenNoCopyCanBeMade() throws {
-        var rng = FormatRng(seed: seed)
-        let made = try make(.hotJournal, format: 2, round: 9000, rng: &rng)
-        let before = snapshot(made.path)
-        let saved = ProcessInfo.processInfo.environment["TMPDIR"]
-        // A file where the folder should be: nothing can be made under it, also as root.
-        let blocker = dir.appendingPathComponent("no-such-folder")
-        try Data([1]).write(to: blocker)
-        setenv("TMPDIR", blocker.appendingPathComponent("inner").path, 1)
-        defer { if let saved { setenv("TMPDIR", saved, 1) } else { unsetenv("TMPDIR") } }
-        try XCTSkipUnless(FileManager.default.temporaryDirectory.path.contains("no-such-folder"),
-                          "this platform's temporary folder does not follow TMPDIR")
-        // Finding 5: the read/write open used to recover the original (playing a newer file's journal back
-        // and removing it) and only then refuse it. Now the open stops before it: the format is unknown
-        // (`RingDatabaseFormatUnknown`, PR 185), tried again at the next open, and nothing changes.
-        XCTAssertThrowsError(try RingDatabase(path: made.path)) { error in
-            XCTAssertTrue(error is RingDatabaseFormatUnknown, "\(error)")
-        }
-        XCTAssertEqual(snapshot(made.path), before, "C12: with no room for the copy, refusing changed a newer file")
-        // The same for a file of this version's format: not opened while the copy can't be made ...
-        let current = try make(.hotJournal, format: RingSchema.formatVersion, round: 9001, rng: &rng)
-        let currentBefore = snapshot(current.path)
-        XCTAssertThrowsError(try RingDatabase(path: current.path))
-        XCTAssertEqual(snapshot(current.path), currentBefore)
-        // ... and opened, recovered, with every reading, once there is room again.
-        if let saved { setenv("TMPDIR", saved, 1) } else { unsetenv("TMPDIR") }
-        let db = try RingDatabase(path: current.path)
-        XCTAssertEqual(try db.connection.scalar("SELECT COUNT(*) FROM samples WHERE kind = 'hr'")?.int,
-                       current.readings.count)
-    }
-}

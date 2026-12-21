@@ -691,7 +691,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         case .hrLog(let day):
             // Only the ring's own last seven days are kept: a day after its today, or before that week, has
             // nothing (a phone whose date differs from the ring's asks for one: chaos loop round 4).
-            if day > today || day < today.adding(days: -6)! {
+            if day > today || today.adding(days: -6).map({ day < $0 }) == true {
                 return SyntheticRing.heartRateLogNoData().map { .uart($0) }
             }
             return SyntheticRing.heartRateLog(day: day).map { .uart($0) }

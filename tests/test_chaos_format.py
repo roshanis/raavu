@@ -7,9 +7,9 @@ database files in random states are opened, and
 - a file of this version's format or older opens with every committed reading and is numbered;
 - a file that can't be opened is never changed.
 
-Finding 5: when the private copy that reads the format of a file needing recovery can't be made (the
-temporary folder is full or missing), the read/write open recovered the original, a newer file included,
-and only then refused it. Made-up readings only. CHAOS_ROUNDS and CHAOS_SEED run a longer or other loop."""
+store.connect only (the Mac has no reader beside a writer and no backup import any more): the shapes are
+the phone loop's ten. Finding 5 (the private copy that reads a file's format can't be made) is fixed and
+tested in PR 185 (tests/test_store_format.py). Made-up readings only. CHAOS_ROUNDS and CHAOS_SEED run a longer or other loop."""
 import os
 import random
 import shutil
@@ -23,7 +23,8 @@ import store
 ROUNDS = int(os.environ.get("CHAOS_ROUNDS", "40")) * 5
 SEED = int(os.environ.get("CHAOS_SEED", "20261221"))
 FORMATS = [-(2**31), -7, -1, 0, 0, 1, 1, 1, 2, 2, 3, 17, 2**31 - 1]
-SHAPES = ["plain", "wal_frames", "wal_frames_shm", "hot_journal", "garbage", "truncated", "empty"]
+SHAPES = ["plain", "wal_checkpointed", "wal_frames", "wal_frames_shm", "wal_stale_shm", "wal_torn_tail",
+          "hot_journal", "garbage", "truncated", "empty"]
 
 
 def _snapshot(path) -> dict:
@@ -57,15 +58,30 @@ def _raw(path):
     return db
 
 
+def _set_format(path, fmt) -> None:
+    db = _raw(path)
+    try:
+        db.execute(f"PRAGMA user_version = {fmt}")
+    finally:
+        db.close()
+
+
 def _make(tmp, shape, fmt, i, rng):
     """Returns (path, committed format or None for not-a-database, committed readings)."""
     path = os.path.join(tmp, f"r{i}.db")
     n = 1 + rng.randrange(40)
     if shape == "plain":
         readings = _base(path, rng, n)
-        _raw(path).execute(f"PRAGMA user_version = {fmt}")
+        _set_format(path, fmt)
         return path, fmt, readings
-    if shape in ("wal_frames", "wal_frames_shm"):
+    if shape == "wal_checkpointed":
+        readings = _base(path, rng, n)
+        db = _raw(path)
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute(f"PRAGMA user_version = {fmt}")
+        db.close()
+        return path, fmt, readings
+    if shape in ("wal_frames", "wal_frames_shm", "wal_stale_shm", "wal_torn_tail"):
         live = os.path.join(tmp, f"r{i}-live.db")
         readings = _base(live, rng, n)
         w = _raw(live)
@@ -74,11 +90,26 @@ def _make(tmp, shape, fmt, i, rng):
         w.execute(f"PRAGMA user_version = {fmt}")
         w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', 'wal-only', 77)")
         readings["wal-only"] = 77.0
-        sides = ["-wal", "-shm"] if shape == "wal_frames_shm" else ["-wal"]
+        if shape == "wal_torn_tail":  # a spilled change to another number, never committed
+            wal_before = os.path.getsize(live + "-wal")
+            w.execute("PRAGMA cache_size = 1")
+            w.execute("PRAGMA cache_spill = 1")
+            w.execute("BEGIN IMMEDIATE")
+            w.execute(f"PRAGMA user_version = {rng.choice(FORMATS)}")
+            for k in range(500):
+                w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 1)", (f"torn-{k}" + "x" * 200,))
+            assert os.path.getsize(live + "-wal") > wal_before, "wal_torn_tail: no uncommitted frames in the -wal"
+        sides = ["-wal", "-shm"] if shape in ("wal_frames_shm", "wal_torn_tail") else ["-wal"]
         shutil.copyfile(live, path)
         for s in sides:
             shutil.copyfile(live + s, path + s)
+            assert os.path.exists(path + s), f"{shape}: {s} was not copied"
+        if shape == "wal_torn_tail":
+            w.execute("ROLLBACK")
         w.close()
+        if shape == "wal_stale_shm":
+            with open(path + "-shm", "wb") as f:
+                f.write(rng.randbytes(32768))
         return path, fmt, readings
     if shape == "hot_journal":
         live = os.path.join(tmp, f"r{i}-live.db")
@@ -87,11 +118,13 @@ def _make(tmp, shape, fmt, i, rng):
         w.execute("PRAGMA journal_mode = DELETE")
         w.execute(f"PRAGMA user_version = {fmt}")
         w.execute("PRAGMA cache_size = 1")
+        w.execute("PRAGMA cache_spill = 1")
         w.execute("BEGIN IMMEDIATE")
         w.execute(f"PRAGMA user_version = {rng.choice(FORMATS)}")
-        for k in range(3000):
-            w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 1)", (f"hot-{k}",))
-        assert os.path.exists(live + "-journal")
+        for k in range(500):
+            w.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', ?, 1)", (f"hot-{k}" + "x" * 200,))
+        with open(live + "-journal", "rb") as f:  # a hot journal starts with SQLite's journal header
+            assert f.read(8) == bytes([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]), "the journal is not hot"
         shutil.copyfile(live, path)
         shutil.copyfile(live + "-journal", path + "-journal")
         w.execute("ROLLBACK")
@@ -105,7 +138,7 @@ def _make(tmp, shape, fmt, i, rng):
         return path, None, {}
     if shape == "truncated":
         _base(path, rng, 200 + n * 10)
-        _raw(path).execute(f"PRAGMA user_version = {fmt}")
+        _set_format(path, fmt)
         with open(path, "rb") as f:
             data = f.read()
         pages = len(data) // 4096
@@ -136,8 +169,9 @@ def _check(path, committed, readings, label) -> str:
         return "not a database"
     try:
         if committed is None:
-            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                assert _snapshot(path) == before, f"{label}: a damaged file was opened and written to"
+            db.execute("PRAGMA integrity_check").fetchone()
+            db.close()
+            assert _snapshot(path) == before, f"{label}: a damaged file was opened and changed"
             return "damaged, opened"
         assert store.stored_format(db) == store.FORMAT_VERSION, label
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", label
@@ -158,30 +192,8 @@ def test_C12_format_chaos(tmp_path):
         outcome = _check(path, committed, readings, f"round {i} seed {SEED}: {shape}, format {fmt}")
         seen[outcome] = seen.get(outcome, 0) + 1
     assert {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("ring-format-probe-")} == leftovers
+    if ROUNDS < 100:  # a short replay of one seed may not draw every shape
+        return
     for outcome in ("refused newer", "opened", "not a database"):
         assert seen.get(outcome), f"the loop never produced {outcome}: {seen}"
 
-
-@pytest.mark.parametrize("fmt", [store.FORMAT_VERSION + 1, store.FORMAT_VERSION])
-def test_finding5_no_room_for_the_private_copy_changes_nothing(tmp_path, monkeypatch, fmt):
-    """Finding 5: a file that needs recovery, and no private copy can be made. The open stops before the
-    read/write connection (which would recover the original) and changes nothing; once there is room
-    again, a file of this version's format opens with every reading."""
-    rng = random.Random(SEED)
-    path, committed, readings = _make(str(tmp_path), "hot_journal", fmt, 0, rng)
-    before = _snapshot(path)
-    blocker = tmp_path / "not-a-folder"
-    blocker.write_bytes(b"x")
-    monkeypatch.setattr(tempfile, "tempdir", str(blocker / "inner"))
-    with pytest.raises(store.FormatUnknownError):
-        store.connect(path)
-    assert _snapshot(path) == before
-    monkeypatch.undo()
-    if fmt > store.FORMAT_VERSION:
-        with pytest.raises(store.NewerFormatError):
-            store.connect(path)
-        assert _snapshot(path) == before
-    else:
-        db = store.connect(path)
-        assert dict(db.execute("SELECT ts, value FROM samples WHERE kind = 'hr'")) == readings
-        db.close()
