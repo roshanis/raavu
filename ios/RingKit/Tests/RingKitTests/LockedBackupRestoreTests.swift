@@ -108,11 +108,15 @@ final class LockedBackupRestoreTests: XCTestCase {
         let plain = PhoneBackupCopy(path: zipped, bytes: size, sha256: try RingSHA256.hex(fileAtPath: zipped))
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: StandInSealer())
         let fresh = try RingHistory(path: path("fresh-newer.db"))
-        // Even with the locked file's digest already in the ledger, the format is checked first.
+        // Even with the backup already in the ledger (under the digest the import hashes, the unlocked
+        // copy's, and the locked file's too), the format is checked first.
         try fresh.database.connection.executeScript(RingSchema.phoneImportsTable)
         try fresh.database.connection.execute("""
             INSERT INTO phone_imports (sha256, imported_at, kind, source_name, counts) VALUES (?,?,?,?,?)
             """, [.text(locked.sha256), .text("2026-11-18T09:00"), .text("phone-backup"), .text("x"), .text("{}")])
+        try fresh.database.connection.execute("""
+            INSERT INTO phone_imports (sha256, imported_at, kind, source_name, counts) VALUES (?,?,?,?,?)
+            """, [.text(plain.sha256), .text("2026-11-18T09:00"), .text("phone-backup"), .text("x"), .text("{}")])
         XCTAssertThrowsError(try fresh.importPhoneBackup(atPath: locked.path, keys: [key], sealer: StandInSealer(),
                                                          now: now)) {
             XCTAssertEqual($0 as? HistoryImportError,

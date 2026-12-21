@@ -162,3 +162,40 @@ def test_a_newer_file_with_committed_wal_frames_is_refused_without_touching_eith
         store.connect(copy / "ring.db")
     assert (copy / "ring.db").read_bytes() == main_before
     assert (copy / "ring.db-wal").read_bytes() == wal_before
+
+
+def test_a_cleanly_closed_wal_file_opens(tmp_path):
+    """A WAL-mode file with no -wal or -shm beside it (closed cleanly, or copied after a checkpoint)."""
+    path = tmp_path / "ring.db"
+    db = store.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.close()
+    for side in ("ring.db-wal", "ring.db-shm"):
+        assert not (tmp_path / side).exists()
+    store.connect(path).close()
+
+
+def test_a_read_only_look_that_fails_falls_back_to_the_locked_check(tmp_path, monkeypatch):
+    """Apple's SQLite can fail to read a WAL file read-only (it can't make the -shm file): the open goes on,
+    and the check inside the locked read/write open still refuses a newer file."""
+    path = tmp_path / "ring.db"
+    store.connect(path).close()
+    real = store._check_format
+    calls = []
+
+    def flaky(db):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(db)
+
+    monkeypatch.setattr(store, "_check_format", flaky)
+    store.connect(path).close()
+    assert len(calls) == 2
+    raw = sqlite3.connect(path)
+    raw.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
+    raw.commit()
+    raw.close()
+    calls.clear()
+    with pytest.raises(store.NewerFormatError):
+        store.connect(path)
