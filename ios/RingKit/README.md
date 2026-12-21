@@ -492,7 +492,7 @@ re-exports nothing; import `RingKit` too).
   builds every reply from PROTOCOL.md's layouts and checks it with `RingPacket(validating:)` /
   `BigDataFrame(validating:)`), on a `VirtualClock`, so timeouts run instantly. `script(_:_:)` replaces the
   answer to the next matching request with `.uart`, `.bigData`, `.pause` and `.disconnect` steps;
-  `connectError`, `discoverError`, `systemHold`, `systemLink`, `ringAdvertising`, `lookalikeAdvertising`, `pinHasIdentifier`,
+  `connectError`, `discoverError`, `systemHold`, `systemLink`, `ringAdvertising`, `lookalikeAdvertising`, `connectionStalls`, `pinHasIdentifier`,
   `systemLinkReturnsAfter`, `settings`, `emptyActivityDays` and `onWrite` set up the other cases; `writes`,
   `commands`, `clockSetTo`, `connectCount`, `connectsThroughSystemLink`, `connectsByScan`,
   `disconnectCount`, `disconnectsWhileCancelled` and `holdCheckCount` say what happened. `systemLink`

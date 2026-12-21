@@ -30,7 +30,8 @@ public enum RingLinkError: Error, Sendable, Equatable, CustomStringConvertible {
     case bluetoothNotAllowed
     /// No ring is pinned yet: the app shows its "choose your ring" list first.
     case noPinnedRing
-    /// The pinned ring was not seen advertising before the timeout.
+    /// The pinned ring was not reached before the timeout: not seen advertising, or seen but the connection
+    /// to it took too long.
     case ringNotFound
     /// Another ring is paired to this phone: iOS holds a ring connected that is not the pinned one (or the
     /// pin has no identifier for this phone), and the pinned ring was not reached. The pinned ring itself

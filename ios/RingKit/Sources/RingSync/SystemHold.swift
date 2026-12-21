@@ -61,15 +61,20 @@ public struct PinnedSearch: Equatable, Sendable {
 
     public init(pin: RingPin) { self.pin = pin }
 
-    /// Takes one advertisement. True only for the pinned ring (`RingPin.sighting`), the one device to
-    /// connect to. A lookalike is noted and the search goes on: the pinned ring may still turn up.
+    /// Takes one advertisement. True only when this advertisement is the pinned ring's (`RingPin.sighting`),
+    /// the one device to connect to; what came before never changes the answer (`foundPinned` keeps that, for
+    /// the error). A lookalike is noted and the search goes on: the pinned ring may still turn up.
     public mutating func take(address: RingAddress?, peripheralID: UUID) -> Bool {
         switch pin.sighting(address: address, peripheralID: peripheralID) {
-        case .pinned: foundPinned = true
-        case .lookalike: sawLookalike = true
-        case .other: break
+        case .pinned:
+            foundPinned = true
+            return true
+        case .lookalike:
+            sawLookalike = true
+            return false
+        case .other:
+            return false
         }
-        return foundPinned
     }
 
     /// The error when the time runs out. A lookalike is the reason only if the pinned ring never turned up:
