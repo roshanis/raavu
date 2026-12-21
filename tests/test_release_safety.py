@@ -873,45 +873,96 @@ def test_ask_sample_nights_switch_is_debug_only():
     check(not problems, "\n".join(problems))
 
 
-def _switch_guard(sheet: str):
-    """The lines of `sheet`, and the indexes of the `#if` that guards the switch and of its `#endif`,
-    found by position (never by the comment under the `#if`)."""
+def _ask_positions(sheet: str):
+    """The lines of `sheet`, and the indexes (found in `code_only`, so a commented or quoted copy never
+    counts) of the `sample` declaration, the switch, the `#if` that guards it and that `#if`'s `#endif`.
+    A position that can't be found fails with a fixed message, never the source."""
     lines = sheet.split("\n")
-    toggle = next(i for i, line in enumerate(lines) if "Toggle(AskTexts.sampleToggle" in line)
-    opener = max(i for i in range(toggle) if lines[i].strip().startswith("#if"))
-    closer = next(i for i in range(toggle, len(lines)) if lines[i].strip().startswith("#endif"))
-    return lines, opener, closer
+    code = code_only(sheet).split("\n")
+    check(len(code) == len(lines), "code_only changed the line count")
+    declared = [i for i, line in enumerate(code) if re.search(r"@State private var sample = false\b", line)]
+    toggles = [i for i, line in enumerate(code) if "Toggle(AskTexts.sampleToggle" in line]
+    check(len(declared) == 1 and len(toggles) == 1, "AskSheet.swift: no single sample declaration and switch")
+    toggle = toggles[0]
+    depth, opener = 0, None
+    for i in range(toggle - 1, -1, -1):   # the #if still open at the switch, skipping closed blocks
+        directive = code[i].strip()
+        if directive.startswith("#endif"):
+            depth += 1
+        elif directive.startswith("#if"):
+            if depth == 0:
+                opener = i
+                break
+            depth -= 1
+    depth, closer = 0, None
+    for i in range(toggle + 1, len(code)):
+        directive = code[i].strip()
+        if directive.startswith("#if"):
+            depth += 1
+        elif directive.startswith("#endif"):
+            if depth == 0:
+                closer = i
+                break
+            depth -= 1
+    check(opener is not None and closer is not None, "AskSheet.swift: the switch's #if or #endif not found")
+    return lines, declared[0], toggle, opener, closer
+
+
+def _after_declaration(extra: str):
+    def mutate(sheet: str) -> str:
+        lines, declared, _, _, _ = _ask_positions(sheet)
+        lines[declared] += "\n    " + extra
+        return "\n".join(lines)
+    return mutate
+
+
+def _unbound_switch(sheet: str) -> str:
+    lines, _, toggle, _, _ = _ask_positions(sheet)
+    check("isOn: $sample)" in lines[toggle], "AskSheet.swift: the switch line has no binding to replace")
+    lines[toggle] = lines[toggle].replace("isOn: $sample)", "isOn: .constant(ZZMARKER0042 == 1))", 1)
+    return "\n".join(lines)
 
 
 def _renamed_guard(sheet: str) -> str:
-    lines, opener, _ = _switch_guard(sheet)
+    lines, _, _, opener, _ = _ask_positions(sheet)
     lines[opener] = "#if ZZMARKER0042"
     return "\n".join(lines)
 
 
 def _guard_inside_not_debug(sheet: str) -> str:
-    lines, opener, closer = _switch_guard(sheet)
+    lines, _, _, opener, closer = _ask_positions(sheet)
     lines[closer] += "\n#endif"
     lines[opener] = "#if !DEBUG || ZZMARKER0042\n" + lines[opener]
     return "\n".join(lines)
 
 
 # Each change, and the one fixed rule it must break. The marker is in the code (never only in a comment,
-# which the check strips), so a failure that printed source would show it.
+# which the check strips), so a failure that printed source would show it. Every change is placed by the
+# positions `code_only` gives, never by the first match in the raw text (a commented copy would win).
 ASK_MUTANTS = (
-    (lambda s: s.replace("@State private var sample = false",
-                         "@State private var sample = false\n    func zz() { let ZZMARKER0042 = 1; sample = true }", 1),
+    (_after_declaration("func zz() { let ZZMARKER0042 = 1; sample = true }"),
      "AskSheet.swift: sample can turn on in Release"),
-    (lambda s: s.replace("@State private var sample = false",
-                         "@State private var sample = false\n    let zz = AskRaavu.sampleNights(ZZMARKER0042)", 1),
-     "made-up data outside sample mode"),
-    (lambda s: s.replace("isOn: $sample)", "isOn: .constant(ZZMARKER0042 == 1))", 1),
-     "AskSheet.swift: the switch is not bound to `sample`"),
-    (_renamed_guard,
-     "AskSheet.swift: the switch is not under #if DEBUG alone"),
-    (_guard_inside_not_debug,
-     "AskSheet.swift: the switch is not under #if DEBUG alone"),
+    (_after_declaration("let zz = AskRaavu.sampleNights(ZZMARKER0042)"), "made-up data outside sample mode"),
+    (_unbound_switch, "AskSheet.swift: the switch is not bound to `sample`"),
+    (_renamed_guard, "AskSheet.swift: the switch is not under #if DEBUG alone"),
+    (_guard_inside_not_debug, "AskSheet.swift: the switch is not under #if DEBUG alone"),
 )
+
+
+def test_ask_mutants_ignore_commented_copies():
+    """Codex: a commented copy of the switch or its binding, or a closed #if block before the guard, must not
+    move where a mutant edits. Each mutant on a sheet with such decoys changes the same code lines."""
+    sheet, _, _ = _ask_inputs()
+    _, _, toggle, _, _ = _ask_positions(sheet)
+    decoys = ("// Toggle(AskTexts.sampleToggle, isOn: $sample)\n// @State private var sample = false\n"
+              "#if os(iOS)\n#endif\n")
+    lines = sheet.split("\n")
+    lines[toggle] = "#if canImport(Foundation)\n#endif\n" + lines[toggle]
+    decoyed = decoys + "\n".join(lines)
+    for number, (mutate, _) in enumerate(ASK_MUTANTS, start=1):
+        plain, tricky = mutate(sheet), mutate(decoyed)
+        check(code_only(plain).count("ZZMARKER0042") == code_only(tricky).count("ZZMARKER0042") >= 1,
+              f"Ask mutant {number} edited a commented copy or the wrong block")
 
 
 def _run_ask_probe(tmp_path, sheet_text: str):
