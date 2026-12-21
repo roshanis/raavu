@@ -87,7 +87,9 @@ fi
 
 echo "Building the app $VERSION ($BUILD) from main $SHA, bundle id $BUNDLE, in $WORK"
 cd "$WORK/ios/RingDiary"
-# No extra compilation conditions: a TestFlight build never carries a test flag.
+# No extra compilation conditions: a TestFlight build never carries a test flag. Xcode also reads a
+# settings file named in the environment (XCODE_XCCONFIG_FILE), which could add one, so it is cleared.
+unset XCODE_XCCONFIG_FILE
 xcodebuild archive -project RingDiary.xcodeproj -scheme RingDiary -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$WORK/App.xcarchive" \
   -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$BUILD" > "$WORK/archive.log" 2>&1 || {
