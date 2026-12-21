@@ -48,11 +48,35 @@ public enum SystemHold: Equatable, Sendable {
     public var notFoundError: RingLinkError {
         self == .anotherRing ? .heldBySystem : .ringNotFound
     }
+}
 
-    /// The same, once the search has ended: when it saw a lookalike and no other ring is held, that is why
-    /// the ring was not reached.
-    public func notFoundError(sawLookalike: Bool) -> RingLinkError {
-        notFoundError == .ringNotFound && sawLookalike ? .ringNotRecognised : notFoundError
+/// One search for the pinned ring: what it has seen, which device it goes to, and why it ended without a
+/// connection. `CoreBluetoothLink` and `FakeRing` both decide with it. Each connect starts a new one.
+public struct PinnedSearch: Equatable, Sendable {
+    public let pin: RingPin
+    /// The pinned ring itself advertised, so the search is over and a connection to it is being made.
+    public private(set) var foundPinned = false
+    /// The pinned ring's address was seen on a device this phone does not know as that ring.
+    public private(set) var sawLookalike = false
+
+    public init(pin: RingPin) { self.pin = pin }
+
+    /// Takes one advertisement. True only for the pinned ring (`RingPin.sighting`), the one device to
+    /// connect to. A lookalike is noted and the search goes on: the pinned ring may still turn up.
+    public mutating func take(address: RingAddress?, peripheralID: UUID) -> Bool {
+        switch pin.sighting(address: address, peripheralID: peripheralID) {
+        case .pinned: foundPinned = true
+        case .lookalike: sawLookalike = true
+        case .other: break
+        }
+        return foundPinned
+    }
+
+    /// The error when the time runs out. A lookalike is the reason only if the pinned ring never turned up:
+    /// once it has, the phone knows it, and a slow connection is a reason to try again, not to choose the
+    /// ring again. Another ring held by iOS comes first, as without a lookalike.
+    public func timeoutError(hold: SystemHold) -> RingLinkError {
+        hold.notFoundError == .ringNotFound && sawLookalike && !foundPinned ? .ringNotRecognised : hold.notFoundError
     }
 }
 
