@@ -27,24 +27,63 @@ public final class RingDatabase {
     /// read/write connection can checkpoint or remove a -wal file a newer version left behind, and a
     /// read-only one never does. `RingSchema.migrate` checks again under the write lock.
     public init(path: String) throws {
-        try Self.refuseNewerFormat(path: path)
-        connection = try SQLiteConnection(path: path)
-        try connection.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
-        try RingSchema.migrate(connection)
+        // The read-only look stays open until this init ends: while it is open, closing a read/write
+        // connection that refused a newer file is never the last close, so it can't checkpoint or remove
+        // a -wal file a newer version committed meanwhile.
+        // The read/write connection is a local until it has passed, so a refused one is gone (closed) here,
+        // inside the look's lifetime, not later with this object.
+        let look = try Self.refuseNewerFormat(path: path)
+        let opened = try withExtendedLifetime(look) { () throws -> SQLiteConnection in
+            let rw = try SQLiteConnection(path: path)
+            try rw.setBusyTimeout(milliseconds: RingSchema.busyTimeoutMilliseconds)
+            try RingSchema.migrate(rw)
+            return rw
+        }
+        connection = opened
     }
 
-    /// The read-only look. Anything else that goes wrong here (no file yet, not a database) is left to the
-    /// read/write open, which reports it as before.
-    static func refuseNewerFormat(path: String) throws {
-        guard path != ":memory:", FileManager.default.fileExists(atPath: path) else { return }
+    /// The read-only look, returned so the caller can keep it open. When the look can't read the file as
+    /// it stands (it needs recovery: a hot rollback journal, or a WAL that needs its -shm), the format is
+    /// read from a recovered private copy, never by recovering the original. Anything else that goes wrong
+    /// (no file yet, not a database) is left to the read/write open, which reports it as before.
+    @discardableResult
+    static func refuseNewerFormat(path: String) throws -> SQLiteConnection? {
+        guard path != ":memory:", FileManager.default.fileExists(atPath: path) else { return nil }
         let look: SQLiteConnection
         do {
             look = try SQLiteConnection.openConcurrentReader(path: path)
         } catch {
-            return
+            return nil
         }
         do {
             try RingSchema.checkFormat(look)
+            return look
+        } catch let refused as RingSchemaError {
+            throw refused
+        } catch {
+            try probeCopy(path: path)
+            return nil
+        }
+    }
+
+    /// Reads the format from a private copy of the file and its -wal or -journal, recovered there.
+    static func probeCopy(path: String) throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("ring-format-probe-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let copy = dir.appendingPathComponent("probe.db").path
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try fm.copyItem(atPath: path, toPath: copy)
+            for side in ["-wal", "-journal"] where fm.fileExists(atPath: path + side) {
+                try fm.copyItem(atPath: path + side, toPath: copy + side)
+            }
+        } catch {
+            return
+        }
+        do {
+            let probe = try SQLiteConnection(path: copy)
+            try RingSchema.checkFormat(probe)
         } catch let refused as RingSchemaError {
             throw refused
         } catch {

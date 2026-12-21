@@ -333,13 +333,22 @@ def reference_import(phone_path, source_path, now: str) -> dict:
     except OSError as e:
         raise ImportRefused("cannot_read", str(e)) from e
     name = Path(source_path).name
-    db = store.connect(str(phone_path))
+    # The file is checked (format first) before the phone's database is even opened: a refused file
+    # leaves it exactly as it was (or absent), and one this version can't read is refused even if its
+    # digest is in the ledger.
+    src = open_read_only(source_path)
     try:
-        src = open_read_only(source_path)
+        cols = check_source(src)
+    except BaseException:
+        src.close()
+        raise
+    try:
+        db = store.connect(str(phone_path))
+    except BaseException:
+        src.close()
+        raise
+    try:
         try:
-            # The file is checked (format first) before "already imported" can be said: a file this
-            # version can't read is refused even if its digest is in the ledger.
-            cols = check_source(src)
             ledger = db.execute("SELECT name FROM sqlite_master WHERE name='phone_imports'").fetchone()
             if ledger and db.execute("SELECT 1 FROM phone_imports WHERE sha256=?", (digest,)).fetchone():
                 return {"already_imported": True, "sha256": digest, "counts": {}, "missing_tables": []}
