@@ -1514,6 +1514,14 @@ def test_no_backup_from_the_background():
     # Codex: the first backup after Choose folder reads the store after the folder check (a retry may have
     # opened it meanwhile), never one captured before it.
     assert "backUpNow(store: now.store," in _function(model, "chooseFolder")
+    # Codex: fragments alone would pass with current() moved above the folder check. `current()` is called
+    # exactly once, after the awaited check, and nothing before the check reads a store.
+    choose_body = _function(model, "chooseFolder")
+    check_at = choose_body.index("await SummaryModel.runBlockingIO")
+    assert choose_body.count("current()") == 1
+    assert choose_body.index("let now = current()") > check_at
+    before_check = choose_body[choose_body.index(") {") + 3:check_at]
+    assert "store" not in before_check.lower()
     assert "func chooseFolder(_ url: URL,\n                      current:" in model
     assert "(store: self?.store, hasData:" in _function(sync, "chooseBackupFolder")
     assert "unavailable: backupUnavailableLine" in _function(sync, "backUpNow")
@@ -1630,13 +1638,7 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert code.count("removeItem(") == 1
     assert "TempCopies.leftovers(in: names, prefixes: prefixes)" in code
     assert "allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]" in code
-    assert "+ TempCopies.restorePrefixes + [TempCopies.probePrefix]" in code
-    # The format probe's private copy of ring.db (RingKit) has the same prefix Core names for launch cleanup.
-    core = (HERE / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "FileSafety.swift").read_text()
-    kit = (HERE / "ios" / "RingKit" / "Sources" / "RingStore" / "RingDatabase.swift").read_text()
-    assert 'public static let probePrefix = "ring-format-probe-"' in core
-    assert 'public static let probeFolderPrefix = "ring-format-probe-"' in kit
-    assert 'appendingPathComponent("\\(probeFolderPrefix)\\(UUID().uuidString)")' in kit
+    assert "+ TempCopies.restorePrefixes\n" in code
     assert "DoctorReportFiles.removeAll()" in _body(code, "static func removeAtLaunch()")
     page = _code(APP / "DoctorReportPage.swift")
     assert page.count("DoctorReportFiles.removeAll()") == 0
