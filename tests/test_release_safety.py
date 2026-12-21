@@ -38,8 +38,12 @@ LOG_CALL = re.compile(NOT_MEMBER + r"(?:(?:Swift|Foundation|os|OSLog)\.)?(print|
 # Any use of the unified logging types, however it is made (`Logger(...)`, `Logger.init(...)`,
 # `let log: Logger = .init(...)`, `OSLog(...)`): the word alone is enough.
 LOG_TYPE = re.compile(NOT_MEMBER + r"(?:(?:os|OSLog)\.)?(Logger|OSLog|OSLogPrivacy)\b", re.M)
-# `import OSLog` (or `@preconcurrency import os.log`) only makes the names available: it logs nothing.
-IMPORT_LINE = re.compile(r"^[ \t]*(?:@\w+[ \t]+)*import\b.*$")
+# An import declaration (`import OSLog`, `@preconcurrency import os.log`, `internal import OSLog`,
+# `import struct os.Logger`) only makes names available: it logs nothing. Only the declaration itself is
+# left out, never the rest of its line (`import OSLog; print(x)` still counts).
+IMPORT_DECL = re.compile(r"^[ \t]*(?:@\w+(?:\([^()\n]*\))?[ \t]+)*"
+                         r"(?:(?:public|package|internal|fileprivate|private)[ \t]+)?import[ \t]+"
+                         r"(?:(?:typealias|struct|class|enum|protocol|let|var|func)[ \t]+)?[\w.]+")
 # A value marked public in a log line, whatever the spacing: `privacy: .public`, `privacy :.public`,
 # `privacy: OSLogPrivacy.public`, `privacy: os.OSLogPrivacy.public`, `%{public}`, `%{public, ...}`.
 PUBLIC_LOG = re.compile(r"\bprivacy\s*:\s*(?:(?:(?:os|OSLog)\s*\.\s*)?OSLogPrivacy\s*)?\.\s*public\b"
@@ -251,7 +255,7 @@ def release_code(text: str):
     with the spaces and line breaks around every member-access `.` taken out (`Swift\n.print` is
     `Swift.print`; the dots of `...` and `..<` are left as they are). Import lines are left out.
     Returns the text and, for each of its characters, the line it came from."""
-    keep = {n: line for n, line in lines_outside_debug(text) if not IMPORT_LINE.match(line)}
+    keep = {n: IMPORT_DECL.sub(lambda m: " " * len(m.group(0)), line) for n, line in lines_outside_debug(text)}
     lines = [keep.get(n, "") for n in range(1, len(code_only(text).splitlines()) + 1)]
     out, line_of = [], []
     for number, line in enumerate(lines, start=1):
@@ -351,6 +355,11 @@ def test_the_scanner_leaves_out_debug_branches_only():
     ('import OSLog\n#if DEBUG\nlet log = Logger()\n#endif\n', []),
     ('@preconcurrency import os.log\nlet x = 1\n', []),
     ('import OSLog\nlet log = Logger()\n', [2]),
+    ('import OSLog; print("leak")\n', [1]),
+    ('import OSLog; let log = Logger()\n', [1]),
+    ('internal import OSLog\nlet x = 1\n', []),
+    ('@_implementationOnly import os.log\n', []),
+    ('import struct os.Logger\n', []),
 ])
 def test_qualified_logging_split_over_lines_is_found_on_its_line(text, lines):
     assert log_hits(text) == lines
@@ -555,7 +564,7 @@ def tracked_settings_files():
     """The .xcconfig files git tracks (Shared.xcconfig and the Local.xcconfig example). The person's own
     Local.xcconfig and any copy of it (Local.xcconfig.bak) are not in git and are never read."""
     import subprocess
-    out = subprocess.run(["git", "ls-files", "-z", "--", "ios"], cwd=ROOT, capture_output=True, check=True).stdout
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
     names = [n for n in out.decode().split("\0") if n and ".xcconfig" in Path(n).name]
     return sorted(ROOT / n for n in names)
 
