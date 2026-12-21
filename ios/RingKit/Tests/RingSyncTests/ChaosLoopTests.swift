@@ -27,6 +27,7 @@
 import Foundation
 import XCTest
 @testable import RingSync
+import RingGuard
 import RingKit
 import RingProtocol
 import RingStore
@@ -46,10 +47,13 @@ final class ChaosLoopTests: XCTestCase {
             let syncs = 2 + Int(rng.next() % 5)
             for n in 0..<syncs {
                 let trouble = ChaosTrouble.pick(&rng)
-                for t in trouble.names { tally[t, default: 0] += 1 }
                 let at = "round \(round) sync \(n) \(trouble.names)"
                 try await world.sync(with: trouble, rng: &rng, reference: reference, context: at)
-                if trouble.clockShift != nil, !world.phoneShift.applied { tally["phoneClock not reached", default: 0] += 1 }
+                // A clock move counts as applied only when the sync reached its request, else as missed.
+                for t in trouble.names {
+                    let missed = t.hasPrefix("phoneClock") && !world.phoneShift.applied
+                    tally[missed ? "\(t) missed" : t, default: 0] += 1
+                }
             }
             // C7: one plain sync heals everything.
             try world.reopen()
@@ -84,10 +88,14 @@ final class ChaosLoopTests: XCTestCase {
     /// Finding 6, a known gap (docs/CHAOS.md, issue 191): the ring dates HRV, stress, sleep, SpO2 and
     /// temperature only as "days ago" from its own date, and the phone counts back from its own. When the
     /// two dates differ (the first sync after a flight, before it sets the ring's clock, or the phone's
-    /// clock moving across midnight during a sync), those readings are saved a day off. Each case checks
-    /// last night's date and today's readings of each kind; while the gap is open the test skips, naming
-    /// what moved. When a fix lands, the skip goes and the test must pass. The random loop uses only
-    /// clock moves that keep the phone's date.
+    /// clock moving across midnight during a sync), those readings are saved a day off; heart rate is asked
+    /// for the phone's days, so the ring's today can go unread; and a move mid-sync can save two days'
+    /// readings on one date, so one replaces the other (lost). Each case checks that its clock move
+    /// happened, then compares every saved reading and night with the reference. Differences in the
+    /// phone-dated kinds are the known gap: the test skips, naming each (moved, a day off, how many lost).
+    /// Anything else fails at once: another kind changed, a reading not in the reference even a day off,
+    /// the past tables changed. When a fix lands, the skip goes and the test must pass. The random loop
+    /// uses only clock moves that keep the phone's date.
     func test_finding6_knownGap_aPhoneDateOffTheRingsMovesTheDates() async throws {
         let reference = try await ChaosWorld.referenceState()
         let cases: [(atWrite: Int, seconds: Int64)] = [(0, -13 * 3600), (0, 17 * 3600), (0, -86_400), (0, 86_400),
@@ -96,24 +104,106 @@ final class ChaosLoopTests: XCTestCase {
         for (i, shift) in cases.enumerated() {
             let world = try ChaosWorld(round: 9000 + i)
             defer { world.removeFiles() }
-            world.phoneShift.seconds = 0
+            world.phoneShift.reset()
             if shift.atWrite == 0 { world.phoneShift.seconds = shift.seconds }
             let box = world.phoneShift
             let fake = world.fake
             fake.onWrite = { _ in if fake.writes.count == shift.atWrite { box.seconds = shift.seconds } }
             let result = await world.engine().run()
             fake.onWrite = nil
-            XCTAssertEqual(result.outcome, .complete)
-            let now = try ChaosState.read(world.history.database)
             let at = "phone clock \(shift.seconds / 3600) h from request \(shift.atWrite)"
-            if now.nights != reference.nights { moved.append("\(at): last night") }
-            for kind in ["hrv", "stress", "spo2", "temp"] {
-                let want = reference.samples.filter { $0.kind == kind && $0.ts.hasPrefix(SyncFixture.today.iso) }
-                let got = now.samples.filter { $0.kind == kind && $0.ts.hasPrefix(SyncFixture.today.iso) }
-                if got != want { moved.append("\(at): today's \(kind)") }
+            XCTAssertEqual(result.outcome, .complete, at)
+            XCTAssertTrue(box.applied, "\(at): the clock move never happened")
+            let now = try ChaosState.read(world.history.database)
+            XCTAssertEqual(now.past, reference.past, "\(at): the past readings changed")
+            XCTAssertEqual(now.pastNights, reference.pastNights, "\(at): the past nights changed")
+            for kind in Set(reference.samples.map(\.kind)).union(now.samples.map(\.kind)).sorted() {
+                let want = reference.samples.filter { $0.kind == kind }
+                let got = now.samples.filter { $0.kind == kind }
+                if got == want { continue }
+                // Only the kinds dated from the phone's date may differ: heart rate (the days asked for) and
+                // the "days ago" kinds. Every reading saved must be a reference reading, at the same time of
+                // day, at most a day off: nothing made up or changed.
+                guard Self.phoneDated.contains(kind) else {
+                    XCTFail("\(at): \(kind) changed (\(want.subtracting(got).count) missing, "
+                            + "\(got.subtracting(want).count) not in the reference)")
+                    continue
+                }
+                let known = Set([-1, 0, 1].flatMap { Self.moved(want, days: $0) })
+                let madeUp = got.subtracting(known)
+                XCTAssertTrue(madeUp.isEmpty, "\(at): \(kind): \(madeUp.count) readings not in the reference even a day off")
+                if let d = [-1, 1].first(where: { Self.moved(want, days: $0) == got }) {
+                    moved.append("\(at): \(kind) all \(d > 0 ? "+" : "")\(d) day")
+                } else {
+                    let lost = want.count - got.count
+                    moved.append("\(at): \(kind) \(got.subtracting(want).count) of \(want.count) a day off"
+                                 + (lost > 0 ? ", \(lost) not saved" : ""))
+                }
+            }
+            if now.nights != reference.nights {
+                if let d = [-1, 1].first(where: { Self.moved(reference.nights, days: $0) == now.nights }) {
+                    moved.append("\(at): nights \(d > 0 ? "+" : "")\(d) day")
+                } else {
+                    XCTFail("\(at): nights lost or changed beyond a one-day move")
+                }
             }
         }
         try XCTSkipIf(!moved.isEmpty, "known gap (issue 191): saved a day off: \(moved.joined(separator: "; "))")
+    }
+
+    /// The kinds whose dates come from the phone's date: heart rate (which days are asked for) and the
+    /// "days ago" kinds.
+    private static let phoneDated: Set<String> = ["hr", "hrv", "stress", "spo2", "temp"]
+
+    private static func shifted(_ ts: String, days: Int) -> String {
+        guard let m = WallMinute(iso: ts), let s = m.adding(minutes: days * 1440) else { return "?" + ts }
+        return s.iso
+    }
+
+    private static func moved(_ samples: Set<ChaosState.Sample>, days: Int) -> Set<ChaosState.Sample> {
+        Set(samples.map { ChaosState.Sample(kind: $0.kind, ts: shifted($0.ts, days: days), value: $0.value) })
+    }
+
+    private static func moved(_ nights: Set<ChaosState.Night>, days: Int) -> Set<ChaosState.Night> {
+        Set(nights.map { n in
+            let stages = n.stages.split(separator: ";").map { stage -> String in
+                var parts = stage.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                if !parts.isEmpty { parts[0] = shifted(parts[0], days: days) }
+                return parts.joined(separator: "|")
+            }.joined(separator: ";")
+            return ChaosState.Night(start: shifted(n.start, days: days), end: shifted(n.end, days: days), stages: stages)
+        })
+    }
+
+    /// FakeRing keeps only the ring's own last seven days of heart rate (round 4): a phone whose date is
+    /// off the ring's can ask for a day the ring doesn't have. Days 0 and -6 answer with readings, -7 and +1
+    /// with "no data".
+    func test_fakeRing_heartRateLogHasOnlyTheRingsLastSevenDays() async throws {
+        let ring = FakeRing(today: SyncFixture.today)
+        try await ring.connect(timeout: .seconds(1))
+        while try await ring.nextEvent(timeout: .seconds(1)) != nil {}   // what the ring sends on connect
+        // The phone asks by its own date: a day ahead of the ring's for +1.
+        let ahead = try XCTUnwrap(WallSecond(iso: "2026-11-11T08:00:00"))
+        func answer(_ offset: Int) async throws -> [[UInt8]] {
+            let day = try XCTUnwrap(SyncFixture.today.adding(days: offset))
+            let context = GuardContext(buildMode: .live, markerMode: .live, hostNow: offset > 0 ? ahead : SyncFixture.start)
+            try await ring.write(try PacketGuard.prepare(.hrLog(day: day), context: context))
+            var out: [[UInt8]] = []
+            while let event = try await ring.nextEvent(timeout: .seconds(1)) {
+                if case .uart(let bytes) = event { out.append(bytes) }
+            }
+            return out
+        }
+        for offset in [0, -6] {
+            let day = try XCTUnwrap(SyncFixture.today.adding(days: offset))
+            let got = try await answer(offset)
+            XCTAssertEqual(got, SyntheticRing.heartRateLog(day: day), "day \(offset): readings")
+            XCTAssertNotEqual(got, SyntheticRing.heartRateLogNoData(), "day \(offset)")
+        }
+        for offset in [-7, 1] {
+            let got = try await answer(offset)
+            XCTAssertEqual(got, SyntheticRing.heartRateLogNoData(), "day \(offset): no data")
+        }
     }
 
     /// An activity reply with one slot of an odd date, through the real engine: the odd packet must reach
@@ -211,8 +301,8 @@ struct ChaosTrouble {
     var options = SyncOptions()
     /// Round 4 (0.6.0): the phone's clock moves while the ring's stays (the clock put right by the network,
     /// daylight saving, a short trip), by hours that keep the phone's date. `atWrite` 0 moves it before
-    /// the sync starts, n at the n-th request (not reached if the sync ends sooner: then it is tallied as
-    /// "phoneClock not reached"); the shift lasts to the end of this sync.
+    /// the sync starts, n at the n-th request (not reached if the sync ends sooner: then it is tallied with
+    /// "missed" after its name); the shift lasts to the end of this sync.
     var clockShift: (atWrite: Int, seconds: Int64)?
 
     var names: [String] {
