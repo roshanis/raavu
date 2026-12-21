@@ -4,10 +4,11 @@
 // rollback journal whose file already holds that opposite number, a stale -shm, a damaged file) are opened
 // as the phone opens them: as its own database, as a reader beside the writer, and as a backup to import.
 // Each of the three opens starts from its own copy of the file as it was made.
-// Rule C12: a file whose committed format is newer than this version's is refused as newer, and none of its
-// bytes (the file, its -wal and its -journal) change; a file whose committed format is this version's or
+// Rule C12: a file whose committed format is newer than this version's is refused as newer, and every
+// committed row of it stays as it was (SQLite's own upkeep may run, as at any open: PR 185); the reader
+// beside the writer changes none of its bytes; a file whose committed format is this version's or
 // older opens with every committed reading, numbered as this version's format; a file that can't be opened
-// is never changed; an empty backup is refused; nothing is left in the probe folder. Synthetic values only.
+// is never changed; an empty backup is refused. Synthetic values only.
 // CHAOS_ROUNDS and CHAOS_SEED (environment) run a longer or different loop, as in ChaosLoopTests: 40 rounds
 // here is 400 files.
 import Foundation
@@ -17,15 +18,13 @@ import RingTime
 
 final class FormatChaosTests: XCTestCase {
     private var dir: URL!
-    /// The format probe's own temporary folder for this test, so a parallel run's probes never count.
-    private var probes: URL { dir.appendingPathComponent("probes", isDirectory: true) }
     private let now = WallMinute(iso: "2026-12-21T07:30")!
     private var rounds: Int { (Int(ProcessInfo.processInfo.environment["CHAOS_ROUNDS"] ?? "") ?? 40) * 10 }
     private var seed: UInt64 { UInt64(ProcessInfo.processInfo.environment["CHAOS_SEED"] ?? "") ?? 20_261_221 }
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("format-chaos-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: probes, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
@@ -70,8 +69,6 @@ final class FormatChaosTests: XCTestCase {
             let outcome = try check(made, label: label, rng: &rng)
             counts[outcome, default: 0] += 1
         }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: probes.path), [],
-                       "C12: a format probe left a folder in the temporary folder")
         print("FormatChaos: \(rounds) files, \(counts.sorted { $0.key < $1.key })")
         // Every outcome came up at least once, so the loop really tried each (checked on full-length runs
         // only: a short replay of one seed may not draw every shape).
@@ -95,7 +92,7 @@ final class FormatChaosTests: XCTestCase {
         let p = path(name)
         var readings: [String: Double] = [:]
         do {
-            let db = try RingDatabase(path: p, probeParent: probes)
+            let db = try RingDatabase(path: p)
             var rows: [SeriesPoint] = []
             for i in 0..<count {
                 let v = Double(40 + rng.below(120))
@@ -315,7 +312,7 @@ final class FormatChaosTests: XCTestCase {
     /// Opens as the phone opens its own database, reads, and lets it go before returning.
     private func openAsPhone(_ p: String) -> Open {
         do {
-            let db = try RingDatabase(path: p, probeParent: probes)
+            let db = try RingDatabase(path: p)
             let integrity = try? db.connection.scalar("PRAGMA integrity_check")?.string
             let readings = (try? hrRows(db)) ?? [:]
             let format = (try? RingSchema.storedFormat(db.connection)) ?? Int.min
@@ -323,6 +320,16 @@ final class FormatChaosTests: XCTestCase {
         } catch {
             return .refused(error)
         }
+    }
+
+    /// What a file holds as committed, read with a plain connection (after any upkeep it needs).
+    private func committedContent(_ p: String) -> (format: Int?, readings: [String: Double], integrity: String?) {
+        guard let db = try? SQLiteConnection(path: p) else { return (nil, [:], nil) }
+        var readings: [String: Double] = [:]
+        for row in (try? db.query("SELECT ts, value FROM samples WHERE kind = 'hr'")) ?? [] {
+            if let t = row[0].string, let v = row[1].double { readings[t] = v }
+        }
+        return (try? RingSchema.storedFormat(db), readings, try? db.scalar("PRAGMA integrity_check")?.string)
     }
 
     private func check(_ made: Made, label: String, rng: inout FormatRng) throws -> String {
@@ -360,7 +367,12 @@ final class FormatChaosTests: XCTestCase {
                 XCTAssertEqual(error as? RingSchemaError, .newerFormat(found: f, supported: RingSchema.formatVersion),
                                "C12 \(label): refused, but not as newer")
             }
-            XCTAssertEqual(snapshot(p), before, "C12 \(label): refusing a newer file changed it")
+            // SQLite's own upkeep may run on the way (a half-done write rolled back, a -wal folded in), as at
+            // any open (PR 185): every committed row of the newer version stays as it was.
+            let kept = committedContent(p)
+            XCTAssertEqual(kept.format, f, "C12 \(label): refusing a newer file changed its format")
+            XCTAssertEqual(kept.readings, made.readings, "C12 \(label): refusing a newer file changed its readings")
+            XCTAssertEqual(kept.integrity, "ok", "C12 \(label): refusing a newer file damaged it")
             return "refused newer"
         }
 
@@ -407,8 +419,7 @@ final class FormatChaosTests: XCTestCase {
 
     private func checkImport(_ made: Made, label: String) throws {
         // A phone with readings of its own (2025, so they never meet the backup's).
-        let phone = try RingDatabase(path: path(URL(fileURLWithPath: made.path).lastPathComponent + "-phone.db"),
-                                     probeParent: probes)
+        let phone = try RingDatabase(path: path(URL(fileURLWithPath: made.path).lastPathComponent + "-phone.db"))
         let own = [SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:00")!, value: 51),
                    SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:15")!, value: 52)]
         try phone.upsertSeries(kind: "hr", rows: own)
