@@ -807,19 +807,24 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
 
 
 def test_R3_the_search_connects_only_to_a_ring_this_phone_knows():
-    """Promise R3: in `didDiscover`, a search for the pinned ring connects only after `sighting` said
-    `.pinned`; a lookalike is noted and an advertisement of any other ring is dropped."""
+    """Promise R3: in `didDiscover`, a search for the pinned ring goes on to connect exactly when
+    `PinnedSearch.take` says so (its rules: PromiseSyncTests), with nothing else deciding before or after."""
     text = _swift(CB_LINK)
     found = text[text.index("didDiscover peripheral: CBPeripheral"):]
     search = found[found.index("if let pin = scanningForPin {"):found.index("startConnect(peripheral)")]
-    assert re.search(r"switch pin\.sighting\(address: address, peripheralID: peripheral\.identifier\) \{\s*"
-                     r"case \.pinned: break\s*"
-                     r"case \.lookalike:\s*sawLookalike = true\s*return\s*"
-                     r"case \.other: return\s*\}", search)
-    assert search.index("pin.sighting(") < search.index("stopScan()") < search.index("adopt(peripheral)")
-    assert "isRing(" not in search
+    lines = [ln.strip() for ln in search.splitlines() if ln.strip() and not ln.strip().startswith("//")]
+    assert lines[1] == ("guard search?.take(address: address, peripheralID: peripheral.identifier) == true "
+                        "else { return }")
+    assert lines[2] == "central.stopScan()"
+    assert search.count("return") == 1, "a second way out would keep the pinned ring from being reached"
+    assert "adopt(peripheral)" in lines and "isRing(" not in search
+    # Each connect starts clean, and the error comes from what this search saw.
     start, end = _function_body(text, "connect")
-    assert "hold.notFoundError(sawLookalike:" in text[start:end]
+    body = text[start:end]
+    assert body.index("search = nil") < body.index("reach(") < body.index("?.timeoutError(hold: hold)")
+    start, end = _function_body(text, "reach")
+    assert "self.search = PinnedSearch(pin: pin)" in text[start:end]
+    assert text.count("search = nil") == 1 and text.count("PinnedSearch(pin:") == 1
 
 
 def test_the_held_only_connect_never_scans():

@@ -260,6 +260,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     private var _ringAdvertising = true
     private var _pinHasIdentifier = true
     private var _lookalikeAdvertising = false
+    private var _connectionStalls = false
     private var _systemLinkReturnsAfter: Duration?
     private var _battery = BatteryStatus(percent: 76, charging: false)
     private var _settings: [RingSetting] = [
@@ -355,6 +356,11 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public var lookalikeAdvertising: Bool {
         get { locked { _lookalikeAdvertising } }
         set { locked { _lookalikeAdvertising = newValue } }
+    }
+    /// The pinned ring advertises, but the connection to it is not made before the timeout.
+    public var connectionStalls: Bool {
+        get { locked { _connectionStalls } }
+        set { locked { _connectionStalls = newValue } }
     }
 
     /// iOS brings its own link to the pinned ring back this long after a connect starts (the ring came
@@ -460,9 +466,15 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
                 _connectsThroughSystemLink += 1
             case .scan(let alsoConnectTo):
                 // Every device that advertises the pinned ring's address, sorted as the phone's link does.
-                let seen = ((_lookalikeAdvertising ? [Self.lookalikeID] : []) + (_ringAdvertising ? [Self.pinnedRingID] : []))
-                    .map { pin.sighting(address: Self.pinnedRingAddress, peripheralID: $0) }
-                if seen.contains(.pinned) {
+                var search = PinnedSearch(pin: pin)
+                for id in (_lookalikeAdvertising ? [Self.lookalikeID] : []) + (_ringAdvertising ? [Self.pinnedRingID] : []) {
+                    if search.take(address: Self.pinnedRingAddress, peripheralID: id) { break }
+                }
+                if search.foundPinned, _connectionStalls {
+                    clock.advance(by: timeout)
+                    return search.timeoutError(hold: hold)
+                }
+                if search.foundPinned {
                     _connectsByScan += 1
                 } else if alsoConnectTo != nil, let after = _systemLinkReturnsAfter, after < timeout {
                     // iOS brings its link back partway through: the connect by identifier completes.
@@ -472,7 +484,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
                     _connectsThroughSystemLink += 1
                 } else {
                     clock.advance(by: timeout)
-                    return hold.notFoundError(sawLookalike: seen.contains(.lookalike))
+                    return search.timeoutError(hold: hold)
                 }
             }
             _reachedRing = true

@@ -847,7 +847,7 @@ final class RingSyncModel: ObservableObject {
         }
         if loggingAsked {
             if result.settings.isEmpty {
-                message = "Raavu couldn't read the ring's settings. Keep the ring close to the phone and try again."
+                message = RingWording.settingsNotRead(after: problem)
             } else if loggingIsOn == true {
                 message = loggingPrefs.appliedMessage
             } else {

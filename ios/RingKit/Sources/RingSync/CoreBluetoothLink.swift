@@ -62,8 +62,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     private var events: [RingLinkEvent] = []
     private var candidates: [UUID: RingCandidate] = [:]
     private var scanningForPin: RingPin?
-    /// The current search saw the pinned ring's address on a device this phone does not know as that ring.
-    private var sawLookalike = false
+    /// What the current connect's search has seen, kept after its scan stops: it decides the error.
+    private var search: PinnedSearch?
     /// The app asked for a pending connect to the pinned ring (`armPendingConnect`).
     private var wantsPendingConnect = false
     /// The pinned ring connected through a pending connect (or was restored connected) and no sync has
@@ -302,11 +302,12 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     ///
     /// A device that carries the pinned ring's address but that this phone does not know as that ring is
     /// never connected to. The search goes on without it, and ends with `.ringNotRecognised` if the pinned
-    /// ring does not turn up.
+    /// ring does not turn up (`PinnedSearch`). A device that no longer carries the address the pin has is not
+    /// noticed, and a connect by identifier that fails meanwhile ends the search with `.connectFailed`.
     public func connect(timeout: Duration) async throws {
         waits.sync {
             reachedPinnedRing = false
-            sawLookalike = false
+            search = nil
         }
         guard let pin = pinStore.load() else { throw RingLinkError.noPinnedRing }
         try await waitForPoweredOn(timeout: min(timeout, .seconds(5)))
@@ -314,8 +315,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         do {
             try await reach(pin, timeout: timeout, notFound: hold.notFoundError)
         } catch let error as RingLinkError where error == hold.notFoundError {
-            // Known only now that the search is over: whether it saw a lookalike.
-            throw hold.notFoundError(sawLookalike: waits.sync { sawLookalike })
+            // Known only now that the search is over: what it saw.
+            throw waits.sync { search }?.timeoutError(hold: hold) ?? error
         }
     }
 
@@ -371,6 +372,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
             // address in its advertisement (`RingPin.sighting`). The address alone proves nothing.
             self.waits.park(shot, in: .connect)
             self.scanningForPin = pin
+            self.search = PinnedSearch(pin: pin)
             self.central.scanForPeripherals(withServices: [Self.advertisedServiceUUID],
                                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         } cleanup: {
@@ -802,13 +804,7 @@ extension CoreBluetoothLink: CBCentralManagerDelegate {
         if let pin = scanningForPin {
             // Only the ring this phone knows as the chosen one. Its address on any other device is noted
             // and the scan goes on: the chosen ring may still turn up.
-            switch pin.sighting(address: address, peripheralID: peripheral.identifier) {
-            case .pinned: break
-            case .lookalike:
-                sawLookalike = true
-                return
-            case .other: return
-            }
+            guard search?.take(address: address, peripheralID: peripheral.identifier) == true else { return }
             central.stopScan()
             scanningForPin = nil
             let seen = RingPin(address: pin.address ?? address, peripheralID: peripheral.identifier)
