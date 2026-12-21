@@ -109,11 +109,10 @@ final class FormatChaosTests: XCTestCase {
             try db.upsertSeries(kind: "stress", rows: stress)
             _ = try db.addRaw(syncedAt: WallMinute(iso: ts(0))!, label: "hr:2026-01-01", packets: [[0x15, UInt8(count % 256)]])
             lastRaw = try content(db.connection).raw
-            // The one reply really went in, whole: id 1, its time, label, bytes and batch.
-            let hex = String(format: "%02X%02X", 0x15, count % 256)
-            XCTAssertEqual(lastRaw.count, 1, "the fixture's raw reply")
-            XCTAssertTrue(lastRaw.first.map { $0.hasPrefix("1|\(ts(0))|hr:2026-01-01|") && $0.uppercased().contains(hex) } ?? false,
-                          "the fixture's raw reply: \(lastRaw)")
+            // The one reply really went in, whole and typed: id 1, its time and label as text, its bytes as a
+            // blob, batch 1.
+            XCTAssertEqual(lastRaw, ["1|'\(ts(0))'|'hr:2026-01-01'|X'" + String(format: "15%02X", count % 256) + "'|1"],
+                           "the fixture's raw reply")
         }
         return (p, readings)
     }
@@ -324,7 +323,7 @@ final class FormatChaosTests: XCTestCase {
 
     struct Undecodable: Error { var row: String }
 
-    /// Every sample ("kind ts" -> value), every raw reply row whole in id order ("id|synced_at|label|hex|batch":
+    /// Every sample ("kind ts" -> value), every raw reply row whole in id order, each field quoted by its type ("id|'synced_at'|'label'|X'hex'|batch":
     /// a replay reads them by id, time and batch, so a renumbered, re-timed or doubled reply is a change),
     /// the format and the integrity check. Throws when a query fails (a missing table is not an empty one)
     /// or a sample or raw row can't be read as written (a NULL or wrong-typed field, a second copy of a key).
@@ -335,7 +334,7 @@ final class FormatChaosTests: XCTestCase {
                   readings.updateValue(v, forKey: "\(k) \(t)") == nil else { throw Undecodable(row: "\(row)") }
         }
         let raw = try db.query("""
-            SELECT id || '|' || synced_at || '|' || label || '|' || quote(hex) || '|' || quote(batch)
+            SELECT quote(id) || '|' || quote(synced_at) || '|' || quote(label) || '|' || quote(hex) || '|' || quote(batch)
             FROM raw_packets ORDER BY id
             """).map { row -> String in
             guard let text = row[0].string else { throw Undecodable(row: "\(row)") }
@@ -461,7 +460,8 @@ final class FormatChaosTests: XCTestCase {
 
     private func allRows(_ db: RingDatabase) throws -> [String: Double] { try content(db.connection).readings }
 
-    /// A raw row without its id and batch ("synced_at|label|hex"), which an import numbers anew.
+    /// A raw row without its id and batch ("'synced_at'|'label'|X'hex'", each quoted by type), which an
+    /// import numbers anew.
     private static func timeLabelBytes(_ row: String) -> String {
         let parts = row.split(separator: "|", omittingEmptySubsequences: false)
         return parts.count == 5 ? parts[1...3].joined(separator: "|") : "?" + row
