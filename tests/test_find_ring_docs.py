@@ -62,7 +62,7 @@ def test_the_chooser_is_called_choose_my_ring_in_the_docs():
     assert "find my ring" not in PRIVACY.lower()
     assert "find my ring" not in (ROOT / "ios" / "RingKit" / "README.md").read_text(encoding="utf-8").lower()
     for phrase in ("Ring tab > Choose my ring lists rings", "tap Choose my ring and choose it again",
-                   "The first Choose my ring waits", "opens the Ring tab and starts Choose my ring"):
+                   "The first Choose my ring waits", "Choose my ring is then on the Ring tab"):
         assert phrase in IPHONE, phrase
 
 

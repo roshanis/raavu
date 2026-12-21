@@ -1,67 +1,267 @@
+import RingDiaryCore
+import RingSync
 import SwiftUI
 
-/// First start, one way in: "Set up with my ring". The phone finds and reads its own ring, with no Mac at
-/// all. There is no "Use my Mac's backups folder" button any more (0.6.0): a new person has no Mac that
-/// syncs a ring. A phone that already chose a Mac folder keeps it under Ring tab > Settings > Your Mac.
+/// First start, three screens (`FirstSetup`): Welcome, Choose your ring (with its first sync), What happens
+/// next. The phone finds and reads its own ring, with no computer at all; a phone that chose a Mac folder
+/// before 0.6.0 never comes here.
 struct SetupView: View {
     @EnvironmentObject var ring: RingSyncModel
-    @ScaledMetric(relativeTo: .footnote) var badge: CGFloat = 26
+
+    var body: some View {
+        switch ring.setupStep {
+        case nil: SetupWelcome()
+        case .ring?: SetupRing()
+        case .next?: SetupNext()
+        }
+    }
+}
+
+/// A setup screen: words that scroll when they are too tall, over one main button.
+private struct SetupPage<Content: View, Buttons: View>: View {
+    @ViewBuilder let content: Content
+    @ViewBuilder let buttons: Buttons
 
     var body: some View {
         GeometryReader { page in
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.xxl) {
-                    BrandMark(size: 96)
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        Text("Raavu")
-                            .font(.largeTitle.bold())
-                            .foregroundStyle(Ink.primary)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Raavu reads your ring over Bluetooth and works out your scores on this phone.")
-                            .font(DashFont.body)
-                            .foregroundStyle(Ink.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    VStack(alignment: .leading, spacing: Space.l) {
-                        step(1, "Wear your ring and keep it close to this phone.")
-                        step(2, "Tap Set up with my ring, then choose your ring's name in the list.")
-                        step(3, "If your ring asks to pair with this iPhone, tap Pair.")
-                    }
-                    .dashCard()
-                }
-                .padding(.horizontal, Space.xxl)
-                .padding(.vertical, Space.xxl)
-                // Centred in the space above the button; it scrolls when the text is too large to fit.
-                .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: .leading)
+                VStack(alignment: .leading, spacing: Space.xxl) { content }
+                    .padding(.horizontal, Space.xxl)
+                    .padding(.vertical, Space.xxl)
+                    // Centred in the space above the button; it scrolls when the text is too large to fit.
+                    .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: .leading)
             }
         }
         .background(Surface.page)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: Space.m) {
-                Button {
-                    ring.startWithRing()
-                } label: {
-                    // White on deep green; near-white on a raised green in dark mode (Surface.prominent).
-                    Text("Set up with my ring")
-                        .foregroundStyle(Ink.onProminent)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Surface.prominent)
-                .controlSize(.large)
+            VStack(spacing: Space.m) { buttons }
+                .padding(.horizontal, Space.xxl)
+                .padding(.top, Space.m)
+                .padding(.bottom, Space.s)
+                .background(Surface.page)
+        }
+    }
+}
+
+private struct SetupWelcome: View {
+    @EnvironmentObject var ring: RingSyncModel
+
+    var body: some View {
+        SetupPage {
+            BrandMark(size: 96)
+            VStack(alignment: .leading, spacing: Space.s) {
+                SetupTitle("Raavu")
+                SetupText(FirstSetup.promise)
             }
-            .padding(.horizontal, Space.xxl)
-            .padding(.top, Space.m)
-            .padding(.bottom, Space.s)
-            .background(Surface.page)
+            VStack(alignment: .leading, spacing: Space.l) {
+                ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+            }
+            .dashCard()
+            VStack(alignment: .leading, spacing: Space.s) {
+                SetupNote(FirstSetup.supported)
+                SetupNote(Wording.notMedical)
+            }
+        } buttons: {
+            Button {
+                ring.startWithRing()
+            } label: {
+                SetupButtonLabel(text: Text("Set up with my ring"))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Surface.prominent)
+            .controlSize(.large)
+        }
+    }
+}
+
+private struct SetupRing: View {
+    @EnvironmentObject var ring: RingSyncModel
+
+    var body: some View {
+        let saved = ring.hasRing
+        let action = FirstSetup.action(ringSaved: saved, searched: ring.searched)
+        SetupPage {
+            SetupTitle(FirstSetup.ringTitle)
+            if saved { savedRing } else { chooser }
+            if let problem = ring.message ?? ring.syncProblemText {
+                Label {
+                    Text(problem).foregroundStyle(Status.fairInk).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Status.fair)
+                }
+                if saved, !ring.isSyncing {
+                    Button("Sync again") { ring.syncNow() }
+                }
+            }
+        } buttons: {
+            Button {
+                if action == .goOn { ring.finishRingStep() } else { ring.findRing() }
+            } label: {
+                SetupButtonLabel(text: Text(action.title), enabled: !ring.isFinding)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Surface.prominent)
+            .controlSize(.large)
+            .disabled(ring.isFinding)
+            if !saved {
+                Button(FirstSetup.later) { ring.finishSetup() }
+                    .disabled(ring.isFinding)
+            }
         }
     }
 
-    /// One numbered step: its number in a small disc, then the words. No symbol as well: the number is
-    /// the one marker, and every step's words start at the same place.
-    func step(_ n: Int, _ text: String) -> some View {
+    /// Before the ring is saved: what the tap changes on the ring, then the rings in reach.
+    @ViewBuilder private var chooser: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            SetupText(FirstSetup.changesTitle)
+            ForEach(Array(FirstSetup.changes.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+            SetupNote(FirstSetup.pairing)
+        }
+        .dashCard()
+        if ring.isFinding {
+            HStack(spacing: Space.s) {
+                ProgressView()
+                if let tapped = ring.connectingTo {
+                    SetupText(RingWording.connecting(to: tapped.name))
+                } else {
+                    SetupText("Looking for rings…")
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else if ring.searched && ring.candidates.isEmpty {
+            SetupText(RingWording.nothingFound)
+        }
+        if ring.connectingTo == nil, !ring.candidates.isEmpty {
+            VStack(alignment: .leading, spacing: Space.l) {
+                ForEach(ring.candidates) { candidate in
+                    Button {
+                        ring.choose(candidate)
+                    } label: {
+                        RingCandidateLabel(candidate: candidate)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(ring.isFinding)
+                }
+            }
+            .dashCard()
+        }
+    }
+
+    /// The ring is saved: its first sync, then what it did.
+    private var savedRing: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Label {
+                Text("Connected to \(RingWording.candidateName(ring.ringName))").foregroundStyle(Ink.primary)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Status.good)
+            }
+            if ring.isSyncing {
+                ProgressView(value: ring.syncFraction ?? 0) {
+                    Text(ring.syncStageLabel ?? "Reading your ring…")
+                        .font(.footnote)
+                        .foregroundStyle(Ink.secondary)
+                }
+                .tint(Ink.primary)
+                SetupNote("You can continue. The sync goes on while Raavu is open.")
+            } else {
+                SetupText(FirstSetup.result(loggingIsOn: ring.loggingIsOn, clockSet: ring.clockIsSet))
+            }
+        }
+        .dashCard()
+    }
+}
+
+private struct SetupNext: View {
+    @EnvironmentObject var ring: RingSyncModel
+
+    var body: some View {
+        SetupPage {
+            SetupTitle(FirstSetup.nextTitle)
+            VStack(alignment: .leading, spacing: Space.xl) {
+                ForEach(FirstSetup.nextLines) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
+                        SetupText(line.detail)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .dashCard()
+        } buttons: {
+            Button {
+                ring.finishSetup()
+            } label: {
+                SetupButtonLabel(text: Text(FirstSetup.done))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Surface.prominent)
+            .controlSize(.large)
+        }
+    }
+}
+
+// MARK: pieces
+
+/// White on deep green; near-white on a raised green in dark mode (Surface.prominent). Grey while disabled,
+/// when the system draws a grey fill.
+private struct SetupButtonLabel: View {
+    let text: Text
+    var enabled = true
+
+    var body: some View {
+        text.foregroundStyle(enabled ? Ink.onProminent : Ink.secondary).frame(maxWidth: .infinity)
+    }
+}
+
+private struct SetupTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.largeTitle.bold())
+            .foregroundStyle(Ink.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct SetupText: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(DashFont.body)
+            .foregroundStyle(Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct SetupNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// One numbered line: its number in a small disc, then the words. No symbol as well: the number is the one
+/// marker, and every line's words start at the same place.
+private struct SetupStepRow: View {
+    let number: Int
+    let text: String
+    @ScaledMetric(relativeTo: .footnote) private var badge: CGFloat = 26
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-            Text("\(n)")
+            Text("\(number)")
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Ink.primary)
@@ -74,6 +274,6 @@ struct SetupView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Step \(n). \(text)")
+        .accessibilityLabel("\(number). \(text)")
     }
 }

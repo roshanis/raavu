@@ -188,6 +188,20 @@ fi
 # First start, no folder picked yet: the setup screen.
 xcrun simctl ui "$UDID" appearance light
 DEMO="" shot 01-setup
+# Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
+for look in light dark; do
+  xcrun simctl ui "$UDID" appearance "$look"
+  for page in ring connecting failed syncing synced next; do
+    DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
+  done
+done
+xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+for page in ring synced next; do
+  DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
+done
+DEMO="" shot 01b-setup-largest
+xcrun simctl ui "$UDID" content_size large
+xcrun simctl ui "$UDID" appearance light
 
 # Sample data for today, inside the app's own container: the Mac's summary (today's, and one from
 # 3 days ago for the "your Mac stopped syncing" note) and a synthetic phone database.

@@ -1046,6 +1046,7 @@ def test_worded_texts_are_shown_with_the_gap():
     owners = {"DashboardCards.swift": {"note", "line", "c"}, "DesignSystem.swift": {"self"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
+              "SetupView.swift": {"self"},
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []
     for folder in (APP, WIDGET_DIR, SHARED_DIR):
@@ -1099,7 +1100,7 @@ def test_trends_says_why_a_sync_did_not_finish():
     assert 'PageHeader(title: "Trends", subtitle: pageSubtitle, updating: ring.isSyncing) ' + banner in trends
     shown = {path.name: _code(path).count("syncProblemText") for path in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in shown.items() if n} == {
-        "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
+        "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "SetupView.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
     assert "if let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
 
 

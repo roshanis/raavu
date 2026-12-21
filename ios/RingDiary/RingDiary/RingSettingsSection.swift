@@ -3,6 +3,27 @@ import RingKit
 import RingSync
 import SwiftUI
 
+/// A ring in the list, by name: on the Ring tab and in the first setup.
+struct RingCandidateLabel: View {
+    @EnvironmentObject var ring: RingSyncModel
+    let candidate: RingCandidate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
+                .foregroundStyle(Ink.primary)
+            if candidate.pairedToThisPhone {
+                note(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore : RingWording.pairedToThisPhone)
+            }
+            if FirstSetup.isOtherModel(candidate.name) { note(FirstSetup.otherModel) }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(Ink.secondary)
+    }
+}
+
 /// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
 /// Rings are listed by name only; a
 /// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal, unless it can't
@@ -73,16 +94,7 @@ struct RingSettingsSection: View {
                 Button {
                     ring.choose(candidate)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
-                            .foregroundStyle(Ink.primary)
-                        if candidate.pairedToThisPhone {
-                            Text(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore
-                                                                    : RingWording.pairedToThisPhone)
-                                .font(.footnote)
-                                .foregroundStyle(Ink.secondary)
-                        }
-                    }
+                    RingCandidateLabel(candidate: candidate)
                 }
                 .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
             }

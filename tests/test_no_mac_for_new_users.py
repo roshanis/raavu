@@ -24,6 +24,8 @@ def test_first_screen_has_only_set_up_with_my_ring():
     assert "fileImporter" not in setup
     assert "usePickedFolder" not in setup
     assert "Mac" not in setup
+    # The words are FirstSetup's, whose Swift test keeps "Mac" out of them.
+    assert setup.count("fileImporter") == 0 and "FirstSetup.promise" in setup
 
 
 def _block(code: str, opener: str) -> str:

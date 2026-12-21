@@ -154,6 +154,8 @@ final class RingSyncModel: ObservableObject {
     /// The person chose "Set up with my ring" on the first screen: the app opens on the tabs (the Ring
     /// tab's Choose my ring) without a Mac backups folder. Their phone, their ring, nobody else's data.
     @Published private(set) var startedWithRing: Bool
+    /// The screen of the first setup the person is on (`FirstSetup`); nil before it and once it is done.
+    @Published private(set) var setupStep: FirstSetup.Step?
     /// What the ring's logging settings were at the last whole sync ("Heart rate every 30 min · SpO2 on …"),
     /// and whether they match "Turn on overnight logging". Nil before a sync has read them.
     @Published private(set) var loggingSummary: String?
@@ -217,6 +219,7 @@ final class RingSyncModel: ObservableObject {
         static let phoneHasData = "ringsync.phone-has-data"
         static let wakeMinute = "ringsync.wake-minute"
         static let startedWithRing = "ringsync.started-with-ring"
+        static let setupStep = "ringsync.setup-step"
         static let loggingSummary = "ringsync.logging-summary"
         static let loggingIsOn = "ringsync.logging-is-on"
         static let loggingPrefs = "ringsync.logging-prefs"
@@ -254,6 +257,7 @@ final class RingSyncModel: ObservableObject {
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
         startedWithRing = defaults.bool(forKey: Key.startedWithRing)
+        setupStep = defaults.string(forKey: Key.setupStep).flatMap(FirstSetup.Step.init)
         loggingSummary = defaults.string(forKey: Key.loggingSummary)
         loggingIsOn = defaults.object(forKey: Key.loggingIsOn) as? Bool
         if let data = defaults.data(forKey: Key.loggingPrefs),
@@ -270,7 +274,10 @@ final class RingSyncModel: ObservableObject {
         phoneHasData = defaults.object(forKey: Key.phoneHasData) as? Bool ?? (lastSync != nil)
 #if DEBUG && targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment
-        if let path = env["RING_DIARY_DEMO_FILE"] {
+        if let screen = env["RING_DIARY_DEMO_SETUP"], !screen.isEmpty {
+            isDemo = true
+            loadDemoSetup(screen)
+        } else if let path = env["RING_DIARY_DEMO_FILE"] {
             isDemo = true
             phoneHasData = false   // sample mode decides for itself
             ownSleepNeed = nil     // sample mode starts on Automatic and never stores a choice
@@ -417,13 +424,32 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: first start and wake time
 
-    /// "Set up with my ring" on the first screen: show the tabs and start Choose my ring. No Mac folder is
-    /// asked for, so a phone set up for someone else never sees the Mac's backups.
+    /// "Set up with my ring" on the first screen: the second screen, with the search for rings running. No Mac
+    /// folder is asked for, so a phone set up for someone else never sees the Mac's backups.
     func startWithRing() {
-        startedWithRing = true
-        if !isDemo { defaults.set(true, forKey: Key.startedWithRing) }
+        setSetupStep(.ring)
         findRing()
     }
+
+    /// The ring is saved: on to what happens next. Its first sync goes on if it still runs.
+    func finishRingStep() {
+        setSetupStep(.next)
+    }
+
+    /// The last screen's button, or "Do this later": the tabs, from now on.
+    func finishSetup() {
+        startedWithRing = true
+        if !isDemo { defaults.set(true, forKey: Key.startedWithRing) }
+        setSetupStep(nil)
+    }
+
+    private func setSetupStep(_ step: FirstSetup.Step?) {
+        setupStep = step
+        if !isDemo { defaults.set(step?.rawValue, forKey: Key.setupStep) }
+    }
+
+    /// Whether a sync has set the chosen ring's clock (choosing another ring forgets it).
+    var clockIsSet: Bool { isDemo || PhoneRingStore.clockPolicy().lastSetDay != nil }
 
     /// The person picked a wake time in Settings: the night hold, the morning sync and the reminder
     /// move with it at once.
@@ -1875,6 +1901,31 @@ final class RingSyncModel: ObservableObject {
     // MARK: sample mode
 
 #if DEBUG && targetEnvironment(simulator)
+    /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
+    private func loadDemoSetup(_ screen: String) {
+        let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
+        setupStep = screen == "next" ? .next : .ring
+        switch screen {
+        case "ring":
+            searched = true
+            candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
+        case "connecting":
+            isFinding = true
+            connectingTo = sample
+        case "failed":
+            searched = true
+            candidates = [sample]
+            message = RingWording.couldNotConnect(to: sample.name, keeping: nil)
+        case "syncing":
+            ringName = sample.name
+            syncFraction = 0.36
+            syncStageLabel = SyncStageKind.progressLabel(.sleep, done: 12, of: 33)
+        default:
+            ringName = sample.name
+            loggingIsOn = true
+        }
+    }
+
     /// Made-up values for the screenshots job: a sample ring, a sync at 07:42, an import's counts.
     /// With RING_DIARY_DEMO_DB the phone reads that synthetic database (tools/make_screenshot_data.py)
     /// like its own, so every dashboard card has data; RING_DIARY_DEMO_SCREEN=mac then shows the Mac's
