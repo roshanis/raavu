@@ -159,9 +159,14 @@ def test_build_only_archives_release_and_exports_without_uploading(repo):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo[0], capture_output=True, text=True).stdout.strip()
     assert f"main {head}," in out.stdout and len(head) == 40
     archive, export = _calls(repo)
-    assert archive.startswith("archive ") and "-configuration Release" in archive
-    assert "-allowProvisioningUpdates" in archive and "SWIFT_ACTIVE_COMPILATION_CONDITIONS" not in archive
-    build = re.search(r"CURRENT_PROJECT_VERSION=(\d+)", archive).group(1)
+    # The arguments xcodebuild really received, word for word: nothing added anywhere on the line. The
+    # archive goes into the script's own temporary folder and the build number is the UTC minute.
+    m = re.fullmatch(r"archive -project RingDiary\.xcodeproj -scheme RingDiary -configuration Release "
+                     r"-destination generic/platform=iOS -archivePath (\S+)/App\.xcarchive "
+                     r"-allowProvisioningUpdates CURRENT_PROJECT_VERSION=(\d+)", archive)
+    assert m, archive
+    assert Path(m.group(1)).is_relative_to(repo[3])
+    build = m.group(2)
     assert len(build) == 12 and build.startswith("20")      # UTC YYYYMMDDHHMM, only goes up
     assert export.startswith("-exportArchive ")
     options = plistlib.loads((repo[2] / "ExportOptions.plist").read_bytes())
