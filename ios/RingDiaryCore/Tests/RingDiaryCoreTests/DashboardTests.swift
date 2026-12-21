@@ -468,12 +468,45 @@ final class BatteryWordingTests: XCTestCase {
                        "Charge soon. About 11 hours left at the recent rate of 4.7% an hour (an estimate from the last 48 hours).")
     }
 
+    func testTheLevelLineBreaksOnlyAfterAWholeDayWithoutAReading() {
+        func at(_ day: Int, _ hour: Int) -> Date { Date(timeIntervalSince1970: Double(20_000 + day) * 86_400 + Double(hour) * 3600) }
+        XCTAssertEqual(BatteryWording.levelSegments([]), [])
+        XCTAssertEqual(BatteryWording.levelSegments([at(0, 8)]), [0])
+        // 47 hours, but two days in a row: one line. 25 hours with a whole day missing between: two.
+        XCTAssertEqual(BatteryWording.levelSegments([at(0, 0), at(1, 23)]), [0, 0])
+        XCTAssertEqual(BatteryWording.levelSegments([at(0, 23), at(2, 0)]), [0, 1])
+        XCTAssertEqual(BatteryWording.levelSegments([at(0, 8), at(0, 9), at(1, 8), at(8, 8), at(9, 8), at(12, 1)]),
+                       [0, 0, 0, 1, 1, 2])
+        // Never a break inside a day, whatever the hours.
+        XCTAssertEqual(Set(BatteryWording.levelSegments((0..<24).map { at(3, $0) })), [0])
+    }
+
+    func testTheLatestLevelSaysChargeSoonUnlessItIsCharging() {
+        XCTAssertEqual(BatteryWording.latestLevel(76, chargeSoon: false, charging: false), "latest 76%")
+        XCTAssertEqual(BatteryWording.latestLevel(10, chargeSoon: true, charging: false), "latest 10% · charge soon")
+        XCTAssertEqual(BatteryWording.latestLevel(10, chargeSoon: true, charging: true), "latest 10%")
+    }
+
+    func testTheLevelChartSpeaksTheDaysItCovers() {
+        let gb = Locale(identifier: "en_GB")
+        XCTAssertEqual(BatteryWording.levelSpoken(from: "2026-11-27T08:00", to: "2026-12-17T07:40", locale: gb),
+                       "Battery level, 27 Nov to 17 Dec")
+        XCTAssertEqual(BatteryWording.levelSpoken(from: "2026-12-17T07:00", to: "2026-12-17T07:40", locale: gb),
+                       "Battery level, 17 Dec")
+        XCTAssertEqual(BatteryWording.levelSpoken(from: nil, to: nil), "Battery level")
+    }
+
+    func testANightIsNamedByItsMorning() {
+        XCTAssertEqual(BatteryWording.nightTitle("2026-11-17", locale: Locale(identifier: "en_US")),
+                       "Night to " + DashboardWording.longDay("2026-11-17", locale: Locale(identifier: "en_US")))
+    }
+
     func testNightReasons() {
-        XCTAssertEqual(BatteryWording.nightReason("charging"), "On the charger")
-        XCTAssertEqual(BatteryWording.nightReason("rose"), "Level went up")
-        XCTAssertEqual(BatteryWording.nightReason("after-charge"), "Just charged")
-        XCTAssertEqual(BatteryWording.nightReason("low"), "Level too low")
-        XCTAssertEqual(BatteryWording.nightReason("short"), "Under 3 hours")
+        XCTAssertEqual(BatteryWording.nightReason("charging"), "On the charger that night")
+        XCTAssertEqual(BatteryWording.nightReason("rose"), "Level rose, so no rate")
+        XCTAssertEqual(BatteryWording.nightReason("after-charge"), "Charged just before")
+        XCTAssertEqual(BatteryWording.nightReason("low"), "Too low to measure")
+        XCTAssertEqual(BatteryWording.nightReason("short"), "Readings under 3 h apart")
         XCTAssertEqual(BatteryWording.nightReason("something new"), "No rate")
     }
 
@@ -482,7 +515,7 @@ final class BatteryWordingTests: XCTestCase {
         XCTAssertEqual(BatteryWording.nightResult(rate: 0.0, reason: nil), "0.0 %/h")
         // exact halves round away from zero, as everywhere on the dashboard
         XCTAssertEqual(BatteryWording.nightResult(rate: 0.25, reason: nil), "0.3 %/h")
-        XCTAssertEqual(BatteryWording.nightResult(rate: nil, reason: "rose"), "Level went up")
+        XCTAssertEqual(BatteryWording.nightResult(rate: nil, reason: "rose"), "Level rose, so no rate")
         XCTAssertEqual(BatteryWording.nightResult(rate: nil, reason: nil), "No rate")
         XCTAssertEqual(BatteryWording.nightLevels(start: 92, end: 55), "92% → 55%")
         XCTAssertFalse(BatteryWording.nightLevels(start: 92, end: 55).contains("\u{2014}"))
@@ -494,11 +527,11 @@ final class BatteryWordingTests: XCTestCase {
                        "Tue 17 Nov. 22:41 to 07:35. 92% to 55%. 4.2% per hour.")
         XCTAssertEqual(BatteryWording.nightSpoken(day: "Tue 17 Nov", start: "22:41", end: "07:35", startPercent: 92,
                                                   endPercent: 100, rate: nil, reason: "charging"),
-                       "Tue 17 Nov. 22:41 to 07:35. 92% to 100%. No rate: on the charger.")
+                       "Tue 17 Nov. 22:41 to 07:35. 92% to 100%. No rate: on the charger that night.")
         // without both clock texts the times are left out
         XCTAssertEqual(BatteryWording.nightSpoken(day: "Tue 17 Nov", start: nil, end: "07:35", startPercent: 40,
                                                   endPercent: 30, rate: nil, reason: "short"),
-                       "Tue 17 Nov. 40% to 30%. No rate: under 3 hours.")
+                       "Tue 17 Nov. 40% to 30%. No rate: readings under 3 h apart.")
     }
 }
 

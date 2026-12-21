@@ -2434,7 +2434,9 @@ struct BatteryHistory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxl) {
             if !battery.levels.isEmpty {
-                Module(title: "Level", value: battery.levels.last.map { "latest " + DashboardWording.number($0.value, decimals: 0) + "%" },
+                Module(title: "Level", value: battery.levels.last.map {
+                           BatteryWording.latestLevel($0.value, chargeSoon: battery.warn, charging: battery.lastCharging == true)
+                       },
                        ink: Metric.batteryInk, info: .battery) {
                     levelChart
                 }
@@ -2459,11 +2461,12 @@ struct BatteryHistory: View {
     }
 
     private var levelChart: some View {
-        let points = battery.levels.map { LinePoint(id: $0.id, x: $0.time, y: $0.value, segment: 0) }
+        let points = battery.levels.map { LinePoint(id: $0.id, x: $0.time, y: $0.value, segment: $0.segment) }
         return VStack(alignment: .leading, spacing: Space.s) {
             Chart {
                 ForEach(battery.levels) { p in
-                    AreaMark(x: .value("Time", p.time), yStart: .value("Floor", 0.0), yEnd: .value("Level", p.value))
+                    AreaMark(x: .value("Time", p.time), yStart: .value("Floor", 0.0), yEnd: .value("Level", p.value),
+                             series: .value("Segment", p.segment))
                         .foregroundStyle(LinearGradient(colors: [Metric.battery.opacity(0.22), Metric.battery.opacity(0)],
                                                         startPoint: .top, endPoint: .bottom))
                         .interpolationMethod(.linear)
@@ -2477,7 +2480,7 @@ struct BatteryHistory: View {
             .chartYAxis { dashYAxis([0, 50, 100], text: axisText) { DashboardWording.number($0, decimals: 0) + "%" } }
             .frame(height: levelHeight)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Battery level over the last 30 days")
+            .accessibilityLabel(BatteryWording.levelSpoken(from: battery.levels.first?.iso, to: battery.levels.last?.iso))
             .accessibilityValue(DashboardWording.rangeSummary(battery.levels.map(\.value), unit: "%"))
             ChartCaption(DashboardWording.Caption.batteryLevel)
         }
@@ -2560,17 +2563,17 @@ struct BatteryNightRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.s)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(BatteryWording.nightSpoken(day: DashboardWording.longDay(night.id),
+        .accessibilityLabel(BatteryWording.nightSpoken(day: BatteryWording.nightTitle(night.id),
                                                        start: WallClock.clock(night.start),
                                                        end: WallClock.clock(night.end),
                                                        startPercent: night.startPercent, endPercent: night.endPercent,
                                                        rate: night.rate, reason: night.reason))
     }
 
-    /// "Tue 17 Nov" over "22:41 → 07:35".
+    /// "Night to Tue 17 Nov" over "22:41 → 07:35".
     private var dayAndTimes: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(DashboardWording.longDay(night.id))
+            Text(BatteryWording.nightTitle(night.id))
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
             Text(DashboardWording.sleepWindow(start: night.start, end: night.end) ?? "")
@@ -2579,7 +2582,7 @@ struct BatteryNightRow: View {
         }
     }
 
-    /// "4.2 %/h" (or "On the charger") over "92% → 55%". A rate is in the primary ink and a reason in
+    /// "4.2 %/h" (or "On the charger that night") over "92% → 55%". A rate is in the primary ink and a reason in
     /// the secondary one, as a missing number is everywhere else (the battery's own ink is the same
     /// grey as the secondary ink in dark mode, so it could not tell the two apart). Beside the day it
     /// is kept on one line; under it, at accessibility sizes, a reason may wrap between words rather

@@ -353,9 +353,11 @@ struct BatteryPage: Sendable, Equatable {
     }
 
     init(_ b: BatteryOverview) {
-        levels = b.levels.enumerated().compactMap { k, l in
+        var points = b.levels.enumerated().compactMap { k, l in
             DashboardDates.date(l.time).map { ChartPoint(id: k, time: $0, value: l.percent, iso: l.time.iso) }
         }
+        for (k, segment) in BatteryWording.levelSegments(points.map(\.time)).enumerated() { points[k].segment = segment }
+        levels = points
         label = b.label
         lastPercent = b.lastPercent
         lastReading = b.levels.map(\.time).max()

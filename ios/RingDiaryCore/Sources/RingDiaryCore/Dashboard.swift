@@ -391,7 +391,7 @@ public enum DashboardWording {
         public static let spo2Trend = "The ring's average blood oxygen estimate each night. A rough pattern, not a medical reading."
         public static let stressTrend = "Average stress estimate each day. Lower is calmer."
         public static let stepsTrend = "Steps each day. The dashed line is 10,000 steps, the Activity score's fixed reference for everyone, not a personal goal."
-        public static let batteryLevel = "Your ring's battery over the last 30 days. Jumps up are charges."
+        public static let batteryLevel = "Your ring's battery over the last 30 days. Jumps up are charges. The line breaks where a day has no reading."
         public static let batteryDrain = "How fast the battery ran down between two readings off the charger, in % per hour. Each dot is one stretch."
         public static let batteryNights = "Battery used each night, from the last reading of the evening to the first of the morning. For a clean night, tap Sync now at bedtime and again when you wake, with the ring off the charger."
     }
@@ -589,14 +589,50 @@ public enum BatteryWording {
         return warn ? "Charge soon. " + line : line
     }
 
+    /// A night's title: "Night to Tue 17 Nov". `day` is the morning's date, so the title says so (a bare date
+    /// over "22:41 → 07:35" read as the evening's).
+    public static func nightTitle(_ day: String, locale: Locale = .current) -> String {
+        "Night to " + DashboardWording.longDay(day, locale: locale)
+    }
+
+    /// The level chart's segments, one number per reading (oldest first): a new one after at least one whole
+    /// calendar day without a reading, so neither the line nor the fill runs across days nobody recorded.
+    /// The ring is read about once a day, so a gap of a day and a half can still be two days in a row. The
+    /// times are the chart's (`DashboardDates`): the ring's wall clock read as UTC.
+    public static func levelSegments(_ times: [Date]) -> [Int] {
+        var out: [Int] = []
+        var lastDay: Int?
+        for time in times {
+            let day = Int((time.timeIntervalSince1970 / 86_400).rounded(.down))
+            let broken = lastDay.map { day - $0 > 1 } ?? false
+            out.append((out.last ?? 0) + (broken ? 1 : 0))
+            lastDay = day
+        }
+        return out
+    }
+
+    /// The level chart's value: "latest 76%", and "latest 10% · charge soon" by the same rule as the ring
+    /// status ("Charge soon"), unless the latest reading was taken on the charger.
+    public static func latestLevel(_ percent: Double, chargeSoon: Bool, charging: Bool) -> String {
+        "latest " + DashboardWording.number(percent, decimals: 0) + "%" + (chargeSoon && !charging ? " · charge soon" : "")
+    }
+
+    /// The level chart for VoiceOver, with the days it really covers: "Battery level, 27 Nov to 17 Dec".
+    public static func levelSpoken(from first: String?, to last: String?, locale: Locale = .current) -> String {
+        guard let first, let last else { return "Battery level" }
+        let a = DashboardWording.shortDate(String(first.prefix(10)), locale: locale)
+        let b = DashboardWording.shortDate(String(last.prefix(10)), locale: locale)
+        return "Battery level, " + (a == b ? a : a + " to " + b)
+    }
+
     /// Why a night has no rate, from the reason code of `BatteryStats.nights`.
     public static func nightReason(_ code: String) -> String {
         switch code {
-        case "charging": return "On the charger"
-        case "rose": return "Level went up"
-        case "after-charge": return "Just charged"
-        case "low": return "Level too low"
-        case "short": return "Under 3 hours"
+        case "charging": return "On the charger that night"
+        case "rose": return "Level rose, so no rate"
+        case "after-charge": return "Charged just before"
+        case "low": return "Too low to measure"
+        case "short": return "Readings under 3 h apart"
         default: return "No rate"
         }
     }
