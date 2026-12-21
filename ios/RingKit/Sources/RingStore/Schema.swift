@@ -120,10 +120,13 @@ CREATE INDEX IF NOT EXISTS idx_raw_batch ON raw_packets(batch);
     /// 5. the indexes;
     /// 6. the format number (`formatVersion`).
     /// Runs in one transaction. A file in a newer format (`checkFormat`) is refused before any change.
-    static func migrate(_ db: SQLiteConnection) throws {
+    /// `locked` runs inside the write lock, once the format has passed there (RingDatabase releases its
+    /// read-only look's read lock in it, so no other writer gets in between the two locks).
+    static func migrate(_ db: SQLiteConnection, locked: () throws -> Void = {}) throws {
         try checkFormat(db)
         try db.transaction {
             try checkFormat(db)   // again inside the lock: another connection may have written meanwhile
+            try locked()
             if let old = try db.scalar("SELECT sql FROM sqlite_master WHERE name='sleep_stages'")?.string,
                !old.contains("PRIMARY KEY (session, ts)") {
                 try db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")

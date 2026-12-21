@@ -1429,12 +1429,13 @@ final class RingSyncModel: ObservableObject {
     var busyForBackup: Bool { syncTask != nil || isSyncing || isImporting || isFinding }
 
     /// The person picked a folder for this phone's backups (Ring tab > Your backups). The first backup
-    /// after the folder check reads whether the phone has data and whether a sync runs as they are then.
+    /// after the folder check reads the store, whether the phone has data and whether a sync runs as they
+    /// are then.
     func chooseBackupFolder(_ url: URL) {
         guard !isDemo else { return }
         start()
-        backups.chooseFolder(url, store: store) { [weak self] in
-            (hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
+        backups.chooseFolder(url) { [weak self] in
+            (store: self?.store, hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
              unavailable: self?.backupUnavailableLine)
         }
     }

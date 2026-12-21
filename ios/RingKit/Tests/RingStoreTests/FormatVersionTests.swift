@@ -216,21 +216,93 @@ final class FormatVersionTests: XCTestCase {
         XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
     }
 
-    func testRefusingACleanlyClosedNewerFileAddsNoFileBesideIt() throws {
-        let dir = path("clean-newer")
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let file = dir + "/ring.db"
+    /// A cleanly closed WAL-mode file in a newer format, alone in a fresh folder. Built in a staging folder and
+    /// checkpointed there, then only its main file is copied: Apple's SQLite keeps the -wal and -shm on close
+    /// (persistent WAL), so a file closed in place may never be alone (Codex, macOS).
+    private func cleanNewerWALFile(_ name: String) throws -> String {
+        let fm = FileManager.default
+        let staging = path("\(name)-staging")
+        try fm.createDirectory(atPath: staging, withIntermediateDirectories: true)
         do {
-            let db = try RingDatabase(path: file)
+            let db = try RingDatabase(path: staging + "/ring.db")
             try db.connection.execute("PRAGMA journal_mode = WAL")
             try db.connection.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+            XCTAssertEqual(try db.connection.query("PRAGMA wal_checkpoint(TRUNCATE)").first?.first?.int, 0)
         }
+        let fresh = path(name)
+        try fm.createDirectory(atPath: fresh, withIntermediateDirectories: true)
+        try fm.copyItem(atPath: staging + "/ring.db", toPath: fresh + "/ring.db")
+        return fresh + "/ring.db"
+    }
+
+    func testRefusingACleanlyClosedNewerFileAddsNoFileBesideIt() throws {
+        let file = try cleanNewerWALFile("clean-newer")
+        let dir = (file as NSString).deletingLastPathComponent
         let before = try FileManager.default.contentsOfDirectory(atPath: dir).sorted()
         XCTAssertEqual(before, ["ring.db"])
         let bytes = try ImportFixtures.bytes(file)
         XCTAssertThrowsError(try RingDatabase(path: file))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), before)
         XCTAssertEqual(try ImportFixtures.bytes(file), bytes)
+    }
+
+    func testANewerVersionThatStopsMidwayAfterTheFormatCheckIsRefusedUntouched() throws {
+        // Codex's first interleaving: after the in-place check passed, a newer version commits format 2 in
+        // DELETE mode, spills a second transaction into the main file and stops. The look can't read the
+        // file without recovering it, so the format comes from a recovered private copy: refused, and the
+        // file and its journal are exactly as the newer version left them.
+        let file = try makeRingFile("interleave-a.db")
+        try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
+        let stopped = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "interleave-a-newer")
+        var seen: (main: Data, journal: Data)?
+        XCTAssertThrowsError(try RingDatabase(path: file, probeParent: dir, beforeLook: {
+            let fm = FileManager.default
+            try fm.removeItem(atPath: file)
+            try fm.copyItem(atPath: stopped, toPath: file)
+            try fm.copyItem(atPath: stopped + "-journal", toPath: file + "-journal")
+            seen = (try ImportFixtures.bytes(file), try ImportFixtures.bytes(file + "-journal"))
+        })) { error in
+            XCTAssertEqual(error as? RingSchemaError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        let before = try XCTUnwrap(seen)
+        XCTAssertEqual(try ImportFixtures.bytes(file), before.main)
+        XCTAssertEqual(try ImportFixtures.bytes(file + "-journal"), before.journal)
+    }
+
+    func testANewerVersionCantWriteBetweenTheLookAndTheWriteLock() throws {
+        // Codex's second interleaving: right after the look, before the read/write open, a newer version tries
+        // to commit format 2. The look holds its read lock until the read/write connection holds the write
+        // lock, so the newer version can't write, and this version opens the file in its own format.
+        let file = try makeRingFile("interleave-b.db")
+        try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
+        var blocked = false
+        let db = try RingDatabase(path: file, probeParent: dir, beforeOpen: {
+            let newer = try SQLiteConnection(path: file)
+            try newer.setBusyTimeout(milliseconds: 0)
+            do {
+                try newer.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+            } catch let error as SQLiteError where error.isBusy {
+                blocked = true
+            }
+        })
+        XCTAssertTrue(blocked, "the newer version could write while the look held its read lock")
+        XCTAssertEqual(try RingSchema.storedFormat(db.connection), RingSchema.formatVersion)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file + "-journal"))
+    }
+
+    func testTwoOpensAtOnceBothSucceed() throws {
+        // Each open holds its look's read lock until it has the write lock; two at once must not wait for each
+        // other until the busy timeout. The one that finds the write lock taken lets go and starts again.
+        let file = try makeRingFile("together.db")
+        try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
+        let failures = Failures()
+        DispatchQueue.concurrentPerform(iterations: 4) { _ in
+            for _ in 0..<5 {
+                do { _ = try RingDatabase(path: file) } catch { failures.add("\(error)") }
+            }
+        }
+        XCTAssertEqual(failures.all, [])
     }
 
     func testCheckFormatAcceptsCurrentAndOlder() throws {
@@ -266,4 +338,12 @@ final class FormatVersionTests: XCTestCase {
         let report = try phone.importHistory(fromBackupAt: backup, now: now)
         XCTAssertEqual(report.tables["samples"]?.added, 5)
     }
+}
+
+/// Errors collected from several threads.
+private final class Failures: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    func add(_ text: String) { lock.lock(); list.append(text); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return list }
 }
