@@ -166,6 +166,9 @@ def test_the_other_charts_have_largest_text_screenshots():
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     for chart in ("chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"):
         assert cards.count(f'.id("{chart}")') == 1, chart
+    # The overnight shot starts at the module's title, not at the plot under it (run 646 cut the title off).
+    overnight = _function(cards, "@ViewBuilder private var overnightHeartRate: some View")
+    assert '.id("chart-overnight-hr")' in overnight
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     scroll = _function(today, "func demoScroll(_ proxy: ScrollViewProxy) async")
     assert '"chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]' in scroll

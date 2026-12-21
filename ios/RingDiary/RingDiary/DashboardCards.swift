@@ -1103,6 +1103,7 @@ struct LastNightCard: View {
                 overnightChart(low: low)
             }
         }
+        .id("chart-overnight-hr")   // the sample screen "chart-overnight-hr" scrolls here, title included
     }
 
     private func overnightChart(low: ChartPoint?) -> some View {
@@ -1171,7 +1172,6 @@ struct LastNightCard: View {
             .frame(height: hrHeight)
             ChartCaption(DashboardWording.Caption.overnightHR)
         }
-        .id("chart-overnight-hr")   // the sample screen "chart-overnight-hr" scrolls here
     }
 }
 
