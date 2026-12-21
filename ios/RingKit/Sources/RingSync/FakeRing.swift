@@ -714,9 +714,15 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
             let day = _emptyActivityDays.contains(daysAgo) ? nil : today.adding(days: -daysAgo)
             return SyntheticRing.activity(day: day).map { .uart($0) }
         case .hrLog(let day):
+            // Only the ring's own last seven days are kept: a day after its today, or before that week, has
+            // nothing (a phone whose date differs from the ring's asks for one: chaos loop round 4).
+            if day > today || today.adding(days: -6).map({ day < $0 }) == true {
+                return SyntheticRing.heartRateLogNoData().map { .uart($0) }
+            }
             return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
-        case .hrv:
-            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30).map { .uart($0) }
+        case .hrv(let daysAgo):
+            // Each day its own values, so a reading saved on the wrong day shows (issue 191).
+            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(daysAgo, 30))).map { .uart($0) }
         case .stress:
             return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .settingsRead(let kind):

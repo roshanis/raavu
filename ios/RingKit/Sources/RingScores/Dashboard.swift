@@ -243,7 +243,7 @@ public struct BatteryOverview: Equatable, Sendable {
     public var lastCharging: Bool?
     public var lastReadingTime: WallMinute?
     /// "Charge soon" holds for the last point of `levels` itself: the warning's reading (`BatteryStats.newest`)
-    /// has that minute and that level, and the ring was not charging. When two sources stored different
+    /// has that minute and that level, and no reading stored at that time says the ring was charging. When two sources stored different
     /// levels at the same time the chart shows the last and the warning goes by the first; then this is
     /// false, so the chart never says "charge soon" beside a level the warning is not about.
     public var chargeSoonAtLastLevel: Bool
@@ -291,7 +291,8 @@ public struct BatteryOverview: Equatable, Sendable {
         let projection = BatteryStats.projection(known, now: now)
         let warned = BatteryStats.newest(known)
         let sameReading = levels.last.map { $0.time == warned?.time && $0.percent == warned?.percent.map(Double.init) } ?? false
-        let charging = warned?.charging == true || hist.last?.charging == true
+        // Any reading stored at that same time may be the one that says so, also one without a level.
+        let charging = known.contains { $0.second == warned?.second && $0.charging == true }
         return BatteryOverview(levels: levels, label: BatteryStats.levelLabel(last), lastPercent: last,
                                projection: projection, drainRates: rates,
                                nights: nights, lastCharging: hist.last?.charging, lastReadingTime: hist.last?.time,
