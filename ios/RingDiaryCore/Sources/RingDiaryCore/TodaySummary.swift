@@ -66,6 +66,14 @@ public struct TodaySummary: Codable, Equatable, Sendable {
         /// The author of a note Apple's on-device model worded on this phone (0.5.x and older). No longer
         /// written since 0.6.0; kept so an older summary still names its author.
         public static let phoneAppleAuthor = "phone-apple"
+
+        /// The note the phone puts on Today from its own ring data: the plain note (`MorningNote.plainText`
+        /// in RingKit), with the phone as its author. None on a day with no score, or with no text. Since
+        /// 0.6.0 no model words it.
+        public static func phonePlain(day: String, text: String?, hasScore: Bool) -> Note? {
+            guard hasScore, let text, !text.isEmpty else { return nil }
+            return Note(day: day, text: text, author: phoneAuthor, newerData: false)
+        }
     }
 
     public struct Day: Codable, Equatable, Sendable, Identifiable {

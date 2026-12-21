@@ -199,8 +199,6 @@ final class RingSyncModel: ObservableObject {
         static let log = "ringsync.log"
         static let lastSync = "ringsync.last-sync"
         static let ringName = "ringsync.ring-name"
-        /// The retired Apple-worded morning note's switch and tries (AppleNoteModel, 0.5.x).
-        static let retiredAppleNote = ["appleNote.on", "appleNote.state"]
         static let reminders = "ringsync.morning-reminder"
         static let holdMeaning = "ringsync.hold-meaning"
         static let phoneHasData = "ringsync.phone-has-data"
@@ -236,7 +234,7 @@ final class RingSyncModel: ObservableObject {
         log = loaded
         // The retired Apple-worded morning note (0.5.x) kept its switch and its tries (with the model's
         // words) here: removed once, so nothing of it stays on the phone.
-        for retired in Key.retiredAppleNote { defaults.removeObject(forKey: retired) }
+        RetiredSettings.removeAll(from: defaults)
         remindersOn = defaults.bool(forKey: Key.reminders)
         weekReminderOn = defaults.bool(forKey: Key.weekReminder)
         driftNoticeOn = defaults.bool(forKey: Key.driftNotice)

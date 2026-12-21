@@ -14,7 +14,7 @@ struct AskSheet: View {
     let today: String
     let lastNightIn: Bool
 
-    static let appleKey = "ask.appleIntelligence"
+    static let appleKey = AskModelUse.switchKey
     @AppStorage(AskSheet.appleKey) private var useApple = false
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -154,7 +154,7 @@ struct AskSheet: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             Toggle(AskTexts.toggle, isOn: $useApple)
                 .tint(Status.good)
-                .disabled(!useApple && !appleReady)
+                .disabled(AskModelUse.switchDisabled(switchOn: useApple, availability: AskWriter.availability))
                 .onChange(of: useApple) { _, _ in stopAsking() }
             ChartCaption(appleReady ? AskTexts.toggleFooter : AskTexts.notAvailable)
         }
@@ -176,7 +176,7 @@ struct AskSheet: View {
         guard !q.isEmpty, !busy else { return }
         typing = false
         busy = true
-        let apple = useApple && appleReady
+        let apple = AskModelUse.asksModel(switchOn: useApple, availability: AskWriter.availability)
         let sample = sample
         let nights = sample ? AskRaavu.sampleNights(today: today) : nights
         let tags = sample ? AskRaavu.sampleTags(days: AskRaavu.sampleDays(today: today)) : tags

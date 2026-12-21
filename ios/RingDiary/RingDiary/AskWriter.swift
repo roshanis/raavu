@@ -14,7 +14,9 @@ import FoundationModels
 enum AskWriter {
     static let sortSeconds = 12.0
 
-    static var available: Bool { AppleModel.availability() == .available }
+    /// Whether the model can run now, as the phone reads it. Whether Ask asks it is `AskModelUse` (RingDiaryCore).
+    static var availability: AppleModelAvailability { AppleModel.availability() }
+    static var available: Bool { availability == .available }
 
     /// What the model made of `text`, or nil when the model is unavailable or fails. A "none" reply comes back as
     /// `.declined`, so the caller can tell a refusal from a missing model.
