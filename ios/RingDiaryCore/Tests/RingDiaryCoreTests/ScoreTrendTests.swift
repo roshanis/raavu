@@ -65,6 +65,45 @@ final class ScoreTrendTests: XCTestCase {
         XCTAssertEqual(empty.spoken, "No readings")
     }
 
+    func testStepsFromTheDaysThemselves() {
+        // Today so far: apart from the finished days, also when it is the day touched.
+        let morning = StepsTrendDays(steps: [4000, nil, 9000, 120], labels: labels, inProgress: true)
+        XCTAssertEqual(morning.finished, [4000, nil, 9000, nil])
+        XCTAssertEqual(morning.today, 120)
+        XCTAssertEqual((0..<4).map(morning.isFaded), [false, false, false, true])
+        XCTAssertEqual(morning.title(chosen: nil), "120 so far")
+        XCTAssertEqual(morning.title(chosen: "14 Nov"), "14 Nov · 120 so far")
+        XCTAssertEqual(morning.title(chosen: "13 Nov"), "13 Nov · 9,000")
+        XCTAssertEqual(morning.title(chosen: "12 Nov"), "12 Nov · no data")
+        XCTAssertEqual(morning.title(chosen: "1 Jan"), "1 Jan · no data")
+        XCTAssertEqual(morning.spoken, "Lowest 4000 steps, highest 9000 steps, latest 9000 steps. Today 120 steps so far.")
+        // The same day finished.
+        let evening = StepsTrendDays(steps: [4000, nil, 9000, 120], labels: labels, inProgress: false)
+        XCTAssertNil(evening.today)
+        XCTAssertFalse(evening.isFaded(3))
+        XCTAssertEqual(evening.title(chosen: nil), "latest 120")
+        XCTAssertEqual(evening.title(chosen: "14 Nov"), "14 Nov · 120")
+        XCTAssertEqual(evening.spoken, "Lowest 120 steps, highest 9000 steps, latest 120 steps")
+        // Today has no reading yet: nothing is faded, and the latest day is named.
+        let waiting = StepsTrendDays(steps: [4000, 0, 9000, nil], labels: labels, inProgress: true)
+        XCTAssertFalse(waiting.isFaded(3))
+        XCTAssertEqual(waiting.title(chosen: nil), "13 Nov · 9,000")
+        XCTAssertEqual(waiting.title(chosen: "14 Nov"), "14 Nov · no data")
+        XCTAssertEqual(waiting.title(chosen: "12 Nov"), "12 Nov · 0", "0 steps is a count, not a missing day")
+        XCTAssertEqual(waiting.spoken, "Lowest 0 steps, highest 9000 steps, latest 9000 steps")
+        // 0 so far is a count too.
+        XCTAssertEqual(StepsTrendDays(steps: [4000, 9000, 1, 0], labels: labels, inProgress: true).title(chosen: nil), "0 so far")
+        let none = StepsTrendDays(steps: [nil, nil], labels: ["1 Nov", "2 Nov"], inProgress: true)
+        XCTAssertNil(none.title(chosen: nil))
+        XCTAssertEqual(none.spoken, "No readings")
+    }
+
+    func testOneStepIsNotOneSteps() {
+        XCTAssertEqual(DashboardWording.trendSummary(finished: [], today: 1, unit: "steps"), "Today 1 step so far.")
+        XCTAssertEqual(DashboardWording.rangeSummary([1, 2], unit: "steps"), "Lowest 1 step, highest 2 steps, latest 2 steps")
+        XCTAssertEqual(DashboardWording.rangeSummary([1], unit: "bpm"), "Lowest 1 bpm, highest 1 bpm, latest 1 bpm")
+    }
+
     func testStepsSpeakTodayApart() {
         XCTAssertEqual(DashboardWording.trendSummary(finished: [4000, 9000], today: 120, unit: "steps"),
                        "Lowest 4000 steps, highest 9000 steps, latest 9000 steps. Today 120 steps so far.")

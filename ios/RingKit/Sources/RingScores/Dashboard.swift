@@ -242,10 +242,15 @@ public struct BatteryOverview: Equatable, Sendable {
     /// state comes from the reading itself, never from the label's text.
     public var lastCharging: Bool?
     public var lastReadingTime: WallMinute?
+    /// "Charge soon" holds for the last point of `levels` itself: the warning's reading (`BatteryStats.newest`)
+    /// has that minute and that level, and the ring was not charging. When two sources stored different
+    /// levels at the same time the chart shows the last and the warning goes by the first; then this is
+    /// false, so the chart never says "charge soon" beside a level the warning is not about.
+    public var chargeSoonAtLastLevel: Bool
 
     public init(levels: [BatteryLevel], label: String, lastPercent: Int?, projection: BatteryProjection,
                 drainRates: [DrainRate], nights: [BatteryNight] = [], lastCharging: Bool? = nil,
-                lastReadingTime: WallMinute? = nil) {
+                lastReadingTime: WallMinute? = nil, chargeSoonAtLastLevel: Bool = false) {
         self.levels = levels
         self.label = label
         self.lastPercent = lastPercent
@@ -254,6 +259,7 @@ public struct BatteryOverview: Equatable, Sendable {
         self.nights = nights
         self.lastCharging = lastCharging
         self.lastReadingTime = lastReadingTime
+        self.chargeSoonAtLastLevel = chargeSoonAtLastLevel
     }
 
     /// `readings` is the whole battery_log in (ts, source) order; `fallback` the stored "battery"
@@ -282,8 +288,13 @@ public struct BatteryOverview: Equatable, Sendable {
         let last = hist.last(where: { $0.percent != nil })?.percent
         let rates = BatteryStats.drainRates(known).filter { $0.midpoint >= sinceSecond }
         let nights = BatteryStats.nights(known).filter { $0.start >= since }
+        let projection = BatteryStats.projection(known, now: now)
+        let warned = BatteryStats.newest(known)
+        let sameReading = levels.last.map { $0.time == warned?.time && $0.percent == warned?.percent.map(Double.init) } ?? false
+        let charging = warned?.charging == true || hist.last?.charging == true
         return BatteryOverview(levels: levels, label: BatteryStats.levelLabel(last), lastPercent: last,
-                               projection: BatteryStats.projection(known, now: now), drainRates: rates,
-                               nights: nights, lastCharging: hist.last?.charging, lastReadingTime: hist.last?.time)
+                               projection: projection, drainRates: rates,
+                               nights: nights, lastCharging: hist.last?.charging, lastReadingTime: hist.last?.time,
+                               chargeSoonAtLastLevel: projection.warn && sameReading && !charging)
     }
 }

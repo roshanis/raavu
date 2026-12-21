@@ -482,9 +482,12 @@ final class BatteryWordingTests: XCTestCase {
     }
 
     func testTheLatestLevelSaysChargeSoonUnlessItIsCharging() {
-        XCTAssertEqual(BatteryWording.latestLevel(76, chargeSoon: false, charging: false), "latest 76%")
-        XCTAssertEqual(BatteryWording.latestLevel(10, chargeSoon: true, charging: false), "latest 10% · charge soon")
-        XCTAssertEqual(BatteryWording.latestLevel(10, chargeSoon: true, charging: true), "latest 10%")
+        XCTAssertEqual(BatteryWording.latestLevel(76, chargeSoon: false), "latest 76%")
+        XCTAssertEqual(BatteryWording.latestLevel(10, chargeSoon: true), "latest 10% · charge soon")
+        // VoiceOver hears the same hint: the title itself is hidden from it.
+        let plain = DashboardWording.rangeSummary([40, 10], unit: "%")
+        XCTAssertEqual(BatteryWording.levelValueSpoken([40, 10], chargeSoon: false), plain)
+        XCTAssertEqual(BatteryWording.levelValueSpoken([40, 10], chargeSoon: true), plain + ". Charge soon.")
     }
 
     func testTheLevelChartSpeaksTheDaysItCovers() {
@@ -506,7 +509,7 @@ final class BatteryWordingTests: XCTestCase {
         XCTAssertEqual(BatteryWording.nightReason("rose"), "Level rose, so no rate")
         XCTAssertEqual(BatteryWording.nightReason("after-charge"), "Charged just before")
         XCTAssertEqual(BatteryWording.nightReason("low"), "Too low to measure")
-        XCTAssertEqual(BatteryWording.nightReason("short"), "Readings under 3 h apart")
+        XCTAssertEqual(BatteryWording.nightReason("short"), "Too short for a rate")
         XCTAssertEqual(BatteryWording.nightReason("something new"), "No rate")
     }
 
@@ -521,6 +524,20 @@ final class BatteryWordingTests: XCTestCase {
         XCTAssertFalse(BatteryWording.nightLevels(start: 92, end: 55).contains("\u{2014}"))
     }
 
+    /// The chart's own points: a gap starts a new segment, and the lone reading between two gaps is a dot.
+    func testLevelPointsBreakAtAGapAndKeepALoneReading() {
+        let day = 86_400.0
+        let readings: [(time: Date, value: Double)] = [(0.3, 80), (1.3, 60), (4.3, 45), (7.3, 90), (7.5, 88)].map {
+            (time: Date(timeIntervalSince1970: $0.0 * day), value: $0.1)
+        }
+        let points = BatteryWording.levelPoints(readings)
+        XCTAssertEqual(points.map(\.value), [80, 60, 45, 90, 88])
+        XCTAssertEqual(points.map(\.time), readings.map(\.time))
+        XCTAssertEqual(points.map(\.segment), [0, 0, 1, 2, 2])
+        XCTAssertEqual(points.map(\.isAlone), [false, false, true, false, false])
+        XCTAssertEqual(BatteryWording.levelPoints([]), [])
+    }
+
     func testNightSpoken() {
         XCTAssertEqual(BatteryWording.nightSpoken(day: "Tue 17 Nov", start: "22:41", end: "07:35", startPercent: 92,
                                                   endPercent: 55, rate: 4.16, reason: nil),
@@ -531,7 +548,13 @@ final class BatteryWordingTests: XCTestCase {
         // without both clock texts the times are left out
         XCTAssertEqual(BatteryWording.nightSpoken(day: "Tue 17 Nov", start: nil, end: "07:35", startPercent: 40,
                                                   endPercent: 30, rate: nil, reason: "short"),
-                       "Tue 17 Nov. 40% to 30%. No rate: readings under 3 h apart.")
+                       "Tue 17 Nov. 40% to 30%. No rate: too short for a rate.")
+        // A reason that says "no rate" itself is not said twice.
+        for (reason, spoken) in [("rose", "Level rose, so no rate"), ("something new", "No rate")] {
+            XCTAssertEqual(BatteryWording.nightSpoken(day: "Tue 17 Nov", start: "22:41", end: "07:35", startPercent: 40,
+                                                      endPercent: 60, rate: nil, reason: reason),
+                           "Tue 17 Nov. 22:41 to 07:35. 40% to 60%. \(spoken).")
+        }
     }
 }
 
