@@ -17,6 +17,9 @@
 //   C7  it heals: one plain sync after the trouble leaves exactly what a never-troubled phone has;
 //   C8  the sync's progress never goes back, and Today is shown early (0.5.0) only with today's steps whole.
 //
+// Since round 4 (0.6.0) the phone's clock can also be hours off the ring's (never changing the phone's
+// date: that case is finding 6, a known gap), from the start of a sync or from a random request on.
+//
 // Each troubled sync is one of the phone's kinds: the morning's full pull, a today-only sync (with or
 // without yesterday's steps, or reading last night again) or a steps-only read.
 //
@@ -24,9 +27,11 @@
 import Foundation
 import XCTest
 @testable import RingSync
+import RingGuard
 import RingKit
 import RingProtocol
 import RingStore
+import RingTime
 
 final class ChaosLoopTests: XCTestCase {
     private var rounds: Int { Int(ProcessInfo.processInfo.environment["CHAOS_ROUNDS"] ?? "") ?? 40 }
@@ -42,9 +47,13 @@ final class ChaosLoopTests: XCTestCase {
             let syncs = 2 + Int(rng.next() % 5)
             for n in 0..<syncs {
                 let trouble = ChaosTrouble.pick(&rng)
-                for t in trouble.names { tally[t, default: 0] += 1 }
                 let at = "round \(round) sync \(n) \(trouble.names)"
                 try await world.sync(with: trouble, rng: &rng, reference: reference, context: at)
+                // A clock move counts as applied only when the sync reached its request, else as missed.
+                for t in trouble.names {
+                    let missed = t.hasPrefix("phoneClock") && !world.phoneShift.applied
+                    tally[missed ? "\(t) missed" : t, default: 0] += 1
+                }
             }
             // C7: one plain sync heals everything.
             try world.reopen()
@@ -74,6 +83,203 @@ final class ChaosLoopTests: XCTestCase {
         XCTAssertEqual(rows["steps"], 2)
         XCTAssertEqual(try fresh.database.connection.scalar("SELECT COUNT(*) FROM samples WHERE kind = 'calories'")?.int, 0)
         XCTAssertEqual(try fresh.database.connection.scalar("SELECT COUNT(*) FROM samples WHERE kind = 'distance'")?.int, 2)
+    }
+
+    /// Finding 6, a known gap (docs/CHAOS.md, issue 191): the ring dates HRV, stress, sleep, SpO2 and
+    /// temperature only as "days ago" from its own date, and the phone counts back from its own. When the
+    /// two dates differ (the first sync after a flight, before it sets the ring's clock, or the phone's
+    /// clock moving across midnight during a sync), those readings are saved a day off; heart rate is asked
+    /// for the phone's days, so one of the ring's days can go unread; a move mid-sync can date later
+    /// requests a day on, so two days' readings land on one date (one lost); and a reply dated before the
+    /// move can be checked against the moved receipt time, so its last hours count as "in the future".
+    /// Each case checks that its clock move happened, then checks every saved row exactly, as far as the gap
+    /// allows: kinds with their own dates (steps, calories, distance) unchanged; the past tables unchanged
+    /// but for the 48 HRV rows the store archives in the +17 h at request 12 case; heart rate exactly the
+    /// seven days asked for exactly and in order (worked out apart from the plan), and the reference's rows
+    /// on those the ring keeps; sleep
+    /// (with its stages), SpO2, temperature and stress each the reference's whole set, unchanged or moved one
+    /// day either way; HRV the same, or mid-sync whole days moved one way. The two named losses exactly:
+    /// −13 h at request 10, stress through 19:00 (9 lost); +17 h at request 12, the six older HRV
+    /// days a day on and today's own 48 HRV readings in past_samples. Then it skips, listing what moved. PR 192 (the fix) replaces this
+    /// test with one that compares every row with the reference unmoved. The random loop uses only clock
+    /// moves that keep the phone's date.
+    func test_finding6_knownGap_aPhoneDateOffTheRingsMovesTheDates() async throws {
+        let reference = try await ChaosWorld.referenceState()
+        let cases: [(atWrite: Int, seconds: Int64)] = [(0, -13 * 3600), (0, 17 * 3600), (0, -86_400), (0, 86_400),
+                                                         (10, -13 * 3600), (12, 17 * 3600)]
+        // The losses the docs name (CHAOS.md finding 6), by case index and kind.
+        let namedLoss: [Int: (kind: String, rows: Int)] = [4: ("stress", 9), 5: ("hrv", 48)]
+        let ringDays = Set((0...6).map { SyncFixture.day($0) })
+        var moved: [String] = []
+        for (i, shift) in cases.enumerated() {
+            let world = try ChaosWorld(round: 9000 + i)
+            defer { world.removeFiles() }
+            world.phoneShift.reset()
+            if shift.atWrite == 0 { world.phoneShift.seconds = shift.seconds }
+            let box = world.phoneShift
+            let fake = world.fake
+            fake.onWrite = { _ in if fake.writes.count == shift.atWrite { box.seconds = shift.seconds } }
+            let result = await world.engine().run()
+            fake.onWrite = nil
+            let at = "phone clock \(shift.seconds / 3600) h from request \(shift.atWrite)"
+            XCTAssertEqual(result.outcome, .complete, at)
+            XCTAssertTrue(box.applied, "\(at): the clock move never happened")
+            let now = try ChaosState.read(world.history.database)
+            // The past tables change only where a reading was replaced by another day's on the same time
+            // (the store keeps the replaced one there): the named HRV loss, checked below.
+            let extraPast = now.past.subtracting(reference.past)
+            XCTAssertTrue(reference.past.isSubset(of: now.past), "\(at): past readings were removed")
+            if namedLoss[i]?.kind != "hrv" { XCTAssertTrue(extraPast.isEmpty, "\(at): the past readings changed") }
+            XCTAssertEqual(now.pastNights, reference.pastNights, "\(at): the past nights changed")
+            // Heart rate: the seven requests exactly, worked out apart from the plan: seven days in a row
+            // counting back from the phone's date at sync start (a day on: from Nov 11, one the ring doesn't
+            // have; a day back: from Nov 9; a move mid-sync: from Nov 10, as the plan is fixed at sync start,
+            // though six of the requests follow the move). Then exactly the reference's rows on the days
+            // asked for that the ring keeps.
+            let asked = fake.writes.compactMap { w -> RingDay? in
+                if case .hrLog(let day) = w.command { return day } else { return nil }
+            }
+            let firstDay = shift.atWrite > 0 ? 0 : shift.seconds > 0 ? -1 : 1
+            XCTAssertEqual(asked.map(\.iso), (0...6).map { SyncFixture.day(firstDay + $0).iso },
+                           "\(at): the heart-rate days asked for, in order")
+            let hrDays = Set(Set(asked).intersection(ringDays).map(\.iso))
+            let wantHR = reference.samples.filter { $0.kind == "hr" && hrDays.contains(String($0.ts.prefix(10))) }
+            let gotHR = now.samples.filter { $0.kind == "hr" }
+            XCTAssertEqual(gotHR, wantHR, "\(at): heart rate: \(wantHR.subtracting(gotHR).count) missing, "
+                           + "\(gotHR.subtracting(wantHR).count) not asked for or not the ring's")
+            if gotHR != reference.samples.filter({ $0.kind == "hr" }) {
+                moved.append("\(at): hr \(reference.samples.filter { $0.kind == "hr" }.count - gotHR.count) rows unread")
+            }
+            for kind in Set(reference.samples.map(\.kind)).union(now.samples.map(\.kind)).sorted() where kind != "hr" {
+                let want = reference.samples.filter { $0.kind == kind }
+                let got = now.samples.filter { $0.kind == kind }
+                // The two named losses first, so each is checked exactly even if it stopped happening.
+                if let loss = namedLoss[i], loss.kind == kind {
+                    if kind == "stress" {
+                        // Asked once, before the move, so dated right, then checked against the receipt time
+                        // moved 13 hours back: the readings after 19:00 count as over a day ahead. Exactly those.
+                        let kept = want.filter { $0.ts.suffix(5) <= "19:00" }
+                        XCTAssertEqual(got, kept, "\(at): stress: the readings through 19:00")
+                        XCTAssertEqual(want.count - got.count, loss.rows, "\(at): stress: the loss the docs name")
+                    } else {
+                        // The HRV days asked for after the move are dated a day on: the six older days move
+                        // forward one, and the one moved onto today replaces today's own reply, which the
+                        // store keeps in past_samples. Both sets exact.
+                        let today = SyncFixture.day(0).iso
+                        let todays = want.filter { $0.ts.hasPrefix(today) }
+                        XCTAssertEqual(got, Self.moved(want.subtracting(todays), days: 1), "\(at): hrv: the older days a day on")
+                        XCTAssertEqual(extraPast, todays, "\(at): hrv: today's own readings kept in past_samples")
+                        XCTAssertEqual(want.count - got.count, loss.rows, "\(at): hrv: the loss the docs name")
+                    }
+                    moved.append("\(at): \(kind) \(want.count - got.count) rows "
+                                 + (kind == "hrv" ? "replaced (kept in past_samples)" : "lost"))
+                    continue
+                }
+                if got == want { continue }
+                guard Self.phoneDated.contains(kind) else {
+                    XCTFail("\(at): \(kind) changed (\(want.subtracting(got).count) missing, "
+                            + "\(got.subtracting(want).count) not in the reference)")
+                    continue
+                }
+                let shifts = [-1, 1].filter { Self.moved(want, days: $0) == got }
+                let direction = shift.seconds > 0 ? 1 : -1
+                if let d = shifts.first {
+                    moved.append("\(at): \(kind) all \(d > 0 ? "a day on" : "a day back")")
+                } else if kind == "hrv", shift.atWrite > 0, let days = Self.daysMovedAsBlocks(want, got, days: direction) {
+                    // HRV is asked for day by day: mid-sync, the days asked for after the move are dated a day
+                    // on (or back), as whole days. A V2 reply or stress (one request) must move as a whole.
+                    moved.append("\(at): \(kind) \(days) of \(Set(want.map { $0.ts.prefix(10) }).count) days "
+                                 + (direction > 0 ? "a day on" : "a day back"))
+                } else {
+                    XCTFail("\(at): \(kind) is neither the reference's whole set nor it moved a day "
+                            + "(\(want.subtracting(got).count) missing, \(got.subtracting(want).count) extra)")
+                }
+            }
+            if now.nights != reference.nights {
+                let shifts = [-1, 1].filter { Self.moved(reference.nights, days: $0) == now.nights }
+                XCTAssertFalse(shifts.isEmpty, "\(at): the nights are neither the reference's nor them moved a day "
+                               + "(\(now.nights.count) saved, \(reference.nights.count) in the reference)")
+                moved.append("\(at): nights moved \(shifts.first.map(String.init) ?? "?") day")
+            }
+        }
+        try XCTSkipIf(!moved.isEmpty, "known gap (issue 191, fixed in PR 192): \(moved.joined(separator: "; "))")
+    }
+
+    /// When `got` is `want` with some of its days moved `days` days as whole blocks and nothing else (no row
+    /// lost, made up or changed), how many days moved; otherwise nil.
+    private static func daysMovedAsBlocks(_ want: Set<ChaosState.Sample>, _ got: Set<ChaosState.Sample>,
+                                          days: Int) -> Int? {
+        let byDay = Dictionary(grouping: want) { String($0.ts.prefix(10)) }
+        var rebuilt = Set<ChaosState.Sample>()
+        var count = 0
+        for (_, rows) in byDay {
+            let block = Set(rows)
+            let shifted = moved(block, days: days)
+            if block.isSubset(of: got) && !(shifted.isSubset(of: got) && shifted != block) {
+                rebuilt.formUnion(block)
+            } else if shifted.isSubset(of: got) {
+                rebuilt.formUnion(shifted)
+                count += 1
+            } else {
+                return nil
+            }
+        }
+        guard rebuilt == got, rebuilt.count == want.count, count > 0 else { return nil }
+        return count
+    }
+
+    /// The kinds dated from the phone's date ("days ago"); heart rate is checked on its own.
+    private static let phoneDated: Set<String> = ["hrv", "stress", "spo2", "temp"]
+
+    private static func shifted(_ ts: String, days: Int) -> String {
+        guard let m = WallMinute(iso: ts), let s = m.adding(minutes: days * 1440) else { return "?" + ts }
+        return s.iso
+    }
+
+    private static func moved(_ samples: Set<ChaosState.Sample>, days: Int) -> Set<ChaosState.Sample> {
+        Set(samples.map { ChaosState.Sample(kind: $0.kind, ts: shifted($0.ts, days: days), value: $0.value) })
+    }
+
+    private static func moved(_ nights: Set<ChaosState.Night>, days: Int) -> Set<ChaosState.Night> {
+        Set(nights.map { n in
+            let stages = n.stages.split(separator: ";").map { stage -> String in
+                var parts = stage.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                if !parts.isEmpty { parts[0] = shifted(parts[0], days: days) }
+                return parts.joined(separator: "|")
+            }.joined(separator: ";")
+            return ChaosState.Night(start: shifted(n.start, days: days), end: shifted(n.end, days: days), stages: stages)
+        })
+    }
+
+    /// FakeRing keeps only the ring's own last seven days of heart rate (round 4): a phone whose date is
+    /// off the ring's can ask for a day the ring doesn't have. Days 0 and -6 answer with readings, -7 and +1
+    /// with "no data".
+    func test_fakeRing_heartRateLogHasOnlyTheRingsLastSevenDays() async throws {
+        let ring = FakeRing(today: SyncFixture.today)
+        try await ring.connect(timeout: .seconds(1))
+        while try await ring.nextEvent(timeout: .seconds(1)) != nil {}   // what the ring sends on connect
+        // The phone asks by its own date: a day ahead of the ring's for +1.
+        let ahead = try XCTUnwrap(WallSecond(iso: "2026-11-11T08:00:00"))
+        func answer(_ offset: Int) async throws -> [[UInt8]] {
+            let day = try XCTUnwrap(SyncFixture.today.adding(days: offset))
+            let context = GuardContext(buildMode: .live, markerMode: .live, hostNow: offset > 0 ? ahead : SyncFixture.start)
+            try await ring.write(try PacketGuard.prepare(.hrLog(day: day), context: context))
+            var out: [[UInt8]] = []
+            while let event = try await ring.nextEvent(timeout: .seconds(1)) {
+                if case .uart(let bytes) = event { out.append(bytes) }
+            }
+            return out
+        }
+        for offset in [0, -6] {
+            let day = try XCTUnwrap(SyncFixture.today.adding(days: offset))
+            let got = try await answer(offset)
+            XCTAssertEqual(got, SyntheticRing.heartRateLog(day: day), "day \(offset): readings")
+            XCTAssertNotEqual(got, SyntheticRing.heartRateLogNoData(), "day \(offset)")
+        }
+        for offset in [-7, 1] {
+            let got = try await answer(offset)
+            XCTAssertEqual(got, SyntheticRing.heartRateLogNoData(), "day \(offset): no data")
+        }
     }
 
     /// An activity reply with one slot of an odd date, through the real engine: the odd packet must reach
@@ -174,6 +380,11 @@ struct ChaosTrouble {
     var unreachable = false
     /// Which kind of sync the phone runs.
     var options = SyncOptions()
+    /// Round 4 (0.6.0): the phone's clock moves while the ring's stays (the clock put right by the network,
+    /// daylight saving, a short trip), by hours that keep the phone's date. `atWrite` 0 moves it before
+    /// the sync starts, n at the n-th request (not reached if the sync ends sooner: then it is tallied with
+    /// "missed" after its name); the shift lasts to the end of this sync.
+    var clockShift: (atWrite: Int, seconds: Int64)?
 
     var names: [String] {
         var out = faults.map { "\($0.fault)" }
@@ -181,6 +392,7 @@ struct ChaosTrouble {
         if killAtWrite != nil { out.append("killed") }
         if restartFirst { out.append("restart") }
         if unreachable { out.append("unreachable") }
+        if let c = clockShift { out.append("phoneClock\(c.seconds >= 0 ? "+" : "")\(c.seconds / 3600)h@\(c.atWrite)") }
         switch options.scope {
         case .full: break
         case .todayOnly: out.append(options.rereadNight ? "todayOnly+night" : "todayOnly")
@@ -208,6 +420,13 @@ struct ChaosTrouble {
         case 4: t.options = .stepsOnly(yesterday: rng.next() % 2 == 0)
         default: break
         }
+        if rng.next() % 6 == 0 {
+            // Moves that keep the phone's date (the sync starts at 08:00): a move that changes it is finding
+            // 6, a known gap (`test_finding6_knownGap_…`, issue 191).
+            let shifts: [Int64] = [-7 * 3600, -3600, 3600, 10 * 3600, 15 * 3600]
+            let at = rng.next() % 3 == 0 ? 0 : 1 + Int(rng.next() % 30)
+            t.clockShift = (at, shifts[Int(rng.next() % UInt64(shifts.count))])
+        }
         let roll = rng.next() % 10
         if roll == 0 { return t }                   // a quiet sync now and then
         if roll == 1 { t.unreachable = true; return t }
@@ -230,6 +449,8 @@ final class ChaosWorld {
     let dir: URL
     let path: String
     let fake: FakeRing
+    /// How far the phone's clock is from the ring's (round 4).
+    let phoneShift = ShiftBox()
     private(set) var history: RingHistory
 
     init(round: Int) throws {
@@ -252,8 +473,9 @@ final class ChaosWorld {
 
     func engine(onProgress: (@Sendable (SyncProgress) -> Void)? = nil) -> SyncEngine {
         let clock = fake.clock
+        let shift = phoneShift
         return SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
-                          markerMode: { .owner }, wallNow: { SyncFixture.wall(after: clock.elapsed) },
+                          markerMode: { .owner }, wallNow: { SyncFixture.wall(after: clock.elapsed + .seconds(shift.seconds)) },
                           clock: clock, timeouts: SyncFixture.timeouts, onProgress: onProgress)
     }
 
@@ -284,14 +506,21 @@ final class ChaosWorld {
         let fakeRef = fake
         let dbPath = path
         let killDir = dir
+        let shift = phoneShift
+        shift.reset()
+        if let c = trouble.clockShift, c.atWrite == 0 { shift.seconds = c.seconds }
         fake.onWrite = { _ in
             let n = fakeRef.writes.count - writesBefore
+            if let c = trouble.clockShift, c.atWrite == n { shift.seconds = c.seconds }
             if n == trouble.cancelAtWrite { engine.cancel() }
             if n == trouble.killAtWrite { kills.copy(dbPath: dbPath, into: killDir) }
         }
         let started = fake.clock.elapsed
         let result = await engine.run(trouble.options)
         fake.onWrite = nil
+        let applied = phoneShift.applied
+        phoneShift.seconds = 0
+        phoneShift.restore(applied: applied)
         // Scripts the sync never reached stay with the fake; a later sync meets them (more trouble).
 
         // C4: the sync ended in bounded time and let go of the ring.
@@ -359,7 +588,7 @@ final class ChaosWorld {
         case .battery: return [.uart(SyntheticRing.battery(BatteryStatus(percent: 76, charging: false)))]
         case .activity(let d): return SyntheticRing.activity(day: today.adding(days: -d)).map { .uart($0) }
         case .hrLog(let day): return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
-        case .hrv: return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30).map { .uart($0) }
+        case .hrv(let d): return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(d, 30))).map { .uart($0) }
         case .stress: return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .v2(.sleep): return SyntheticRing.chunks(SyntheticRing.sleepFrame()).map { .bigData($0) }
         case .v2(.spo2): return SyntheticRing.chunks(SyntheticRing.spo2Frame()).map { .bigData($0) }
@@ -544,6 +773,21 @@ final class ChaosProgress: @unchecked Sendable {
             XCTAssertEqual(early, end, "\(context): Today shown early with \(early.count) of today's steps, \(end.count) at the end")
         }
     }
+}
+
+/// The phone clock's distance from the ring's, read by the engine's wall clock. `applied` says whether a
+/// move was made in the last sync.
+final class ShiftBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _seconds: Int64 = 0
+    private var _applied = false
+    var seconds: Int64 {
+        get { lock.lock(); defer { lock.unlock() }; return _seconds }
+        set { lock.lock(); _seconds = newValue; if newValue != 0 { _applied = true }; lock.unlock() }
+    }
+    var applied: Bool { lock.lock(); defer { lock.unlock() }; return _applied }
+    func reset() { lock.lock(); _seconds = 0; _applied = false; lock.unlock() }
+    func restore(applied: Bool) { lock.lock(); _applied = applied; lock.unlock() }
 }
 
 /// A copy of the database files, taken at the moment the app is "killed".
