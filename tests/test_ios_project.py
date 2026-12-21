@@ -1511,6 +1511,11 @@ def test_no_backup_from_the_background():
     backup = _function(model, "backUpNow")
     assert "guard let store else {\n            problem = unavailable ?? StoreAvailability.backupBlockedLine(nil)" in backup
     assert "unavailable: now.unavailable" in _function(model, "chooseFolder")
+    # Codex: the first backup after Choose folder reads the store after the folder check (a retry may have
+    # opened it meanwhile), never one captured before it.
+    assert "backUpNow(store: now.store," in _function(model, "chooseFolder")
+    assert "func chooseFolder(_ url: URL,\n                      current:" in model
+    assert "(store: self?.store, hasData:" in _function(sync, "chooseBackupFolder")
     assert "unavailable: backupUnavailableLine" in _function(sync, "backUpNow")
 
 
