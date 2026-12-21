@@ -81,4 +81,12 @@ final class PromiseDataTests: XCTestCase {
                        ["phone-restore-\(id)", "ring-import-gz-\(id)"])
         XCTAssertEqual(TempCopies.restorePrefixes, ["phone-restore-", "ring-import-gz-"])
     }
+
+    /// D5: the private copy a launch makes to read a recovering ring.db's format is picked at launch too.
+    func test_D5_theFormatProbesLeftoverCopyIsPickedAtLaunch() {
+        let id = "7C9E6679-7425-40DE-944B-E07FC1F90AE7"
+        let names = ["ring-format-probe-\(id)", "ring-format-probe-", "ring-format-probe-\(id).db", "ring.db"]
+        XCTAssertEqual(TempCopies.probePrefix, "ring-format-probe-")
+        XCTAssertEqual(TempCopies.leftovers(in: names, prefixes: [TempCopies.probePrefix]), ["ring-format-probe-\(id)"])
+    }
 }

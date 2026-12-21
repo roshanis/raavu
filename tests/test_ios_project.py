@@ -1616,7 +1616,13 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert code.count("removeItem(") == 1
     assert "TempCopies.leftovers(in: names, prefixes: prefixes)" in code
     assert "allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]" in code
-    assert "+ TempCopies.restorePrefixes" in code
+    assert "+ TempCopies.restorePrefixes + [TempCopies.probePrefix]" in code
+    # The format probe's private copy of ring.db (RingKit) has the same prefix Core names for launch cleanup.
+    core = (HERE / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "FileSafety.swift").read_text()
+    kit = (HERE / "ios" / "RingKit" / "Sources" / "RingStore" / "RingDatabase.swift").read_text()
+    assert 'public static let probePrefix = "ring-format-probe-"' in core
+    assert 'public static let probeFolderPrefix = "ring-format-probe-"' in kit
+    assert 'appendingPathComponent("\\(probeFolderPrefix)\\(UUID().uuidString)")' in kit
     assert "DoctorReportFiles.removeAll()" in _body(code, "static func removeAtLaunch()")
     page = _code(APP / "DoctorReportPage.swift")
     assert page.count("DoctorReportFiles.removeAll()") == 0
