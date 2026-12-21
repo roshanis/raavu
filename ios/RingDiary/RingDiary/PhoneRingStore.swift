@@ -106,7 +106,13 @@ actor PhoneRingStore {
         let history = try RingHistory(path: file.path)
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
-            reader = try? RingHistory.openConcurrentReader(path: file.path)
+            do {
+                reader = try RingHistory.openConcurrentReader(path: file.path)
+            } catch let newer as RingSchemaError {
+                throw newer   // the app says to update Raavu (`.dataFromNewerVersion`), never opens it anyway
+            } catch {
+                reader = nil  // any other reader failure: the history works as before, without a reader
+            }
         }
         return PhoneRingStore(history: history, reader: reader)
     }
