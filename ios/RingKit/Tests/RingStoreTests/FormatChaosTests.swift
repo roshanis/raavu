@@ -19,7 +19,7 @@ import RingTime
 final class FormatChaosTests: XCTestCase {
     private var dir: URL!
     /// The raw reply rows of the file `base` made last.
-    private var lastRaw: Set<String> = []
+    private var lastRaw: [String] = []
     private let now = WallMinute(iso: "2026-12-21T07:30")!
     private var rounds: Int { (Int(ProcessInfo.processInfo.environment["CHAOS_ROUNDS"] ?? "") ?? 40) * 10 }
     private var seed: UInt64 { UInt64(ProcessInfo.processInfo.environment["CHAOS_SEED"] ?? "") ?? 20_261_221 }
@@ -58,7 +58,7 @@ final class FormatChaosTests: XCTestCase {
         var shape: Shape
         var committedFormat: Int?        // nil: not a database
         var readings: [String: Double]   // "kind ts" -> value, every committed sample (heart rate and stress)
-        var raw: Set<String> = []        // every committed raw reply row, "label|hex"
+        var raw: [String] = []           // every committed raw reply row, whole, in id order
     }
 
     func test_C12_formatChaos() throws {
@@ -109,6 +109,11 @@ final class FormatChaosTests: XCTestCase {
             try db.upsertSeries(kind: "stress", rows: stress)
             _ = try db.addRaw(syncedAt: WallMinute(iso: ts(0))!, label: "hr:2026-01-01", packets: [[0x15, UInt8(count % 256)]])
             lastRaw = try content(db.connection).raw
+            // The one reply really went in, whole: id 1, its time, label, bytes and batch.
+            let hex = String(format: "%02X%02X", 0x15, count % 256)
+            XCTAssertEqual(lastRaw.count, 1, "the fixture's raw reply")
+            XCTAssertTrue(lastRaw.first.map { $0.hasPrefix("1|\(ts(0))|hr:2026-01-01|") && $0.uppercased().contains(hex) } ?? false,
+                          "the fixture's raw reply: \(lastRaw)")
         }
         return (p, readings)
     }
@@ -313,18 +318,29 @@ final class FormatChaosTests: XCTestCase {
     struct Content: Equatable {
         var format: Int
         var readings: [String: Double]
-        var raw: Set<String>
+        var raw: [String]
         var integrity: String?
     }
 
-    /// Every sample ("kind ts" -> value), every raw reply row, the format and the integrity check. Throws
-    /// when a query fails (a missing table is not an empty one).
+    struct Undecodable: Error { var row: String }
+
+    /// Every sample ("kind ts" -> value), every raw reply row whole in id order ("id|synced_at|label|hex|batch":
+    /// a replay reads them by id, time and batch, so a renumbered, re-timed or doubled reply is a change),
+    /// the format and the integrity check. Throws when a query fails (a missing table is not an empty one)
+    /// or a sample or raw row can't be read as written (a NULL or wrong-typed field, a second copy of a key).
     private func content(_ db: SQLiteConnection) throws -> Content {
         var readings: [String: Double] = [:]
         for row in try db.query("SELECT kind, ts, value FROM samples") {
-            if let k = row[0].string, let t = row[1].string, let v = row[2].double { readings["\(k) \(t)"] = v }
+            guard let k = row[0].string, let t = row[1].string, let v = row[2].double,
+                  readings.updateValue(v, forKey: "\(k) \(t)") == nil else { throw Undecodable(row: "\(row)") }
         }
-        let raw = Set(try db.query("SELECT label || '|' || quote(hex) FROM raw_packets").compactMap { $0[0].string })
+        let raw = try db.query("""
+            SELECT id || '|' || synced_at || '|' || label || '|' || quote(hex) || '|' || quote(batch)
+            FROM raw_packets ORDER BY id
+            """).map { row -> String in
+            guard let text = row[0].string else { throw Undecodable(row: "\(row)") }
+            return text
+        }
         return Content(format: try RingSchema.storedFormat(db), readings: readings, raw: raw,
                        integrity: try db.scalar("PRAGMA integrity_check")?.string)
     }
@@ -410,6 +426,7 @@ final class FormatChaosTests: XCTestCase {
                 XCTAssertEqual(read.readings, made.readings, "C12 \(label): the reader's readings")
                 XCTAssertEqual(read.raw, made.raw, "C12 \(label): the reader's raw replies")
                 XCTAssertEqual(read.format, f, "C12 \(label): the reader numbered the file")
+                XCTAssertEqual(read.integrity, "ok", "C12 \(label): the reader's integrity check")
             }
             XCTAssertEqual(snapshot(p), before, "C12 \(label): the reader changed the file")
         }
@@ -444,6 +461,12 @@ final class FormatChaosTests: XCTestCase {
 
     private func allRows(_ db: RingDatabase) throws -> [String: Double] { try content(db.connection).readings }
 
+    /// A raw row without its id and batch ("synced_at|label|hex"), which an import numbers anew.
+    private static func timeLabelBytes(_ row: String) -> String {
+        let parts = row.split(separator: "|", omittingEmptySubsequences: false)
+        return parts.count == 5 ? parts[1...3].joined(separator: "|") : "?" + row
+    }
+
     private func checkImport(_ made: Made, label: String) throws {
         // A phone with readings of its own (2025, so they never meet the backup's).
         let phone = try RingDatabase(path: path(URL(fileURLWithPath: made.path).lastPathComponent + "-phone.db"))
@@ -451,6 +474,7 @@ final class FormatChaosTests: XCTestCase {
                    SeriesPoint(ts: WallMinute(iso: "2025-06-01T03:15")!, value: 52)]
         try phone.upsertSeries(kind: "hr", rows: own)
         let phoneBefore = try allRows(phone)
+        let rawBefore = try content(phone.connection).raw
         let ledgerBefore = try phone.historyImports().count
         do {
             let report = try phone.importHistory(fromBackupAt: made.path, now: now)
@@ -463,6 +487,9 @@ final class FormatChaosTests: XCTestCase {
             // Every reading of the backup arrived, and the phone's own stayed.
             XCTAssertEqual(try allRows(phone), phoneBefore.merging(made.readings) { mine, _ in mine },
                            "C12 \(label): the imported readings")
+            // Every raw reply arrived, whole and in order; the phone numbers ids and batches its own way.
+            XCTAssertEqual(try content(phone.connection).raw.map(Self.timeLabelBytes),
+                           (rawBefore + made.raw).map(Self.timeLabelBytes), "C12 \(label): the imported raw replies")
         } catch let error as HistoryImportError {
             if let f = made.committedFormat, f > RingSchema.formatVersion {
                 XCTAssertEqual(error, .newerFormat(found: f, supported: RingSchema.formatVersion),
@@ -475,6 +502,7 @@ final class FormatChaosTests: XCTestCase {
                 XCTFail("C12 \(label): a sound backup was refused: \(error)")
             }
             XCTAssertEqual(try allRows(phone), phoneBefore, "C12 \(label): a refused import changed the phone")
+            XCTAssertEqual(try content(phone.connection).raw, rawBefore, "C12 \(label): a refused import left raw replies")
             XCTAssertEqual(try phone.historyImports().count, ledgerBefore, "C12 \(label): a refused import was logged")
         }
     }
