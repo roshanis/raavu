@@ -7,7 +7,7 @@ import RingDiaryCore
 enum TempCopiesOnDisk {
     /// Every kind: once per launch, before any backup, import or restore can start (promise D5).
     static let allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]
-        + TempCopies.restorePrefixes + [TempCopies.probePrefix]
+        + TempCopies.restorePrefixes
 
     /// Once per launch: every leftover copy, and the report for your doctor's share files (each share removes
     /// its own; this catches those of an app stopped while sharing).
