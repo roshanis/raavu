@@ -36,14 +36,26 @@ def test_today_never_shows_an_apple_worded_note():
     app = _app_code()
     # Nothing in the app writes a note with the Apple author: only the store's plain note reaches Today.
     assert "phoneAppleAuthor" not in app
-    store = _code(APP / "PhoneRingStore.swift")
-    assert "author: TodaySummary.Note.phoneAuthor" in store
+    core = _code(CORE / "TodaySummary.swift")
+    assert "return Note(day: day, text: text, author: phoneAuthor, newerData: false)" in core
 
 
 def test_a_05x_phone_forgets_the_old_switch_and_tries():
+    """The cleanup itself is RetiredSettings (RingDiaryCore), tested in Swift with its own defaults
+    (RetiredAppleNoteTests). Here: the app runs it at start, before anything reads a setting."""
     sync = _code(APP / "RingSyncModel.swift")
-    assert 'static let retiredAppleNote = ["appleNote.on", "appleNote.state"]' in sync
-    assert "for retired in Key.retiredAppleNote { defaults.removeObject(forKey: retired) }" in sync
+    init = sync[sync.index("private init() {"):]
+    assert init.index("RetiredSettings.removeAll(from: defaults)") < init.index("remindersOn = defaults.bool")
+    core = _code(CORE / "AppleModelAvailability.swift")
+    assert 'appleNoteKeys = ["appleNote.on", "appleNote.state"]' in core
+
+
+def test_the_phone_note_and_ask_go_through_the_tested_core_rules():
+    store = _code(APP / "PhoneRingStore.swift")
+    assert "TodaySummary.Note.phonePlain(day: today.iso, text: todayReport?.noteText, hasScore: hasToday)" in store
+    sheet = _code(APP / "AskSheet.swift")
+    assert "let apple = AskModelUse.asksModel(switchOn: useApple, availability: AskWriter.availability)" in sheet
+    assert "static let appleKey = AskModelUse.switchKey" in sheet
 
 
 def test_ask_keeps_its_own_optional_model_use():

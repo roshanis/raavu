@@ -81,7 +81,7 @@ struct RingScreen: View {
 
                     // Only on a phone that already chose a Mac folder (before 0.6.0). A new install has no Mac
                     // and never sees this section.
-                    if model.hasFolder {
+                    if RingTabLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {
                         Section {
                             MacImportRows()
                             ValueRow("Backups folder", value: model.folderName ?? "Not checked yet")
@@ -93,7 +93,7 @@ struct RingScreen: View {
                         } header: {
                             Text("Your Mac").foregroundStyle(Ink.secondary)
                         } footer: {
-                            Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed. Today can also show the summary your Mac writes from this folder.")
+                            Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed. Today can also show a summary your Mac saved in this folder before, when this phone has no ring data of its own.")
                                 .foregroundStyle(Ink.secondary)
                         }
                         .listRowBackground(Surface.card)
@@ -149,10 +149,9 @@ struct RingScreen: View {
                                 Image(systemName: "clock").foregroundStyle(Ink.secondary)
                             }
                         }
-                        Text("Raavu reads your ring over Bluetooth and works out your scores on this phone. It changes two things on the ring: its clock, once a day, after reading your data, and the ring's logging settings (how often it records heart rate, and whether it records blood oxygen and stress), when overnight logging is off or you change them here. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)")
-                        Text("Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.")
-                        Text("Deleting this app deletes everything stored inside it: folder backups save your ring history (ring.db, locked with a key in iCloud Keychain), not tags, check-ins, experiments or settings. Updating Raavu keeps your data.")
-                        Text(Wording.notMedical)
+                        ForEach(RingTabLayout.about, id: \.self) { paragraph in
+                            Text(paragraph)
+                        }
                     } header: {
                         Text("About").foregroundStyle(Ink.secondary)
                     }

@@ -40,12 +40,53 @@ def _block(code: str, opener: str) -> str:
     raise AssertionError(f"{opener} is not closed")
 
 
+GATE = "if RingTabLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {"
+
+
 def test_your_mac_section_only_when_a_folder_was_chosen():
+    """The whole Mac section sits inside one gate that RingTabLayout decides (its rules have Swift tests in
+    RingTabLayoutTests), and nothing of it is outside."""
     screen = _code(APP / "RingScreen.swift")
-    gated = _block(screen, "if model.hasFolder {")
+    assert screen.count(GATE) == 1
+    gated = _block(screen, GATE)
     for part in ("MacImportRows()", 'ValueRow("Backups folder"', '"Choose the folder again"', 'Text("Your Mac")'):
         assert part in gated, part
         assert screen.count(part) == 1, part  # and nowhere else on the screen
+    # The gated block is one Section and nothing else: the gate isn't closed early or widened.
+    inner = gated[len(GATE):-1].strip()
+    assert inner.startswith("Section {") and inner.endswith(".listRowBackground(Surface.card)"), inner[:80]
+
+
+def test_this_phones_own_backups_are_for_everyone():
+    screen = _code(APP / "RingScreen.swift")
+    gated = _block(screen, GATE)
+    call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)"
+    assert screen.count(call) == 1
+    assert call not in gated
+    assert screen.index(gated) < screen.index(call)
+    # Not inside any other `if` either: the line sits at the List's own depth, like SetupCheckSection().
+    line = next(l for l in screen.splitlines() if call in l)
+    check = next(l for l in screen.splitlines() if "SetupCheckSection()" in l)
+    assert len(line) - len(line.lstrip()) == len(check) - len(check.lstrip())
+
+
+def _closure(code: str, label: str) -> str:
+    """The action closure of the `Button { ... } label:` whose label contains `label`."""
+    start = code.rindex("Button {", 0, code.index(label))
+    return _block(code[start:], "Button {")
+
+
+def test_the_actions_are_still_wired():
+    setup = _code(APP / "SetupView.swift")
+    assert re.fullmatch(r"Button \{\s*ring\.startWithRing\(\)\s*\}", _closure(setup, '"Set up with my ring"'))
+    rows = _code(APP / "RingSettingsSection.swift")
+    rows = rows[rows.index("struct MacImportRows"):]
+    assert re.fullmatch(r"Button \{\s*ring\.importFromMac\(\)\s*\}", _closure(rows, '"Import history from your Mac"'))
+    screen = _code(APP / "RingScreen.swift")
+    assert re.fullmatch(r"Button \{\s*picking = true\s*\}", _closure(screen, '"Choose the folder again"'))
+    # The picker's folder branch still saves the Mac folder.
+    importer = screen[screen.index(".fileImporter("):]
+    assert re.search(r"\} else \{\s*model\.usePickedFolder\(url\)\s*\}", importer)
 
 
 def _about(screen: str) -> str:
@@ -56,11 +97,13 @@ def _about(screen: str) -> str:
     return screen[start:end]
 
 
-def test_about_says_nothing_about_a_mac_or_xcode():
+def test_about_shows_only_the_core_paragraphs():
+    """About's words are RingTabLayout.about (Swift test: no Mac, Xcode or install wording) plus the expiry
+    line, which only a build installed from a Mac with Xcode has."""
     about = _about(_code(APP / "RingScreen.swift"))
-    assert "Raavu reads your ring over Bluetooth" in about and "Wording.notMedical" in about
-    for word in ("Mac", "Xcode", "free-Apple-ID", "7 days"):
-        assert word not in about, word
+    assert "ForEach(RingTabLayout.about, id: \\.self)" in about
+    texts = re.findall(r"Text\(([^)]*)\)", about)
+    assert sorted(texts) == sorted(["line", "paragraph", '"About"']), texts
 
 
 def test_ring_and_nearby_wording_does_not_assume_a_mac():

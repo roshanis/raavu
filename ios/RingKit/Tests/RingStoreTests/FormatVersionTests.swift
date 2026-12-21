@@ -111,6 +111,31 @@ final class FormatVersionTests: XCTestCase {
         XCTAssertEqual(try format(of: p), RingSchema.formatVersion + 1)
     }
 
+    func testANewerFileWithCommittedWALFramesIsRefusedWithoutTouchingEitherFile() throws {
+        // A newer version committed its format number and a row to the -wal file and stopped before a
+        // checkpoint (the copy is taken while the writer is still open). Refusing must not checkpoint,
+        // truncate or remove the -wal file.
+        let live = try makeRingFile("live.db")
+        let writer = try SQLiteConnection(path: live)
+        try writer.execute("PRAGMA journal_mode = WAL")
+        try writer.execute("PRAGMA wal_autocheckpoint = 0")
+        try writer.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+        try writer.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-02T00:00', 61)")
+        let copy = path("copy.db")
+        try FileManager.default.copyItem(atPath: live, toPath: copy)
+        try FileManager.default.copyItem(atPath: live + "-wal", toPath: copy + "-wal")
+        let mainBefore = try ImportFixtures.bytes(copy)
+        let walBefore = try ImportFixtures.bytes(copy + "-wal")
+        XCTAssertGreaterThan(walBefore.count, 0)
+        XCTAssertThrowsError(try RingDatabase(path: copy)) { error in
+            XCTAssertEqual(error as? RingSchemaError,
+                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+        }
+        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
+        XCTAssertEqual(try ImportFixtures.bytes(copy + "-wal"), walBefore)
+        _ = writer
+    }
+
     func testCheckFormatAcceptsCurrentAndOlder() throws {
         let db = try SQLiteConnection(path: ":memory:")
         for value in [0, RingSchema.formatVersion] {

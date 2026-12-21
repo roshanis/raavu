@@ -228,6 +228,7 @@ final class NoteTextTests: XCTestCase {
         // No longer written since 0.6.0, still named for an older summary that has it.
         XCTAssertEqual(TodaySummary.Note.phoneAppleAuthor, "phone-apple")
         XCTAssertEqual(author(TodaySummary.Note.phoneAppleAuthor), "Worded on this phone by Apple Intelligence")
+        XCTAssertEqual(author("phone-apple"), "Worded on this phone by Apple Intelligence")  // as stored by 0.5.x
         XCTAssertFalse(TodaySummary.Note(day: "2026-11-19", text: "A note.", author: TodaySummary.Note.phoneAppleAuthor,
                                          newerData: false).writtenByClaude)
     }

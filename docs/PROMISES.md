@@ -161,6 +161,8 @@ Use a clean test installation and synthetic data. Record the build, OS version a
    Lock Screen and existing widgets during refresh. Check transitions and stale timelines for readings.
 6. Preview missing-data, report and notification fallbacks. Check the visible
    and spoken words against W1. The automated vocabulary checks can miss new wording.
+   Open Ask Raavu with its Apple Intelligence suggestions on and then off: Today's morning note is the
+   same plain note both times, and Ask's answers are Raavu's own.
 
 ## Internal checks (not promises)
 

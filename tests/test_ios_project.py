@@ -824,8 +824,12 @@ def test_no_app_text_reads_like_a_medical_device():
                     assert not words.search(sentence), f"{path.name}:{number}: {sentence}"
     assert found > 100   # the scan sees the app's texts
     # Every tab that shows scores or night readings ends with the wellness line.
-    for name in ("TodayView.swift", "TrendsScreen.swift", "RingScreen.swift"):
+    for name in ("TodayView.swift", "TrendsScreen.swift"):
         assert "Text(Wording.notMedical)" in (APP / name).read_text(), name
+    # The Ring tab's About card shows RingTabLayout.about, whose last paragraph is the wellness line.
+    assert "ForEach(RingTabLayout.about" in (APP / "RingScreen.swift").read_text()
+    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text()
+    assert layout.rstrip().endswith("Wording.notMedical,\n    ]\n}")
 
 
 def test_no_app_text_says_find_my():

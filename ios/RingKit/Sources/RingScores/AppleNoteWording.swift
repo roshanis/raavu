@@ -1,5 +1,6 @@
 // RingScores: the fixed instructions for Apple's on-device model (Apple Intelligence, the Foundation
-// Models framework), which can word the morning note on the phone itself, so nothing leaves the phone.
+// Models framework), used by the Mac trial (tools/apple-note-trial) that tried wording the morning note
+// on the phone itself. The iPhone app no longer asks the model for the note (retired in 0.6.0).
 // The model gets the same payload (`NoteWording.payload`) as Claude does, and its reply goes through
 // the same checks 3 to 16 (`NoteWording.check`); only these instructions differ.
 //
@@ -14,8 +15,7 @@
 //   NoteWordingAppleTests checks that both examples pass every check.
 // - The reply is plain text, never guided generation: Apple says guided generation makes refusals
 //   more likely.
-// Pure: no model, no network, no file, no clock. The iPhone app no longer uses these: its
-// AppleNoteWriter was retired in 0.6.0 and Today shows the plain note. They stay for
+// Pure: no model, no network, no file, no clock. The iPhone app doesn't use these; they stay for
 // tools/apple-note-trial and the reference tests.
 
 public enum AppleNoteWording {
@@ -64,7 +64,7 @@ Your ring's sleep record last night was {night_length}, from {bedtime} to {wake_
     /// The second candidate, after the first Mac trial (2026-11-24: 17 of 30 accepted). The small model
     /// copied the worked examples' facts into notes whose facts differed, and left out fixed lines. So
     /// this one has no example with facts, says to use every line once, and spells out where each line
-    /// goes, sentence by sentence. Which candidate the app uses is `chosen`.
+    /// goes, sentence by sentence. Which candidate the trial uses is `chosen`.
     public static let focusedInstructions = """
 You are the writing helper inside a personal sleep and activity diary app on the person's own phone. You may write about their own sleep record, their bedtime and their daily steps. The app has already worked out every fact. Your only job is to join the lines you receive into a few plain sentences.
 
@@ -79,11 +79,11 @@ Sentence four, only if you received a suggestion: those words as a sentence of i
 Write one paragraph. No other words, no numbers, no greeting, no questions, no lists, no Markdown, no quotation marks. Never write the word SKIP after a note.
 """
 
-    /// The instructions the app hands the model.
+    /// The instructions the trial hands the model.
     public static var chosen: String { focusedInstructions }
 
     /// The two example replies in `instructions`, in order, with the facts each one answers. The tests
-    /// run each through `NoteWording.check`, so the examples can never teach a reply the phone rejects.
+    /// run each through `NoteWording.check`, so the examples can never teach a reply the checks reject.
     static let exampleReplies: [(facts: NoteFacts, reply: String)] = [
         (NoteFacts(dataStage: "settled", lastNight: "recorded", shortNight: false, nightLengthVsUsual: "shorter",
                    bedtimeVsUsual: "later", stepsYesterday: "recorded", stepsYesterdayVsUsual: "fewer",
@@ -99,9 +99,9 @@ Write one paragraph. No other words, no numbers, no greeting, no questions, no l
     /// under this.
     public static let maxReplyTokens = 300
 
-    /// Seconds the phone waits for the model before it shows the plain note.
+    /// Seconds the trial waits for the model, as the retired phone feature did (0.5.x).
     public static let timeoutSeconds: Double = 20
 
-    /// The author line under a note Apple's model worded.
+    /// The author line under a note Apple's model worded (0.5.x summaries still carry it).
     public static let authorLine = "Worded on this phone by Apple Intelligence"
 }

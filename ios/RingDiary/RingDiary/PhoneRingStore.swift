@@ -283,10 +283,7 @@ actor PhoneRingStore {
         guard hasToday || days.count > 1 else {
             return Snapshot(summary: nil, hasToday: false, night: night, hasData: hasData)
         }
-        var note: TodaySummary.Note?
-        if hasToday, let text = todayReport?.noteText, !text.isEmpty {
-            note = TodaySummary.Note(day: today.iso, text: text, author: TodaySummary.Note.phoneAuthor, newerData: false)
-        }
+        let note = TodaySummary.Note.phonePlain(day: today.iso, text: todayReport?.noteText, hasScore: hasToday)
         let synced = lastSync.flatMap { WallMinute(instant: $0, timeZone: .current)?.iso }
         let summary = TodaySummary(generatedAt: synced ?? today.midnight.iso, day: today.iso, lastSync: synced,
                                    battery: .init(percent: battery, label: battery.map { "\($0)%" } ?? "–"),
