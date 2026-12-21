@@ -320,7 +320,7 @@ public enum DashboardWording {
 
     /// "Lowest 52 bpm at 03:10"
     public static func lowestHeartRate(_ bpm: Double, at iso: String) -> String {
-        "Lowest \(number(bpm, decimals: 0)) bpm" + (WallClock.clock(iso).map { " at \($0)" } ?? "")
+        "Lowest \(number(bpm, decimals: 0))\u{00A0}bpm" + (WallClock.clock(iso).map { " at \($0)" } ?? "")
     }
 
     // MARK: activity

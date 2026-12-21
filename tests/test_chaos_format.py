@@ -2,21 +2,19 @@
 """Chaos loop round 4 (0.6.0), rule C12, on store.py (the reference copy of the phone's RingDatabase): ring
 database files in random states are opened, and
 
-- a file whose committed format is newer than FORMAT_VERSION is refused (NewerFormatError) and its bytes,
-  its -wal's and its -journal's do not change;
+- a file whose committed format is newer than FORMAT_VERSION is refused (NewerFormatError) and every
+  committed row stays as it was (SQLite's own upkeep may run, as at any open: PR 185);
 - a file of this version's format or older opens with every committed reading and is numbered;
 - a file that can't be opened is never changed;
 - the torn -wal and the hot journal hold the opposite number on the page a careless reader would trust.
 
 store.connect only (the Mac has no reader beside a writer and no backup import any more): the shapes are
-the phone loop's ten. Finding 5 (the private copy that reads a file's format can't be made) is fixed and
-tested in PR 185 (tests/test_store_format.py). Made-up readings only. CHAOS_ROUNDS and CHAOS_SEED run a longer or other loop."""
+the phone loop's ten. Made-up readings only. CHAOS_ROUNDS and CHAOS_SEED run a longer or other loop."""
 import os
 import random
 import struct
 import shutil
 import sqlite3
-import tempfile
 
 import pytest
 
@@ -204,7 +202,15 @@ def _check(path, committed, readings, label) -> str:
         with pytest.raises(store.NewerFormatError) as caught:
             store.connect(path)
         assert caught.value.found == committed, label
-        assert _snapshot(path) == before, f"{label}: refusing a newer file changed it"
+        # SQLite's own upkeep may run on the way, as at any open (PR 185): every committed row stays.
+        db = _raw(path)
+        try:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == committed, f"{label}: format changed"
+            assert dict(db.execute("SELECT ts, value FROM samples WHERE kind = 'hr'")) == readings, \
+                f"{label}: refusing a newer file changed its readings"
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", label
+        finally:
+            db.close()
         return "refused newer"
     try:
         db = store.connect(path)
@@ -229,12 +235,9 @@ def _check(path, committed, readings, label) -> str:
         db.close()
 
 
-def test_C12_format_chaos(tmp_path, monkeypatch):
+def test_C12_format_chaos(tmp_path):
     rng = random.Random(SEED)
     seen = {}
-    probes = tmp_path / "probes"  # this test's own temporary folder: a parallel run's probes never count
-    probes.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(probes))
     files = tmp_path / "files"
     files.mkdir()
     for i in range(ROUNDS):
@@ -242,7 +245,6 @@ def test_C12_format_chaos(tmp_path, monkeypatch):
         path, committed, readings = _make(str(files), shape, fmt, i, rng)
         outcome = _check(path, committed, readings, f"round {i} seed {SEED}: {shape}, format {fmt}")
         seen[outcome] = seen.get(outcome, 0) + 1
-    assert os.listdir(probes) == [], "a format probe left a folder in the temporary folder"
     if ROUNDS < 100:  # a short replay of one seed may not draw every shape
         return
     for outcome in ("refused newer", "opened", "not a database"):

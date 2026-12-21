@@ -186,7 +186,7 @@ final class DashboardWordingTests: XCTestCase {
         XCTAssertFalse(DashboardWording.stageLine("rem", minutes: 0, asleep: 0).onTarget)
         XCTAssertEqual(DashboardWording.sleepWindow(start: "2026-11-15T23:10", end: "2026-11-16T07:02"), "23:10 → 07:02")
         XCTAssertNil(DashboardWording.sleepWindow(start: "bad", end: "2026-11-16T07:02"))
-        XCTAssertEqual(DashboardWording.lowestHeartRate(52, at: "2026-11-16T03:10"), "Lowest 52 bpm at 03:10")
+        XCTAssertEqual(DashboardWording.lowestHeartRate(52, at: "2026-11-16T03:10"), "Lowest 52\u{00A0}bpm at 03:10")
     }
 
     func testActivityLines() {

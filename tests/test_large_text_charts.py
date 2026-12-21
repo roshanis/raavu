@@ -102,30 +102,73 @@ def test_time_axis_labels_thin_out_instead_of_running_together():
     measured in the view's own font on the chart's real width."""
     thin = _function(DESIGN, "func thinnedLabels<T>(")
     assert "names.map { axisDateWidth($0, font: font) }.max()" in thin
-    assert "plotWidth: Double(chartWidth) - text.plotInset" in thin
-    assert "AxisThinning.kept(values, step: step)" in thin
-    for opener in ("func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)",
-                   "func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double, chartWidth: CGFloat,"):
-        body = _function(DESIGN, opener)
-        assert "thinnedLabels(" in body and "AxisMarks(values: labels)" in body, opener
-        assert body.count("AxisGridLine(") == 1 and "AxisMarks(values: lines)" in body or "NightAxis.lines(" in body
+    assert "plotWidth: Double(chartWidth) - text.plotInset, placement: placement)" in thin
+    assert "AxisThinning.shown(values, positions: positions, labelWidth: widest," in thin
+    labels = _function(DESIGN, "func clockLabels(_ values: [Date])")
+    assert "AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled)" in labels
+    assert ".fixedSize()" in labels
+    # Codex: assert the gridlines and each chart's size input on their own, not one or the other.
+    clock = _function(DESIGN, "func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
+    night = _function(DESIGN, "func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double, chartWidth: CGFloat,")
+    for body in (clock, night):
+        assert body.count("AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))") == 1
+        assert "chartWidth: chartWidth, text: text)" in body
+        assert body.count("clockLabels(labels)") == 1 and "AxisValueLabel(" not in body
+    assert "let lines = NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)" in clock
+    assert "AxisMarks(values: lines) {" in clock
+    assert "AxisMarks(values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)) {" in night
+    assert "let room = NightAxis.labels(every: hours, domain: domain" in night
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     battery = _function(cards, "func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
     assert "thinnedLabels(weeks," in battery and "AxisMarks(values: labels)" in battery and "AxisMarks(values: weeks)" in battery
+    # Codex: the date shown is the one measured (formatting the date again in the view gave another day in
+    # another time zone), centred labels stay inside both edges, and Charts doesn't move or cut them.
+    assert "names: names, chartWidth: chartWidth, text: text, placement: .centred)" in battery
+    assert "let date = value.as(Date.self), let i = weeks.firstIndex(of: date)" in battery
+    assert "Text(names[i])" in battery and "Text(date, format:" not in battery
+    assert "collisionResolution: .disabled" in battery and ".fixedSize()" in battery
     assert "clockAxis(every: 6, domain: start...end, chartWidth: chartWidth, text: axisText)" in cards
     assert cards.count("chartWidth: geo.size.width, text: axisText)") == 2   # both night charts
     assert 'thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],' in cards
+    steps = cards[cards.index('thinnedLabels([0.0, 6.0, 12.0, 18.0]'):][:600]
+    assert "AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled)" in steps
+    assert ".fixedSize()" in steps
     assert "clockAxis(every: 6)" not in cards and ".stride(by: .hour" not in DESIGN
+
+
+def test_annotations_stay_inside_the_plot():
+    """Codex: at AX5 "14-day avg 54" ran over the 55 tick and "now" at 23:30 into "3,000". Both are kept
+    inside the plot across, and inside the chart's frame up and down."""
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    avg = cards[cards.index('RuleMark(y: .value("14-day average", usual))'):][:700]
+    now = cards[cards.index('RuleMark(x: .value("Now", now))'):][:700]
+    for part in (avg, now):
+        assert "overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))" in part
+    assert '"14-day avg\\u{00A0}' in avg
 
 
 def test_a_unit_stays_with_its_number():
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     assert cards.count('"\\u{00A0}" + unit') == 2
+    assert '"\\u{00A0}%/h"' in cards and '+ " %/h"' not in cards
+    core = (ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Dashboard.swift").read_text(encoding="utf-8")
+    assert '"Lowest \\(number(bpm, decimals: 0))\\u{00A0}bpm"' in core
     assert 'unit.isEmpty ? "" : " " + unit' not in cards
 
 
 def test_the_other_charts_have_largest_text_screenshots():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
-    assert 'for page in night sleep-need activity day battery-nights; do\n    shot "08f-$page-largest-$look" "$page"' in shots
+    assert ('for page in chart-stages chart-overnight-hr sleep-need-top chart-steps day battery-nights; do\n'
+            '    shot "08f-$page-largest-$look" "$page"') in shots
+    # Codex: each shot scrolls to the chart itself (its whole plot and axes), not to its card.
+    cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
+    for chart in ("chart-stages", "chart-overnight-hr", "chart-steps"):
+        assert cards.count(f'.id("{chart}")') == 1, chart
+    today = (APP / "TodayView.swift").read_text(encoding="utf-8")
+    scroll = _function(today, "func demoScroll(_ proxy: ScrollViewProxy) async")
+    assert '"chart-stages", "chart-overnight-hr", "chart-steps", "sleep-need-top"]' in scroll
+    assert 'screen == "activity" || screen == "day" || screen == "chart-steps"' in scroll
+    assert 'case "sleep-need-top": proxy.scrollTo("sleep-need", anchor: .top)' in scroll
+    assert "default: proxy.scrollTo(screen, anchor: .top)" in scroll
     start = shots.index('content_size accessibility-extra-extra-extra-large')
     assert start < shots.index('shot "08f-') < shots.index('content_size large', start)
