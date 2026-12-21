@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_raw_batch ON raw_packets(batch);
     /// 6. the format number (`formatVersion`).
     /// Runs in one transaction. A file in a newer format (`checkFormat`) is refused before any change.
     /// `locked` runs inside the write lock, once the format has passed there (RingDatabase releases its
-    /// read-only look's read lock in it, so no other writer gets in between the two locks).
+    /// look's read lock in it, so no other writer gets in between the two locks).
     static func migrate(_ db: SQLiteConnection, locked: () throws -> Void = {}) throws {
         try checkFormat(db)
         try db.transaction {

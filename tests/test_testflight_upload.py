@@ -94,6 +94,54 @@ def _calls(repo):
     return [call.split("\0") for call in f.read_text().split("\0\n") if call]
 
 
+def check(ok, message):
+    """Fail with `message` only: a plain assert would print the compared values (arguments, paths with the
+    person's user name)."""
+    if not ok:
+        pytest.fail(message, pytrace=False)
+
+
+ARCHIVE_ARGS = ["archive", "-project", "RingDiary.xcodeproj", "-scheme", "RingDiary", "-configuration", "Release",
+                "-destination", "generic/platform=iOS", "-archivePath", None, "-allowProvisioningUpdates", None]
+
+
+def archive_problems(archive, work, tmp):
+    """What is wrong with the archive's arguments, as fixed sentences (never an argument or a path)."""
+    problems = []
+    if not (work.parent == tmp and work.name.startswith("app-testflight-") and ".." not in work.parts):
+        problems.append("the build folder is not the script's own temporary folder")
+    if len(archive) != len(ARCHIVE_ARGS):
+        return problems + [f"xcodebuild archive got {len(archive)} arguments, expected {len(ARCHIVE_ARGS)}"]
+    for i, (got, want) in enumerate(zip(archive, ARCHIVE_ARGS)):
+        if want is not None and got != want:
+            problems.append(f"argument {i + 1} of xcodebuild archive is not the expected one")
+    path = Path(archive[10])
+    if str(path) != str(work / "App.xcarchive") or ".." in path.parts:
+        problems.append("the archive path is not App.xcarchive in the build folder")
+    m = re.fullmatch(r"CURRENT_PROJECT_VERSION=(\d+)", archive[-1])
+    if not m or len(m.group(1)) != 12 or not m.group(1).startswith("20"):
+        problems.append("the last argument is not CURRENT_PROJECT_VERSION=<UTC minute>")
+    return problems
+
+
+def test_archive_problems_never_print_an_argument_or_a_path(tmp_path):
+    """Codex: a failed comparison printed an added flag's value and a temporary path with the user name."""
+    marker = "ZZMARKER0042"
+    work = tmp_path / "app-testflight-1"
+    good = ["archive", "-project", "RingDiary.xcodeproj", "-scheme", "RingDiary", "-configuration", "Release",
+            "-destination", "generic/platform=iOS", "-archivePath", str(work / "App.xcarchive"),
+            "-allowProvisioningUpdates", "CURRENT_PROJECT_VERSION=202612210300"]
+    assert archive_problems(good, work, tmp_path) == []
+    extra_flag = good[:-1] + [f"OTHER_SWIFT_FLAGS=-D{marker}", good[-1]]
+    dotted = good[:10] + [str(work / ".." / marker / "App.xcarchive")] + good[11:]
+    outside = tmp_path / marker / "app-testflight-1"
+    for archive, folder in ((extra_flag, work), (dotted, work), (good, outside)):
+        problems = archive_problems(archive, folder, tmp_path)
+        assert problems
+        text = "\n".join(problems)
+        assert marker not in text and str(tmp_path) not in text
+
+
 def test_unknown_option_stops_before_anything():
     out = subprocess.run(["bash", str(SCRIPT), "--yes"], capture_output=True, text=True)
     assert out.returncode == 2 and "Unknown option" in out.stderr
@@ -166,17 +214,12 @@ def test_build_only_archives_release_and_exports_without_uploading(repo):
     assert f"main {head}," in out.stdout and len(head) == 40
     archive, export = _calls(repo)
     # The arguments xcodebuild really received, one by one: nothing added anywhere. The archive goes into
-    # the script's own temporary folder and the build number is the UTC minute.
-    work = Path(re.search(r" in (.+)$", out.stdout, flags=re.M).group(1))
-    assert work.parent == repo[3] and work.name.startswith("app-testflight-") and ".." not in work.parts
-    assert archive[:-1] == ["archive", "-project", "RingDiary.xcodeproj", "-scheme", "RingDiary",
-                            "-configuration", "Release", "-destination", "generic/platform=iOS",
-                            "-archivePath", str(work / "App.xcarchive"), "-allowProvisioningUpdates"]
-    assert Path(archive[10]).resolve() == (work / "App.xcarchive").resolve()
-    m = re.fullmatch(r"CURRENT_PROJECT_VERSION=(\d+)", archive[-1])
-    assert m, archive[-1]
-    build = m.group(1)
-    assert len(build) == 12 and build.startswith("20")      # UTC YYYYMMDDHHMM, only goes up
+    # the script's own temporary folder and the build number is the UTC minute. Failures name the rule
+    # only: an argument or path (a temporary folder holds the person's user name) is never printed.
+    m = re.search(r" in (.+)$", out.stdout, flags=re.M)
+    check(m is not None, "the script did not say where it built")
+    problems = archive_problems(archive, Path(m.group(1)), repo[3])
+    check(not problems, "\n".join(problems))
     assert export[0] == "-exportArchive"
     options = plistlib.loads((repo[2] / "ExportOptions.plist").read_bytes())
     assert options["destination"] == "export" and options["method"] == "app-store-connect"
@@ -203,8 +246,10 @@ def test_a_temporary_folder_with_spaces_still_archives(repo):
     out = _run(repo, TMPDIR=str(spaced))
     assert out.returncode == 0, out.stderr
     archive = _calls(repo)[0]
+    check("-archivePath" in archive, "the archive has no -archivePath")
     path = Path(archive[archive.index("-archivePath") + 1])
-    assert path.parent.parent == spaced and path.name == "App.xcarchive"
+    check(path.parent.parent == spaced and path.name == "App.xcarchive",
+          "the archive is not inside the temporary folder with spaces")
 
 
 def test_upload_only_with_the_upload_option(repo):
