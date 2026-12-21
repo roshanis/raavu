@@ -280,6 +280,13 @@ def rel(path: Path) -> str:
     return str(path.relative_to(ROOT))
 
 
+def check(ok: bool, message: str) -> None:
+    """Fail with `message` only. A plain `assert x in text` would make pytest print the compared values (a
+    whole file, a URL, an absolute path); these checks never do."""
+    if not ok:
+        pytest.fail(message, pytrace=False)
+
+
 def where(path: Path, number: int) -> str:
     """Path and line only: a failure never copies the source line (it may hold a reading or a name)."""
     return f"{path.relative_to(ROOT)}:{number}"
@@ -473,12 +480,13 @@ def test_P3_nothing_is_ever_logged_as_public():
 
 def test_P1_the_xcode_project_uses_only_the_two_local_packages():
     text = PROJECT.read_text(encoding="utf-8")
-    assert "XCRemoteSwiftPackageReference" not in text
-    assert "repositoryURL" not in text
+    check("XCRemoteSwiftPackageReference" not in text, "the Xcode project names a remote package")
+    check("repositoryURL" not in text, "the Xcode project names a repository URL")
     refs = re.findall(r"isa = XCLocalSwiftPackageReference;\s*relativePath = \"?([^\";]+)\"?;", text)
-    assert len(refs) == text.count("isa = XCLocalSwiftPackageReference;")
+    check(len(refs) == text.count("isa = XCLocalSwiftPackageReference;"), "a local package reference has no plain path")
     project_dir = PROJECT.parent.parent  # relative paths start at the folder holding the .xcodeproj
-    assert {(project_dir / r).resolve() for r in refs} == {p.resolve() for p in KNOWN_PACKAGES}
+    check({(project_dir / r).resolve() for r in refs} == {p.resolve() for p in KNOWN_PACKAGES},
+          "the Xcode project's local packages are not exactly ios/RingKit and ios/RingDiaryCore")
 
 
 def swift_manifests():
@@ -551,11 +559,12 @@ def test_release_configurations_add_no_compilation_conditions_or_swift_flags():
 
 def test_only_the_debug_configuration_defines_debug():
     text = PROJECT.read_text(encoding="utf-8")
-    assert "RING_GESTURE_TEST" not in text
+    check("RING_GESTURE_TEST" not in text, "the Xcode project sets RING_GESTURE_TEST")
     # Scalar ("DEBUG $(inherited)") or Xcode's array form ((DEBUG, "$(inherited)",)).
     values = re.findall(r"SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=\s*(\(.*?\)|\"[^\"]*\"|[^;]*);", text, flags=re.S)
     conditions = [re.findall(r"\$\(inherited\)|[^\s(),\"]+", v) for v in values]
-    assert conditions and all(c == ["DEBUG", "$(inherited)"] for c in conditions), conditions
+    check(bool(conditions) and all(c == ["DEBUG", "$(inherited)"] for c in conditions),
+          "a SWIFT_ACTIVE_COMPILATION_CONDITIONS value other than DEBUG $(inherited)")
 
 
 FLAG_SETTINGS = ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS", "GCC_PREPROCESSOR_DEFINITIONS")
@@ -601,9 +610,9 @@ def test_the_testflight_upload_archives_release_with_no_extra_flags():
     line = re.sub(r"\s*\\\n\s*", " ", commands[0]).strip()
     # Xcode also reads a settings file named in the environment: the line before the archive clears it.
     before = text[:text.index(commands[0])].rstrip().splitlines()[-1].strip()
-    assert before == "unset XCODE_XCCONFIG_FILE", before
+    check(before == "unset XCODE_XCCONFIG_FILE", "the line before the archive must be: unset XCODE_XCCONFIG_FILE")
     # Nothing between the command and its log, and nothing after the log but the failure branch.
-    assert line == ARCHIVE_COMMAND + ' > "$WORK/archive.log" 2>&1 || {', line
+    check(line == ARCHIVE_COMMAND + ' > "$WORK/archive.log" 2>&1 || {', "the archive command is not word for word")
     # tests/test_testflight_upload.py also runs the script with a stand-in xcodebuild and checks the
     # arguments it really received.
     # The two variables it uses are set by the script itself, never from outside.
@@ -652,8 +661,12 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
         step = steps[0]
         assert "if" not in step and not step.get("continue-on-error"), config
         assert "shell" not in step, config
-        # The command itself, word for word: a real xcodebuild (not echoed), no added setting.
-        assert re.sub(r"\s+", " ", step["run"]).strip() == CI_BUILD.format(config=config), config
+        # The command itself, word for word: a real xcodebuild (not echoed), no added setting, right after
+        # clearing XCODE_XCCONFIG_FILE (an earlier step could have put it in $GITHUB_ENV).
+        lines = [ln.strip() for ln in re.sub(r"\s*\\\n\s*", " ", step["run"]).strip().splitlines()]
+        check(lines[0] == "unset XCODE_XCCONFIG_FILE", f"{config}: the build must start by clearing XCODE_XCCONFIG_FILE")
+        check(re.sub(r"\s+", " ", " ".join(lines[1:])).strip() == CI_BUILD.format(config=config),
+              f"{config}: the build command is not word for word")
 
 
 def test_ask_sample_nights_switch_is_debug_only():
@@ -679,6 +692,6 @@ def test_ask_sample_nights_switch_is_debug_only():
             continue
         for number, line in lines_outside_debug(path.read_text(encoding="utf-8")):
             if any(name in line for name in ("sampleNights(", "sampleTags(", "sampleDays(")):
-                assert re.search(r"\bring\.isDemo\s*\?", line), f"{path.name}:{number}: {line.strip()}"
+                assert re.search(r"\bring\.isDemo\s*\?", line), f"{path.name}:{number}"
     model = (IOS / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
     assert not re.search(r"\bisDemo\s*=\s*true", "\n".join(l for _, l in lines_outside_debug(model)))
