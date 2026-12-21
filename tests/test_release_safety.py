@@ -497,20 +497,20 @@ def swift_manifests():
     return sorted(p for p in IOS.rglob("Package*.swift") if ".build" not in p.parts and is_manifest(p))
 
 
-def package_problems(manifests, known, root=ROOT):
-    """What is wrong with the set of Swift package manifests, naming each by its path inside `root` only."""
-    def name(p):
-        try:
-            return str(p.relative_to(root))
-        except ValueError:
-            return "a manifest outside the repository"
+def package_problems(manifests, known):
+    """What is wrong with the set of Swift package manifests, as fixed sentences: never a path, which could
+    hold the person's own folders (or a test folder inside the checkout)."""
     known = {p.resolve() for p in known}
     found = {p.parent.resolve() for p in manifests}
-    problems = [f"{name(p)}: a Swift package other than the two known ones" for p in manifests
-                if p.parent.resolve() not in known]
+    problems = []
+    others = sum(1 for p in manifests if p.parent.resolve() not in known)
+    if others:
+        problems.append(f"{others} Swift package manifest(s) outside ios/RingKit and ios/RingDiaryCore")
     if not known <= found:
         problems.append("ios/RingKit or ios/RingDiaryCore has no Package.swift")
-    problems += [f"{name(p)}: a version-specific manifest" for p in manifests if p.name != "Package.swift"]
+    versioned = sum(1 for p in manifests if p.name != "Package.swift")
+    if versioned:
+        problems.append(f"{versioned} version-specific manifest(s)")
     return problems
 
 
@@ -620,7 +620,10 @@ def test_settings_files_are_found_anywhere_in_git_and_never_outside_it(tmp_path)
     subprocess.run(["git", "add", "ReleaseProbe.xcconfig", "ios/Shared.xcconfig"], cwd=tmp_path, check=True, env=env)
     subprocess.run(["git", "commit", "-q", "-m", "x"], cwd=tmp_path, check=True, env=env)
     found = tracked_settings_files(tmp_path)
-    assert found == [tmp_path / "ReleaseProbe.xcconfig", tmp_path / "ios" / "Shared.xcconfig"]
+    # Fixed messages: a plain assert would print the test folder's full path.
+    check(tmp_path / "ReleaseProbe.xcconfig" in found, "a tracked settings file at the repository root was missed")
+    check(tmp_path / "ios" / "Shared.xcconfig" in found, "a tracked settings file under ios/ was missed")
+    check(len(found) == 2, "an untracked settings file (a local backup) was read")
 
 
 def test_no_settings_file_adds_flags():
@@ -772,8 +775,10 @@ def test_failures_never_print_a_value_or_a_path(tmp_path):
 
     marker = "ZZMARKER0042"
     found = []
-    extra = tmp_path / marker / "Package.swift"
-    found.append(package_problems(sorted(swift_manifests()) + [extra], KNOWN_PACKAGES))
+    # A manifest outside the known packages, both outside the checkout and inside it (pytest's temporary
+    # folder can be inside the checkout).
+    for extra in (tmp_path / marker / "Package.swift", ROOT / "build" / marker / "Package.swift"):
+        found.append(package_problems(sorted(swift_manifests()) + [extra], KNOWN_PACKAGES))
     project = PROJECT.read_text(encoding="utf-8")
     block = re.search(r"/\* Release \*/ = \{\s*isa = XCBuildConfiguration;", project)
     found.append(release_block_problems(project[:block.end()] + f"\n\t\t\t\tOTHER_SWIFT_FLAGS = -D{marker};"
