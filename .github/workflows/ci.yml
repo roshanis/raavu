@@ -126,7 +126,8 @@ jobs:
   screenshots:
     if: github.event_name == 'workflow_dispatch' && inputs.screenshots
     runs-on: macos-latest
-    timeout-minutes: 30
+    # About 150 pictures. Run 717 ran out of its 30 minutes and saved none.
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -139,8 +140,12 @@ jobs:
             requirements.txt
             requirements-dev.txt
       - run: python -m pip install -r requirements.txt
-      - run: tools/ios_screenshots.sh "$RUNNER_TEMP/shots"
+      - name: Take the pictures
+        timeout-minutes: 50
+        run: tools/ios_screenshots.sh "$RUNNER_TEMP/shots"
+      # Also when some are missing: the step above is red then, and the ones taken can still be looked at.
       - name: Save the pictures on a branch
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/shots"
           git init -q -b shots
