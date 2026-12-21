@@ -146,6 +146,10 @@ final class RingScoresModuleTests: XCTestCase {
         XCTAssertTrue(shown([at(nine, 25, true)]) == (25, true, false))
         XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, true)]) == (25, true, false))
         XCTAssertTrue(shown([at(nine, 25, true), at(nine, 25, false)]) == (25, true, false))
+        // A third one with no level must not hide it, wherever it sorts; one from an earlier minute doesn't count.
+        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, true), at(nine, nil, false)]) == (25, true, false))
+        XCTAssertTrue(shown([at(nine, 25, false), at(nine, nil, true), at(nine, nil, false)]) == (25, true, false))
+        XCTAssertTrue(shown([at("2026-01-10T08:59", 25, true), at(nine, 25, false)]) == (25, true, true))
         // The latest reading has no level: the chart's last point is an older one.
         XCTAssertFalse(shown([at("2026-01-10T08:00", 20, false), at(nine, nil, false)]).hint)
         XCTAssertTrue(shown([]) == (nil, false, false))
