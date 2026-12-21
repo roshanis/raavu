@@ -159,6 +159,12 @@ def test_reference_refuses_bad_files(tmp_path):
     with pytest.raises(tool.ImportRefused) as missing:
         tool.reference_import(tmp_path / "phone.db", src / "missing.db", "2026-11-16T07:30")
     assert missing.value.kind == "cannot_read"
+    newer = _ring_file(src / "newer.db")
+    db = sqlite3.connect(newer)
+    db.execute(f"PRAGMA user_version = {tool.store.FORMAT_VERSION + 1}")
+    db.commit()
+    db.close()
+    assert _refused(tool, tmp_path, newer, "newer_format").detail == tool.store.FORMAT_VERSION + 1
     phone = _ring_file(tmp_path / "own.db")
     with pytest.raises(tool.ImportRefused) as same:
         tool.reference_import(phone, tmp_path / "." / "own.db", "2026-11-16T07:30")

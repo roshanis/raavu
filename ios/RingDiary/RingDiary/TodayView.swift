@@ -384,6 +384,10 @@ struct TodayView: View {
             PageHeader(title: "Today", subtitle: nil)
             banners
             dayNotice(Self.readFailed, spinning: false)
+        } else if ring.syncProblem == .dataFromNewerVersion {
+            // The store was not opened, so nothing will load: no spinner. The banner says why and what to do.
+            PageHeader(title: "Today", subtitle: nil)
+            banners
         } else {
             PageHeader(title: "Today", subtitle: dash.busy ? "Your ring is syncing…" : "Reading your ring data…",
                        updating: true)

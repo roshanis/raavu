@@ -512,7 +512,8 @@ final class RingSyncModel: ObservableObject {
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
-        syncProblem = nil
+        // A problem with the data on this phone (not with the ring) stays: the store is still not open.
+        if syncProblem != .dataFromNewerVersion && syncProblem != .cannotOpenData { syncProblem = nil }
         defaults.removeObject(forKey: Key.lastSync)
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
@@ -1314,7 +1315,11 @@ final class RingSyncModel: ObservableObject {
     func importFromMac() {
         guard !isDemo, !isImporting, syncTask == nil else { return }
         start()
-        guard let store else { return }
+        guard let store else {
+            // The store did not open (a newer version's file, or it can't be read): say so, never nothing.
+            importSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
+            return
+        }
         guard let bookmark = defaults.data(forKey: SummaryModel.folderBookmarkKey) else {
             importSummary = ImportSummary(title: MacBackupCopy.noFolder, lines: [])
             return
@@ -1358,7 +1363,10 @@ final class RingSyncModel: ObservableObject {
     func restorePhoneBackup(from url: URL) {
         guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving else { return }
         start()
-        guard let store else { return }
+        guard let store else {
+            restoreSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
+            return
+        }
         isImporting = true
         restoreSummary = nil
         Task {

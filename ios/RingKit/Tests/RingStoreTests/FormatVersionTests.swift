@@ -41,6 +41,20 @@ final class FormatVersionTests: XCTestCase {
         return p
     }
 
+    func testTheConcurrentReaderRefusesANewerFile() throws {
+        let p = try makeRingFile("reader.db")
+        let writer = try RingDatabase(path: p)
+        try writer.enableWAL()
+        XCTAssertNoThrow(try RingDatabase.openConcurrentReader(path: p))
+        try setFormat(RingSchema.formatVersion + 1, at: p)
+        XCTAssertThrowsError(try RingDatabase.openConcurrentReader(path: p)) { error in
+            guard case RingSchemaError.newerFormat(let found, _) = error else {
+                return XCTFail("expected newerFormat, got \(error)")
+            }
+            XCTAssertEqual(found, RingSchema.formatVersion + 1)
+        }
+    }
+
     func testTheFormatIsOne() {
         XCTAssertEqual(RingSchema.formatVersion, 1)
     }
