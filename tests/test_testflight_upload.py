@@ -234,9 +234,10 @@ def test_a_settings_file_named_in_the_environment_never_reaches_xcode(repo):
     extra = repo[3] / "Extra.xcconfig"
     extra.write_text("OTHER_SWIFT_FLAGS = $(inherited) -DDEBUG\n")
     out = _run(repo, XCODE_XCCONFIG_FILE=str(extra))
-    assert out.returncode == 0, out.stderr
-    assert len(_calls(repo)) == 2
-    assert not (repo[2] / "env-xcconfig.txt").exists()
+    # Fixed messages only: the script's output and the calls folder hold temporary paths.
+    check(out.returncode == 0, "the build failed")
+    check(len(_calls(repo)) == 2, "expected two xcodebuild calls (archive and export)")
+    check(not (repo[2] / "env-xcconfig.txt").exists(), "xcodebuild saw XCODE_XCCONFIG_FILE")
 
 
 def test_a_temporary_folder_with_spaces_still_archives(repo):
