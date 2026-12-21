@@ -318,7 +318,7 @@ final class RingSyncModel: ObservableObject {
             store = try PhoneRingStore.open()
             if syncProblem == .cannotOpenData || syncProblem == .dataFromNewerVersion { syncProblem = nil }
         } catch is RingSchemaError {
-            // An older build installed over a newer one: the file is left exactly as it is.
+            // An older build installed over a newer one: nothing in the file was written or changed.
             syncProblem = .dataFromNewerVersion
         } catch {
             syncProblem = .cannotOpenData

@@ -9,11 +9,6 @@ public enum TempCopies {
     /// removed at the next launch when the app was stopped midway (promise D5).
     public static let restorePrefixes = ["phone-restore-", "ring-import-gz-"]
 
-    /// The private copy a launch makes to read the format of a ring.db that needs recovery
-    /// (`RingDatabase.probeFolderPrefix` in RingKit), removed at the next launch when the app was stopped
-    /// midway (promise D5).
-    public static let probePrefix = "ring-format-probe-"
-
     /// The names in the app's temporary folder to remove: those that start with one of `prefixes` followed
     /// by a whole random id (a UUID, as the app makes them), and nothing else. An empty prefix matches nothing.
     public static func leftovers(in names: [String], prefixes: [String]) -> [String] {

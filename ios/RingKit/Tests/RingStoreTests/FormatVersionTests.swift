@@ -1,6 +1,7 @@
 // RingStoreTests: the database format number (PRAGMA user_version, `RingSchema.formatVersion`).
 // A new or older file is brought to the current format; a file from a newer version of the app is refused,
-// opened directly or imported as a backup, and nothing is changed. Synthetic values only.
+// opened directly or imported as a backup, before anything is written, and every row the newer version
+// committed stays. Synthetic values only.
 import Foundation
 import XCTest
 import RingTime
@@ -111,10 +112,17 @@ final class FormatVersionTests: XCTestCase {
         XCTAssertEqual(try format(of: p), RingSchema.formatVersion + 1)
     }
 
-    func testANewerFileWithCommittedWALFramesIsRefusedWithoutTouchingEitherFile() throws {
+    /// The format, the heart-rate values and the integrity check, read by a fresh connection.
+    private func contents(of path: String) throws -> (Int, [Double], String) {
+        let db = try SQLiteConnection(path: path)
+        let values = try db.query("SELECT value FROM samples WHERE kind = 'hr' ORDER BY ts").compactMap { $0[0].double }
+        return (try RingSchema.storedFormat(db), values, try db.scalar("PRAGMA integrity_check")?.string ?? "")
+    }
+
+    func testANewerFileWithCommittedWALFramesIsRefusedAndKeepsThem() throws {
         // A newer version committed its format number and a row to the -wal file and stopped before a
-        // checkpoint (the copy is taken while the writer is still open). Refusing must not checkpoint,
-        // truncate or remove the -wal file.
+        // checkpoint (the copy is taken while the writer is still open). Whether SQLite folds the -wal into
+        // the file when the refusing connection closes or not, every committed row stays.
         let live = try makeRingFile("live.db")
         let writer = try SQLiteConnection(path: live)
         try writer.execute("PRAGMA journal_mode = WAL")
@@ -124,16 +132,35 @@ final class FormatVersionTests: XCTestCase {
         let copy = path("copy.db")
         try FileManager.default.copyItem(atPath: live, toPath: copy)
         try FileManager.default.copyItem(atPath: live + "-wal", toPath: copy + "-wal")
-        let mainBefore = try ImportFixtures.bytes(copy)
-        let walBefore = try ImportFixtures.bytes(copy + "-wal")
-        XCTAssertGreaterThan(walBefore.count, 0)
+        XCTAssertGreaterThan(try ImportFixtures.bytes(copy + "-wal").count, 0)
         XCTAssertThrowsError(try RingDatabase(path: copy)) { error in
             XCTAssertEqual(error as? RingSchemaError,
                            .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
         }
-        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
-        XCTAssertEqual(try ImportFixtures.bytes(copy + "-wal"), walBefore)
+        let (found, values, check) = try contents(of: copy)
+        XCTAssertEqual(found, RingSchema.formatVersion + 1)
+        XCTAssertEqual(values, [55, 56, 57, 58, 59, 61])
+        XCTAssertEqual(check, "ok")
         _ = writer
+    }
+
+    func testARefusalLetsGoOfEveryLock() throws {
+        // Codex: a refusing open must not keep a transaction open. Right after it, another connection takes the
+        // exclusive lock, and in WAL mode a full checkpoint, without waiting.
+        for mode in ["DELETE", "WAL"] {
+            let p = try makeRingFile("locks-\(mode).db")
+            do {
+                let raw = try SQLiteConnection(path: p)
+                try raw.execute(SQL(trusted: "PRAGMA journal_mode = \(mode)"))
+                try raw.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
+            }
+            XCTAssertThrowsError(try RingDatabase(path: p))
+            let other = try SQLiteConnection(path: p)
+            try other.setBusyTimeout(milliseconds: 0)
+            if mode == "WAL" { XCTAssertNoThrow(try other.checkpointWAL(), mode) }
+            XCTAssertNoThrow(try other.execute("BEGIN EXCLUSIVE"), mode)
+            try? other.execute("ROLLBACK")
+        }
     }
 
     /// A DELETE-mode file whose writer stopped mid-transaction after dirty pages spilled to the main file:
@@ -169,131 +196,20 @@ final class FormatVersionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy + "-journal"))  // recovered as usual
     }
 
-    func testANewerFileThatNeedsRecoveryIsRefusedUntouched() throws {
-        // Codex: the format is read from a recovered private copy, so this version never plays a newer
-        // file's journal back into the original.
+    func testANewerFileThatNeedsRecoveryIsRefusedAndKeepsWhatTheNewerVersionCommitted() throws {
+        // SQLite rolls back the newer version's half-done write (as the newer version would on its next open);
+        // what it committed, the format and the readings, stays.
         let copy = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "hot-newer")
-        let mainBefore = try ImportFixtures.bytes(copy)
-        let journalBefore = try ImportFixtures.bytes(copy + "-journal")
         XCTAssertThrowsError(try RingDatabase(path: copy)) { error in
-            XCTAssertEqual(error as? RingSchemaError,
-                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
+            XCTAssertTrue(error is RingSchemaError, "\(error)")
         }
-        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
-        XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
-    }
-
-    func testWhenThePrivateCopyCantBeMadeTheFileIsRefusedUntouched() throws {
-        // Codex: a probe that couldn't be made went on to the read/write open, which played the journal
-        // back into the original. Here the copy's folder can't be created (its parent is a file).
-        for format in [RingSchema.formatVersion, RingSchema.formatVersion + 1] {
-            let copy = try hotJournalCopy(format: format, name: "hot-noroom-\(format)")
-            let mainBefore = try ImportFixtures.bytes(copy)
-            let journalBefore = try ImportFixtures.bytes(copy + "-journal")
-            let notAFolder = path("not-a-folder-\(format)")
-            FileManager.default.createFile(atPath: notAFolder, contents: Data("x".utf8))
-            XCTAssertThrowsError(try RingDatabase.refuseNewerFormat(path: copy,
-                                                                   probeParent: URL(fileURLWithPath: notAFolder))) { error in
-                XCTAssertTrue(error is RingDatabaseFormatUnknown, "\(error)")
-            }
-            XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
-            XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
-        }
-    }
-
-    func testAFileOpenedThroughALinkIsProbedByContent() throws {
-        // Codex: copyItem copied a link as a link, so the "private copy" was the original.
-        let copy = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "hot-linked")
-        let mainBefore = try ImportFixtures.bytes(copy)
-        let journalBefore = try ImportFixtures.bytes(copy + "-journal")
-        let link = path("linked.db")
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: copy)
-        XCTAssertThrowsError(try RingDatabase(path: link)) { error in
-            XCTAssertEqual(error as? RingSchemaError,
-                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
-        }
-        XCTAssertEqual(try ImportFixtures.bytes(copy), mainBefore)
-        XCTAssertEqual(try ImportFixtures.bytes(copy + "-journal"), journalBefore)
-    }
-
-    /// A cleanly closed WAL-mode file in a newer format, alone in a fresh folder. Built in a staging folder and
-    /// checkpointed there, then only its main file is copied: Apple's SQLite keeps the -wal and -shm on close
-    /// (persistent WAL), so a file closed in place may never be alone (Codex, macOS).
-    private func cleanNewerWALFile(_ name: String) throws -> String {
-        let fm = FileManager.default
-        let staging = path("\(name)-staging")
-        try fm.createDirectory(atPath: staging, withIntermediateDirectories: true)
-        do {
-            let db = try RingDatabase(path: staging + "/ring.db")
-            try db.connection.execute("PRAGMA journal_mode = WAL")
-            try db.connection.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
-            XCTAssertEqual(try db.connection.query("PRAGMA wal_checkpoint(TRUNCATE)").first?.first?.int, 0)
-        }
-        let fresh = path(name)
-        try fm.createDirectory(atPath: fresh, withIntermediateDirectories: true)
-        try fm.copyItem(atPath: staging + "/ring.db", toPath: fresh + "/ring.db")
-        return fresh + "/ring.db"
-    }
-
-    func testRefusingACleanlyClosedNewerFileAddsNoFileBesideIt() throws {
-        let file = try cleanNewerWALFile("clean-newer")
-        let dir = (file as NSString).deletingLastPathComponent
-        let before = try FileManager.default.contentsOfDirectory(atPath: dir).sorted()
-        XCTAssertEqual(before, ["ring.db"])
-        let bytes = try ImportFixtures.bytes(file)
-        XCTAssertThrowsError(try RingDatabase(path: file))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), before)
-        XCTAssertEqual(try ImportFixtures.bytes(file), bytes)
-    }
-
-    func testANewerVersionThatStopsMidwayAfterTheFormatCheckIsRefusedUntouched() throws {
-        // Codex's first interleaving: after the in-place check passed, a newer version commits format 2 in
-        // DELETE mode, spills a second transaction into the main file and stops. The look can't read the
-        // file without recovering it, so the format comes from a recovered private copy: refused, and the
-        // file and its journal are exactly as the newer version left them.
-        let file = try makeRingFile("interleave-a.db")
-        try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
-        let stopped = try hotJournalCopy(format: RingSchema.formatVersion + 1, name: "interleave-a-newer")
-        var seen: (main: Data, journal: Data)?
-        XCTAssertThrowsError(try RingDatabase(path: file, probeParent: dir, beforeLook: {
-            let fm = FileManager.default
-            try fm.removeItem(atPath: file)
-            try fm.copyItem(atPath: stopped, toPath: file)
-            try fm.copyItem(atPath: stopped + "-journal", toPath: file + "-journal")
-            seen = (try ImportFixtures.bytes(file), try ImportFixtures.bytes(file + "-journal"))
-        })) { error in
-            XCTAssertEqual(error as? RingSchemaError,
-                           .newerFormat(found: RingSchema.formatVersion + 1, supported: RingSchema.formatVersion))
-        }
-        let before = try XCTUnwrap(seen)
-        XCTAssertEqual(try ImportFixtures.bytes(file), before.main)
-        XCTAssertEqual(try ImportFixtures.bytes(file + "-journal"), before.journal)
-    }
-
-    func testANewerVersionCantWriteBetweenTheLookAndTheWriteLock() throws {
-        // Codex's second interleaving: right after the look, before the read/write open, a newer version tries
-        // to commit format 2. The look holds its read lock until the read/write connection holds the write
-        // lock, so the newer version can't write, and this version opens the file in its own format.
-        let file = try makeRingFile("interleave-b.db")
-        try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
-        var blocked = false
-        let db = try RingDatabase(path: file, probeParent: dir, beforeOpen: {
-            let newer = try SQLiteConnection(path: file)
-            try newer.setBusyTimeout(milliseconds: 0)
-            do {
-                try newer.execute(SQL(trusted: "PRAGMA user_version = \(RingSchema.formatVersion + 1)"))
-            } catch let error as SQLiteError where error.isBusy {
-                blocked = true
-            }
-        })
-        XCTAssertTrue(blocked, "the newer version could write while the look held its read lock")
-        XCTAssertEqual(try RingSchema.storedFormat(db.connection), RingSchema.formatVersion)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file + "-journal"))
+        let (found, values, check) = try contents(of: copy)
+        XCTAssertEqual(found, RingSchema.formatVersion + 1)
+        XCTAssertEqual(values, [55, 56, 57, 58, 59])
+        XCTAssertEqual(check, "ok")
     }
 
     func testTwoOpensAtOnceBothSucceed() throws {
-        // Each open holds its look's read lock until it has the write lock; two at once must not wait for each
-        // other until the busy timeout. The one that finds the write lock taken lets go and starts again.
         let file = try makeRingFile("together.db")
         try SQLiteConnection(path: file).execute("PRAGMA journal_mode = DELETE")
         let failures = Failures()

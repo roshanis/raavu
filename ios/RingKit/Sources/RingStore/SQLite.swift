@@ -81,12 +81,6 @@ public struct SQLiteError: Error, CustomStringConvertible, Equatable {
 
     public var description: String { "SQLite error \(code): \(message)" }
 
-    /// Another connection held the lock (SQLITE_BUSY, any extended code).
-    public var isBusy: Bool { code & 0xff == SQLITE_BUSY }
-
-    /// "database is locked", as SQLite says it.
-    public static let busy = SQLiteError(code: SQLITE_BUSY, message: "database is locked")
-
     /// The enclosing transaction was rolled back (by SQLite after a serious error, or by a stray
     /// ROLLBACK), so the work of this call could no longer be part of it. Nothing was written.
     public static let transactionLost = SQLiteError(code: SQLITE_ABORT,

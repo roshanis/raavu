@@ -1,10 +1,7 @@
 """SQLite store for ring history (local time, naive ISO timestamps)."""
 import json
 import math
-import os
-import time as _time
 import sqlite3
-import urllib.parse
 from pathlib import Path
 from datetime import date, datetime, time, timedelta
 
@@ -69,79 +66,24 @@ class NewerFormatError(sqlite3.DatabaseError):
         self.found = found
 
 
-class FormatUnknownError(sqlite3.DatabaseError):
-    """The file needs recovery and its format could not be read from a private copy (no room for the
-    copy, say). It was not opened for writing, so nothing was changed."""
-
-    def __init__(self, reason: str):
-        super().__init__(f"the ring history's format could not be read ({reason}); nothing was changed")
-
-
 def stored_format(db) -> int:
     return db.execute("PRAGMA user_version").fetchone()[0]
 
 
 def connect(path) -> sqlite3.Connection:
-    """Open (and create or bring up to date) the ring database. A file in a newer format is refused
-    before it is written to: by _preflight's format check and its look (see there), then again under the
-    write lock. Every
-    migration and the format number go in one BEGIN IMMEDIATE transaction: a failure leaves the file as
-    it was, and a newer version that got there first is never numbered down."""
-    # Two opens at once, each holding its look's read lock while it waits for the write lock, would wait for
-    # each other. So while the look is held the write lock is asked for without waiting; when it is taken,
-    # both connections let go and the whole open starts again, within the 30-second busy timeout.
-    deadline = _time.monotonic() + 30.0
-    while True:
-        look = None
-        try:
-            look = _preflight(path)
-            return _open(path, look)
-        except _Retry:
-            if _time.monotonic() >= deadline:
-                raise sqlite3.OperationalError("database is locked") from None
-        finally:
-            # Only now: after the read/write connection has closed or stays open. A look that refused a newer
-            # file is kept, never closed (see _preflight).
-            if look is not None and not any(kept is look for kept in _REFUSED_KEPT):
-                look.close()
-        _time.sleep(0.05)
-
-
-class _Retry(Exception):
-    """Start the open again: another connection held the write lock while this open held its look's read
-    lock, or a -journal appeared or changed between the format check and the look."""
-
-
-# Read/write connections that refused a newer file and could not be closed safely (no read-only connection
-# could be opened beside them): kept, never closed, so closing can't checkpoint or remove a -wal file a newer
-# version left. Rare; each holds no lock between statements.
-_REFUSED_KEPT: list = []
-
-
-def _open(path, look=None) -> sqlite3.Connection:
-    """`look` is _preflight's read-only connection, inside its read transaction: its read lock is let go only
-    once this connection holds the write lock and has checked the format again, so no other writer gets in
-    between the two (and none can leave a journal this connection would recover in place)."""
+    """Open (and create or bring up to date) the ring database. Every migration and the format number go
+    in one BEGIN IMMEDIATE transaction, and the format is read first, under the write lock: a file in a
+    newer format is refused (NewerFormatError) before anything is written, a failure leaves the file as it
+    was, and a newer version that got there first is never numbered down. SQLite's own upkeep may run, as at
+    any open (rolling back a write left half done, folding a -wal into the file on close); every committed
+    row stays as it is."""
     db = sqlite3.connect(path, timeout=30.0)
     try:
         if db.in_transaction:
             db.commit()
-        if look is not None:
-            db.execute("PRAGMA busy_timeout = 0")
-            try:
-                db.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as e:
-                if "locked" not in str(e) and "busy" not in str(e):
-                    raise
-                db.close()  # nothing was written, and the look is still open: no checkpoint
-                raise _Retry() from None
-            db.execute("PRAGMA busy_timeout = 30000")
-        else:
-            db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN IMMEDIATE")
         try:
             _check_format(db)
-            if look is not None:
-                look.commit()  # the write lock is held and the format passed: the look's read lock can go
             old = db.execute("SELECT sql FROM sqlite_master WHERE name='sleep_stages'").fetchone()
             if old and "PRIMARY KEY (session, ts)" not in old[0]:  # pre-2026-11-14 schema
                 db.execute("ALTER TABLE sleep_stages RENAME TO sleep_stages_v1")
@@ -161,38 +103,10 @@ def _open(path, look=None) -> sqlite3.Connection:
         except BaseException:
             db.rollback()
             raise
-    except NewerFormatError:
-        if look is not None:
-            db.close()  # the look is still open, so this is never the last close: no checkpoint
-            _REFUSED_KEPT.append(look)  # and the look is never closed
-        else:
-            _close_without_checkpoint(path, db)
-        raise
     except BaseException:
         db.close()
         raise
     return db
-
-
-def _close_without_checkpoint(path, db) -> None:
-    """Close a read/write connection that refused a newer file without checkpointing into the main file or
-    removing the -wal file a newer version left (Codex: one that switched the file to WAL after this
-    version's look). A read-only connection is opened first, so the read/write one is never the last to
-    close; the read-only one can't checkpoint or remove anything when it closes. If that connection can't be
-    opened or can't read, `db` is never closed: it is kept in _REFUSED_KEPT for the life of the process."""
-    try:
-        guard = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30.0)
-    except sqlite3.Error:
-        _REFUSED_KEPT.append(db)
-        return
-    try:
-        guard.execute("PRAGMA user_version").fetchone()
-    except sqlite3.Error:
-        guard.close()
-        _REFUSED_KEPT.append(db)
-        return
-    db.close()
-    guard.close()
 
 
 def _run_script(db, script: str) -> None:
@@ -206,109 +120,6 @@ def _run_script(db, script: str) -> None:
             statement = ""
     if statement.strip():
         db.execute(statement)
-
-
-def _journal_stamp(path):
-    """Whether the -journal exists, and its size and time, to see whether it changed."""
-    try:
-        st = os.stat(f"{path}-journal")
-    except OSError:
-        return None
-    return (st.st_size, st.st_mtime_ns, st.st_ino)
-
-
-def _preflight(path):
-    """Refuse a newer file before any read/write connection exists, without changing the file.
-
-    1. The format is read without touching the file: a file with no -wal and no -journal beside it (cleanly
-       closed) is whole on its own and is read with an immutable open, which creates nothing beside it. A file
-       with a -wal or -journal, or a clean one the immutable open can't read, is read from a recovered private
-       copy (_probe_copy). A newer file is refused here with nothing new beside it.
-    2. The look opens the file, starts a read transaction and checks the format again under the read lock, in
-       case another writer got in after step 1. It is returned inside that transaction: _open lets the read
-       lock go only once it holds the write lock. The look is a read/write connection with query_only on, as
-       in the iPhone app (Apple's SQLite fails another connection's write lock while a read-only one holds the
-       read lock). Its first read would recover a hot journal, so just before it the -journal is compared with
-       the one step 1 saw: one that appeared or changed starts the open again (_Retry). A look that can't be
-       opened is refused (FormatUnknownError).
-    3. A look that refuses a newer file is kept, never closed (_REFUSED_KEPT): as a read/write connection,
-       its close could checkpoint or remove a -wal file a newer version left. A look that can't read the file
-       is closed unread, the private copy is checked again and None is returned."""
-    if str(path) == ":memory:" or not os.path.exists(path):
-        return None
-    real = os.path.realpath(path)  # SQLite names the -wal and -journal after the file a link points to
-    journal = _journal_stamp(real)
-    checked = False
-    if journal is None and not os.path.exists(f"{real}-wal"):
-        try:
-            whole = sqlite3.connect(f"file:{urllib.parse.quote(real)}?mode=ro&immutable=1", uri=True)
-        except sqlite3.Error:
-            whole = None
-        if whole is not None:
-            try:
-                _check_format(whole)
-                checked = True
-            except NewerFormatError:
-                raise
-            except sqlite3.Error:
-                pass  # not readable this way: the private copy decides
-            finally:
-                whole.close()
-    if not checked:
-        _probe_copy(path)
-    try:
-        look = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=rw", uri=True,
-                               timeout=30.0, isolation_level=None)
-        look.execute("PRAGMA query_only = ON")
-    except sqlite3.Error as e:
-        raise FormatUnknownError(type(e).__name__) from e
-    if _journal_stamp(real) != journal:
-        look.close()  # nothing read yet, so closing changes nothing
-        raise _Retry()
-    try:
-        look.execute("BEGIN")
-        _check_format(look)  # the first read takes the read lock, held until _open commits the look
-        return look
-    except NewerFormatError:
-        _REFUSED_KEPT.append(look)
-        raise
-    except sqlite3.Error:
-        look.close()
-        _probe_copy(path)
-        return None
-
-
-def _probe_copy(path) -> None:
-    """The format of a file that needs recovery, read from a recovered private copy of it and its -wal or
-    -journal (regular files, copied by content, so a link never leads back to the original). Raises
-    NewerFormatError, or FormatUnknownError when the copy can't be made, opened or read: the original is
-    then never opened for writing."""
-    import shutil
-    import tempfile
-
-    real = os.path.realpath(path)
-    try:
-        folder = tempfile.TemporaryDirectory(prefix="ring-format-probe-")
-    except OSError as e:   # no temporary folder (full, or not a folder)
-        raise FormatUnknownError(type(e).__name__) from e
-    with folder as tmp:
-        copy = os.path.join(tmp, "probe.db")
-        try:
-            shutil.copyfile(real, copy)
-            for side in ("-wal", "-journal"):
-                if os.path.exists(f"{real}{side}"):
-                    shutil.copyfile(f"{real}{side}", f"{copy}{side}")
-            probe = sqlite3.connect(copy, timeout=30.0)
-        except (OSError, sqlite3.Error) as e:
-            raise FormatUnknownError(type(e).__name__) from e
-        try:
-            _check_format(probe)
-        except NewerFormatError:
-            raise
-        except sqlite3.Error as e:
-            raise FormatUnknownError(type(e).__name__) from e
-        finally:
-            probe.close()
 
 
 def _check_format(db) -> None:
