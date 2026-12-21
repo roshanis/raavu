@@ -369,6 +369,9 @@ def test_the_scanner_leaves_out_debug_branches_only():
     ('internal import OSLog\nlet x = 1\n', []),
     ('@_implementationOnly import os.log\n', []),
     ('import struct os.Logger\n', []),
+    ('import Foundation; import OSLog\n#if DEBUG\nlet log = Logger()\n#endif\n', []),
+    ('import Foundation;import OSLog; print("leak")\n', [1]),
+    ('import Foundation; import OSLog; let log = Logger()\n', [1]),
 ])
 def test_qualified_logging_split_over_lines_is_found_on_its_line(text, lines):
     assert log_hits(text) == lines
@@ -617,8 +620,8 @@ def test_settings_files_are_found_anywhere_in_git_and_never_outside_it(tmp_path)
     (tmp_path / "ios").mkdir()
     (tmp_path / "ios" / "Shared.xcconfig").write_text("\n")
     (tmp_path / "ios" / "Local.xcconfig.bak").write_text("DEVELOPMENT_TEAM = ZZTEAM0001\n")
+    # Staged is enough for git ls-files (no commit: commit signing may be on and its signer missing).
     subprocess.run(["git", "add", "ReleaseProbe.xcconfig", "ios/Shared.xcconfig"], cwd=tmp_path, check=True, env=env)
-    subprocess.run(["git", "commit", "-q", "-m", "x"], cwd=tmp_path, check=True, env=env)
     found = tracked_settings_files(tmp_path)
     # Fixed messages: a plain assert would print the test folder's full path.
     check(tmp_path / "ReleaseProbe.xcconfig" in found, "a tracked settings file at the repository root was missed")
@@ -630,8 +633,8 @@ def test_no_settings_file_adds_flags():
     """Every tracked .xcconfig, so a new one can't bring flags in either. A failure names the file and the
     setting only, never a line of it (the person's team or bundle id must not reach a log)."""
     files = tracked_settings_files()
-    assert IOS / "RingDiary" / "Config" / "Shared.xcconfig" in files
-    assert IOS / "RingDiary" / "Config" / "Local.xcconfig" not in files
+    check(IOS / "RingDiary" / "Config" / "Shared.xcconfig" in files, "Shared.xcconfig is not tracked")
+    check(IOS / "RingDiary" / "Config" / "Local.xcconfig" not in files, "the person's Local.xcconfig is tracked")
     problems = []
     # Shared.xcconfig brings in only the person's own Local.xcconfig (team and bundle id, not in git).
     shared = (IOS / "RingDiary" / "Config" / "Shared.xcconfig").read_text(encoding="utf-8")
@@ -752,7 +755,8 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
 
 def test_a_ci_build_split_by_a_missing_backslash_fails():
     """Codex: with a line-continuation backslash deleted, bash runs `-destination ...` as a second command,
-    and the joined check still passed."""
+    and the joined check still passed. The broken steps are made here, whatever the workflow's own wrapping:
+    the build written on one line passes, and the same build split by a line end with no backslash fails."""
     import copy
 
     import yaml
@@ -760,11 +764,17 @@ def test_a_ci_build_split_by_a_missing_backslash_fails():
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     assert ci_problems(data) == []
     for config in ("Debug", "Release"):
-        broken = copy.deepcopy(data)
-        step = next(st for st in broken["jobs"]["ios"]["steps"] if f"-configuration {config}" in str(st.get("run", "")))
-        assert "\\\n" in step["run"]
-        step["run"] = step["run"].replace("\\\n", "\n", 1)
-        assert ci_problems(broken) == [f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build"]
+        build = CI_BUILD.format(config=config)
+        head, tail = build.split(" -destination ", 1)
+        for run, ok in ((f"unset XCODE_XCCONFIG_FILE\n{build}\n", True),
+                        (f"unset XCODE_XCCONFIG_FILE\n{head} \\\n  -destination {tail}\n", True),
+                        (f"unset XCODE_XCCONFIG_FILE\n{head}\n  -destination {tail}\n", False)):
+            changed = copy.deepcopy(data)
+            step = next(st for st in changed["jobs"]["ios"]["steps"]
+                        if f"-configuration {config}" in str(st.get("run", "")))
+            step["run"] = run
+            want = [] if ok else [f"{config}: the step must be exactly: unset XCODE_XCCONFIG_FILE, then the build"]
+            assert ci_problems(changed) == want
 
 
 def test_failures_never_print_a_value_or_a_path(tmp_path):
