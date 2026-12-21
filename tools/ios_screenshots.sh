@@ -231,7 +231,7 @@ for look in light dark; do
   # The other charts at the same size (issue 182): y numbers whole, clock and date labels thinned, never
   # running together or cut off, the sleep need ("7 h 28 m") shrunk to fit its column. Each shot scrolls to
   # the chart itself, so its whole plot and axes are in view.
-  for page in chart-stages chart-overnight-hr sleep-need-top chart-steps day battery-nights; do
+  for page in chart-stages chart-overnight-hr chart-sleep-need chart-steps day battery-nights; do
     shot "08f-$page-largest-$look" "$page"
   done
   xcrun simctl ui "$UDID" content_size large

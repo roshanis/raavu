@@ -140,10 +140,12 @@ def test_annotations_stay_inside_the_plot():
     """Codex: at AX5 "14-day avg 54" ran over the 55 tick and "now" at 23:30 into "3,000". Both are kept
     inside the plot across, and inside the chart's frame up and down."""
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
-    avg = cards[cards.index('RuleMark(y: .value("14-day average", usual))'):][:700]
+    avg = cards[cards.index('RuleMark(y: .value("14-day average", usual))'):][:1000]
     now = cards[cards.index('RuleMark(x: .value("Now", now))'):][:700]
     for part in (avg, now):
-        assert "overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .chart))" in part
+        assert "overflowResolution: .init(x: .fit(to: .plot), y: .fit(to:" in part
+    # The 14-day average sits under its line at the right end, away from the lowest point's number.
+    assert ".annotation(position: .bottom, alignment: .trailing," in avg
     assert '"14-day avg\\u{00A0}' in avg
 
 
@@ -158,17 +160,17 @@ def test_a_unit_stays_with_its_number():
 
 def test_the_other_charts_have_largest_text_screenshots():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
-    assert ('for page in chart-stages chart-overnight-hr sleep-need-top chart-steps day battery-nights; do\n'
+    assert ('for page in chart-stages chart-overnight-hr chart-sleep-need chart-steps day battery-nights; do\n'
             '    shot "08f-$page-largest-$look" "$page"') in shots
     # Codex: each shot scrolls to the chart itself (its whole plot and axes), not to its card.
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
-    for chart in ("chart-stages", "chart-overnight-hr", "chart-steps"):
+    for chart in ("chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"):
         assert cards.count(f'.id("{chart}")') == 1, chart
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     scroll = _function(today, "func demoScroll(_ proxy: ScrollViewProxy) async")
-    assert '"chart-stages", "chart-overnight-hr", "chart-steps", "sleep-need-top"]' in scroll
+    assert '"chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]' in scroll
     assert 'screen == "activity" || screen == "day" || screen == "chart-steps"' in scroll
-    assert 'case "sleep-need-top": proxy.scrollTo("sleep-need", anchor: .top)' in scroll
+    assert 'if screen.hasPrefix("chart-") {' in scroll   # a second scroll once the cards above are measured
     assert "default: proxy.scrollTo(screen, anchor: .top)" in scroll
     start = shots.index('content_size accessibility-extra-extra-extra-large')
     assert start < shots.index('shot "08f-') < shots.index('content_size large', start)

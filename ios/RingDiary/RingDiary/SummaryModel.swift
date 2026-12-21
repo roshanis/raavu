@@ -62,7 +62,7 @@ final class SummaryModel: ObservableObject {
     /// "end" scrolls the Today tab to the bottom, "note" to the Sleep card; "sleep-need" to Sleep debt and the last 14 nights; "drift" to the early-warning card (when the sample data has one); "scores", "night", "vitals", "activity" and "day" scroll it
     /// to that card ("activity" and "day" on yesterday, a whole day); "activity-today" scrolls to today's
     /// Activity card at 10:15 ("As of 07:42", the hours since then shaded as not synced yet); "chart-stages",
-    /// "chart-overnight-hr", "chart-steps" (yesterday) and "sleep-need-top" scroll to that chart's title, for the
+    /// "chart-overnight-hr", "chart-steps" (yesterday) and "chart-sleep-need" (the last 14 nights against the need) scroll to that chart's top, for the
     /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week" and "trends-week-more" open the Trends tab ("trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "settings", "ring-mac", "ring-backups" and "doctor-report" the Ring tab
     /// ("battery-nights" scrolls it to the battery history and its Nights list);
     /// "mac" shows the Mac's summary; "moment-morning", "moment-day", "moment-evening" and "moment-night" show
