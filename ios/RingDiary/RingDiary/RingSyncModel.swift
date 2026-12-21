@@ -1341,7 +1341,7 @@ final class RingSyncModel: ObservableObject {
             case .success(let copy):
                 do {
                     let report = try await store.importBackup(atPath: copy.path, now: Date())
-                    importSummary = Self.summary(of: report)
+                    importSummary = Self.summary(of: report, from: .macBackup)
                     imported = true
                 } catch PhoneRingStore.StoreError.busy {
                     importSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
@@ -1386,7 +1386,7 @@ final class RingSyncModel: ObservableObject {
                     let keys = BackupKeychain.all()
                     let report = try await store.importPhoneBackup(atPath: copy.path, keys: keys,
                                                                    sealer: AESGCMBackupSealer(), now: Date())
-                    restoreSummary = Self.summary(of: report)
+                    restoreSummary = Self.summary(of: report, from: .phoneBackup)
                     imported = true
                 } catch PhoneRingStore.StoreError.busy {
                     restoreSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
@@ -1450,9 +1450,10 @@ final class RingSyncModel: ObservableObject {
         await store?.databaseBytes() ?? 0
     }
 
-    static func summary(of report: HistoryImportReport) -> ImportSummary {
+    static func summary(of report: HistoryImportReport, from source: HistoryImportWording.Source) -> ImportSummary {
         if report.alreadyImported {
-            return ImportSummary(title: "Your Mac's newest backup is already here. Nothing new to add.", lines: [])
+            return ImportSummary(title: HistoryImportWording.title(added: "0", alreadyImported: true, from: source),
+                                 lines: [])
         }
         let added = Wording.steps(report.rowsAdded) ?? "\(report.rowsAdded)"
         var lines: [String] = []
@@ -1463,7 +1464,8 @@ final class RingSyncModel: ObservableObject {
             if c.conflicts > 0 { line += ", \(Wording.steps(c.conflicts) ?? "0") kept as they are on this phone" }
             lines.append(line)
         }
-        return ImportSummary(title: "Added \(added) readings from your Mac's backup.", lines: lines)
+        return ImportSummary(title: HistoryImportWording.title(added: added, alreadyImported: false, from: source),
+                             lines: lines)
     }
 
     static func text(for error: HistoryImportError) -> String {

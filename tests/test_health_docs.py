@@ -127,7 +127,11 @@ def test_the_changelog_has_one_apple_health_entry():
 
 def test_the_about_card_says_it_writes_to_health_only_when_turned_on():
     screen = (APP / "RingScreen.swift").read_text(encoding="utf-8")
-    assert "\\(PhoneBackupWording.aboutInternet) \\(HealthWording.aboutSentence)\")" in screen
+    # The About card's words live in RingDiaryCore (RingTabLayout.about) since 0.6.0.
+    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text(
+        encoding="utf-8")
+    assert "\\(PhoneBackupWording.aboutInternet) \\(HealthWording.aboutSentence)\"," in layout
+    assert "ForEach(RingTabLayout.about" in screen
     assert _swift_string("aboutSentence") == (
         "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")
     # The card comes right after the ring's settings, before the Mac's section.
