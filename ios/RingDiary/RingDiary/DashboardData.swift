@@ -223,7 +223,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
-    let activity: Int?
+    var activity: Int?
     let restingHR: Double?
     let hrv: Double?
     let temp: Double?

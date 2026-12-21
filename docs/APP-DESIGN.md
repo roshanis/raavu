@@ -329,7 +329,7 @@ func niceDomain(_ values: [Double], band: [ClosedRange<Double>] = [], minSpan: D
 | Overnight HR | `floor5(min−3)…ceil5(max+3)` | 3 | `%.0f` |
 | Blood oxygen | `min(90, floor5(lowest−2))…100` (the Mac keeps 85…100) | 2 (bottom, 100) | `%.0f` |
 | Steps per hour | 0…max(1000, ceil500(max)) | 3 | `%.0f` with grouping |
-| Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out | bottom labelled; an unlabelled gridline at 100 | `%.0f` |
+| Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out while any day is finished | both ends labelled (the bottom and 100) | `%.0f` |
 | Steps (trend) | `0…ceil5000(max(10,000, highest))` | 0, 10k, top (or 0, 5k, 10k), so the Activity score's 10,000 reference line has its label | `5k` style |
 | Battery level | 0…100 | 0, 50, 100 | `%.0f%%` |
 
@@ -501,7 +501,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - **Scrolled header:** on every tab ScrollView, add `.toolbarBackground(Surface.page, for: .navigationBar)` and
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
-- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more` and `trends-scores` (the Scores card) select the Trends tab
+- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac` and `ring-backups` select the Ring tab
   (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
@@ -609,8 +609,8 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
    each row as one element.
 1. **Scores**, three small-multiple rows (Readiness, Sleep, Activity) in the 07 module pattern: the name on the left, the latest value in its ink
    on the right, a 56pt monotone line, and x labels on the last row only. There is no legend, because each row's title is the legend. **Today's in-progress
-   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): a hollow dot with no line to it (0.6.0; before, a dashed line dropped to it like a crash), and the
-   value says "7 so far". One caption under the card: "Your three scores each day. Look for the direction, not a single day."
+   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): a hollow dot with no line to it when its score is inside the row's range (0.6.0; before, a dashed line dropped to it like a crash), and the
+   value says "7 so far" either way. The finished line keeps its ringed endpoint. One caption under the card: "Your three scores each day, out of 100. Look for the direction, not a single day."
 2. **Recovery**: resting heart rate, HRV, skin temperature, blood oxygen. Each is a `TrendChart` module with a neutral usual band.
 3. **Day**: stress and steps per day (the Activity score's 10,000 reference stays as the dashed `RuleMark`).
 
@@ -767,7 +767,7 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     mode (`inProgressOpacity`), because orange at 45% on the dark track turned brown. A Mac summary is judged at the time
     the Mac wrote it, so a stale 08:02 snapshot reads "In progress", not a red "Low". An old Mac summary's title is its day,
     not "Today", and its banner has a "Show this phone's data" button.
-  - *Scores trend:* each row has its own domain, clamped at 0, with today's in-progress Activity left out of it. A partial
+  - *Scores trend:* each row has its own domain, clamped at 0, with today's in-progress Activity left out of it (on the first morning, with no finished score, today's sets it). A partial
     score outside the row is said only in the title ("7 so far"). Both ends of each row are labelled (0.6.0: with only the lower
     end labelled, the 30 and 20 of two rows read as one scale), and the caption says "out of 100". The rules and words are
     `ScoreTrend` in RingDiaryCore.

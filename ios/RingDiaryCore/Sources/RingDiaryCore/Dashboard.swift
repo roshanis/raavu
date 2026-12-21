@@ -368,9 +368,14 @@ public enum DashboardWording {
     /// "Lowest 41, highest 63, latest 52" for a chart's VoiceOver value.
     public static func rangeSummary(_ values: [Double], unit: String, decimals: Int = 0) -> String {
         guard let lo = values.min(), let hi = values.max(), let last = values.last else { return "No readings" }
-        let u = unit.isEmpty ? "" : " " + unit
-        return "Lowest \(number(lo, decimals: decimals))\(u), highest \(number(hi, decimals: decimals))\(u), "
-            + "latest \(number(last, decimals: decimals))\(u)"
+        let said = { (v: Double) in number(v, decimals: decimals) + unitWord(unit, for: v) }
+        return "Lowest \(said(lo)), highest \(said(hi)), latest \(said(last))"
+    }
+
+    /// The unit after a spoken number, with its space: " bpm", " steps", " step" after 1, "" without a unit.
+    static func unitWord(_ unit: String, for value: Double) -> String {
+        if unit == "steps" && value == 1 { return " step" }
+        return unit.isEmpty ? "" : " " + unit
     }
 
     // MARK: captions: one plain line under every chart

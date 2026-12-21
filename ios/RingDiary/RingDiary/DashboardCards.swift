@@ -2174,7 +2174,7 @@ struct ScoreTrendRow: View {
                     .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
             } else {
                 let chart = Chart {
-                    DashLine(points: finished, color: color, endDot: row.todayDot == nil)
+                    DashLine(points: finished, color: color)
                     if let dot = row.todayDot, let day = days.last?.label {
                         PointMark(x: .value("X", day), y: .value("Value", dot))
                             .foregroundStyle(color)
@@ -2323,41 +2323,28 @@ struct StepsTrend: View {
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     private struct Bar: Identifiable {
-        var id: String { iso }
-        let iso: String
+        /// The day's place in `days`.
+        let id: Int
         let label: String
         let value: Double
     }
 
     var body: some View {
-        let bars = days.compactMap { d in d.steps.map { Bar(iso: d.iso, label: d.label, value: Double($0)) } }
+        let bars = days.enumerated().compactMap { k, d in d.steps.map { Bar(id: k, label: d.label, value: Double($0)) } }
         let top = max(Double(DashboardWording.stepGoal), bars.map(\.value).max() ?? 0)
         let goal = Double(DashboardWording.stepGoal)
         let hi = (top / 5000).rounded(.up) * 5000
         // Three labels with the reference always one of them, so the dashed line has its number.
         let ticks: [Double] = hi > goal ? [0, goal, hi] : [0, goal / 2, goal]
-        let todayISO = days.last?.iso
-        let shown: String? = {
-            if let scrub {
-                let v = days.first { $0.label == scrub }?.steps
-                let text = v.flatMap { Wording.steps($0) }
-                return scrub + " · " + (text.map { inProgress && scrub == days.last?.label ? $0 + " so far" : $0 }
-                    ?? "no data")
-            }
-            guard let last = bars.last else { return nil }
-            let n = Wording.steps(Int(last.value)) ?? "0"
-            if last.iso != todayISO { return last.label + " · " + n }
-            return inProgress ? n + " so far" : "latest " + n
-        }()
-        Module(title: "Steps", value: shown, ink: Metric.activityInk, info: .stepsCalories) {
+        let trend = StepsTrendDays(steps: days.map(\.steps), labels: days.map(\.label), inProgress: inProgress)
+        Module(title: "Steps", value: trend.title(chosen: scrub), ink: Metric.activityInk, info: .stepsCalories) {
             if bars.isEmpty {
                 EmptyState("No steps in these days.", symbol: "figure.walk", context: "Steps")
             } else {
                 Chart {
                     ForEach(bars) { b in
                         BarMark(x: .value("Day", b.label), y: .value("Steps", b.value), width: .ratio(0.6))
-                            .foregroundStyle(Metric.activity.opacity(inProgress && b.iso == todayISO
-                                                                     ? inProgressOpacity(colorScheme) : 1))
+                            .foregroundStyle(Metric.activity.opacity(trend.isFaded(b.id) ? inProgressOpacity(colorScheme) : 1))
                             .cornerRadius(3)
                     }
                     RuleMark(y: .value("Activity score reference", goal))
@@ -2374,10 +2361,7 @@ struct StepsTrend: View {
                 .frame(height: chartHeight)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Steps over \(days.count) days")
-                .accessibilityValue(DashboardWording.trendSummary(
-                    finished: bars.filter { !(inProgress && $0.iso == todayISO) }.map(\.value),
-                    today: inProgress ? bars.last.flatMap { $0.iso == todayISO ? $0.value : nil } : nil,
-                    unit: "steps"))
+                .accessibilityValue(trend.spoken)
             }
             ChartCaption(DashboardWording.Caption.stepsTrend)
         }
