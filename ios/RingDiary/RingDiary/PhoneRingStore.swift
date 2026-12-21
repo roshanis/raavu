@@ -278,16 +278,13 @@ actor PhoneRingStore {
             if hasRowData || isToday { days.append(row) }
             if isToday { todayReport = report }
         }
-        let todayRow = days.last { $0.date == today.iso }
-        let hasToday = todayRow.map { $0.sleep != nil || $0.readiness != nil || $0.activity != nil } ?? false
-        guard hasToday || days.count > 1 else {
+        let synced = lastSync.flatMap { WallMinute(instant: $0, timeZone: .current)?.iso }
+        // The summary, today's plain note included, is built by RingDiaryCore (tested there).
+        let (summary, hasToday) = TodaySummary.phone(day: today.iso, midnight: today.midnight.iso, lastSync: synced,
+                                                     battery: battery, days: days, noteText: todayReport?.noteText)
+        guard let summary else {
             return Snapshot(summary: nil, hasToday: false, night: night, hasData: hasData)
         }
-        let note = TodaySummary.Note.phonePlain(day: today.iso, text: todayReport?.noteText, hasScore: hasToday)
-        let synced = lastSync.flatMap { WallMinute(instant: $0, timeZone: .current)?.iso }
-        let summary = TodaySummary(generatedAt: synced ?? today.midnight.iso, day: today.iso, lastSync: synced,
-                                   battery: .init(percent: battery, label: battery.map { "\($0)%" } ?? "–"),
-                                   note: note, days: days)
         return Snapshot(summary: summary, hasToday: hasToday, night: night, hasData: hasData,
                         todayReadinessNights: todayReport?.scores.readiness.nights,
                         drift: hasToday ? (try? store.bodyDrift(for: today)) : nil)

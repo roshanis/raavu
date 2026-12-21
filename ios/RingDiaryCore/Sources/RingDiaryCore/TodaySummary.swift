@@ -16,6 +16,22 @@ public struct TodaySummary: Codable, Equatable, Sendable {
     public var days: [Day]
 
     /// A summary built on the phone from its own ring data, in the same shape as the Mac's.
+    /// Today's summary as the phone builds it from its own ring data (`PhoneRingStore.snapshot`): the days
+    /// in order, today's plain note (`noteText`, from `MorningNote.plainText`) when today has a score, and
+    /// nil when neither today nor any earlier day has anything to show. `hasToday` says whether today has a
+    /// score.
+    public static func phone(day: String, midnight: String, lastSync: String?, battery: Int?, days: [Day],
+                             noteText: String?) -> (summary: TodaySummary?, hasToday: Bool) {
+        let todayRow = days.last { $0.date == day }
+        let hasToday = todayRow.map { $0.sleep != nil || $0.readiness != nil || $0.activity != nil } ?? false
+        guard hasToday || days.count > 1 else { return (nil, false) }
+        let note = Note.phonePlain(day: day, text: noteText, hasScore: hasToday)
+        let summary = TodaySummary(generatedAt: lastSync ?? midnight, day: day, lastSync: lastSync,
+                                   battery: .init(percent: battery, label: battery.map { "\($0)%" } ?? "\u{2013}"),
+                                   note: note, days: days)
+        return (summary, hasToday)
+    }
+
     public init(generatedAt: String, day: String, lastSync: String?, battery: Battery, note: Note?, days: [Day]) {
         self.schema = TodaySummary.supportedSchema
         self.kind = "ring-diary-today"

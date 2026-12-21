@@ -41,21 +41,39 @@ def test_today_never_shows_an_apple_worded_note():
 
 
 def test_a_05x_phone_forgets_the_old_switch_and_tries():
-    """The cleanup itself is RetiredSettings (RingDiaryCore), tested in Swift with its own defaults
-    (RetiredAppleNoteTests). Here: the app runs it at start, before anything reads a setting."""
+    """The cleanup itself is RetiredSettings (RingDiaryCore), tested in Swift with its own defaults and the
+    0.5.x key spelled out (RetiredAppleNoteTests). Here: the app runs it at every start, unconditionally,
+    on the standard defaults, and nothing in the app removes Ask's switch."""
     sync = _code(APP / "RingSyncModel.swift")
     init = sync[sync.index("private init() {"):]
-    assert init.index("RetiredSettings.removeAll(from: defaults)") < init.index("remindersOn = defaults.bool")
+    init = init[:init.index("\n    }\n")]
+    line = next(l for l in init.splitlines() if "RetiredSettings.removeAll" in l)
+    assert line == "        RetiredSettings.removeAll(from: defaults)"   # at the init's own depth: not inside an if
+    assert "let defaults = UserDefaults.standard" in init
+    for path in APP.glob("*.swift"):
+        code = _code(path)
+        assert not re.search(r"removeObject\(forKey:\s*(AskSheet\.appleKey|AskModelUse\.switchKey|\"ask\.)", code), path.name
     core = _code(CORE / "AppleModelAvailability.swift")
     assert 'appleNoteKeys = ["appleNote.on", "appleNote.state"]' in core
 
 
 def test_the_phone_note_and_ask_go_through_the_tested_core_rules():
+    """The behaviour is tested in Swift (RetiredAppleNoteTests: the summary's note, Ask's model call with a
+    made-up model below the availability check). Here: the app hands its real inputs to those rules and
+    uses what comes back as it is."""
     store = _code(APP / "PhoneRingStore.swift")
-    assert "TodaySummary.Note.phonePlain(day: today.iso, text: todayReport?.noteText, hasScore: hasToday)" in store
+    assert re.search(r"let \(summary, hasToday\) = TodaySummary\.phone\(day: today\.iso, midnight: today\.midnight\.iso, "
+                     r"lastSync: synced,\s*battery: battery, days: days, noteText: todayReport\?\.noteText\)", store)
+    assert "return Snapshot(summary: summary, hasToday: hasToday," in store
+    assert "TodaySummary(" not in store and "note:" not in store
     sheet = _code(APP / "AskSheet.swift")
     assert "let apple = AskModelUse.asksModel(switchOn: useApple, availability: AskWriter.availability)" in sheet
+    assert "sort: { await AskWriter.sort($0, switchOn: apple).sorted }," in sheet
     assert "static let appleKey = AskModelUse.switchKey" in sheet
+    assert '@AppStorage(AskSheet.appleKey) private var useApple = false' in sheet
+    writer = _code(APP / "AskWriter.swift")
+    assert "return await AskModelUse.suggestion(\n            for: text, switchOn: switchOn, availability: availability," in writer
+    assert "LanguageModelSession(" in writer and writer.count("respond(to:") == 1
 
 
 def test_ask_keeps_its_own_optional_model_use():

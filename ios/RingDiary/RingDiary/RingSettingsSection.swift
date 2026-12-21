@@ -104,7 +104,9 @@ struct RingSettingsSection: View {
                 // What the ring records between syncs. A new ring often comes with heart rate off.
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Overnight logging").foregroundStyle(Ink.primary)
-                    Text(ring.loggingSummary ?? "Not read yet. Sync now to see it.")
+                    // While the stored file is from a newer version no sync can run: no "Sync now" hint.
+                    Text(ring.loggingSummary
+                         ?? (ring.syncProblem == .dataFromNewerVersion ? "Not read yet." : "Not read yet. Sync now to see it."))
                         .font(.footnote)
                         .foregroundStyle(ring.loggingIsOn == false ? Status.fairInk : Ink.secondary)
                 }
@@ -116,7 +118,7 @@ struct RingSettingsSection: View {
                         Label(ring.loggingPrefs == .standard ? "Turn on overnight logging" : "Apply logging settings to ring",
                               systemImage: "waveform.path.ecg")
                     }
-                    .disabled(ring.isFinding || ring.isSyncing)
+                    .disabled(ring.isFinding || ring.isSyncing || ring.syncProblem == .dataFromNewerVersion)
                     .confirmationDialog("Update ring logging settings?", isPresented: $confirmLogging,
                                         titleVisibility: .visible) {
                         Button("Apply") { ring.turnOnLogging() }

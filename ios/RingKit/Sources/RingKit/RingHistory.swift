@@ -99,7 +99,7 @@ public final class RingHistory {
     /// Imports a backup of the Mac's ring.db (`ring-YYYY-MM-DD.db`; `MacBackupName.newest(in:)` picks the
     /// newest from a folder listing) into this history: `RingDatabase.importHistory(fromBackupAt:now:)`.
     /// Pass a private copy of the file; it is opened read-only and never changed. Only rows the phone
-    /// does not have are added, under `withNoDeletes`, and a file imported before is not read again.
+    /// does not have are added, under `withNoDeletes`, and a file imported before is checked again and then adds nothing.
     @discardableResult
     public func importMacBackup(atPath path: String, now: WallMinute) throws -> HistoryImportReport {
         try database.withNoDeletes {

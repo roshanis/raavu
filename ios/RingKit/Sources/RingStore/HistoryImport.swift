@@ -226,8 +226,9 @@ extension RingDatabase {
     /// changed. `now` is the local time recorded in the ledger, and `kind` the ledger's kind
     /// (`HistoryImport.kind` for a Mac backup, `HistoryImport.phoneBackupKind` for a phone backup).
     ///
-    /// The import adds only what the phone does not have yet and changes no existing row; a file
-    /// already in the ledger is not read again. Throws `HistoryImportError` when the file is not a
+    /// The import adds only what the phone does not have yet and changes no existing row. Every file is
+    /// checked first (format, then integrity), also one already in the ledger; then a file whose digest
+    /// is in the ledger ends the import with nothing added. Throws `HistoryImportError` when the file is not a
     /// sound ring database (nothing is written then), or a `SQLiteError` from the phone's database
     /// (the transaction is rolled back).
     @discardableResult

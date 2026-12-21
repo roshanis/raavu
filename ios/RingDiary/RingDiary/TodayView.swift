@@ -217,7 +217,9 @@ struct TodayView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
-                        switch source {
+                        // A file from a newer version: whatever the source, only the header and the banner that
+                        // says to update (`noneContent`), never a Mac summary that suggests a sync.
+                        switch ring.syncProblem == .dataFromNewerVersion ? .none : source {
                         case .ring:
                             phoneContent(proxy, shown: shown)
                         case .mac:
@@ -380,7 +382,7 @@ struct TodayView: View {
             .privacyCover(privacyMode)
             .allowsHitTesting(!waiting)
             .accessibilityHidden(waiting)
-        } else if dash.failed {
+        } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
             dayNotice(Self.readFailed, spinning: false)

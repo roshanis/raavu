@@ -58,7 +58,7 @@ def test_skip_is_always_offered_while_waiting_and_counts_for_the_day():
 
 def test_the_phone_summary_shown_before_the_dashboard_waits_too_and_honours_privacy_mode():
     phone = _body(TODAY, "func phoneContent(")
-    fallback = phone[phone.index("} else if let s = ring.phoneSummary {"):phone.index("} else if dash.failed {\n            PageHeader")]
+    fallback = phone[phone.index("} else if let s = ring.phoneSummary {"):phone.index("} else if dash.failed || ring.syncProblem == .cannotOpenData {\n            PageHeader")]
     assert "let waiting = checkInWaits(day: day, isToday: true)" in fallback
     card = fallback.index("MorningCheckInCard(")
     cards = fallback.index("summaryCards(s, proxy: proxy)")
