@@ -347,7 +347,7 @@ def test_only_the_packages_test_targets_are_left_out(tmp_path, monkeypatch):
     files = {str(p.relative_to(IOS)) for p in app_swift_files()}
     assert not any(f.startswith(("RingKit/Tests/", "RingDiaryCore/Tests/")) for f in files)
     assert not any(is_manifest(Path(f)) for f in files)
-    assert is_manifest(Path("Package.swift")) and is_manifest(Path("Package@swift-6.1.swift"))
+    assert is_manifest(Path("Package.swift")) and is_manifest(Path("Package" + "@swift-6.1.swift"))
     assert not is_manifest(Path("PackageInfo.swift")) and not is_manifest(Path("PackageHelper.swift"))
     probe = IOS / "RingKit" / "Sources" / "RingTime" / "Tests" / "Probe.swift"
     assert not any(p.is_relative_to(root) for root in TEST_ROOTS for p in [probe])
