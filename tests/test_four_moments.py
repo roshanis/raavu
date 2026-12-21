@@ -27,7 +27,7 @@ def test_the_moment_is_never_used_for_a_past_or_covered_day_and_the_switch_turns
     assert "guard isToday, live, !waiting, !privacyMode else { return nil }" in pick
     assert "sameOrderAllDay: sameOrderAllDay" in pick
     assert "@AppStorage(TodayMoment.sameOrderKey) private var sameOrderAllDay = false" in TODAY
-    ring = _code(APP / "RingScreen.swift")
+    ring = _code(APP / "SettingsPage.swift")
     assert "Toggle(TodayMoment.switchTitle, isOn: $sameOrderAllDay)" in ring
     assert "@AppStorage(TodayMoment.sameOrderKey) private var sameOrderAllDay = false" in ring
     assert "TodayMoment.switchNote" in ring

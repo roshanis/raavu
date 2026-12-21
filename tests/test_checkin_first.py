@@ -11,7 +11,7 @@ CARDS = _body(TODAY, "func dayCards(")
 
 def test_off_unless_turned_on_and_the_rule_is_the_core_one():
     assert "@AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false" in TODAY
-    ring = _code(APP / "RingScreen.swift")
+    ring = _code(APP / "SettingsPage.swift")
     assert "@AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false" in ring
     assert "Toggle(CheckInFirst.switchTitle, isOn: $checkInFirst)" in ring
     # One decision for the dashboard and for the phone summary shown before it: the Core rule, with the

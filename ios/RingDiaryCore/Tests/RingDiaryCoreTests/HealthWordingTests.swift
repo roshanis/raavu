@@ -77,7 +77,7 @@ final class HealthWordingTests: XCTestCase {
         XCTAssertEqual(HealthWording.removeCancelButton, "Cancel")
         XCTAssertEqual(HealthWording.updateUsage,
                        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after "
-                       + "you turn this on in the Ring tab.")
+                       + "you turn this on in Raavu's settings.")
         XCTAssertEqual(HealthWording.shareUsage, "Raavu doesn't read anything from Health.")
         XCTAssertEqual(HealthWording.aboutSentence,
                        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")

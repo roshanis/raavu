@@ -1,4 +1,4 @@
-// RingDiaryCore: Ring tab > Delete all my data (issue 178, section C). What it deletes, in which order the
+// RingDiaryCore: Ring tab > Settings > Delete all my data (issue 178, section C). What it deletes, in which order the
 // app may go on, and its words. The app part (closing the database, the widget's keychain entry, the
 // notifications, Apple Health) is DeleteAllRun in the app.
 import Foundation

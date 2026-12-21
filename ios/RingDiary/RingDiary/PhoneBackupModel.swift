@@ -3,7 +3,7 @@ import RingDiaryCore
 import RingKit
 import UIKit
 
-/// Ring tab > Your backups: a copy of the phone's ring history in a folder its owner chose, saved when the
+/// Ring tab > Settings > Your backups: a copy of the phone's ring history in a folder its owner chose, saved when the
 /// folder is chosen and each time the person taps Back up now. Nothing runs by itself, nothing runs in the
 /// background, the ring is never asked for anything, and nothing in the folder is ever removed.
 ///

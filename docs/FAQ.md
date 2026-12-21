@@ -29,7 +29,7 @@ SQLite stays fast even after 10 years because Today and Trends read indexed date
 
 ## How much space do backups take, and what do they cover?
 
-App folder backups are **separate from the live database** and **separate from Apple's own iPhone iCloud Backup** (which includes app data automatically if you have iCloud Backup turned on in iOS Settings). App folder backups are **off unless you choose a folder** (Ring tab > **Your backups**).
+App folder backups are **separate from the live database** and **separate from Apple's own iPhone iCloud Backup** (which includes app data automatically if you have iCloud Backup turned on in iOS Settings). App folder backups are **off unless you choose a folder** (Ring tab > Settings > **Your backups**).
 
 - **How each backup is made:** on iPhone, Raavu copies `ring.db` using SQLite's online backup API (`sqlite3_backup_init`), checks the copy, compresses it with gzip (~5 to 6x smaller), verifies the archive, and seals it on-device with AES-256-GCM before writing `ring-phone-YYYY-MM-DD.db.gz` into your chosen folder. (The spare Mac script `scripts/backup_db.sh` compacts with `VACUUM INTO` instead.)
 - **Estimated size per file:** at the end of Year 1, a single locked backup is roughly **3 to 4 MB** (~30 to 40 MB at Year 10), matching the ~5 to 6x gzip ratio on the 1-year synthetic database with 7-day raw-packet pulls.

@@ -1,4 +1,4 @@
-// Ring tab > Your backups: the state the phone keeps, when Back up now may run, and every text, word
+// Ring tab > Settings > Your backups: the state the phone keeps, when Back up now may run, and every text, word
 // for word. Fixed dates and explicit time zones only.
 import Foundation
 import XCTest

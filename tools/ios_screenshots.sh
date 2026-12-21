@@ -253,8 +253,14 @@ for look in light dark; do
   # Ring tab
   shot "09-battery-$look" battery           # the ring's status, battery level, drain and time left
   shot "09b-battery-nights-$look" battery-nights   # the battery history: level, the Nights list, drain details
-  shot "11-settings-$look" settings         # the Ring section, filled with made-up values
-  shot "11b-ring-mac-$look" ring-mac        # the Your Mac and About sections of the Ring tab
+  shot "11-ring-section-$look" ring-section  # the Ring section, filled with made-up values
+  shot "11-settings-$look" settings         # the Settings page: Mornings and Notifications
+  shot "11a-settings-display-$look" settings-display   # its Display section, with a note under a switch
+  xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+  shot "11e-settings-largest-$look" settings
+  shot "11f-ring-section-largest-$look" ring-section
+  xcrun simctl ui "$UDID" content_size large
+  shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
   shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
   DEMO="$DATA/sample-old.json"

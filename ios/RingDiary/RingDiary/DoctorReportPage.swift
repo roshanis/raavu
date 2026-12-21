@@ -5,9 +5,9 @@ import RingReport
 import SwiftUI
 import UIKit
 
-/// The Ring tab's "Your doctor" section: one row that opens the report page (docs/IPHONE.md, "Report for
-/// your doctor"). In sample mode, RING_DIARY_DEMO_SCREEN=doctor-report opens the Ring tab (MainTabs), scrolls
-/// to this row (RingScreen) and then opens the page by itself, in a sheet, for a screenshot.
+/// The Settings page's "Your doctor" section: one row that opens the report page (docs/IPHONE.md, "Report for
+/// your doctor"). In sample mode, RING_DIARY_DEMO_SCREEN=doctor-report opens Settings from the Ring tab, scrolls
+/// to this row (SettingsPage) and then opens the page by itself, in a sheet, for a screenshot.
 struct DoctorReportSection: View {
     @EnvironmentObject var model: SummaryModel
     @State private var demoOpen = false

@@ -1,4 +1,4 @@
-// RingDiaryCore: wording for Ring tab > Your backups > Restore from a backup.
+// RingDiaryCore: wording for Ring tab > Settings > Your backups > Restore from a backup.
 // Wellness wording only, no em-dashes.
 import Foundation
 

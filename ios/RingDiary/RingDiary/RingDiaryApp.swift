@@ -7,7 +7,7 @@ import SwiftUI
 /// network requests of its own.
 @main
 struct RingDiaryApp: App {
-    /// Ring tab > Delete all my data. While a deletion is not finished, nothing below is opened or started.
+    /// Ring tab > Settings > Delete all my data. While a deletion is not finished, nothing below is opened or started.
     @StateObject private var deletion = DeleteAllRun.shared
 
     init() {

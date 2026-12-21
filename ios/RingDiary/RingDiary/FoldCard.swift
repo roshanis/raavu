@@ -3,7 +3,7 @@ import SwiftUI
 
 /// One of Today's cards under the scores, folded to one line until tapped (`CardFolding`, RingDiaryCore).
 /// Folded: the card's name, its headline value where it has one, and a chevron, as one button. Open: the
-/// card itself, unchanged, with "Show less" under it. With folding turned off (Ring tab > Display) or in
+/// card itself, unchanged, with "Show less" under it. With folding turned off (Ring tab > Settings > Display) or in
 /// sample mode (`alwaysOpen`, so screenshots show every card) the card is simply shown.
 struct FoldCard<Content: View>: View {
     let key: String

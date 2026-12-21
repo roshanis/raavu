@@ -107,7 +107,7 @@ final class SleepBalanceWordingTests: XCTestCase {
     func testOwnNeedCaption() {
         XCTAssertEqual(SleepBalanceWording.debtCaption(debt: 0, nights: 7, need: 510, needIsPersonal: true, needIsOwn: true),
                        "Time in bed reached your sleep need on each of the last 7 nights. Measured against your own sleep need of "
-                       + "\(gapped("8 h 30 m")) a night (Ring tab > Your sleep need).")
+                       + "\(gapped("8 h 30 m")) a night (Ring tab > Settings > Your sleep need).")
         XCTAssertEqual(SleepBalanceWording.needChoice(nil), "Automatic")
         XCTAssertEqual(SleepBalanceWording.needChoice(495), gapped("8 h 15 m"))
         XCTAssertTrue(SleepBalanceWording.ownNeedFooter.contains("about an hour more than their habit"))
@@ -119,7 +119,7 @@ final class SleepBalanceWordingTests: XCTestCase {
     func testShortUsualHint() {
         let hint = SleepBalanceWording.shortUsualHint(usual: 390)
         XCTAssertTrue(hint.hasPrefix("Your usual night lately is \(gapped("6 h 30 m")). That may be less than your body needs"))
-        XCTAssertTrue(hint.hasSuffix("You can set your own sleep need in the Ring tab."))
+        XCTAssertTrue(hint.hasSuffix("You can set your own sleep need in Ring tab > Settings."))
     }
 
     func testPictureWords() {
@@ -137,7 +137,7 @@ final class SleepBalanceWordingTests: XCTestCase {
     func testPartialWeekIsNeverAStreak() {
         XCTAssertEqual(SleepBalanceWording.debtCaption(debt: 0, nights: 4, need: 480, needIsPersonal: true, needIsOwn: true),
                        "4 of the last 7 nights were recorded. Time in bed reached your sleep need on all 4. "
-                       + "Measured against your own sleep need of \(gapped("8 h")) a night (Ring tab > Your sleep need).")
+                       + "Measured against your own sleep need of \(gapped("8 h")) a night (Ring tab > Settings > Your sleep need).")
         XCTAssertTrue(SleepBalanceWording.debtCaption(debt: 90, nights: 4, need: 480, needIsPersonal: false)
             .hasPrefix("Low: a little short over the 4 recorded nights of the last 7."))
         XCTAssertEqual(SleepBalanceWording.regularityCaption(score: 100, spread: 10, nights: 4),

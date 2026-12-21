@@ -157,7 +157,7 @@ public enum SetupCheck {
     }
 
     static func backups(_ f: Facts, now: Date) -> Line {
-        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab, Your backups)") }
+        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab, Settings, Your backups)") }
         guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
         return Line(now.timeIntervalSince(last) <= backupLate ? .ok : .check, "Backups",
                     "last copy saved \(ago(last, now: now))")

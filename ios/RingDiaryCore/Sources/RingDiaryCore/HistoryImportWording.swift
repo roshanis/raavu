@@ -4,9 +4,9 @@ import Foundation
 
 public enum HistoryImportWording {
     public enum Source: Sendable, Equatable {
-        /// Ring tab > Your Mac > Import (the Mac's newest daily backup).
+        /// Ring tab > Settings > Your Mac > Import (the Mac's newest daily backup).
         case macBackup
-        /// Ring tab > Your backups > Restore from a backup (a ring-phone- file).
+        /// Ring tab > Settings > Your backups > Restore from a backup (a ring-phone- file).
         case phoneBackup
     }
 

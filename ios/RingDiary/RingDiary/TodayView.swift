@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The three tabs, once there is something to show: Today (how am I today?), Trends (the last 7 or 30
-/// days) and Ring (the ring, its battery and the settings). Trends and the battery don't depend on the
+/// days) and Ring (the ring and its battery, with Settings behind a button). Trends and the battery don't depend on the
 /// chosen day, so the tabs share one DashboardModel.
 enum AppTab: Hashable {
     case today, trends, ring
@@ -51,7 +51,7 @@ struct MainTabs: View {
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low": tab = .trends
-            case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "battery-nights", "ring-section", "settings", "settings-display", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
@@ -128,7 +128,7 @@ struct TodayView: View {
     /// The sleep need the moment was read with, and the day it belongs to (`holdMoment`).
     @State var momentNeed: Int? = nil
     @State var momentNeedDay: String? = nil
-    /// The sleep need was changed in the Ring tab since the moment was last read (`holdMoment`).
+    /// The sleep need was changed in Settings since the moment was last read (`holdMoment`).
     @State var needChosen = false
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AmbientLook.key) private var lookRaw = AmbientLook.defaultLook.rawValue
@@ -255,7 +255,7 @@ struct TodayView: View {
             }
             .onAppear { holdMoment() }
             .onChange(of: dash.shownPage?.iso) { _, _ in holdMoment() }
-            // A sleep need chosen in the Ring tab is the person's own choice, not a sync: once the page read
+            // A sleep need chosen in Settings is the person's own choice, not a sync: once the page read
             // with it arrives, the moment is read again. A need changed by a sync still waits for the next open.
             .onChange(of: ring.ownSleepNeed) { _, _ in needChosen = true }
             .onChange(of: dash.shownPage?.balance?.needMinutes) { _, _ in

@@ -28,7 +28,7 @@ public enum DoctorReportWording {
     public static let making = "Making the report\u{2026}"
     public static let writeFailed = "The files could not be made. Try again."
     /// Under the share buttons while Privacy mode is on (P2): the preview is covered and nothing is shared.
-    public static let privacyFooter = "Privacy mode is on. Turn it off in Ring > Display to see or share the report."
+    public static let privacyFooter = "Privacy mode is on. Turn it off in Ring tab > Settings > Display to see or share the report."
     public static let filesFooter =
         "Two files: a PDF to read, and a FHIR file (the health record standard) that some clinic systems "
         + "can import. Raavu is a wellness app, not a medical device."

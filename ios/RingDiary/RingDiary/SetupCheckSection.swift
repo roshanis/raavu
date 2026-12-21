@@ -2,7 +2,7 @@ import RingDiaryCore
 import SwiftUI
 import UIKit
 
-/// Ring tab > Setup check (#129): one button that checks the ring, the last sync, the phone's database
+/// Ring tab > Settings > Setup check (#129): one button that checks the ring, the last sync, the phone's database
 /// and Your backups, then lists each as OK, Check or Problem, with Copy and Share buttons and the
 /// exact text they send. The lines come from
 /// `SetupCheck` and hold no readings, ring names or ids, so the result can be sent when asking for help.

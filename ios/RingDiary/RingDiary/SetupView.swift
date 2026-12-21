@@ -2,7 +2,7 @@ import SwiftUI
 
 /// First start, one way in: "Set up with my ring". The phone finds and reads its own ring, with no Mac at
 /// all. There is no "Use my Mac's backups folder" button any more (0.6.0): a new person has no Mac that
-/// syncs a ring. A phone that already chose a Mac folder keeps it under Ring > Your Mac.
+/// syncs a ring. A phone that already chose a Mac folder keeps it under Ring tab > Settings > Your Mac.
 struct SetupView: View {
     @EnvironmentObject var ring: RingSyncModel
     @ScaledMetric(relativeTo: .footnote) var badge: CGFloat = 26

@@ -40,13 +40,13 @@ def _block(code: str, opener: str) -> str:
     raise AssertionError(f"{opener} is not closed")
 
 
-GATE = "if RingTabLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {"
+GATE = "if SettingsLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {"
 
 
 def test_your_mac_section_only_when_a_folder_was_chosen():
-    """The whole Mac section sits inside one gate that RingTabLayout decides (its rules have Swift tests in
-    RingTabLayoutTests), and nothing of it is outside."""
-    screen = _code(APP / "RingScreen.swift")
+    """The whole Mac section sits inside one gate that SettingsLayout decides (its rules have Swift tests in
+    SettingsLayoutTests), and nothing of it is outside."""
+    screen = _code(APP / "SettingsPage.swift")
     assert screen.count(GATE) == 1
     gated = _block(screen, GATE)
     for part in ("MacImportRows()", 'ValueRow("Backups folder"', '"Choose the folder again"', 'Text("Your Mac")'):
@@ -58,7 +58,7 @@ def test_your_mac_section_only_when_a_folder_was_chosen():
 
 
 def test_this_phones_own_backups_are_for_everyone():
-    screen = _code(APP / "RingScreen.swift")
+    screen = _code(APP / "SettingsPage.swift")
     gated = _block(screen, GATE)
     call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)"
     assert screen.count(call) == 1
@@ -82,7 +82,7 @@ def test_the_actions_are_still_wired():
     rows = _code(APP / "RingSettingsSection.swift")
     rows = rows[rows.index("struct MacImportRows"):]
     assert re.fullmatch(r"Button \{\s*ring\.importFromMac\(\)\s*\}", _closure(rows, '"Import history from your Mac"'))
-    screen = _code(APP / "RingScreen.swift")
+    screen = _code(APP / "SettingsPage.swift")
     assert re.fullmatch(r"Button \{\s*picking = true\s*\}", _closure(screen, '"Choose the folder again"'))
     # The picker's folder branch still saves the Mac folder.
     importer = screen[screen.index(".fileImporter("):]
@@ -98,10 +98,10 @@ def _about(screen: str) -> str:
 
 
 def test_about_shows_only_the_core_paragraphs():
-    """About's words are RingTabLayout.about (Swift test: no Mac, Xcode or install wording) plus the expiry
+    """About's words are SettingsLayout.about (Swift test: no Mac, Xcode or install wording) plus the expiry
     line, which only a build installed from a Mac with Xcode has."""
-    about = _about(_code(APP / "RingScreen.swift"))
-    assert "ForEach(RingTabLayout.about, id: \\.self)" in about
+    about = _about(_code(APP / "SettingsPage.swift"))
+    assert "ForEach(SettingsLayout.about, id: \\.self)" in about
     texts = re.findall(r"Text\(([^)]*)\)", about)
     assert sorted(texts) == sorted(["line", "paragraph", '"About"']), texts
 

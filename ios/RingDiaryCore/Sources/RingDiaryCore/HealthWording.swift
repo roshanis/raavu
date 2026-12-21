@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every text for sending the ring's sleep and steps to Apple Health: the card on the Ring tab, the
+/// Every text for sending the ring's sleep and steps to Apple Health: the card on the Settings page, the
 /// note about steps, the Remove confirmation, the two usage texts and the About sentence. Wellness
 /// wording only. Times are as `ClockText` shows them; a day is written as the
 /// Nights list writes it (`DashboardWording.longDay`).
@@ -95,7 +95,7 @@ public enum HealthWording {
 
     /// NSHealthUpdateUsageDescription.
     public static let updateUsage =
-        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in the Ring tab."
+        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings."
     /// NSHealthShareUsageDescription.
     public static let shareUsage = "Raavu doesn't read anything from Health."
     /// The About card's sentence after the one about the internet (`PhoneBackupWording.aboutInternet`).

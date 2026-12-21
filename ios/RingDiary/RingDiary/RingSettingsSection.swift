@@ -3,8 +3,8 @@ import RingKit
 import RingSync
 import SwiftUI
 
-/// The Ring tab's settings: choosing the ring (Choose my ring), Ring nearby, the wake time, the morning reminder and the Monday notification of
-/// the weekly summary. Rings are listed by name only; a
+/// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
+/// Rings are listed by name only; a
 /// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal, unless it can't
 /// be shown to be the ring chosen before: then it is marked so, and choosing it asks first. Only the
 /// views changed in the design pass: every button calls the same RingSyncModel action as before.
@@ -176,39 +176,6 @@ struct RingSettingsSection: View {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
             Text("This phone reads the ring at each sync and, if overnight logging is off, turns it on (heart rate every 30 minutes, plus blood oxygen, stress, HRV and skin temperature estimates), changing no other setting. Once a day, after reading your data, it sets the ring's clock to this phone's time. The ring pairs with this iPhone, and Raavu syncs through that link.")
-                .foregroundStyle(Ink.secondary)
-        }
-        .listRowBackground(Surface.card)
-
-        Section {
-            Picker("Wake-up time", selection: Binding(get: { ring.wakeMinute }, set: { ring.setWakeMinute($0) })) {
-                ForEach(AutoSyncPolicy.wakeChoices, id: \.self) { minute in
-                    Text(AutoSyncPolicy.clock(minute)).monospacedDigit().tag(minute)
-                }
-            }
-            .tint(Ink.secondary)
-            Picker(SleepBalanceWording.ownNeedTitle,
-                   selection: Binding(get: { ring.ownSleepNeed ?? 0 },
-                                      set: { ring.setOwnSleepNeed($0 == 0 ? nil : $0) })) {
-                Text(SleepBalanceWording.automatic).tag(0)
-                ForEach(SleepBalance.ownNeedChoices, id: \.self) { minute in
-                    Text(SleepBalanceWording.needChoice(minute)).monospacedDigit().tag(minute)
-                }
-            }
-            .tint(Ink.secondary)
-            Toggle("Morning reminder", isOn: Binding(get: { ring.remindersOn }, set: { ring.setReminders($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-            Toggle("Weekly summary", isOn: Binding(get: { ring.weekReminderOn }, set: { ring.setWeekReminder($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-            Toggle(DriftNotice.switchLabel, isOn: Binding(get: { ring.driftNoticeOn }, set: { ring.setDriftNotice($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-        } header: {
-            Text("Mornings").foregroundStyle(Ink.secondary)
-        } footer: {
-            Text("The phone reads last night at \(AutoSyncPolicy.clock(ring.wakeMinute)), or sooner if you open the app from \(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) on. In case you were still asleep then, it reads the night again later in the day, when you open the app or at the next sync, until the night stops changing (at most \(AutoSyncPolicy.forWake(ring.wakeMinute).maxNightRereads) times, and only before \(AutoSyncPolicy.clock(AutoSyncPolicy.forWake(ring.wakeMinute).nightRereadEndMinute))). The reminder comes at \(AutoSyncPolicy.clock(ring.wakeMinute + 60)) if last night hasn't synced. \(WeekReminder.footer(wakeMinute: ring.wakeMinute)) \(DriftNotice.footer) \(SleepBalanceWording.ownNeedFooter)")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

@@ -113,8 +113,10 @@ final class RingSyncModel: ObservableObject {
     /// When the running sync started (nil once it ended), for the early look at today (`show`).
     private var syncStartedAt: Date?
     @Published private(set) var message: String? = nil
+    /// What Settings > Notifications says when a notification was turned on and iOS doesn't allow it.
+    @Published private(set) var notificationProblem: String? = nil
     @Published private(set) var importSummary: ImportSummary? = nil
-    /// Result of the last phone-backup restore in Ring tab > Your backups.
+    /// Result of the last phone-backup restore in Ring tab > Settings > Your backups.
     @Published private(set) var restoreSummary: ImportSummary? = nil
     @Published private(set) var phoneSummary: TodaySummary? = nil
     @Published private(set) var phoneHasToday = false
@@ -127,7 +129,7 @@ final class RingSyncModel: ObservableObject {
     /// dashboard reloads.
     @Published private(set) var phoneDataVersion = 0
     @Published private(set) var remindersOn: Bool
-    /// The Monday notification of the weekly summary is on (Ring tab > Mornings > Weekly summary). Off until
+    /// The Monday notification of the weekly summary is on (Ring tab > Settings > Notifications > Weekly summary). Off until
     /// the person turns it on.
     @Published private(set) var weekReminderOn: Bool
     /// The early-warning notice's switch (`DriftNotice`), off unless turned on.
@@ -142,7 +144,7 @@ final class RingSyncModel: ObservableObject {
     /// The person's wake time, minutes after midnight (Ring tab). Automatic syncs wait for it; the
     /// morning reminder comes an hour later.
     @Published private(set) var wakeMinute: Int
-    /// The sleep need the person set (Ring tab > Your sleep need), or nil for Automatic.
+    /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic.
     @Published private(set) var ownSleepNeed: Int?
     /// The person chose "Set up with my ring" on the first screen: the app opens on the tabs (the Ring
     /// tab's Choose my ring) without a Mac backups folder. Their phone, their ring, nobody else's data.
@@ -163,7 +165,7 @@ final class RingSyncModel: ObservableObject {
     private let pinStore = UserDefaultsPinStore()
     /// The notification delegate. The notification center does not keep its delegate alive, so the model does.
     private let router = NotificationRouter()
-    /// Ring tab > Your backups (`PhoneBackupModel`): a copy of the phone's data in a folder its owner chose,
+    /// Ring tab > Settings > Your backups (`PhoneBackupModel`): a copy of the phone's data in a folder its owner chose,
     /// only when they choose the folder or tap Back up now.
     let backups: PhoneBackupModel
     private var store: PhoneRingStore? {
@@ -299,7 +301,7 @@ final class RingSyncModel: ObservableObject {
         if let paired = link.pinnedRingIsPairedToThisPhone { pairedToThisPhone = paired }
     }
 
-    /// Ring tab > Setup check (#129): the check's lines, from what the app already holds and the
+    /// Ring tab > Settings > Setup check (#129): the check's lines, from what the app already holds and the
     /// database's integrity check. Reads no readings, sends nothing to the ring, starts no sync.
     func setupCheck(now: Date) async -> [SetupCheck.Line] {
         if !isDemo { openStoreIfNeeded() }
@@ -410,7 +412,7 @@ final class RingSyncModel: ObservableObject {
         findRing()
     }
 
-    /// The person picked a wake time on the Ring tab: the night hold, the morning sync and the reminder
+    /// The person picked a wake time in Settings: the night hold, the morning sync and the reminder
     /// move with it at once.
     func setWakeMinute(_ minute: Int) {
         let chosen = AutoSyncPolicy.forWake(minute).wakeMinute
@@ -422,7 +424,7 @@ final class RingSyncModel: ObservableObject {
         publishWidget()
     }
 
-    /// Ring tab > Your sleep need: nil for Automatic. Kept in the app's settings (not in sample mode) and handed
+    /// Ring tab > Settings > Your sleep need: nil for Automatic. Kept in the app's settings (not in sample mode) and handed
     /// to the store at once; the screens read the pages again so Sleep debt, the picture, Tonight's bedtime
     /// and the night moment use it.
     func setOwnSleepNeed(_ minutes: Int?) {
@@ -984,6 +986,7 @@ final class RingSyncModel: ObservableObject {
 
     /// Turning the reminder on asks for notification permission (only then).
     func setReminders(_ on: Bool) {
+        notificationProblem = nil
         guard !isDemo else {
             remindersOn = on
             return
@@ -1000,15 +1003,15 @@ final class RingSyncModel: ObservableObject {
             remindersOn = granted
             defaults.set(granted, forKey: Key.reminders)
             if !granted {
-                message = Self.notificationsOff
+                notificationProblem = Self.notificationsOff
             }
             planReminders()
         }
     }
 
-    /// What the Ring tab says when the person turned a reminder on and notifications are not allowed.
+    /// What the Notifications section says when the person turned a reminder on and notifications are not allowed.
     private static let notificationsOff =
-        "Notifications are off for Raavu. Turn them on in Settings > Notifications > Raavu."
+        "Notifications are off for Raavu. Turn them on in iPhone Settings > Notifications > Raavu."
 
     /// Dated 08:30 reminders for the next 7 days, today's only while last night is not in. Renewed at
     /// every run and after every sync, so they keep coming even if the app is not opened for days.
@@ -1039,8 +1042,9 @@ final class RingSyncModel: ObservableObject {
     // MARK: the Monday notification
 
     /// Turning the early-warning notice on asks for notification permission (only then), as the Monday
-    /// notification does; with a no, the switch stays off and the Ring tab says where notifications are turned on.
+    /// notification does; with a no, the switch stays off and the section says where notifications are turned on.
     func setDriftNotice(_ on: Bool) {
+        notificationProblem = nil
         guard !isDemo else {
             driftNoticeOn = on
             return
@@ -1056,7 +1060,7 @@ final class RingSyncModel: ObservableObject {
             driftNoticeOn = granted
             defaults.set(granted, forKey: Key.driftNotice)
             if !granted {
-                message = Self.notificationsOff
+                notificationProblem = Self.notificationsOff
             }
         }
     }
@@ -1111,10 +1115,11 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// Turning the Monday notification on asks for notification permission (only then), as the morning
-    /// reminder does. When the answer is no, the switch stays off and the Ring tab says where notifications
+    /// reminder does. When the answer is no, the switch stays off and the section says where notifications
     /// are turned on. After an earlier no, iOS does not ask again: the answer is no at once, with the same
     /// result.
     func setWeekReminder(_ on: Bool) {
+        notificationProblem = nil
         guard !isDemo else {
             weekReminderOn = on
             return
@@ -1131,7 +1136,7 @@ final class RingSyncModel: ObservableObject {
             weekReminderOn = granted
             defaults.set(granted, forKey: Key.weekReminder)
             if !granted {
-                message = Self.notificationsOff
+                notificationProblem = Self.notificationsOff
             }
             planWeekReminders()
         }
@@ -1245,7 +1250,7 @@ final class RingSyncModel: ObservableObject {
     /// already holds: the last summary read that worked, whether a ring is chosen, the wake time, the last
     /// syncs and when the app stops opening. Before any read worked since launch, the entry this install wrote
     /// keeps its days and night end (`WidgetSnapshot.make`). Never in sample mode.
-    /// Called when Privacy mode is switched (Ring tab > Display), so the widget follows it at once (P2).
+    /// Called when Privacy mode is switched (Ring tab > Settings > Display), so the widget follows it at once (P2).
     func privacyModeChanged() { publishWidget() }
 
     /// Privacy mode is on but the widget's entry could neither be replaced nor removed
@@ -1441,7 +1446,7 @@ final class RingSyncModel: ObservableObject {
     /// Whether a sync, Choose my ring or the Mac import is running, so Back up now waits.
     var busyForBackup: Bool { syncTask != nil || isSyncing || isImporting || isFinding }
 
-    /// The person picked a folder for this phone's backups (Ring tab > Your backups). The first backup
+    /// The person picked a folder for this phone's backups (Ring tab > Settings > Your backups). The first backup
     /// after the folder check reads the store, whether the phone has data and whether a sync runs as they
     /// are then.
     func chooseBackupFolder(_ url: URL) {
@@ -1453,7 +1458,7 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    /// Back up now (Ring tab > Your backups). Never starts a sync and never asks the ring for anything.
+    /// Back up now (Ring tab > Settings > Your backups). Never starts a sync and never asks the ring for anything.
     func backUpNow() {
         guard !isDemo else { return }
         start()

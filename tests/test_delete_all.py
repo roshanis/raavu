@@ -1,4 +1,4 @@
-"""Ring tab > Delete all my data (issue 178, section C): it covers every place the app stores something,
+"""Ring tab > Settings > Delete all my data (issue 178, section C): it covers every place the app stores something,
 nothing opens or syncs until it is finished, and the page and the privacy text agree. The rules themselves
 are tested in Swift (DeleteAllTests)."""
 

@@ -1,6 +1,6 @@
 import Foundation
 
-// What the "Apple Health" card on the Ring tab shows, worked out from plain values so it is tested on
+// What the "Apple Health" card in Settings shows, worked out from plain values so it is tested on
 // Linux: the switch, the footer, the status lines, "About steps in Health" and the Remove button. The app
 // fills the inputs from HealthKit and its own storage; nothing here talks to Health.
 

@@ -56,12 +56,12 @@ def test_today_trends_and_ring_polish_controls_are_wired():
     assert "UnitSystem.storageKey" in trends
     assert "ring.syncStageLabel" in trends
 
-    ring = (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    ring = (APP / "SettingsPage.swift").read_text(encoding="utf-8")
     assert 'Text("Display")' in ring
     assert 'Picker("Units"' in ring
     assert 'Toggle("Compact dashboard"' in ring
     assert 'Toggle("Hide stress"' in ring
     assert 'Toggle("Hide calorie estimates"' in ring
     assert 'Toggle("Privacy mode"' in ring
-    # Preserves RingScreen section order required by test_health_docs.py.
-    assert ring.index("RingSettingsSection()") < ring.index("HealthSection()") < ring.index('Text("Your Mac")')
+    # The section order test_health_docs.py also checks.
+    assert ring.index("HealthSection()") < ring.index('Text("Your Mac")')

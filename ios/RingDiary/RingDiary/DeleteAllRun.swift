@@ -4,7 +4,7 @@ import RingDiaryCore
 import UIKit
 import UserNotifications
 
-/// Ring tab > Delete all my data (docs/PRIVACY.md). It asks for Face ID or the passcode, removes the Apple
+/// Ring tab > Settings > Delete all my data (docs/PRIVACY.md). It asks for Face ID or the passcode, removes the Apple
 /// Health entries first when asked to, then writes the mark (`DeleteAllMark`) and deletes the ring folder
 /// (database, tags, check-ins, experiments, Health record), the temporary copies, every setting, the widget's
 /// entry and all notifications. It never touches a folder the person chose, or the keys that open their backups.

@@ -252,7 +252,7 @@ public enum OpenSync: Equatable, Sendable {
 ///   22:30 when the 6 hours would carry the next one past 23:30 (`eveningMinute`): the ring hands
 ///   over stress for the current day only, so the evening's stress would otherwise be lost.
 /// - Mornings come first: no automatic sync starts between midnight and the wake time (07:30, or the
-///   wake time the person chose on the Ring tab); one
+///   wake time the person chose in Settings); one
 ///   that would fall in those hours waits for the wake time, so last night is read once it is over.
 /// - A failed try waits `retryAfterFailure` before the next automatic try, and another ring paired to
 ///   this phone waits `retryAfterHold` (the person chooses the right ring first), so the phone never
@@ -763,7 +763,7 @@ extension RingWording {
     /// problem line that mentions Forget: the ring the person chose, paired to this phone, is normal. It
     /// never tells the person to pick the paired ring: that ring may be someone else's.
     public static let anotherRingPaired =
-        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
+        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
     public static let ringNotRecognised =
         "Raavu saw a ring that looks like yours, but this iPhone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then open the Ring tab, tap Choose my ring again and pick yours."
     /// After "Apply logging settings to ring", when the ring's settings did not come back. Nil when the ring
@@ -782,9 +782,9 @@ extension RingWording {
     /// so this is what the phone sees then; the line says so.
     public static let notFound =
         "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
-    public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or Settings > Bluetooth."
+    public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth."
     public static let bluetoothNotAllowed =
-        "Raavu isn't allowed to use Bluetooth. Turn it on in Settings > Raavu > Bluetooth."
+        "Raavu isn't allowed to use Bluetooth. Turn it on in iPhone Settings > Raavu > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
     public static let interrupted = "The sync stopped early. What arrived is saved."

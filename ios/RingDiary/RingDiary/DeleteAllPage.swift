@@ -1,7 +1,7 @@
 import RingDiaryCore
 import SwiftUI
 
-/// The Ring tab's last row before About: opens the page below.
+/// The Settings page's last row before About: opens the page below.
 struct DeleteAllSection: View {
     var body: some View {
         Section {

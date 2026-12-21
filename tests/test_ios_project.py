@@ -138,7 +138,7 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
-        "only after you turn this on in the Ring tab.")
+        "only after you turn this on in Raavu's settings.")
 
 
 def test_app_entitlements_hold_healthkit():
@@ -831,9 +831,9 @@ def test_no_app_text_reads_like_a_medical_device():
     # Every tab that shows scores or night readings ends with the wellness line.
     for name in ("TodayView.swift", "TrendsScreen.swift"):
         assert "Text(Wording.notMedical)" in (APP / name).read_text(), name
-    # The Ring tab's About card shows RingTabLayout.about, whose last paragraph is the wellness line.
-    assert "ForEach(RingTabLayout.about" in (APP / "RingScreen.swift").read_text()
-    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text()
+    # The Settings page's About card shows SettingsLayout.about, whose last paragraph is the wellness line.
+    assert "ForEach(SettingsLayout.about" in (APP / "SettingsPage.swift").read_text()
+    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "SettingsLayout.swift").read_text()
     assert layout.rstrip().endswith("Wording.notMedical,\n    ]\n}")
 
 
@@ -1414,7 +1414,7 @@ def test_the_screenshot_script_picks_the_newest_runtimes_largest_iphone():
         assert _simulator_pick(none) == (1, None, "no available iPhone simulator found")
 
 
-# ---------------------------------------------------------------- the phone's own backups (Ring tab > Your backups)
+# ---------------------------------------------------------------- the phone's own backups (Ring tab > Settings > Your backups)
 
 BACKUP_APP_FILES = ["PhoneBackupFiles.swift", "PhoneBackupModel.swift", "BackupSection.swift"]
 RINGSTORE = HERE / "ios" / "RingKit" / "Sources" / "RingStore"
@@ -1508,9 +1508,9 @@ def test_no_backup_from_the_background():
     assert model.count("PhoneBackupPolicy.backUpNow(") == 1
     assert model.count("backUpNow(store:") == 2
     assert _function(model, "chooseFolder").count("backUpNow(store:") == 1
-    # The folder choice comes only from the Ring tab's folder picker.
+    # The folder choice comes only from the Settings page's folder picker.
     choose = {p.name: _code(p).count("chooseBackupFolder(") for p in sorted(APP.glob("*.swift"))}
-    assert {name: n for name, n in choose.items() if n} == {"RingScreen.swift": 1, "RingSyncModel.swift": 1}
+    assert {name: n for name, n in choose.items() if n} == {"SettingsPage.swift": 1, "RingSyncModel.swift": 1}
     assert "UIApplication.shared.applicationState == .active" in _code(APP / "PhoneBackupModel.swift")
     # A history that can't be used (newer version, can't open): the buttons are off and a backup that can't
     # run says why instead of doing nothing (rules and tests in StoreAvailability, RingDiaryCore).
@@ -1604,7 +1604,7 @@ def test_the_early_warning_notice_is_off_by_default_and_shows_no_numbers():
     assert post.count("defaults.set(") == 1 and "driftSending.finish(added: added)" in post
     refresh = _body(model, "func refreshPhoneSummary() async")
     assert refresh.index("postDriftNoticeIfDue(snap)") < refresh.index("lastPhoneSnapshot = snap")
-    settings = _code(APP / "RingSettingsSection.swift")
+    settings = _code(APP / "SettingsPage.swift")
     assert "Toggle(DriftNotice.switchLabel" in settings and "DriftNotice.footer" in settings
 # ---------------------------------------------------------------- privacy manifests, temporary copies, capped reads
 

@@ -1,7 +1,7 @@
 import RingDiaryCore
 import SwiftUI
 
-/// The Ring tab's "Apple Health" card, styled like Mornings: the switch "Send to Apple Health", the status
+/// The Settings page's "Apple Health" card, styled like Mornings: the switch "Send to Apple Health", the status
 /// lines, "About steps in Health", and "Remove what Raavu sent to Health" with its confirmation. Where
 /// Apple Health is not available it holds only that line, with no switch. What it shows is worked out by
 /// `HealthCard` (RingDiaryCore); every action goes to HealthExportModel.

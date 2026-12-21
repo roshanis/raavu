@@ -50,7 +50,7 @@ def test_a_folded_card_opens_in_place_and_folding_can_be_turned_off():
     assert "CardFolding.toggled(key, stored: stored)" in fold and "CardFolding.isOpen(key, stored: stored)" in fold
     assert ".accessibilityLabel(CardFolding.spoken(key: key, summary: spokenSummary))" in fold
     assert "reduceMotion" in fold
-    ring = _code(APP / "RingScreen.swift")
+    ring = _code(APP / "SettingsPage.swift")
     assert 'Toggle("Fold cards on Today", isOn: $foldCards)' in ring
     assert "@AppStorage(CardFolding.enabledKey) private var foldCards = true" in ring
     # Sample mode shows every card, so the other screenshots are unchanged; one screen shows the folds.

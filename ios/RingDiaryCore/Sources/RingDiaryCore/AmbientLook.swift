@@ -4,7 +4,7 @@ import Foundation
 /// that follow the day. Ambient reads only where Readiness stands next to the person's own usual
 /// (`UsualComparison.Standing`), never the score itself, and the clock for the evening. Colour is never the
 /// only carrier of anything: every tint goes with words already on the page. Display only: no score, sync
-/// or stored reading changes. Ring tab > Display > Look chooses; this iPhone only.
+/// or stored reading changes. Ring tab > Settings > Display > Look chooses; this iPhone only.
 public enum AmbientLook {
     /// UserDefaults key holding a `Look` raw value. Missing or unknown means `defaultLook`.
     public static let key = "display.look"

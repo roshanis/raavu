@@ -1565,7 +1565,7 @@ final class TodaySourceTests: XCTestCase {
         let other = RingWording.text(for: .anotherRingPaired) ?? ""
         XCTAssertTrue(other.hasPrefix("Another ring is paired to this iPhone"))
         XCTAssertTrue(other.contains("Choose my ring"))
-        XCTAssertTrue(other.contains("Settings > Bluetooth"))
+        XCTAssertTrue(other.contains("iPhone Settings > Bluetooth"))
         XCTAssertTrue(other.contains("Forget"))
         XCTAssertFalse(other.contains("Mac"))
         // The paired ring may be someone else's: the line never says it is the person's ring.
@@ -1587,7 +1587,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertFalse(notFound.contains("Mac"))
         XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
         // App permission lives under the app's own page in Settings, not under Bluetooth.
-        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("Settings > Raavu > Bluetooth"))
+        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Raavu > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
     }
 
@@ -1623,7 +1623,7 @@ final class TodaySourceTests: XCTestCase {
         // only screen about where the ring is, and no line says "Find my" (that is Apple's Find My).
         XCTAssertEqual(RingWording.noRingChosen, "Choose your ring first: tap Choose my ring.")
         XCTAssertEqual(RingWording.anotherRingPaired,
-                       "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap \u{24D8} next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again.")
+                       "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap \u{24D8} next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again.")
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }

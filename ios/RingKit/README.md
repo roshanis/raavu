@@ -259,7 +259,7 @@ newest file out with a file coordinator, and imports the copy.
 
 ### Phone backups in short
 
-The phone can save a copy of its own database in a folder its owner chose (Ring tab > Your backups),
+The phone can save a copy of its own database in a folder its owner chose (Ring tab > Settings > Your backups),
 only when the folder is chosen and when the person taps Back up now. Built, not yet on any phone.
 
 - `RingDatabase.writeBackup(toPath:)` (facade: `RingHistory.writeBackup(toPath:)`) copies the database with

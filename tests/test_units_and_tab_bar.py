@@ -23,4 +23,6 @@ def test_no_explainer_is_in_celsius_only():
 def test_the_ring_tab_leaves_the_same_room_as_trends_under_its_last_card():
     room = "Space.xxl + Space.xl"
     assert f".padding(.bottom, {room})" in (APP / "TrendsScreen.swift").read_text(encoding="utf-8")
-    assert f".contentMargins(.bottom, {room}, for: .scrollContent)" in (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    assert f".contentMargins(.bottom, {room}, for: .scrollContent)" in (APP / "SettingsPage.swift").read_text(encoding="utf-8")
+    for name in ("RingScreen.swift", "SettingsPage.swift"):
+        assert ".groupedPage()" in (APP / name).read_text(encoding="utf-8"), name

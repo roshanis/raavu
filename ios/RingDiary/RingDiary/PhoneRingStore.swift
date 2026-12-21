@@ -60,7 +60,7 @@ actor PhoneRingStore {
     private var pageCache: [String: DayPage] = [:]
     /// The own sleep need the cached pages were worked out with (`ownNeed`).
     private var pageCacheNeed: Int?
-    /// The sleep need the person set (Ring tab > Your sleep need), or nil for Automatic. `RingSyncModel` sets
+    /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic. `RingSyncModel` sets
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
@@ -426,7 +426,7 @@ actor PhoneRingStore {
 
     // MARK: the dashboard
 
-    /// The sleep need kept in the app's settings (Ring tab > Your sleep need), or nil for Automatic.
+    /// The sleep need kept in the app's settings (Ring tab > Settings > Your sleep need), or nil for Automatic.
     nonisolated static func ownSleepNeed(_ defaults: UserDefaults = .standard) -> Int? {
         SleepBalance.ownNeed(defaults.integer(forKey: SleepBalanceWording.ownNeedKey))
     }

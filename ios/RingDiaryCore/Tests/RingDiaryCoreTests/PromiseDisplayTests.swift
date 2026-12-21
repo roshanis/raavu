@@ -178,7 +178,7 @@ final class PromiseDisplayTests: XCTestCase {
         let cover = try XCTUnwrap(DisplayPreferences.privacyCover(enabled: true))
         XCTAssertEqual(cover.title, "Readings hidden")
         XCTAssertNil((cover.title + cover.detail).rangeOfCharacter(from: .decimalDigits), "no number on the cover")
-        XCTAssertTrue(cover.detail.contains("Ring > Display"))
+        XCTAssertTrue(cover.detail.contains("Ring tab > Settings > Display"))
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
