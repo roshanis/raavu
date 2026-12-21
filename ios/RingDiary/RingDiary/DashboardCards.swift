@@ -2403,7 +2403,7 @@ struct BatteryHistory: View {
         VStack(alignment: .leading, spacing: Space.xxl) {
             if !battery.levels.isEmpty {
                 Module(title: "Level", value: battery.levels.last.map {
-                           BatteryWording.latestLevel($0.value, chargeSoon: battery.warn, charging: battery.lastCharging == true)
+                           BatteryWording.latestLevel($0.value, chargeSoon: battery.chargeSoonAtLastLevel)
                        },
                        ink: Metric.batteryInk, info: .battery) {
                     levelChart
@@ -2449,7 +2449,7 @@ struct BatteryHistory: View {
             .frame(height: levelHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(BatteryWording.levelSpoken(from: battery.levels.first?.iso, to: battery.levels.last?.iso))
-            .accessibilityValue(DashboardWording.rangeSummary(battery.levels.map(\.value), unit: "%"))
+            .accessibilityValue(BatteryWording.levelValueSpoken(battery.levels.map(\.value), chargeSoon: battery.chargeSoonAtLastLevel))
             ChartCaption(DashboardWording.Caption.batteryLevel)
         }
     }
@@ -2511,10 +2511,13 @@ struct BatteryHistory: View {
 struct BatteryNightRow: View {
     let night: BatteryNightItem
     @Environment(\.dynamicTypeSize) var typeSize
+    /// From the largest ordinary size on: beside the day, "On the charger that night" would squeeze it on a
+    /// narrow phone.
+    private var stacked: Bool { typeSize >= .xxxLarge }
 
     var body: some View {
         Group {
-            if typeSize.isAccessibilitySize {
+            if stacked {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     dayAndTimes
                     result(alignment: .leading)
@@ -2560,9 +2563,9 @@ struct BatteryNightRow: View {
             Text(BatteryWording.nightResult(rate: night.rate, reason: night.reason))
                 .font(DashFont.moduleValue)
                 .foregroundStyle(night.rate == nil ? Ink.secondary : Ink.primary)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(stacked ? nil : 1)
                 .minimumScaleFactor(0.8)
-                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                .fixedSize(horizontal: false, vertical: stacked)
             Text(BatteryWording.nightLevels(start: night.startPercent, end: night.endPercent))
                 .font(DashFont.caption)
                 .foregroundStyle(Ink.secondary)

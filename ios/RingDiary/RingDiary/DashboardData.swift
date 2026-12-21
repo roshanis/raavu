@@ -329,6 +329,8 @@ struct BatteryPage: Sendable, Equatable {
     let hoursLeft: Double?
     let daysLeft: Double?
     let warn: Bool
+    /// The warning is about the level chart's last point (`BatteryOverview.chargeSoonAtLastLevel`).
+    let chargeSoonAtLastLevel: Bool
     let drain: [ChartPoint]
     /// From the first reading to the last (at least an hour), so the level and drain charts share one
     /// time axis.
@@ -353,11 +355,12 @@ struct BatteryPage: Sendable, Equatable {
     }
 
     init(_ b: BatteryOverview) {
-        var points = b.levels.enumerated().compactMap { k, l in
-            DashboardDates.date(l.time).map { ChartPoint(id: k, time: $0, value: l.percent, iso: l.time.iso) }
+        let dated = b.levels.compactMap { l in DashboardDates.date(l.time).map { (time: $0, value: l.percent, iso: l.time.iso) } }
+        let points = zip(dated, BatteryWording.levelPoints(dated.map { (time: $0.time, value: $0.value) })).enumerated().map {
+            ChartPoint(id: $0, time: $1.1.time, value: $1.1.value, iso: $1.0.iso, segment: $1.1.segment)
         }
-        for (k, segment) in BatteryWording.levelSegments(points.map(\.time)).enumerated() { points[k].segment = segment }
         levels = points
+        chargeSoonAtLastLevel = b.chargeSoonAtLastLevel
         label = b.label
         lastPercent = b.lastPercent
         lastReading = b.levels.map(\.time).max()
