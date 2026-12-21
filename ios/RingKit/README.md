@@ -525,9 +525,9 @@ re-exports nothing; import `RingKit` too).
   ring (`retrievePeripherals(withIdentifiers:)`, no options), so the connect completes as soon as iOS
   brings its own link back during the wait (the ring came back into range, Bluetooth came back on, the
   Mac let it go; the ring stops advertising then), and at the same time it scans for service `FEE7` and finds the
-  pinned ring by the address in its manufacturer data (company `0x1234`, then `FE E7`, then the address;
-  `RingAdvertisement.address(fromManufacturerData:)`), or, for a pin without an address, by this phone's
-  identifier (and then keeps the address it saw), connects with no options, discovers only the UART
+  pinned ring by this phone's identifier and, when the pin has one, the address in its manufacturer data (company `0x1234`, then `FE E7`, then the address;
+  `RingAdvertisement.address(fromManufacturerData:)`; a pin without an address then keeps the address it
+  saw), connects with no options, discovers only the UART
   and V2 services and their four characteristics, turns on the two notifications and writes with
   `writeValue(_:for:type:)` only from a `GuardedWrite` (UART without response, V2 with response, as the
   guard names them). It never reads a characteristic and never asks for pairing.
@@ -544,7 +544,11 @@ re-exports nothing; import `RingKit` too).
   when two or more listed rings match, and the app then names them instead of guessing. The sync's search
   is stricter (`RingPin.sighting`): it connects only when this phone's `peripheralID` matches too. The
   address on any other peripheral is a `.lookalike`: skipped, and the connect ends with
-  `.ringNotRecognised` if the pinned ring doesn't turn up. Nothing about
+  `.ringNotRecognised` if the pinned ring doesn't turn up (`PinnedSearch.timeoutError`); once the pinned
+  ring has been seen, a connection that takes too long ends with `.ringNotFound`, so the pin is kept and
+  the person tries again. Limits: a pin saved with an address and no identifier has to be chosen again, a pin
+  with an identifier only can't recognise a lookalike, `.heldBySystem` comes first, and the connect by
+  identifier that runs beside the scan can end it with `.connectFailed`. Nothing about
   the ring is ever in the repository. When iOS holds a ring that is not the pinned one (or the pin has
   no `peripheralID`), another ring is paired to this phone: `connect` still scans (the pinned ring may
   be advertising nearby), but if it does not find it, it fails with `.heldBySystem` instead of
