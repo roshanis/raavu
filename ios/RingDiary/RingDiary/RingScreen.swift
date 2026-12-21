@@ -21,6 +21,8 @@ struct RingScreen: View {
     /// The open picker is for one backup file to restore from, not for a folder.
     @State var pickerIsForRestore = false
     @State var scrolled = false
+    /// Sample mode only: opens the Delete all my data page for a screenshot.
+    @State private var demoDelete = false
     @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
     @AppStorage(DisplayPreferences.compactDashboardKey) private var compactDashboard = false
     @AppStorage(CardFolding.enabledKey) private var foldCards = true
@@ -141,6 +143,8 @@ struct RingScreen: View {
                     }
                     .listRowBackground(Surface.card)
 
+                    DeleteAllSection()
+
                     Section {
                         if let line = AppExpiry.message(AppExpiry.status(expiration: model.appExpiryDate)) {
                             Label {
@@ -181,7 +185,7 @@ struct RingScreen: View {
                     // Sample mode only: the ring's settings, the Your Mac and About sections, Your backups, or the
                     // battery history with its Nights list, for a screenshot.
                     guard model.isDemo, let screen = model.demoScreen,
-                          screen == "settings" || screen == "ring-mac" || screen == "ring-backups"
+                          screen == "settings" || screen == "ring-delete" || screen == "ring-mac" || screen == "ring-backups"
                             || screen == "battery-nights" || screen == "doctor-report" else { return }
                     // The battery history is in the list only once the day list has been read (as
                     // TodayView's demoScroll waits for its page).
@@ -189,6 +193,10 @@ struct RingScreen: View {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                     try? await Task.sleep(for: .milliseconds(600))
+                    if screen == "ring-delete" {
+                        demoDelete = true
+                        return
+                    }
                     let target: String
                     switch screen {
                     case "settings": target = "ring"
@@ -200,6 +208,7 @@ struct RingScreen: View {
                     proxy.scrollTo(target, anchor: .top)
                 }
             }
+            .navigationDestination(isPresented: $demoDelete) { DeleteAllPage() }
             .navigationTitle(scrolled ? "Ring" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Surface.page, for: .navigationBar)

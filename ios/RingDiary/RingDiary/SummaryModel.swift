@@ -63,7 +63,7 @@ final class SummaryModel: ObservableObject {
     /// to that card ("activity" and "day" on yesterday, a whole day); "activity-today" scrolls to today's
     /// Activity card at 10:15 ("As of 07:42", the hours since then shaded as not synced yet); "chart-stages",
     /// "chart-overnight-hr", "chart-steps" (yesterday) and "chart-sleep-need" (the last 14 nights against the need) scroll to that chart's top, for the
-    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more" and "trends-scores" open the Trends tab ("trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "settings", "ring-mac", "ring-backups" and "doctor-report" the Ring tab
+    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more" and "trends-scores" open the Trends tab ("trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "settings", "ring-mac", "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab
     /// ("battery-nights" scrolls it to the battery history and its Nights list);
     /// "mac" shows the Mac's summary; "moment-morning", "moment-day", "moment-evening" and "moment-night" show
     /// today's page at 08:15, 14:10, 20:30 and 03:00 in the order of that moment of the day (TodayMoment); "card-readiness" and "card-hrv" open that explainer card over the

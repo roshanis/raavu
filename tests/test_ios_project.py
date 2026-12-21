@@ -132,7 +132,8 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     # the project's INFOPLIST_KEY settings.
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
-                         "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"}
+                         "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
+                         "NSFaceIDUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
@@ -595,7 +596,9 @@ def test_the_debug_widget_file_and_gallery_are_simulator_only():
     assert 'if screen == "widget-file" {' in debug
     assert "WidgetPublisher.publish(WidgetSnapshot.example(now: Date(), calendar: calendar))" in debug
     for path in sorted(APP.glob("*.swift")):
-        if path.name not in ("RingSyncModel.swift", "WidgetPublisher.swift"):
+        if path.name == "DeleteAllRun.swift":   # Delete all my data only removes the entry
+            assert _code(path).count("WidgetPublisher") == _code(path).count("WidgetPublisher.removeForDeletion()") == 1
+        elif path.name not in ("RingSyncModel.swift", "WidgetPublisher.swift"):
             assert "WidgetPublisher" not in _code(path), path.name
     gallery = (APP / "WidgetGallery.swift").read_text()
     code = gallery[gallery.index("#if DEBUG && targetEnvironment(simulator)\n"):]
@@ -654,8 +657,9 @@ def test_the_widget_shares_one_keychain_entry_and_names_no_group():
 
 
 def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
-    # Only the app writes the widget's entry, and only in WidgetPublisher; only WidgetKeychain reads it. Only one
-    # path deletes it: a Privacy mode entry the keychain refused (P2, WidgetWrite), so the old scores never stay.
+    # Only the app writes the widget's entry, and only in WidgetPublisher; only WidgetKeychain reads it. Only two
+    # paths delete it: a Privacy mode entry the keychain refused (P2, WidgetWrite), so the old scores never stay,
+    # and Delete all my data.
     # Nothing puts it in iCloud Keychain, and no query carries its protection. The one other keychain
     # user is BackupKeychain (#128): the backup keys, the only items marked for iCloud Keychain (Roshan's choice,
     # 2026-12-07), added and read there, never updated or deleted.
@@ -667,7 +671,8 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
             assert code.count("SecItemDelete") == 1
             remove = _body(code, "private static func removeEntry() -> Bool")
             assert "SecItemDelete(WidgetKeychain.query as CFDictionary)" in remove
-            assert code.count("removeEntry()") == 2   # its definition and the one Privacy mode use
+            assert code.count("removeEntry()") == 3   # its definition, the Privacy mode use and the deletion
+            assert "removeEntry()" in _body(code, "static func removeForDeletion() -> Bool")
         else:
             assert "SecItemDelete" not in code, name
         assert ("kSecAttrSynchronizable" not in code) == (name != "RingDiary/BackupKeychain.swift"), name
@@ -711,8 +716,8 @@ def test_the_widget_reloads_once_after_a_launch():
     assert model.count("WidgetPublisher.reloadOnceAfterLaunch()") == 1
     active = _body(model, "func appBecameActive()")
     assert active.index("start()") < active.index("WidgetPublisher.reloadOnceAfterLaunch()") < active.index("Task {")
-    # Plus once after a write, and once after a Privacy mode removal (P2).
-    assert publisher.count("reloadTimelines(") == 3
+    # Plus once after a write, once after a Privacy mode removal (P2), and once after Delete all my data.
+    assert publisher.count("reloadTimelines(") == 4
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():

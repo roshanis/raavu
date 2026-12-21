@@ -54,6 +54,14 @@ enum WidgetPublisher {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
+    /// Delete all my data: removes the entry whatever install wrote it, and draws the widget again without
+    /// numbers. True when the entry is gone.
+    static func removeForDeletion() -> Bool {
+        let gone = removeEntry()
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
+        return gone
+    }
+
     /// Whether this launch has already asked WidgetKit to read the entry again (`reloadOnceAfterLaunch`).
     private static var reloadedThisLaunch = false
 

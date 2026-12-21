@@ -254,6 +254,7 @@ for look in light dark; do
   shot "11-settings-$look" settings         # the Ring section, filled with made-up values
   shot "11b-ring-mac-$look" ring-mac        # the Your Mac and About sections of the Ring tab
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
+  shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
   DEMO="$DATA/sample-old.json"
   shot "12-your-mac-$look" mac              # the Mac's summary as a fallback, 3 days old
   # The widget: every state, drawn in the app from made-up samples (WidgetSamples in RingDiaryCore), small

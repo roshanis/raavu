@@ -51,7 +51,7 @@ struct MainTabs: View {
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores": tab = .trends
-            case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "doctor-report": tab = .ring
+            case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }

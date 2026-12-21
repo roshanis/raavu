@@ -213,6 +213,8 @@ Your ring data stays in the iPhone app (and on your Mac, if you use the spare Ma
 1. **Locked phone backups (opt-in):** Only if you choose a backups folder in the iPhone app, it writes encrypted copies sealed with a key in your iCloud Keychain. The phone verifies the saved bytes before replacing a backup or skipping a duplicate.
 2. **Apple Health (opt-in):** Choose Sleep, Steps or both in the Ring tab. Turning either off stops new transfers of that kind, even during an export. A request already sent to Health can finish. Remove can delete earlier entries while sending is off.
 
+To start over, or before you pass the phone on, use Ring tab > **Delete all my data**. It deletes everything Raavu keeps on the iPhone and, if you choose it, what it sent to Apple Health. Backup files in a folder you chose stay there.
+
 The spare Mac sync sends nothing anywhere: its backups stay in `backups/daily` (but iCloud Desktop & Documents sync uploads `ring.db` if the project folder lives in those folders).
 
 Note that stock Colmi ring firmware has no BLE pairing security, so anyone within Bluetooth range can read history stored on an unconnected ring. Full details in [docs/PRIVACY.md](docs/PRIVACY.md).

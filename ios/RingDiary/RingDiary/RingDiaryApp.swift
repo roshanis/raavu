@@ -7,14 +7,12 @@ import SwiftUI
 /// network requests of its own.
 @main
 struct RingDiaryApp: App {
-    @StateObject private var model = SummaryModel()
-    @StateObject private var ring = RingSyncModel.shared
-    /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
-    @StateObject private var health = HealthExportModel.shared
-    @Environment(\.scenePhase) private var scenePhase
+    /// Ring tab > Delete all my data. While a deletion is not finished, nothing below is opened or started.
+    @StateObject private var deletion = DeleteAllRun.shared
 
     init() {
         ClockText.followPhone()
+        guard !DeleteAllRun.shared.blocksWork else { return }
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
         // early so iOS can hand back a pending connect (state restoration).
         RingSyncModel.shared.start()
@@ -22,21 +20,41 @@ struct RingDiaryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(model)
-                .environmentObject(ring)
-                .environmentObject(health)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        ClockText.followPhone()   // the 24-Hour Time switch may have changed
-                        model.reload()
-                        ring.appBecameActive()
-                    }
-                }
+            if deletion.state.hidesApp {
+                DeleteAllScreen(run: deletion)
+            } else {
+                AppWithData()
+            }
         }
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
+            guard await !DeleteAllRun.shared.blocksWork else { return }
             await RingSyncModel.shared.backgroundRefresh()
         }
+    }
+}
+
+/// The app with its models, which read the phone's data and settings when they are made: only once no
+/// deletion is left to finish.
+struct AppWithData: View {
+    @StateObject private var model = SummaryModel()
+    @StateObject private var ring = RingSyncModel.shared
+    /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
+    @StateObject private var health = HealthExportModel.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        RootView()
+            .environmentObject(model)
+            .environmentObject(ring)
+            .environmentObject(health)
+            // Also the phase it starts with: after a finished deletion the app is on screen already.
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active {
+                    ClockText.followPhone()   // the 24-Hour Time switch may have changed
+                    model.reload()
+                    ring.appBecameActive()
+                }
+            }
     }
 }
 

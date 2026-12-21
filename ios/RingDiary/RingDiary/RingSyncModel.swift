@@ -274,7 +274,7 @@ final class RingSyncModel: ObservableObject {
     /// is set during launch, as a tap that launches the app needs.
     func start() {
         UNUserNotificationCenter.current().delegate = router
-        guard !isDemo else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
         openStoreIfNeeded()
         guard !started else { return }
         started = true
@@ -313,7 +313,7 @@ final class RingSyncModel: ObservableObject {
 
     /// Opens the phone's ring database, also again later when an earlier try failed.
     private func openStoreIfNeeded() {
-        guard store == nil else { return }
+        guard store == nil, !DeleteAllRun.shared.blocksWork else { return }
         do {
             store = try PhoneRingStore.open()
             if syncProblem == .cannotOpenData || syncProblem == .dataFromNewerVersion { syncProblem = nil }
@@ -346,6 +346,7 @@ final class RingSyncModel: ObservableObject {
     /// is now), a sync that reads the steps and nothing else, or by day, when the last whole sync is 3
     /// hours old or more, a whole sync in its place.
     func appBecameActive() {
+        guard !DeleteAllRun.shared.blocksWork else { return }
         guard !isDemo else {
             // Sample mode syncs nothing; the Apple Health export reads the synthetic store, if there is one.
             HealthExportModel.shared.trigger(.appActive)
@@ -547,6 +548,28 @@ final class RingSyncModel: ObservableObject {
         publishWidget()
     }
 
+    // MARK: deleting everything (DeleteAllRun)
+
+    /// Something is reading or writing the phone's data or using the ring's link: a deletion waits.
+    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving }
+
+    /// The deletion was confirmed and its mark is set: stop every plan, let the ring go and close the
+    /// database. Nothing here writes a setting or a file.
+    func closeForDeletion() {
+        startTask?.cancel()
+        armTimer?.cancel()
+        reminderPlan?.cancel()
+        weekPlan?.cancel()
+        expiryPlan?.cancel()
+        link?.cancelPendingConnect()
+        lastPhoneSnapshot = nil
+        phoneSummary = nil
+        store = nil
+#if canImport(BackgroundTasks)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: RingBackground.refreshTaskID)
+#endif
+    }
+
     var hasRing: Bool { isDemo ? ringName != nil : pinStore.load() != nil }
 
     // MARK: syncing
@@ -652,6 +675,7 @@ final class RingSyncModel: ObservableObject {
     private func runSync(stepsOnly: Bool = false, userActive: Bool = false, onOpening: Bool = false,
                          profile: SettingsProfile? = nil) -> Bool {
         guard syncTask == nil, !isFinding, !exclusiveLinkUse else { return false }
+        guard !DeleteAllRun.shared.blocksWork else { return false }
 #if RING_GESTURE_TEST
         guard linkLock.maySync else { return false }
 #endif
@@ -911,7 +935,7 @@ final class RingSyncModel: ObservableObject {
     /// the next background refresh, and the pending connect (armed only while a sync is due, so a ring in
     /// range is never connected again and again).
     func planAutomaticSync() {
-        guard !isDemo else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
         planReminders()
         planWeekReminders()
         planExpiryWarnings()
@@ -1200,6 +1224,8 @@ final class RingSyncModel: ObservableObject {
             phoneDataVersion += 1
             return
         }
+        // Read before a deletion began: nothing of it is kept again.
+        guard !DeleteAllRun.shared.blocksWork else { return }
         phoneSummary = snap.summary
         phoneHasToday = snap.hasToday
         phoneHasData = snap.hasData || snap.summary != nil
@@ -1229,6 +1255,7 @@ final class RingSyncModel: ObservableObject {
 
     private func publishWidget() {
         guard !isDemo else { return }
+        guard !DeleteAllRun.shared.blocksWork else { return }
         let snap = lastPhoneSnapshot
         let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
         let outcome = WidgetPublisher.publish(WidgetSnapshot.make(

@@ -11,7 +11,7 @@ public enum RingTabLayout {
         case yourMac
         /// This phone's own backups and Restore from a backup: for everyone.
         case yourBackups
-        case setupCheck, display, about
+        case setupCheck, display, deleteAll, about
     }
 
     /// The parts for a phone that has (or hasn't) a Mac backups folder saved from before 0.6.0. A folder

@@ -181,7 +181,7 @@ final class HealthExportModel: ObservableObject {
     /// ended, or the switch was turned on. `HealthExportPolicy.mayRun` decides; while a job is in progress
     /// the trigger is kept for later (`HealthWorkQueue`).
     func trigger(_ trigger: HealthTrigger) {
-        guard available else { return }
+        guard available, !DeleteAllRun.shared.blocksWork else { return }
         refreshStatuses()
         if queue.trigger(trigger, mayRun: mayRun) { startRun() }
     }
@@ -270,22 +270,32 @@ final class HealthExportModel: ObservableObject {
         if queue.removeRequested() { startRemove() }
     }
 
+    /// Delete all my data with "Also remove from Apple Health": the same removal, awaited. True when all of
+    /// it worked. False, with nothing removed, when another job is in progress.
+    func removeForDeletion() async -> Bool {
+        guard available, queue.current == nil else { return false }
+        healthSwitch.removed()
+        saveSwitch()
+        removal = nil
+        guard queue.removeRequested() else { return false }
+        return await removeNow()
+    }
+
     private func startRemove() {
-        guard let runner = makeRunner() else {
-            removal = HealthRemoval(removed: 0, failed: true)
-            workEnded()
-            return
+        Task { await removeNow() }
+    }
+
+    @discardableResult
+    private func removeNow() async -> Bool {
+        let result = await makeRunner()?.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
+        // After a removal without a failure nothing sent is left, so neither is the last run's time.
+        if !result.failed {
+            defaults.removeObject(forKey: Key.lastReport)
+            lastRun = nil
         }
-        Task {
-            let result = await runner.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
-            // After a removal without a failure nothing sent is left, so neither is the last run's time.
-            if !result.failed {
-                defaults.removeObject(forKey: Key.lastReport)
-                lastRun = nil
-            }
-            removal = result
-            refreshStatuses()
-            workEnded()
-        }
+        removal = result
+        refreshStatuses()
+        workEnded()
+        return !result.failed
     }
 }
