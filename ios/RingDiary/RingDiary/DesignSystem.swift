@@ -661,13 +661,34 @@ func quietGridLine(_ value: Double) -> some AxisContent {
     }
 }
 
+/// The labels of a time axis that fit: `AxisThinning` keeps every label, or every second, third, ...,
+/// so that none runs into the next at this text size on a chart `chartWidth` points wide (its y axis
+/// column included), measured on the widest of `names` in this view's font. The lines are drawn for every
+/// value either way.
+func thinnedLabels<T>(_ values: [T], positions: [Double], names: [String], chartWidth: CGFloat,
+                      text: AxisText) -> [T] {
+    let font = text.font
+    let widest = names.map { axisDateWidth($0, font: font) }.max() ?? 0
+    let step = AxisThinning.step(positions: positions, labelWidth: widest,
+                                 gap: NightAxis.labelGap, plotWidth: Double(chartWidth) - text.plotInset)
+    return AxisThinning.kept(values, step: step)
+}
+
 /// A time axis on the ring's clock every `hours` hours, labelled "00:00", "06:00", with a dashed
-/// vertical line at each label (they let the eye read across the stacked charts). A screenshot of the app
-/// shows each label starting just to the right of its line and running to the right.
-func clockAxis(every hours: Int) -> some AxisContent {
-    AxisMarks(values: .stride(by: .hour, count: hours, calendar: DashboardDates.calendar)) { value in
+/// vertical line at each hour (they let the eye read across the stacked charts). A screenshot of the app
+/// shows each label starting just to the right of its line and running to the right. At large text sizes
+/// only every second (or third...) line is labelled, so labels never run together; stacked charts of the
+/// same width make the same choice.
+@AxisContentBuilder
+func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText) -> some AxisContent {
+    let lines = NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)
+    let labels = thinnedLabels(lines, positions: lines.map { AxisThinning.position($0, in: domain) },
+                               names: ["00:00"], chartWidth: chartWidth, text: text)
+    AxisMarks(values: lines) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
+    }
+    AxisMarks(values: labels) { value in
         AxisValueLabel(centered: false, anchor: .top) {
             if let date = value.as(Date.self) {
                 Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)
@@ -682,14 +703,18 @@ func clockAxis(every hours: Int) -> some AxisContent {
 /// starts just to the right of its line, so the app asks for room before the right end of the plot
 /// ("07:00" for a night that ended at 07:10 showed as "…"), and none at the left end. Both night charts
 /// get the same domain, so their lines line up.
+/// At large text sizes the labels that are left also thin out (`thinnedLabels`), so none runs into the next.
 @AxisContentBuilder
-func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double) -> some AxisContent {
+func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double, chartWidth: CGFloat,
+                    text: AxisText) -> some AxisContent {
+    let room = NightAxis.labels(every: hours, domain: domain, calendar: DashboardDates.calendar, labelRoom: labelRoom)
+    let labels = thinnedLabels(room, positions: room.map { AxisThinning.position($0, in: domain) },
+                               names: ["00:00"], chartWidth: chartWidth, text: text)
     AxisMarks(values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
     }
-    AxisMarks(values: NightAxis.labels(every: hours, domain: domain, calendar: DashboardDates.calendar,
-                                       labelRoom: labelRoom)) { value in
+    AxisMarks(values: labels) { value in
         AxisValueLabel(centered: false, anchor: .top) {
             if let date = value.as(Date.self) {
                 Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)

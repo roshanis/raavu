@@ -106,3 +106,39 @@ public enum AxisColumn {
         return max(base, widest + 2)
     }
 }
+
+/// Which labels a time axis draws so that none runs into the next (Codex, issue 182: at large text sizes the
+/// wider y axis column left "00:00" 79 points wide with 71 points between six-hour lines). The lines all
+/// stay; only their labels thin out: every label from the first, or every second, third, and so on. The
+/// clock, night and battery axes start each label at its line and run it to the right.
+public enum AxisThinning {
+    /// The smallest step (1 is every label) at which labels that far apart are at least `labelWidth` +
+    /// `gap` points apart, for labels at `positions` (each a share of the plot's width, 0 to 1, in order) on
+    /// a plot `plotWidth` points wide. Every label (1) while the plot's width isn't known yet (0 or less, or
+    /// not a number), as before the first layout. Only the first (the count) when a label width, the gap or
+    /// a position isn't a finite number, or the width or gap is negative.
+    public static func step(positions: [Double], labelWidth: Double, gap: Double, plotWidth: Double) -> Int {
+        let count = positions.count
+        guard count > 1 else { return 1 }
+        guard plotWidth.isFinite, plotWidth > 0 else { return 1 }
+        guard labelWidth.isFinite, gap.isFinite, labelWidth >= 0, gap >= 0,
+              positions.allSatisfy(\.isFinite) else { return count }
+        let need = labelWidth + gap
+        for step in 1..<count {
+            let kept = stride(from: 0, to: count, by: step).map { positions[$0] }
+            if zip(kept, kept.dropFirst()).allSatisfy({ ($1 - $0) * plotWidth >= need }) { return step }
+        }
+        return count
+    }
+
+    /// Every `step`-th of `items`, from the first. A step below 1 counts as 1.
+    public static func kept<T>(_ items: [T], step: Int) -> [T] {
+        stride(from: 0, to: items.count, by: max(step, 1)).map { items[$0] }
+    }
+
+    /// The share of the domain at which `date` falls, for `step(positions:...)`.
+    public static func position(_ date: Date, in domain: ClosedRange<Date>) -> Double {
+        let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        return span > 0 ? date.timeIntervalSince(domain.lowerBound) / span : 0
+    }
+}

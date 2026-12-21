@@ -71,24 +71,27 @@ def test_both_night_charts_and_no_other_pass_a_label_room():
     assert re.search(r"@ScaledMetric\(relativeTo: \.caption2\) var axisLabelWidth: CGFloat = "
                      r"CGFloat\(NightAxis\.labelWidth\)", cards)
     assert "static let axis = Font.caption2.monospacedDigit()" in DESIGN
-    # The Through the day charts keep the plain clock axis.
-    assert "clockAxis(every: 6)" in cards
+    # The Through the day charts keep the clock axis (no label room; their labels thin out at large sizes).
+    assert "clockAxis(every: 6, domain: start...end, chartWidth: chartWidth, text: axisText)" in cards
 
 
 def test_night_clock_axis_draws_lines_and_labels_from_night_axis():
     design = code(DESIGN)
     start = design.index("func nightClockAxis(")
     assert design[:start].rstrip().endswith("@AxisContentBuilder")
-    assert "func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double) -> some AxisContent" \
-        in design
+    assert ("func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Double, chartWidth: CGFloat,\n"
+            "                    text: AxisText) -> some AxisContent") in design
     body = function(design, "nightClockAxis")
     marks = body.split("AxisMarks(")[1:]
     assert len(marks) == 2
     lines, labels = marks
     assert lines.startswith("values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar))")
     assert "AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))" in lines and "AxisValueLabel" not in lines
-    assert re.match(r"values: NightAxis\.labels\(every: hours, domain: domain, calendar: DashboardDates\.calendar,"
-                    r"\s*labelRoom: labelRoom\)\)", labels)
+    # The labels are NightAxis.labels, then thinned so no two touch at the chart's width and text size.
+    assert re.search(r"NightAxis\.labels\(every: hours, domain: domain, calendar: DashboardDates\.calendar,"
+                     r"\s*labelRoom: labelRoom\)", body)
+    assert "thinnedLabels(room," in body
+    assert labels.startswith("values: labels)")
     assert "AxisValueLabel(centered: false, anchor: .top)" in labels and "AxisGridLine" not in labels
     assert "Text(DashboardDates.clock(date)).font(DashFont.axis).foregroundStyle(Ink.secondary)" in labels
     # The plot's width is the chart's less text.plotInset (NightAxis.plotInset at the default text size, grown
@@ -148,7 +151,7 @@ def test_the_constants_are_the_figures_in_their_comments():
 def test_the_design_doc_gives_the_same_figures():
     width, gap, inset = constant("labelWidth"), constant("labelGap"), constant("plotInset")
     m = re.search(r"a (\d+)pt label \(grown with the text size\) and an (\d+)pt gap \(the (\d+)pt seen, plus (\d+)pt "
-                  r"to spare\), on a plot as wide as the chart less (\d+)pt \(the (\d+)pt label column and (\d+)pt "
+                  r"to spare\), on a plot as wide as the chart less (\d+)pt at the default text size \(the (\d+)pt label column and (\d+)pt "
                   r"beside it, where about (\d+\.\d)pt is seen\)", FLAT)
     assert m, "the Time axes sentence of docs/APP-DESIGN.md"
     w, g, seen, spare, i, column, beside = (int(x) for x in m.groups()[:7])

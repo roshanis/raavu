@@ -234,7 +234,8 @@ def test_the_dashboard_charts_use_the_rings_clock():
         assert "Calendar.current" not in code, name
         assert ".dateTime" not in code, name
         assert "unit: .hour" not in code and "unit: .day" not in code, name
-        for m in re.finditer(r"\.stride\(by:[^)]*\)", code):
+        # Hour marks come from a stride or from NightAxis.lines/labels; each names the ring's calendar.
+        for m in re.finditer(r"\.stride\(by:[^)]*\)|NightAxis\.(?:lines|labels)\([^)]*\)", code):
             strides += 1
             assert "calendar: DashboardDates.calendar" in m.group(0), (name, m.group(0))
     assert strides > 0   # clockAxis is still found, so the check above is not empty

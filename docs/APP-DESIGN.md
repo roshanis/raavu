@@ -294,6 +294,8 @@ func dashYAxis(_ ticks: [Double], format: @escaping (Double) -> String) -> some 
 }
 ```
 
+This was the first pass. Since 0.6.0 (issue 182) the label width is the shared column (`AxisText.columnWidth`, 40pt at the default text size, wider at large sizes) and labels shrink to 0.6 to fit; see `dashYAxis(_:text:format:)`.
+
 - **Lines:** `LineMark` with 2pt width and round cap and join, `.interpolationMethod(.monotone)`. Battery level is the only `.linear` line (charges
   are real jumps). No `catmullRom` anywhere.
 - **Gaps:** add `segment: Int` to `ChartPoint`, set in `DashboardDates.points` (a new segment whenever the gap to the previous sample is
@@ -752,9 +754,9 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     and running to the right. So the night charts (`nightClockAxis`) draw a dashed line at every even hour of their shared
     time domain (`NightAxis.lines`) and a label only at an hour with room for it before the right end of the plot, by the
     app's estimate (`NightAxis.labels`): a 30pt label (grown with the text size) and an 8pt gap (the 5pt seen, plus 3pt to
-    spare), on a plot as wide as the chart less 46pt (the 40pt label column and 6pt beside it, where about 4.4pt is seen).
+    spare), on a plot as wide as the chart less 46pt at the default text size (the 40pt label column and 6pt beside it, where about 4.4pt is seen); at large sizes the inset grows with the column (`AxisText.plotInset`).
     No room is asked at the left end.
-    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182; measured at each chart view's own `dynamicTypeSize` and Bold Text through `AxisText`; longer labels such as "7 h 30 m" shrink to 0.6 to fit), and
+    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182; measured at each chart view's own `dynamicTypeSize` and Bold Text through `AxisText`; longer labels such as "7 h 30 m" shrink to 0.6 to fit). The clock, night and battery time labels keep every dashed line but thin out to every second, third or fourth label when two would touch at the chart's width and text size (`AxisThinning`, measured with `thinnedLabels`), and
     both night charts share one time domain, so a stage sits right above the heart rate at the same moment.
   - *In progress:* one rule for every view (now `DashboardWording.activityInProgress`, by the time today's steps were
     read; at the time of this pass it was the clock now, `DashboardDates.nowHour()`). Today's Activity contributor bars are faded,
