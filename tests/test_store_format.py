@@ -185,13 +185,14 @@ def test_a_read_only_look_that_fails_falls_back_to_the_locked_check(tmp_path, mo
 
     def flaky(db):
         calls.append(1)
-        if len(calls) == 1:
+        if len(calls) <= 2:
             raise sqlite3.OperationalError("unable to open database file")
         return real(db)
 
     monkeypatch.setattr(store, "_check_format", flaky)
     store.connect(path).close()
-    assert len(calls) == 3   # the failed look, the private copy, then the locked check
+    # The in-place (immutable) look and the read-only look fail; the private copy, then the locked check.
+    assert len(calls) == 4
     raw = sqlite3.connect(path)
     raw.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
     raw.commit()
@@ -257,38 +258,124 @@ def test_a_newer_file_that_needs_recovery_is_refused_untouched(tmp_path):
     assert journal.read_bytes() == journal_before
 
 
-def test_a_newer_version_that_commits_while_this_one_waits_leaves_its_wal_alone(tmp_path):
-    """Codex's race: A (newer) holds the write lock and sets format 2 with a row; B (this version) reads
-    format 1 in its look and waits for the lock; A commits without a checkpoint. B refuses, and closing B
-    neither checkpoints into the main file nor removes the -wal file."""
-    import threading
-    import time
+_NEWER_WRITER = """
+import os, sqlite3, sys
+a = sqlite3.connect(sys.argv[1], isolation_level=None)
+a.execute("PRAGMA journal_mode=WAL")
+a.execute("PRAGMA wal_autocheckpoint=0")
+a.execute("BEGIN IMMEDIATE")
+a.execute(f"PRAGMA user_version = {int(sys.argv[2])}")
+a.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
+a.execute("COMMIT")
+os._exit(0)   # the newer version stops at once: no close, no checkpoint
+"""
 
+
+def _newer_version_commits(path):
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-c", _NEWER_WRITER, str(path), str(store.FORMAT_VERSION + 1)], check=True)
+
+
+@pytest.mark.parametrize("start_mode", ["wal", "delete"])
+def test_a_newer_version_that_commits_while_this_one_waits_leaves_its_wal_alone(tmp_path, monkeypatch, start_mode):
+    """Codex's race: B (this version) reads format 1 in its look; before B opens for writing, A (newer)
+    commits format 2 and a row into a -wal file and stops without a checkpoint, from a file already in WAL
+    mode or one A switched to WAL itself. B refuses, and closing B neither checkpoints into the main file
+    nor removes the -wal file. A runs at a fixed point (right after B's look), not after a sleep."""
     path = tmp_path / "ring.db"
     store.connect(path).close()
-    a = sqlite3.connect(path, isolation_level=None)
-    a.execute("PRAGMA journal_mode=WAL")
-    a.execute("PRAGMA wal_autocheckpoint=0")
-    a.execute("BEGIN IMMEDIATE")
-    a.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
-    a.execute("INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-01-01T00:00', 60)")
-    outcome = []
+    raw = sqlite3.connect(path, isolation_level=None)
+    raw.execute(f"PRAGMA journal_mode={start_mode}")
+    raw.close()
+    seen = {}
+    real = store._preflight
 
-    def b():
-        try:
-            store.connect(path).close()
-            outcome.append("opened")
-        except store.NewerFormatError:
-            outcome.append("refused")
+    def look_then_newer_commits(p):
+        look = real(p)
+        assert store.stored_format(look) == store.FORMAT_VERSION
+        _newer_version_commits(p)
+        seen["main"] = path.read_bytes()
+        seen["wal"] = path.with_name("ring.db-wal").read_bytes()
+        return look
 
-    main_before = path.read_bytes()
-    t = threading.Thread(target=b)
-    t.start()
-    time.sleep(0.5)     # B has looked (format 1) and waits for the lock
-    a.execute("COMMIT")
-    a.close()           # A exits at once, without a checkpoint (B is still open)
-    t.join(30)
-    assert outcome == ["refused"]
-    assert path.read_bytes() == main_before
-    assert path.with_name("ring.db-wal").exists() and path.with_name("ring.db-wal").stat().st_size > 0
+    monkeypatch.setattr(store, "_preflight", look_then_newer_commits)
+    with pytest.raises(store.NewerFormatError):
+        store.connect(path)
+    assert len(seen["wal"]) > 0
+    assert path.read_bytes() == seen["main"]
+    assert path.with_name("ring.db-wal").read_bytes() == seen["wal"]
+    monkeypatch.setattr(store, "_preflight", real)
+    with pytest.raises(store.NewerFormatError):   # and it is still refused next time, from the -wal
+        store.connect(path)
 
+
+def test_refusing_a_cleanly_closed_newer_file_adds_no_file_beside_it(tmp_path):
+    """Codex: a read-only look at a WAL file can create an empty -wal and a -shm. A cleanly closed file is
+    read in place with an immutable open, so refusing it leaves the folder exactly as it was."""
+    path = tmp_path / "ring.db"
+    db = store.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute(f"PRAGMA user_version = {store.FORMAT_VERSION + 1}")
+    db.commit()
+    db.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert sorted(before) == ["ring.db"]
+    with pytest.raises(store.NewerFormatError):
+        store.connect(path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("fails", ["ring.db", "ring.db-journal"])
+def test_when_the_private_copy_fails_the_original_is_never_opened_for_writing(tmp_path, monkeypatch, fails):
+    """Codex: a probe that couldn't be made (no room, say) went on to the read/write open, which played the
+    journal back into the original. Now the format is unknown, the file is refused and nothing changes."""
+    import shutil
+
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION + 1)
+    journal = path.with_name("ring.db-journal")
+    main_before, journal_before = path.read_bytes(), journal.read_bytes()
+    real = shutil.copyfile
+
+    def full_disk(src, dst, *a, **k):
+        if Path(src).name == fails:
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(shutil, "copyfile", full_disk)
+    with pytest.raises(store.FormatUnknownError):
+        store.connect(path)
+    assert path.read_bytes() == main_before and journal.read_bytes() == journal_before
+
+
+def test_when_the_private_copy_cant_be_read_the_original_is_never_opened_for_writing(tmp_path, monkeypatch):
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION)
+    journal = path.with_name("ring.db-journal")
+    main_before, journal_before = path.read_bytes(), journal.read_bytes()
+    real = store._check_format
+    calls = []
+
+    def unreadable(db):
+        calls.append(1)
+        if len(calls) == 2:   # the private copy (the first is the read-only look, which needs recovery)
+            raise sqlite3.DatabaseError("disk I/O error")
+        return real(db)
+
+    monkeypatch.setattr(store, "_check_format", unreadable)
+    with pytest.raises(store.FormatUnknownError):
+        store.connect(path)
+    assert path.read_bytes() == main_before and journal.read_bytes() == journal_before
+
+
+def test_a_file_opened_through_a_link_is_probed_by_content(tmp_path):
+    """Codex: a link copied as a link led the probe back to the original. The copy is made from the file
+    the link points to, with that file's journal."""
+    path = _hot_journal_copy(tmp_path, store.FORMAT_VERSION + 1)
+    journal = path.with_name("ring.db-journal")
+    main_before, journal_before = path.read_bytes(), journal.read_bytes()
+    link = tmp_path / "link.db"
+    link.symlink_to(path)
+    with pytest.raises(store.NewerFormatError):
+        store.connect(link)
+    assert path.read_bytes() == main_before and journal.read_bytes() == journal_before
