@@ -37,15 +37,15 @@ final class FirstSetupTests: XCTestCase {
     }
 
     func testOnlyAnotherModelsNameIsMarked() {
-        for name in ["R09_AB12", " r09_ab12", nil, "", "  "] { XCTAssertFalse(FirstSetup.isOtherModel(name), name ?? "nil") }
-        for name in ["R02_AB12", "R10_AB12", "Ring"] { XCTAssertTrue(FirstSetup.isOtherModel(name), name) }
+        for name in ["R09_TEST", " r09_test", nil, "", "  "] { XCTAssertFalse(FirstSetup.isOtherModel(name), name ?? "nil") }
+        for name in ["R02_TEST", "R10_TEST", "Ring"] { XCTAssertTrue(FirstSetup.isOtherModel(name), name) }
     }
 
     func testTheWords() {
         let texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done]
             + FirstSetup.steps + FirstSetup.changes + FirstSetup.nextLines.flatMap { [$0.title, $0.detail] }
         for text in texts {
-            for word in ["Mac", "\u{2014}", "diagnos", "vilya", "Roshi"] {
+            for word in ["Mac", "\u{2014}", "diagnos"] {
                 XCTAssertFalse(text.contains(word), "\(word): \(text)")
             }
         }

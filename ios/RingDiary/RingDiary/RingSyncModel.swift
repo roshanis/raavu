@@ -1901,31 +1901,6 @@ final class RingSyncModel: ObservableObject {
     // MARK: sample mode
 
 #if DEBUG && targetEnvironment(simulator)
-    /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
-    private func loadDemoSetup(_ screen: String) {
-        let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
-        setupStep = screen == "next" ? .next : .ring
-        switch screen {
-        case "ring":
-            searched = true
-            candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
-        case "connecting":
-            isFinding = true
-            connectingTo = sample
-        case "failed":
-            searched = true
-            candidates = [sample]
-            message = RingWording.couldNotConnect(to: sample.name, keeping: nil)
-        case "syncing":
-            ringName = sample.name
-            syncFraction = 0.36
-            syncStageLabel = SyncStageKind.progressLabel(.sleep, done: 12, of: 33)
-        default:
-            ringName = sample.name
-            loggingIsOn = true
-        }
-    }
-
     /// Made-up values for the screenshots job: a sample ring, a sync at 07:42, an import's counts.
     /// With RING_DIARY_DEMO_DB the phone reads that synthetic database (tools/make_screenshot_data.py)
     /// like its own, so every dashboard card has data; RING_DIARY_DEMO_SCREEN=mac then shows the Mac's
@@ -1982,6 +1957,31 @@ final class RingSyncModel: ObservableObject {
             phoneSummary = sample
             phoneHasToday = true
             phoneHasData = true
+        }
+    }
+
+    /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
+    private func loadDemoSetup(_ screen: String) {
+        let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
+        setupStep = screen == "next" ? .next : .ring
+        switch screen {
+        case "ring":
+            searched = true
+            candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
+        case "connecting":
+            isFinding = true
+            connectingTo = sample
+        case "failed":
+            searched = true
+            candidates = [sample]
+            message = RingWording.couldNotConnect(to: sample.name, keeping: nil)
+        case "syncing":
+            ringName = sample.name
+            syncFraction = 0.36
+            syncStageLabel = SyncStageKind.progressLabel(.sleep, done: 12, of: 33)
+        default:
+            ringName = sample.name
+            loggingIsOn = true
         }
     }
 #endif
