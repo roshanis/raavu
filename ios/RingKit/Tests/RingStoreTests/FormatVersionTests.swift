@@ -143,12 +143,18 @@ final class FormatVersionTests: XCTestCase {
         let writer = try SQLiteConnection(path: live)
         try writer.execute("PRAGMA journal_mode = DELETE")
         try writer.execute(SQL(trusted: "PRAGMA user_version = \(format)"))
+        // Antigravity: on Apple's SQLite many small rows never spilled, so the journal wasn't hot. Larger
+        // rows and cache_spill force dirty pages into the main file before the commit.
         try writer.execute("PRAGMA cache_size = 1")
+        try writer.execute("PRAGMA cache_spill = 1")
         try writer.execute("BEGIN IMMEDIATE")
-        for i in 0..<3000 {
-            try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-02-01T\(i)', 61)"))
+        let filler = String(repeating: "x", count: 200)
+        for i in 0..<500 {
+            try writer.execute(SQL(trusted: "INSERT INTO samples (kind, ts, value) VALUES ('hr', '2026-02-01T\(i)\(filler)', 61)"))
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: live + "-journal"))
+        // A hot journal starts with SQLite's journal header; a journal of zeros is not hot.
+        let header = try ImportFixtures.bytes(live + "-journal").prefix(8)
+        XCTAssertEqual(Array(header), [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7], "the journal is not hot")
         let copy = path("\(name).db")
         try FileManager.default.copyItem(atPath: live, toPath: copy)
         try FileManager.default.copyItem(atPath: live + "-journal", toPath: copy + "-journal")

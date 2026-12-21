@@ -18,7 +18,8 @@ public enum AskModelUse {
         switchOn && availability == .available
     }
 
-    /// The model's suggestion for a typed question, with the reason code the sheet logs: the model is asked
+    /// The model's suggestion for a typed question, with a reason code (the sheet uses only the
+    /// suggestion; the code is for tests and a Debug log): the model is asked
     /// (`model`, given at most 300 characters) only when `asksModel` says so, and once. A failure is
     /// named by `reason` (the app maps the model's errors and its time limit). The app passes Apple's
     /// model; the tests pass a made-up one.
