@@ -9,7 +9,7 @@ import RingTime
 
 /// A small JSON file with one date. No readings, and nothing about what was sent or removed.
 public struct HealthKept: Equatable, Sendable {
-    /// The last day (a night by its wake day) that is left alone, or nil when there is nothing to leave alone.
+    /// The last day (a night by its wake day) that is left alone, or nil when nothing is noted yet.
     public private(set) var through: RingDay?
 
     public init(through: RingDay? = nil) { self.through = through }
@@ -81,14 +81,25 @@ public struct HealthKept: Equatable, Sendable {
         }
     }
 
-    /// The note for an export. When there is none and `ledger` tells of nothing sent, this is the first export of this
-    /// install, and an earlier one may have left entries in Health that this app can't see. It can have made them only up
-    /// to the day this one was installed, so that day (`installed`, or `today` when it isn't known or is later) is noted,
-    /// before anything is sent. A ledger with sent entries is an install that was sending already: nothing changes for it.
-    public static func forExport(_ url: URL, ledger: HealthLedger, installed: RingDay?, today: RingDay) throws -> HealthKept {
+    /// An install that starts with no data yet: an earlier one may have left entries in Health that this app can't see,
+    /// made up to `today` at the latest. So today is noted. A note that is there stays (Delete all my data's is later).
+    public static func noteInstall(_ url: URL, today: RingDay) throws {
+        guard try load(url, today: today).through == nil else { return }
+        try HealthKept(through: today).write(url)
+    }
+
+    /// Before every day this app can send: nothing is left alone, and that is decided for good.
+    static let beforeAll = RingDay(iso: "2000-01-01")!
+
+    /// The note for an export or a removal, made when there is none. That is an install from before this rule, or one whose
+    /// `noteInstall` failed. With rows in the ledger, marks too, it was sending already and goes on as before. With none, an
+    /// earlier install may have sent up to the day its database was made (`installed`, or `today` when that isn't known or
+    /// is later), with two days more because that day is told in the time zone the phone is in now. Noted before the ledger
+    /// changes: later it can no longer tell the two apart.
+    public static func decide(_ url: URL, ledger: HealthLedger, installed: RingDay?, today: RingDay) throws -> HealthKept {
         let kept = try load(url, today: today)
-        guard kept.through == nil, try ledger.holdsOnlyMarks() else { return kept }
-        let first = HealthKept(through: min(installed ?? today, today))
+        guard kept.through == nil else { return kept }
+        let first = HealthKept(through: try ledger.isEmpty() ? last(min(installed ?? today, today)) : beforeAll)
         try first.write(url)
         return first
     }

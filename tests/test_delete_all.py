@@ -170,8 +170,14 @@ def test_the_health_record_is_opened_only_as_a_file_in_its_own_folder():
     # Every export goes by the note, with the day this install made its database.
     assert "let kept = try? kept(ledger, today: window.upperBound)" in _function(runner, "func run(store: PhoneRingStore")
     assert "kept: kept," in runner and "HealthKept.load(" not in runner
-    assert "HealthKept.forExport(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)" in runner
+    assert "HealthKept.decide(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)" in runner
     assert '"ring.db"' in _function(runner, "private static func installed()")
+    # A new install notes its day before it makes its database; a removal decides before it empties the record.
+    opened = _function(_code(APP / "PhoneRingStore.swift"), "static func open() throws")
+    assert (opened.index("if !FileManager.default.fileExists(atPath: file.path) { HealthExportRunner.noteInstall() }")
+            < opened.index("RingHistory(path: file.path)"))
+    remove = _function(runner, "func remove(now: Date) async")
+    assert remove.index("if let ledger { _ = try? kept(ledger, today: window.upperBound) }") < remove.index("HealthExporter.removeAll(")
     # Every outcome of the removal reaches the page and the card.
     remove = _function(runner, "func remove(now: Date) async")
     for outcome in ("result.failed", "refused.contains(.sleep)", "refused.contains(.steps)", "foundNone.contains(.sleep)",

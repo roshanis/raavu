@@ -412,7 +412,7 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(result.removed, 8)
         // Steps failed: their rows and samples stay. Sleep went on: removed from Health and the ledger.
         XCTAssertEqual(try ledgerRows().map(\.syncID), stepsRows.map(\.syncID))
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
+        XCTAssertEqual(try marked().count, try ledgerRows().count)
         XCTAssertEqual(writer.samples.map(\.kind), [.steps, .steps, .steps])
         // Trying again removes the rest.
         let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
@@ -565,14 +565,15 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(writer.stored, before)
     }
 
-    /// What the first export of an install leaves alone (`HealthKept.forExport`), with the note's own file.
-    private func firstNote(installed: RingDay?, today: RingDay = E.d19) throws -> HealthKept {
-        try HealthKept.forExport(note, ledger: ledger, installed: installed, today: today)
+    /// What an export goes by when the app asks for it, with the note's own file.
+    private func decided(installed: RingDay?, today: RingDay = E.d19) throws -> HealthKept {
+        try HealthKept.decide(note, ledger: ledger, installed: installed, today: today)
     }
 
     /// The app was deleted from the phone and installed again: ledger, high-water mark and note are gone. Whatever an
     /// earlier install sent up to that day stays as it is: with an empty history, with one that the ring or a backup
-    /// brought back in another shape, with failed saves and deletes, and with a phone clock that was set back.
+    /// brought back in another shape, with failed saves and deletes, with a phone clock that was set back, and
+    /// in a time zone where the database looks a day older.
     func test_D8_anAppInstalledAgainLeavesWhatAnEarlierInstallSent() async throws {
         for applying in [false, true] {
             for failing in 0...6 {
@@ -588,47 +589,66 @@ final class HealthExporterTests: XCTestCase {
                 writer.seed(Array(before.values))
                 ledger = try HealthLedger.inMemory()
                 high = MemoryHighWater(writer: writer)
+                try HealthKept.noteInstall(note, today: E.d18)
                 if failing > 0 { failCall(failing, applying: applying) }
                 let empty = E.rows(steps: [], nights: [:])
                 for (n, rows) in [empty, E.rows(nights: [:]), changed, E.base, empty, reread].enumerated() {
-                    _ = await run(rows, kept: try firstNote(installed: E.d18, today: E.d19))
+                    _ = await run(rows, kept: try decided(installed: E.d17))
                     XCTAssertEqual(writer.stored.filter { $0.value.day <= E.d18 }, before, "\(applying) \(failing) \(n)")
                 }
                 // Later days are this install's own, and end as the last history says.
                 writer.failOnCall = nil
-                _ = await run(E.base, kept: try firstNote(installed: E.d18))
+                _ = await run(E.base, kept: try decided(installed: E.d17))
                 XCTAssertEqual(E.content(writer.samples.filter { $0.day > E.d18 }),
                                E.content(E.wanted(E.base).samples.filter { $0.day > E.d18 }))
             }
         }
     }
 
-    /// The day is noted once, before anything is sent. It is never after today, and it is today when nobody knows it. An
-    /// install that sent before gets no note, and a note that is there stays.
-    func test_D8_theFirstExportNotesTheDayOfTheInstall() async throws {
-        XCTAssertEqual(try firstNote(installed: E.d17).through, E.d17)
-        XCTAssertEqual(HealthKept.peek(note)?.through, E.d17)
-        XCTAssertEqual(try firstNote(installed: E.d18).through, E.d17, "noted before")
-        for installed in [nil, E.d19, E.d19.adding(days: 5)] {
+    /// A new install notes its day at once and once. Where that failed, the first export notes two days more than the
+    /// database's day, or than today when that isn't known or is later.
+    func test_D8_anInstallNotesItsDayOnce() throws {
+        try HealthKept.noteInstall(note, today: E.d17)
+        try HealthKept.noteInstall(note, today: E.d19)
+        for installed in [nil, E.d18, E.d19] { XCTAssertEqual(try decided(installed: installed).through, E.d17) }
+        for (installed, day) in [(E.d17, E.d19), (nil, E.d19.adding(days: 2)), (E.d19.adding(days: 5), E.d19.adding(days: 2))] {
             try FileManager.default.removeItem(at: note)
-            XCTAssertEqual(try firstNote(installed: installed).through, E.d19)
+            XCTAssertEqual(try decided(installed: installed).through, day)
+            XCTAssertEqual(HealthKept.peek(note)?.through, day)
         }
-        // Marks alone tell of nothing sent.
-        try FileManager.default.removeItem(at: note)
-        failCall(1)
-        _ = await run()
-        XCTAssertFalse(try ledger.isEmpty())
-        XCTAssertEqual(try firstNote(installed: E.d17).through, E.d17)
-        // Sent before this rule came: as always.
-        try FileManager.default.removeItem(at: note)
-        writer.failOnCall = nil
-        _ = await run()
-        XCTAssertNil(try firstNote(installed: E.d17).through)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
+        // After Delete all my data the next database is no new install: its later day stays.
+        try remember(ledger: false)
+        try HealthKept.noteInstall(note, today: E.d19)
+        XCTAssertEqual(try noted().through, E.d19.adding(days: 2))
         // Where the note can't be written, nothing may be sent.
-        ledger = try HealthLedger.inMemory()
         note = folder.appendingPathComponent("missing/health-kept.json")
-        XCTAssertThrowsError(try firstNote(installed: E.d17))
+        XCTAssertThrowsError(try decided(installed: E.d17))
+    }
+
+    /// A phone that was sending before this rule came, with one night recorded and installed that same day. A correction, a
+    /// removal by identifiers or a whole one is cut short at any call: it stays a phone that sends as before.
+    func test_D8_aPhoneThatWasSendingGoesOnAsBefore() async throws {
+        let old = E.rows(steps: [], nights: [E.d18: E.night18]), new = E.rows(steps: [], nights: [E.d18: E.night18Reread])
+        for removes in [false, true] {
+            for (failing, applying) in (0...3).flatMap({ n in [false, true].map { (n, $0) } }) {
+                writer = FakeHealthWriter()
+                ledger = try HealthLedger.inMemory()
+                high = MemoryHighWater(writer: writer)
+                try? FileManager.default.removeItem(at: note)
+                _ = await run(old)
+                if failing > 0 { failCall(failing, applying: applying) }
+                let kept = try decided(installed: E.d18)
+                if removes { _ = await removeAll() } else { _ = await run(new, kept: kept) }
+                writer.failOnCall = nil
+                _ = await run(new, kept: try decided(installed: E.d18))
+                XCTAssertEqual(E.content(writer.samples), E.content(E.wanted(new).samples), "\(removes) \(failing) \(applying)")
+            }
+        }
+        // Only marks when the update comes: it had begun to send.
+        failCall(1)
+        _ = await run(old)
+        try FileManager.default.removeItem(at: note)
+        XCTAssertFalse(try decided(installed: E.d18).covers(E.d17))
     }
 
     func test_D8_daysAfterTheNoteAreSentAsAlways() async throws {
@@ -974,9 +994,9 @@ final class HealthExporterTests: XCTestCase {
         writer.bySource = .findsNothing
         let result = await removeAll()
         XCTAssertEqual(result.byIDOnly, E.both)
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
         XCTAssertFalse(try ledger.isEmpty())
-        _ = await run()
+        XCTAssertEqual(try marked().count, try ledgerRows().count)
+        _ = await run(E.base, kept: try decided(installed: E.d17))
         XCTAssertEqual(E.content(writer.samples), E.content(E.wanted(E.base).samples))
     }
 
@@ -1268,6 +1288,6 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertTrue(writer.stored.isEmpty)
         // Marks: known as sent once, never as still there.
         XCTAssertEqual(try ledger.allSyncIDs(), sent)
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
+        XCTAssertEqual(try marked().count, try ledgerRows().count)
     }
 }
