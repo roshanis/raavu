@@ -10,9 +10,8 @@ Labels (as stored in raw_packets):
                         the moment the reply arrived (not the sync start)
   held:<label>          kept raw only, never decoded, live or on a re-parse: the
                         phone holds an HRV, stress or V2 reply when the ring's date
-                        its "days ago" counts from was not certain (issue 191). One
-                        dated later in the same sync is stored again under its own
-                        label. Any other unknown kind is likewise kept raw and writes nothing.
+                        its "days ago" counts from was not certain (issue 191).
+                        Any other unknown kind is likewise kept raw and writes nothing.
 
 Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of
 the phone's when the reply began to arrive (synced_at, read with the same instant). The phone writes it only when it is not zero, after

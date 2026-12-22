@@ -1,35 +1,45 @@
 // RingHealth: what the phone keeps about the ring's clock between syncs (issue 191): the clock-set log
-// (`ClockSetLog`), the day of the last clock set the ring took and the UTC offset its clock keeps. Pure, so the
-// app's handling of each clock write (written, then settled) is tested as one sequence; the app keeps the three in
-// its own UserDefaults (the log under `ClockSetLog.key`, the others under its clock keys).
+// (`ClockSetLog`), the day of the last clock set the ring took, the UTC offset it had, and whether the ring's clock
+// is known to keep that offset. Pure, so the app's handling of each clock write (written, then settled) is tested as
+// one sequence; the app keeps them in its own UserDefaults (the log under `ClockSetLog.key`, the others under its
+// clock keys).
 import RingTime
 
 public struct RingClockMemory: Equatable, Sendable {
     /// The clock-set log's texts, oldest first.
     public var log: [String]
-    /// "YYYY-MM-DD" of the last clock set the ring took; nil: the next full sync sets the clock again.
+    /// "YYYY-MM-DD" of the last clock set the ring took.
     public var day: String?
-    /// The UTC offset the ring's clock is taken to keep; nil when none is known.
+    /// The phone's UTC offset at that clock set.
     public var offsetSeconds: Int?
+    /// The ring's clock may keep another zone than `offsetSeconds`: another ring was chosen, or a clock set with
+    /// another offset got no clear answer. A full or today-only sync then sets the clock again.
+    public var zoneOpen: Bool
 
-    public init(log: [String] = [], day: String? = nil, offsetSeconds: Int? = nil) {
+    public init(log: [String] = [], day: String? = nil, offsetSeconds: Int? = nil, zoneOpen: Bool = false) {
         self.log = log
         self.day = day
         self.offsetSeconds = offsetSeconds
+        self.zoneOpen = zoneOpen
     }
 
-    /// After a clock write the sync passed on: `wall` and `offset` are what it wrote, `kept` what to keep
-    /// (`ClockWrite.kept`). The log's seed from the day and offset kept before the log existed
-    /// (`ClockSetLog.recording`) is taken in at the first write passed on, before these change; the write itself goes
-    /// in once the ring took it.
-    public func applying(wall: WallSecond, offset: Int?,
-                         kept: (day: String?, offsetSeconds: Int?, log: Bool)) -> RingClockMemory {
-        var log = self.log
+    /// The UTC offset the ring's clock keeps; nil when it is not known.
+    public var ringOffsetSeconds: Int? { zoneOpen ? nil : offsetSeconds }
+
+    /// What to keep after a clock write, from what was kept before that write (not from what an earlier callback of the
+    /// same write left): `wall` and `offset` are what it wrote, `kept` is `ClockWrite.kept`. A set the ring took goes
+    /// in the log as `ClockSetLog.recording` puts it, with its day and offset. One it rejected changes nothing, and
+    /// one with no answer only opens the zone, unless it wrote the offset the ring's clock keeps already.
+    public func applying(wall: WallSecond, offset: Int?, kept: (took: Bool, sure: Bool)) -> RingClockMemory {
+        var out = self
+        if !kept.sure { out.zoneOpen = ringOffsetSeconds == nil || ringOffsetSeconds != offset }
+        guard kept.took else { return out }
+        if kept.sure { out.zoneOpen = false }
         if let entry = offset.flatMap({ ClockSet(wall: wall, secondsFromGMT: $0) }) {
-            let after = ClockSetLog.recording(entry, to: log, lastSetDay: day, lastSetOffset: offsetSeconds)
-            // Not taken, or no answer yet: the seed alone, if one went in.
-            log = kept.log ? after : log.isEmpty ? Array(after.dropLast()) : log
+            out.log = ClockSetLog.recording(entry, to: log, lastSetDay: day, lastSetOffset: offsetSeconds)
         }
-        return RingClockMemory(log: log, day: kept.day, offsetSeconds: kept.offsetSeconds)
+        out.day = wall.minute.ringDay.iso
+        out.offsetSeconds = offset
+        return out
     }
 }

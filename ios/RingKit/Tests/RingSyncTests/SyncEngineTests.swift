@@ -533,17 +533,16 @@ final class SyncEngineTests: XCTestCase {
     }
 
     func testReadingTheNightAgainNeverSetsTheClockByItself() async throws {
-        // The phone's build is owner for the clock set alone. Only the whole full pull lets the clock be
-        // set (issue 191): a today-only sync that is due to set it does not, even with its history whole
-        // and the night read again; the guard refuses it ("history first") and the sync is complete...
+        // The phone's build is owner for the clock set alone. A today-only sync that is due to set the
+        // clock sets it after its history came in whole, with the night read again or not...
         let fine = try SyncHarness(build: .owner, marker: .owner, settingsWrites: false)
         let set = await fine.run(SyncOptions(scope: .todayOnly, setClock: true, rereadNight: true))
         XCTAssertEqual(set.outcome, .complete)
-        XCTAssertNil(set.clockSetTo)
-        XCTAssertEqual(fine.fake.commands.filter(isSetTime).count, 0)
-        XCTAssertEqual(set.refusals.first?.refusal.kind, .needsHistoryFirst)
-        // ...nor when the sleep request it added got no answer. The sync itself is complete (the sleep
-        // request is an extra of it), and the next whole full pull sets the clock.
+        XCTAssertNotNil(set.clockSetTo)
+        XCTAssertEqual(fine.fake.commands.filter(isSetTime).count, 1)
+        // ...and not when the sleep request it added got no answer: not every reply that was asked for
+        // is in, so the guard refuses the clock and nothing is written. The sync itself is complete (the
+        // sleep request is an extra of it), and the next whole sync sets the clock.
         let h = try SyncHarness(build: .owner, marker: .owner, settingsWrites: false)
         h.fake.script(.v2(.sleep), [])
         let result = await h.run(SyncOptions(scope: .todayOnly, setClock: true, rereadNight: true))

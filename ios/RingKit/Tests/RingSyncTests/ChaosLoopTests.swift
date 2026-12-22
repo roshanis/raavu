@@ -237,25 +237,23 @@ final class ChaosLoopTests: XCTestCase {
 
     /// Issue 191 (Codex on PR 192): the clock set's wall time and the phone's offset are read together and
     /// passed on as written, then again as the ring's answer settles it: acknowledged, sent with no reply
-    /// (the usual; settled after the last request), rejected (an error reply, also one that comes after the
-    /// set's own wait, during the battery read), or unknown (cancel, also during the battery read with the
-    /// rejection already waiting; disconnect; timeout). The phone keeps
-    /// both callbacks as the app does (`RingClockMemory`, starting from the two keys an older app kept and
-    /// an empty log): the older keys' seed goes in the log at the first write, and a set the ring took after
-    /// it. What it keeps is then the zone the next sync dates by: after a rejection the ring still keeps its
-    /// old zone, so the next sync must still date every reading right; after the others, the new one.
+    /// (the usual), rejected (an error reply, also one that comes after the set's own wait, during the battery
+    /// read), or unknown (cancel, disconnect, timeout). A sync cut off at the battery read keeps a silent set, but
+    /// leaves the zone open. The phone keeps every callback as the app does (`RingClockMemory`, starting from the
+    /// two keys an older app kept and an empty log), and the next sync dates by what that leaves.
     func test_clockWrite_eachOutcomeAndTheNextSyncDatesRight() async throws {
         let reference = try await ChaosWorld.referenceState()
         let east = 17 * 3600   // the phone flew from UTC-6 to UTC+11 since the last clock set: its date is a day on
         let old = ChaosWorld.ringOffset(for: Int64(east))
-        let ways: [(name: String, outcome: ClockWrite.Outcome, reply: [FakeRing.Reply]?, cancel: RingCommand?)] = [
-            ("acknowledged", .acknowledged, [.uart(SyntheticRing.packet(RingCommandID.setTime, []))], nil),
-            ("silent", .sent, nil, nil),
-            ("rejected", .rejected, [.uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
-            ("rejected late", .rejected, [.pause(.seconds(1)), .uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
-            ("cancelled", .unconfirmed, nil, .setTime(SyncFixture.start, language: .english)),
-            ("cancelled at the battery read", .unconfirmed, [.pause(.seconds(1)), .uart(SyntheticRing.errorReply(RingCommandID.setTime))], .battery),
-            ("disconnected", .unconfirmed, [.disconnect("chaos: gone after the clock set")], nil)]
+        let ways: [(name: String, outcomes: [ClockWrite.Outcome], reply: [FakeRing.Reply]?, cancel: RingCommand?)] = [
+            ("acknowledged", [.sending, .acknowledged], [.uart(SyntheticRing.packet(RingCommandID.setTime, []))], nil),
+            ("silent", [.sending, .silent, .sent], nil, nil),
+            ("rejected", [.sending, .rejected], [.uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
+            ("rejected late", [.sending, .silent, .rejected], [.pause(.seconds(1)), .uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
+            ("cancelled", [.sending, .unconfirmed], nil, .setTime(SyncFixture.start, language: .english)),
+            ("silent, cancelled at the battery read", [.sending, .silent], nil, .battery),
+            ("rejected late, cancelled before it is read", [.sending, .silent], [.pause(.seconds(1)), .uart(SyntheticRing.errorReply(RingCommandID.setTime))], .battery),
+            ("disconnected", [.sending, .unconfirmed], [.disconnect("chaos: gone after the clock set")], nil)]
         for way in ways {
             let world = try ChaosWorld(round: 9300)
             defer { world.removeFiles() }
@@ -280,47 +278,48 @@ final class ChaosLoopTests: XCTestCase {
             fake.onWrite = nil
             let at = way.name
             let writes = seen.all
-            XCTAssertEqual(writes.map(\.outcome), [.sending, way.outcome], "\(at): passed on as written, then settled once")
+            XCTAssertEqual(writes.map(\.outcome), way.outcomes, "\(at): passed on as written, then as settled")
             XCTAssertEqual(writes.first?.offsetSeconds, old + east, "\(at): the phone's offset with the wall")
             XCTAssertEqual(writes.first?.previousOffsetSeconds, old, at)
             XCTAssertEqual(result.clockWrite, writes.last, "\(at): the result carries the same")
-            let took = way.outcome == .acknowledged || way.outcome == .sent
-            let kept = try XCTUnwrap(writes.last).kept
-            XCTAssertEqual(kept.offsetSeconds, way.outcome == .rejected ? old : old + east, "\(at): zone kept")
-            XCTAssertEqual(kept.log, took, "\(at): logged")
-            XCTAssertEqual(kept.day == nil, !took, "\(at): day cleared, so the next full sync sets the clock")
-            // As the app keeps both callbacks: the seed first, then the set if the ring took it.
+            // As the app keeps every callback. A set the ring took, also a silent one whose sync was then cut off, is
+            // the last clock set and in the log, after the older keys' seed. Otherwise all is as it was before, so
+            // the clock is still due and the seed can still go in.
+            let last = try XCTUnwrap(way.outcomes.last)
+            let took = [.acknowledged, .silent, .sent].contains(last)
+            let sure = [.acknowledged, .sent, .rejected].contains(last)
             let memory = seen.memory
             let seed = try XCTUnwrap(ClockSetLog.seed(lastSetDay: legacy.day, lastSetOffset: legacy.offsetSeconds))
             let written = try XCTUnwrap(writes.first)
             let entry = try XCTUnwrap(ClockSet(wall: written.wall, secondsFromGMT: old + east))
-            XCTAssertEqual(memory.log, took ? [seed.text, entry.text] : [seed.text], "\(at): the log")
-            XCTAssertEqual(memory.offsetSeconds, kept.offsetSeconds, "\(at): the offset key")
-            XCTAssertEqual(memory.day, took ? written.wall.minute.ringDay.iso : nil, "\(at): the day key")
-            if !took {
-                XCTAssertNil(result.clockSetTo, "\(at): no clock set reported")
-                XCTAssertNotEqual(result.outcome, .complete, "\(at): the next sync is a full pull again")
-            }
+            XCTAssertEqual(memory, took
+                ? RingClockMemory(log: [seed.text, entry.text], day: written.wall.minute.ringDay.iso, offsetSeconds: old + east, zoneOpen: !sure)
+                : RingClockMemory(log: [], day: legacy.day, offsetSeconds: old, zoneOpen: !sure), at)
+            XCTAssertEqual(memory.ringOffsetSeconds, !sure ? nil : took ? old + east : old, "\(at): the ring's zone")
+            XCTAssertEqual(result.clockSetTo, took ? written.wall : nil, "\(at): the clock set reported")
+            XCTAssertEqual(result.outcome == .complete, took && sure, at)
 
-            // The next sync on a fresh phone that holds only `kept`, the phone still 3 hours east. The ring
-            // keeps the old zone after a rejection, the new one otherwise (for "unconfirmed", the likely
-            // case: the write went out). Every reading must land on its own date.
-            let ringNow = way.outcome == .rejected ? old : old + east
-            let next = try ChaosWorld(round: 9310)
-            defer { next.removeFiles() }
-            next.phoneShift.reset()
-            next.phoneShift.seconds = Int64(old + east - ringNow) + 300
-            let synced = await next.engine(ringOffset: kept.offsetSeconds, phoneBase: ringNow).run()
-            XCTAssertEqual(synced.outcome, .complete, "\(at): the next sync")
-            let state = try ChaosState.read(next.history.database)
-            XCTAssertEqual(state.samples, reference.samples, "\(at): the next sync's readings")
-            XCTAssertEqual(state.nights, reference.nights, "\(at): the next sync's nights")
+            // The next sync on a fresh phone that holds only that. The ring keeps the old zone after a rejection, the
+            // new one after a set it took. With no clear answer it can be either: the new one with the phone still
+            // there, or the old one with the phone back home, where both dates agree again. Every reading must land on
+            // its own date.
+            let next: [(name: String, ring: Int, phone: Int)] = !sure
+                ? [("taken", old + east, old + east), ("not taken, back home", old, old)]
+                : [("next", took ? old + east : old, old + east), ("back home", took ? old + east : old, old)]
+            for then in next {
+                let world = try ChaosWorld(round: 9310)
+                defer { world.removeFiles() }
+                world.phoneShift.seconds = Int64(then.phone - then.ring) + 300
+                let synced = await world.engine(ringOffset: memory.ringOffsetSeconds, phoneBase: then.ring).run()
+                XCTAssertEqual(synced.outcome, .complete, "\(at), \(then.name)")
+                Self.checkSame(try ChaosState.read(world.history.database), reference, "\(at), \(then.name)")
+            }
         }
     }
 
     /// Issue 191 (Codex on PR 192): a reply's receipt time is when it began to arrive, not after the quiet
     /// gap and settle wait. A temperature reply holding only yesterday's frame arrives at 23:59:58; its wait
-    /// ends 4 seconds later, after midnight. The ring's clock may be past the midnight already, so it is held raw.
+    /// ends 4 seconds later, after midnight. Dated from the arrival, its readings stay on yesterday's date.
     /// The same sync crosses midnight, so the pull is not whole and the clock is not set.
     func test_receiptIsWhenTheReplyArrived_andAPullAcrossMidnightSetsNoClock() async throws {
         // When the temperature request goes out in an ordinary sync, by the fake's clock.
@@ -341,10 +340,13 @@ final class ChaosLoopTests: XCTestCase {
         let shift = Int((Double(16 * 3600 - 2 - t) / 900).rounded()) * 900
         let result = await world.engine(ringOffset: -6 * 3600, phoneBase: -6 * 3600 - shift).run(SyncOptions(setClock: true))
         let rows = try world.history.database.connection.query(
-            "SELECT synced_at FROM raw_packets WHERE label = 'held:big:temp' ORDER BY id DESC LIMIT 1")
+            "SELECT synced_at FROM raw_packets WHERE label = 'big:temp' ORDER BY id DESC LIMIT 1")
         XCTAssertEqual(rows.first?.first?.string, "2026-11-10T23:59", "receipt time: the arrival")
-        XCTAssertEqual(try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }, [],
-                       "two seconds before the midnight: held raw")
+        let yesterday = SyncFixture.day(1).iso
+        let want = try await ChaosWorld.referenceState().samples.filter { $0.kind == "temp" && $0.ts.hasPrefix(yesterday) }
+        let got = try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }
+        XCTAssertFalse(want.isEmpty)
+        XCTAssertEqual(got, want, "yesterday's frame on yesterday's date")
         XCTAssertNil(result.clockSetTo, "a pull across the ring's midnight sets no clock")
         XCTAssertNil(result.clockWrite)
         XCTAssertEqual(result.outcome, .partial, "a pull across the ring's midnight is not whole")
@@ -354,7 +356,7 @@ final class ChaosLoopTests: XCTestCase {
     /// Issue 191 (Codex on PR 192): a reply whose first packet comes only in the settle wait (after its wait
     /// timed out) is dated from that packet too. The temperature request goes out at 23:59:54; its wait
     /// times out at 23:59:59, today's frame comes a tenth of a second later, and the settle wait ends at
-    /// midnight. The receipt time is the arrival's; so close to the midnight the readings are held raw.
+    /// midnight. Dated from the arrival, its readings stay on today's date.
     func test_aFirstPacketInTheSettleWaitIsDatedFromItsArrival() async throws {
         let probe = try ChaosWorld(round: 9540)
         defer { probe.removeFiles() }
@@ -381,9 +383,12 @@ final class ChaosLoopTests: XCTestCase {
         XCTAssertEqual(step.status, .timedOut, "the frame came after the wait, in the settle wait")
         let rows = try world.history.database.connection.query(
             "SELECT DISTINCT synced_at, label FROM raw_packets WHERE label LIKE '%big:temp%'")
-        XCTAssertEqual(rows, [[.text("2026-11-10T23:59"), .text("held:big:temp")]], "receipt time: the arrival")
-        XCTAssertEqual(try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }, [],
-                       "a second before the midnight: held raw")
+        XCTAssertEqual(rows, [[.text("2026-11-10T23:59"), .text("big:temp")]], "receipt time: the arrival")
+        let today = SyncFixture.day(0).iso
+        let want = try await ChaosWorld.referenceState().samples.filter { $0.kind == "temp" && $0.ts.hasPrefix(today) }
+        XCTAssertFalse(want.isEmpty)
+        XCTAssertEqual(try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }, want,
+                       "today's frame on today's date")
     }
 
     /// Issue 191 (Codex on PR 192): a V2 reply whose request went out before the ring's midnight and whose
@@ -425,20 +430,36 @@ final class ChaosLoopTests: XCTestCase {
                        "nor decoded by it")
     }
 
-    /// Issue 191 (Codex on PR 192): only a whole full pull lets the clock be set. A today-only sync leaves
-    /// older days as an earlier sync read them, perhaps one that crossed the ring's midnight, so it sets no
-    /// clock (the guard's "history first"), and the sync is still complete.
-    func test_aTodayOnlySyncSetsNoClock() async throws {
-        let ways = [SyncOptions(scope: .todayOnly, setClock: true), SyncOptions(scope: .todayAndYesterday, setClock: true),
-                    SyncOptions(scope: .todayOnly, setClock: true, rereadNight: true), SyncOptions(scope: .steps(yesterday: true), setClock: true)]
-        for options in ways {
+    /// Which syncs set a due clock: any whole one whose history came in, a today-only one too; a steps-only one never.
+    func test_aStepsOnlySyncSetsNoClock() async throws {
+        let ways: [(options: SyncOptions, sets: Bool)] = [
+            (SyncOptions(scope: .todayOnly, setClock: true), true), (SyncOptions(scope: .todayAndYesterday, setClock: true), true),
+            (SyncOptions(scope: .todayOnly, setClock: true, rereadNight: true), true),
+            (SyncOptions(scope: .steps(yesterday: true), setClock: true), false)]
+        for (options, sets) in ways {
             let world = try ChaosWorld(round: 9560)
             defer { world.removeFiles() }
             let result = await world.engine().run(options)
             XCTAssertEqual(result.outcome, .complete, "\(options.scope)")
-            XCTAssertNil(result.clockWrite, "\(options.scope)")
-            XCTAssertFalse(world.fake.writes.contains { isSetTime($0.command) }, "\(options.scope)")
+            XCTAssertEqual(result.clockWrite != nil, sets, "\(options.scope)")
+            XCTAssertEqual(world.fake.writes.contains { isSetTime($0.command) }, sets, "\(options.scope)")
         }
+    }
+
+    /// Codex on PR 192: a whole pull just before the ring's midnight, and not over it, loses nothing. Only the clock set waits
+    /// for the next sync, as the ring's clock may be up to two minutes ahead and past the midnight already.
+    func test_aPullJustBeforeMidnightKeepsEveryReading() async throws {
+        let reference = try await ChaosWorld.referenceState()
+        let sent = try await sendTime(isSetTime).components.seconds
+        let world = try ChaosWorld(round: 9562)
+        defer { world.removeFiles() }
+        let base = world.ringMidnight(in: 60, after: sent)
+        let result = await world.engine(phoneBase: base).run(SyncOptions(setClock: true))
+        XCTAssertEqual(result.outcome, .complete)
+        XCTAssertNil(result.clockWrite)
+        Self.checkSame(try ChaosState.read(world.history.database), reference, "just before midnight")
+        XCTAssertEqual(try world.history.reparse().errors, [])
+        Self.checkSame(try ChaosState.read(world.history.database), reference, "just before midnight: the replay")
     }
 
     /// The ring's midnight passes after the last "days ago" reply, or in a sync that does not set the clock: the pull
@@ -450,7 +471,7 @@ final class ChaosLoopTests: XCTestCase {
                 let world = try ChaosWorld(round: 9561)
                 defer { world.removeFiles() }
                 let after = scope == .full ? sent : 1
-                let base = world.ringMidnight(in: 121, after: after)
+                let base = world.ringMidnight(in: 1, after: after)
                 let fake = world.fake
                 let request = scope == .full ? RingCommand.hrLog(day: SyncFixture.day(3)) : .activity(daysAgo: 1)
                 fake.onWrite = { if $0 == request { fake.clock.advance(by: .seconds(2)) } }
@@ -478,8 +499,8 @@ final class ChaosLoopTests: XCTestCase {
     /// Issue 191 (Codex on PR 192): the ring's midnight passes after the last look at its date and before the
     /// clock set goes out, while the link waits for the ring to be ready to take it (or before the link is
     /// asked), or comes within two minutes, which the ring's clock may be off. The link looks again right
-    /// before the bytes go out: nothing is written, the sync ends partial, and the closing battery read still
-    /// runs. With the midnight nine seconds later, the set goes out.
+    /// before the bytes go out: nothing is written, the closing battery read still runs, and the sync is
+    /// whole (all it read is), with the clock still due. With the midnight nine seconds later, the set goes out.
     func test_theClockSetIsNotWrittenOnceTheRingsMidnightPassed() async throws {
         let t = try await sendTime(isSetTime).components.seconds
         for (name, wait, crosses) in [("link waits 2 s", true, true), ("2 s before the link", false, true),
@@ -498,8 +519,8 @@ final class ChaosLoopTests: XCTestCase {
             }).run(SyncOptions(setClock: true))
             XCTAssertEqual(fake.commands.contains(where: isSetTime), !crosses, "\(name): written")
             XCTAssertEqual(result.clockWrite == nil, crosses, name)
-            XCTAssertEqual(result.failure, crosses ? .ringDateChanged : nil, name)
-            XCTAssertEqual(result.outcome, crosses ? .partial : .complete, name)
+            XCTAssertNil(result.failure, name)
+            XCTAssertEqual(result.outcome, .complete, name)
             XCTAssertEqual(fake.commands.last, .battery, "\(name): the closing battery read")
         }
     }
@@ -507,8 +528,7 @@ final class ChaosLoopTests: XCTestCase {
     /// Issue 191 (Codex on PR 192): a reply around the ring's midnight, in a zone known for sure. The ring answers
     /// before its midnight but the phone gets to run again only after it: the link's own arrival times date
     /// the reply, on the old date. Or the link holds the request until after midnight: which date the reply counts
-    /// back from is then unknown, so HRV, stress and the V2 replies are held raw, live and on a replay. When the
-    /// midnight is less than two minutes off, the ring's clock may be past it already: held too. Either
+    /// back from is then unknown, so HRV, stress and the V2 replies are held raw, live and on a replay. Either
     /// way the sync ends partial and sets no clock.
     func test_aReplyAroundTheRingsMidnightIsDatedByItsArrivalOrHeldRaw() async throws {
         let reference = try await ChaosWorld.referenceState()
@@ -519,7 +539,7 @@ final class ChaosLoopTests: XCTestCase {
             let t = try await sendTime { $0 == way.command }.components.seconds
             for (late, midnight) in [(true, Int64(131)), (false, 131), (true, 1), (false, 1)] {
                 let at = "\(way.label), \(late ? "returns" : "goes out") after midnight, \(midnight) s off"
-                let dated = late && midnight > 120
+                let dated = late
                 let world = try ChaosWorld(round: 9590)
                 defer { world.removeFiles() }
                 let fake = world.fake
@@ -531,8 +551,10 @@ final class ChaosLoopTests: XCTestCase {
                         fake.passMidnight()
                     }
                 }
+                let early = EarlyStates(history: world.history)
                 let base = world.ringMidnight(in: midnight, after: t)
                 let result = await world.engine(ringOffset: ChaosWorld.zone, phoneBase: base, onProgress: { p in
+                    if p.todayStored { early.read() }
                     guard !late, case .request(let command) = p.stage else { return }
                     fake.writeReadyAfter = command == way.command ? wait : .zero
                     if command == way.command { fake.passMidnight() }
@@ -540,56 +562,25 @@ final class ChaosLoopTests: XCTestCase {
                 fake.onWrite = nil
                 XCTAssertEqual(result.failure, .ringDateChanged, at)
                 XCTAssertNil(result.clockWrite, at)
+                XCTAssertEqual(early.all.count, dated ? 1 : 0, "\(at): today is not shown early while a reply of it is held")
                 let held = try world.history.database.connection.query(
                     "SELECT DISTINCT label FROM raw_packets WHERE label LIKE 'held:%'").compactMap { $0.first?.string }
-                // HRV of the days before is asked for within two minutes of the midnight: held as well, one of
-                // them under today's label.
-                if way.kind != "hrv" || !dated { XCTAssertEqual(held.contains(way.label), !dated, at) }
+                XCTAssertEqual(held, dated ? [] : [way.label], at)
                 for replay in [false, true] {
                     if replay { XCTAssertEqual(try world.history.reparse().errors, [], at) }
                     let state = try ChaosState.read(world.history.database)
                     XCTAssertTrue(state.samples.isSubset(of: reference.samples), "\(at): \(state.samples.subtracting(reference.samples).sorted().prefix(3))")
                     XCTAssertEqual(state.past, [], at)
                     XCTAssertTrue(state.nights.isSubset(of: reference.nights), at)
-                    let want: Set<ChaosState.Sample> = !dated ? [] : reference.samples.filter { $0.kind == way.kind && (way.kind != "hrv" || $0.ts.hasPrefix(SyncFixture.today.iso)) }
+                    // HRV of the days before is asked for after the midnight, counted from the new date: today's comes
+                    // with it, and only the oldest day, which the ring no longer has, is missing.
+                    let want = reference.samples.filter {
+                        $0.kind == way.kind && (way.kind == "hrv" ? !$0.ts.hasPrefix(SyncFixture.day(6).iso) : dated)
+                    }
                     let got = state.samples.filter { $0.kind == way.kind }
                     XCTAssertTrue(got == want, "\(at): \(got.count) saved, not \(want.count): missing \(want.subtracting(got).sorted().prefix(2)), extra \(got.subtracting(want).sorted().prefix(2))")
                 }
             }
-        }
-    }
-
-    /// The sync starts within two minutes of the midnight the kept zone gives, and the ring's clock is 90 s slow (still
-    /// on the date before) or 90 s fast (already on the next). Which date its "days ago" counts from is then not
-    /// certain: those replies are held raw, nothing goes on a wrong date, and the clock is not set. The next sync,
-    /// clear of the midnight, reads every day and sets it.
-    func test_aDriftingRingNearItsMidnight() async throws {
-        let reference = try await ChaosWorld.referenceState()
-        let ways: [(name: String, shift: Int64, kept: Int, base: Int, midnights: Int)] = [
-            ("90 s slow", 9 * 3600 + 30, 3600, -15 * 3600, 1),        // the phone at 17:00:30, UTC-6
-            ("90 s fast", -15 * 3600 - 30, 3600, 9 * 3600, 0)]         // the phone at 16:59:30 the day before, UTC-6
-        for way in ways {
-            let world = try ChaosWorld(round: 9596)
-            defer { world.removeFiles() }
-            world.phoneShift.seconds = way.shift
-            let first = await world.engine(ringOffset: way.kept, phoneBase: way.base).run(SyncOptions(setClock: true))
-            XCTAssertEqual(first.failure, .ringDateChanged, way.name)
-            XCTAssertNil(first.clockWrite, way.name)
-            let held = try world.history.database.connection.scalar("SELECT COUNT(*) FROM raw_packets WHERE label LIKE 'held:%'")?.int
-            XCTAssertGreaterThan(held ?? 0, 0, way.name)
-            let state = try ChaosState.read(world.history.database)
-            XCTAssertEqual(state.samples.subtracting(reference.samples), [], way.name)
-            XCTAssertEqual(state.nights.subtracting(reference.nights), [], way.name)
-
-            world.phoneShift.seconds = way.shift + 370
-            world.fake.moveDate(days: way.midnights)
-            let next = await world.engine(ringOffset: way.kept, phoneBase: way.base).run(SyncOptions(setClock: true))
-            XCTAssertNil(next.failure, "\(way.name): the next sync")
-            XCTAssertEqual(next.clockWrite?.outcome, .sent, "\(way.name): the next sync")
-            // The slow ring's date moved on in between: the day it no longer keeps is not read again.
-            let after = try ChaosState.read(world.history.database)
-            if way.midnights == 0 { Self.checkSame(after, reference, "\(way.name): the next sync") }
-            else { Self.checkOnlyLost(after, reference, "\(way.name): the next sync") }
         }
     }
 
@@ -672,7 +663,8 @@ final class ChaosLoopTests: XCTestCase {
             let at = way.name
             let world = try ChaosWorld(round: 9600)
             defer { world.removeFiles() }
-            let seen = ClockWriteLog(memory: RingClockMemory(day: SyncFixture.day(1).iso, offsetSeconds: start))
+            let before = RingClockMemory(day: SyncFixture.day(1).iso, offsetSeconds: start)
+            let seen = ClockWriteLog(memory: before)
             world.phoneShift.seconds = 300
             let box = world.phoneShift, fake = world.fake
             fake.onWrite = { _ in if fake.writes.count == 12 { box.seconds = move + 300 } }
@@ -688,16 +680,16 @@ final class ChaosLoopTests: XCTestCase {
                 XCTAssertEqual(result.failure, .incomplete(failedRequests: 1), at)
                 XCTAssertEqual(result.steps.filter { isSetTime($0.command) }.map(\.status), [.errorReply(RingCommandID.setTime | 0x80)], at)
             }
-            XCTAssertEqual(seen.all.map(\.outcome), way.cut ? [] : [.sending, .rejected], at)
+            XCTAssertEqual(seen.all.map(\.outcome), way.cut ? [] : at == "rejected late" ? [.sending, .silent, .rejected] : [.sending, .rejected], at)
             let kept = seen.memory
-            XCTAssertEqual(kept.offsetSeconds, start, "\(at): what was kept before")
-            XCTAssertEqual(kept.day == nil, !way.cut, "\(at): a rejected set is tried again by the next full sync")
+            XCTAssertEqual(kept.ringOffsetSeconds, start, "\(at): what was kept before")
+            XCTAssertEqual(kept, before, "\(at): all as before, so the set is still due")
 
             let next = try ChaosWorld(round: 9610)
             defer { next.removeFiles() }
             next.phoneShift.reset()
             next.phoneShift.seconds = move + 300
-            let synced = await next.engine(ringOffset: kept.offsetSeconds, phoneBase: start).run()
+            let synced = await next.engine(ringOffset: kept.ringOffsetSeconds, phoneBase: start).run()
             XCTAssertEqual(synced.outcome, .complete, "\(at): the next sync")
             let state = try ChaosState.read(next.history.database)
             XCTAssertEqual(state.samples, reference.samples, "\(at): the next sync's readings")
@@ -1434,13 +1426,14 @@ final class ClockWriteLog: @unchecked Sendable {
     private let lock = NSLock()
     private var writes: [ClockWrite] = []
     private var _memory: RingClockMemory
-    init(memory: RingClockMemory = RingClockMemory()) { _memory = memory }
+    private let before: RingClockMemory
+    init(memory: RingClockMemory = RingClockMemory()) { _memory = memory; before = memory }
     var all: [ClockWrite] { lock.lock(); defer { lock.unlock() }; return writes }
     var memory: RingClockMemory { lock.lock(); defer { lock.unlock() }; return _memory }
     func add(_ write: ClockWrite) {
         lock.lock()
         writes.append(write)
-        _memory = _memory.applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept)
+        _memory = before.applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept)
         lock.unlock()
     }
 }

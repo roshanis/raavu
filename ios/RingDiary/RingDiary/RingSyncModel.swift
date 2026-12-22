@@ -494,8 +494,8 @@ final class RingSyncModel: ObservableObject {
         if switchedRing {
             resetDeviceSyncState()
         } else {
-            // A first pin: a clock-set zone kept from before (0.5.2's Forget left it) is no ring's now.
-            if previousPin == nil { PhoneRingStore.forgetClockSet() }
+            // A first pin: a clock-set zone kept from before (0.5.2's Forget left it) may be another ring's.
+            if previousPin == nil { PhoneRingStore.forgetRingZone() }
             log = PhoneSyncLog(lastGoodSync: log.lastGoodSync, lastFullSync: log.lastFullSync, stepsReadAt: log.stepsReadAt,
                                yesterdaysStepsReadAt: log.yesterdaysStepsReadAt, nightRereads: log.nightRereads,
                                nightTriedAt: log.nightTriedAt, nightEndBeforeReread: log.nightEndBeforeReread)
@@ -523,7 +523,7 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
         // The last clock set was another ring's: its zone says nothing about this one's clock (issue 191).
-        PhoneRingStore.forgetClockSet()
+        PhoneRingStore.forgetRingZone()
     }
 
     /// The person said no to the question before choosing a ring: the chosen ring stays.
@@ -676,9 +676,7 @@ final class RingSyncModel: ObservableObject {
         let openedEarly = onOpening && !stepsOnly && SmartWakeSync.isInEarlyWakeWindow(policy: policy, now: startedAt)
         // The same rule for Sync now, automatic syncs and syncs on opening the app; a steps-only sync
         // reads yesterday's steps by the same rule (`readsYesterdaysSteps`).
-        // After a zone change a whole sync is a full pull, so it can set the ring's clock (issue 191).
-        let scope: PullScope = !stepsOnly && PhoneRingStore.clockZoneChanged(now: startedAt)
-            ? .full : policy.scope(log, now: startedAt)
+        let scope = policy.scope(log, now: startedAt)
         let engineScope: SyncScope = stepsOnly
             ? .steps(yesterday: policy.readsYesterdaysSteps(log, now: startedAt))
             : Self.syncScope(scope)

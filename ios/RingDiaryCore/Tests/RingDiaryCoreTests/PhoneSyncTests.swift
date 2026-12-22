@@ -155,10 +155,6 @@ final class AutoSyncRuleTests: XCTestCase {
         let partial = PhoneSyncLog().recording(.partial, full: true, startedAt: start, heldBySystem: false)
         XCTAssertEqual(partial.lastGoodSync, start)
         XCTAssertNil(partial.lastFullSync, "a partial pull does not count as last night's")
-        // So the next sync, Sync now too, is a full pull again (the only kind that sets the ring's clock): after
-        // a clock set the ring rejected, also one it rejected late (`SyncEngine` ends both syncs partial).
-        XCTAssertEqual(policy.scope(partial, now: t("2026-11-16T07:45")), .full)
-        XCTAssertNotEqual(policy.scope(complete, now: t("2026-11-16T07:45")), .full)
         let failed = complete.recording(.failed, full: true, startedAt: t("2026-11-16T15:00"), heldBySystem: true)
         XCTAssertEqual(failed.lastGoodSync, start)
         XCTAssertTrue(failed.lastAttemptFailed)

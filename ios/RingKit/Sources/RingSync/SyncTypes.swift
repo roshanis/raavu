@@ -475,7 +475,10 @@ public struct ClockWrite: Sendable, Equatable {
         case sending
         /// The ring answered with its set-time reply.
         case acknowledged
-        /// The ring sent no reply in time, which the set-time request allows: the usual success.
+        /// The ring sent no reply in time, which the set-time request allows: the usual success. An error reply
+        /// can still come until the sync's last request.
+        case silent
+        /// The same, and no error reply came until the last request.
         case sent
         /// The ring answered with an error reply: it kept its old clock.
         case rejected
@@ -499,18 +502,25 @@ public struct ClockWrite: Sendable, Equatable {
         self.outcome = outcome
     }
 
-    /// What the phone keeps about the ring's clock after this write. Pure, so it is tested through the next
-    /// sync (`ChaosLoopTests`).
-    /// - `day`: the day of the last clock set the ring took; nil: the next full sync sets the clock again.
-    /// - `offsetSeconds`: the offset its clock keeps. Written but unanswered (or the app stopped before the
-    ///   answer): the ring most likely took it, so the new one. Rejected: the ring kept its old clock.
-    /// - `log`: whether it goes in the clock-set log, which holds the sets the ring took.
-    public var kept: (day: String?, offsetSeconds: Int?, log: Bool) {
-        let offset = offsetSeconds ?? previousOffsetSeconds
+    /// What the phone keeps after this write (RingHealth's `RingClockMemory`, tested through the next sync in
+    /// `ChaosLoopTests`).
+    /// - `took`: the ring took it, so it is kept and logged as the last clock set.
+    /// - `sure`: which zone the ring's clock keeps now is known. Not while no answer came, or a late rejection
+    ///   still could: the next sync then takes the ring's clock as the phone's, as with no zone kept.
+    public var kept: (took: Bool, sure: Bool) {
         switch outcome {
-        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, true)
-        case .sending, .unconfirmed: return (nil, offset, false)
-        case .rejected: return (nil, previousOffsetSeconds, false)
+        case .acknowledged, .sent: return (true, true)
+        case .silent: return (true, false)
+        case .sending, .unconfirmed: return (false, false)
+        case .rejected: return (false, true)
         }
+    }
+
+    /// The offset the ring's clock keeps after this write; nil when not known. A set that did not change the zone
+    /// leaves it known, whatever the answer.
+    var ringOffsetSeconds: Int? {
+        let new = offsetSeconds ?? previousOffsetSeconds
+        guard kept.sure else { return new == previousOffsetSeconds ? new : nil }
+        return kept.took ? new : previousOffsetSeconds
     }
 }

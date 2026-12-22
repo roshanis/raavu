@@ -414,65 +414,60 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert re.search(r"^import RingHealth$", text, re.M)
     # The sync passes on each clock set as it is written and as the ring's answer settles it, with the
     # phone's UTC offset read with that wall second (issue 191); the app keeps it at once.
-    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) })" in text
+    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0, before: clockBefore) })" in text
     assert "result.clockWrite" not in text
+    # What was kept before the sync: read once, and every callback starts from it.
+    assert text.count("let clockBefore = PhoneRingStore.clockMemory()\n") == 1
+    assert "ringClock: PhoneRingStore.ringClockZone(clockBefore)," in text
     # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
-    # and the next sync, in RingSyncTests), read from and saved to the three keys whole.
-    write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
+    # and the next sync, in RingSyncTests), read from and saved to the four keys whole.
+    write = text[text.index("    static func recordClockWrite(_ write: ClockWrite, before: RingClockMemory) {\n"):]
     write = write[:write.index("\n    }\n") + len("\n    }\n")]
     assert write == (
-        "    static func recordClockWrite(_ write: ClockWrite) {\n"
-        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))\n"
+        "    static func recordClockWrite(_ write: ClockWrite, before: RingClockMemory) {\n"
+        "        saveClockMemory(before.applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))\n"
         "    }\n"
     )
     load = text[text.index("    static func clockMemory() -> RingClockMemory {\n"):]
     load = load[:load.index("\n    }\n")]
     assert "d.stringArray(forKey: ClockSetLog.key) ?? []" in load
     assert "day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int" in load
+    assert "zoneOpen: d.bool(forKey: clockZoneOpenKey)" in load
     save = text[text.index("    static func saveClockMemory(_ memory: RingClockMemory) {\n"):]
     save = save[:save.index("\n    }\n")]
     assert "d.set(memory.log, forKey: ClockSetLog.key)" in save
     assert "if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }" in save
     assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
     assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
+    assert "d.set(memory.zoneOpen, forKey: clockZoneOpenKey)" in save
     # The sync gets what is kept as it is; a zone only assumed is never kept.
-    zone = text[text.index("    static func ringClockZone() -> RingClockZone {\n"):]
+    zone = text[text.index("    static func ringClockZone(_ memory: RingClockMemory) -> RingClockZone {\n"):]
     zone = zone[:zone.index("\n    }\n")]
-    assert "RingClockZone(ringOffsetSeconds: memory.offsetSeconds, phoneNow:" in zone
+    assert "RingClockZone(ringOffsetSeconds: memory.ringOffsetSeconds, phoneNow:" in zone
     assert "saveClockMemory" not in zone
     assert text.count("saveClockMemory(") == 2, "its definition and recordClockWrite"
     assert "return await engine.run(options)\n" in text
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
+    assert 'static let clockZoneOpenKey = "ringsync.clock-zone-open"' in text
+    # An open zone makes the clock due, so the next whole sync settles it.
+    assert "if clockMemory().zoneOpen { return true }" in text
     # Kept whatever any later switch says: nothing in it asks about Health.
     assert "health" not in (write + save).lower().replace("ringhealth", "")
     assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift"))
 
 
-def test_a_whole_sync_after_a_zone_change_is_a_full_pull():
-    """Issue 191: only a full pull sets the ring's clock, so the first whole sync after a flight is one."""
-    model = _swift(APP_DIR / "RingSyncModel.swift")
-    assert ("let scope: PullScope = !stepsOnly && PhoneRingStore.clockZoneChanged(now: startedAt)\n"
-            "            ? .full : policy.scope(log, now: startedAt)\n") in model
-    assert model.count("policy.scope(") == 1
-    text = _swift(APP_DIR / "PhoneRingStore.swift")
-    assert "clockPolicy().zoneChanged(offset: TimeZone.current.secondsFromGMT(for: now))" in text
-
-
-def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():
-    """Issue 191 (Codex on PR 192): the clock-set zone is the last ring's; switching or forgetting a ring
-    clears it (and its day, so the next full sync sets the new ring's clock), and keeps the log."""
+def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
+    """Issue 191 (Codex on PR 192): the last clock set says nothing about another ring's clock. Switching or
+    forgetting a ring opens the zone, and keeps the day, offset and log, which place past readings."""
     model = _swift(APP_DIR / "RingSyncModel.swift")
     reset = model[model.index("    private func resetDeviceSyncState() {"):]
     reset = reset[:reset.index("\n    }\n")]
-    assert "PhoneRingStore.forgetClockSet()" in reset
+    assert "PhoneRingStore.forgetRingZone()" in reset
     # A first pin too: 0.5.2's Forget left the keys behind.
-    assert "if previousPin == nil { PhoneRingStore.forgetClockSet() }" in model
+    assert "if previousPin == nil { PhoneRingStore.forgetRingZone() }" in model
     text = _swift(APP_DIR / "PhoneRingStore.swift")
-    forget = text[text.index("    static func forgetClockSet() {"):]
-    forget = forget[:forget.index("\n    }\n")]
-    assert "removeObject(forKey: clockDayKey)" in forget and "removeObject(forKey: clockOffsetKey)" in forget
-    assert "ClockSetLog" not in forget
+    assert "static func forgetRingZone() { UserDefaults.standard.set(true, forKey: clockZoneOpenKey) }" in text
 
 
 # ---------------------------------------------------------------- the gesture test, stage A (reads only)

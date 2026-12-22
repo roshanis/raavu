@@ -153,13 +153,14 @@ actor PhoneRingStore {
             if let reader, !reader.database.connection.inTransaction { try? history.database.checkpointWAL() }
         }
         defer { dataChanged() }
+        let clockBefore = PhoneRingStore.clockMemory()
         let engine = SyncEngine(link: link, history: history, buildMode: PhoneRingStore.buildMode,
                                 settingsWrites: profile != nil,
                                 markerMode: { PhoneRingStore.markerMode() },
                                 wallNow: { PhoneRingStore.wallNow() },
-                                ringClock: PhoneRingStore.ringClockZone(),
+                                ringClock: PhoneRingStore.ringClockZone(clockBefore),
                                 onProgress: progress,
-                                onClockWrite: { PhoneRingStore.recordClockWrite($0) })
+                                onClockWrite: { PhoneRingStore.recordClockWrite($0, before: clockBefore) })
         running.set(engine)
         defer { running.set(nil) }
         let options: SyncOptions
@@ -206,6 +207,8 @@ actor PhoneRingStore {
     /// UserDefaults keys of the last clock set: its local day and the phone's UTC offset then.
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
+    /// Whether the ring's clock may keep another zone than that offset (`RingClockMemory.zoneOpen`).
+    static let clockZoneOpenKey = "ringsync.clock-zone-open"
 
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
@@ -214,18 +217,19 @@ actor PhoneRingStore {
     }
 
     /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
-    /// (issue 191), with the phone's clock and offset read together. No offset before the first clock set, after a reinstall or after a switch to another ring
-    /// (`RingSyncModel` clears it): the sync then takes the ring's clock as the phone's, and a full one sets it.
-    static func ringClockZone() -> RingClockZone {
-        let memory = clockMemory()
-        return RingClockZone(ringOffsetSeconds: memory.offsetSeconds, phoneNow: { PhoneRingStore.phoneNow() })
+    /// (issue 191), with the phone's clock and offset read together. Not known before the first clock set, after
+    /// a reinstall, after a switch to another ring or after a clock set with no clear answer: the sync then takes the
+    /// ring's clock as the phone's, and sets it.
+    static func ringClockZone(_ memory: RingClockMemory) -> RingClockZone {
+        RingClockZone(ringOffsetSeconds: memory.ringOffsetSeconds, phoneNow: { PhoneRingStore.phoneNow() })
     }
 
-    /// The clock-set log, day and offset, as kept in UserDefaults.
+    /// The clock-set log, day, offset and whether the zone is open, as kept in UserDefaults.
     static func clockMemory() -> RingClockMemory {
         let d = UserDefaults.standard
         return RingClockMemory(log: d.stringArray(forKey: ClockSetLog.key) ?? [],
-                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int)
+                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int,
+                               zoneOpen: d.bool(forKey: clockZoneOpenKey))
     }
 
     static func saveClockMemory(_ memory: RingClockMemory) {
@@ -234,6 +238,7 @@ actor PhoneRingStore {
         if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }
         if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }
         else { d.removeObject(forKey: clockOffsetKey) }
+        d.set(memory.zoneOpen, forKey: clockZoneOpenKey)
     }
 
     /// The phone's local wall clock and UTC offset, read from one moment and one zone.
@@ -245,36 +250,27 @@ actor PhoneRingStore {
         return PhoneTime(wall: wall, offsetSeconds: zone.secondsFromGMT(for: now))
     }
 
-    /// Keeps a clock set the sync wrote, as it happens (`SyncEngine`'s `onClockWrite`: once when written,
-    /// once more when the ring's answer settles it), so it holds even if the app is stopped mid-sync.
-    /// `ClockWrite.kept` decides, through `RingClockMemory.applying`: one the ring took goes in the log
-    /// with its day and offset; one written but not answered keeps its offset (the ring most likely took it)
-    /// and clears the day, so the next full sync sets the clock again; a rejected one puts back the offset
-    /// from before and clears the day. The log's seed from the older keys is taken in at the first write,
-    /// before they change.
-    static func recordClockWrite(_ write: ClockWrite) {
-        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))
+    /// Keeps a clock set the sync wrote, as it happens (`SyncEngine`'s `onClockWrite`: when written, and again as the
+    /// ring's answer comes in), so it holds even if the app is stopped mid-sync. `before` is what was kept when
+    /// the sync began: each call starts from it again, so a rejection, also a late one, leaves everything as it was.
+    static func recordClockWrite(_ write: ClockWrite, before: RingClockMemory) {
+        saveClockMemory(before.applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))
     }
 
-    /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.
-    static func forgetClockSet() {
-        UserDefaults.standard.removeObject(forKey: clockDayKey)
-        UserDefaults.standard.removeObject(forKey: clockOffsetKey)
-    }
+    /// Another ring: the last clock set says nothing about its clock. The day, the offset and the log, which place
+    /// past readings, stay.
+    static func forgetRingZone() { UserDefaults.standard.set(true, forKey: clockZoneOpenKey) }
 
     /// Whether a full sync now should set the ring's clock.
     static func clockDue(now: Date) -> Bool {
         let zone = TimeZone.current
+        // Also when the zone is open: the set makes it known.
+        if clockMemory().zoneOpen { return true }
         return clockPolicy().shouldSet(full: true, today: RingClockPolicy.dayText(now, timeZone: zone),
                                        offset: zone.secondsFromGMT(for: now))
     }
 
-    /// Whether the ring's clock keeps another zone than the phone's now (a flight, summer time).
-    static func clockZoneChanged(now: Date) -> Bool {
-        clockPolicy().zoneChanged(offset: TimeZone.current.secondsFromGMT(for: now))
-    }
-
-    /// The phone's local wall clock.
+    /// The phone's local wall clock, the clock the ring keeps.
     static func wallNow() -> WallSecond { phoneNow().wall }
 
     // MARK: reading
