@@ -1,62 +1,24 @@
 // RingHealth: what "Delete all my data" has to remember about Health. That deletion takes the ledger with it, so
-// afterwards this app no longer knows which entries there are its own. One rule covers them: every day up to a noted
-// date is left alone in Health. Nothing of it is written, replaced or deleted by an export, only by "Remove what Raavu
-// sent to Health" and by a later deletion that also removes from Health.
-// Source of truth: `HealthPlan.allGroups`, which plans nothing for those days, `HealthLedger`, whose latest day the
-// date is, and `HealthExporter.removeAll`, which notes what a removal came to.
+// afterwards this app no longer knows which entries there are its own. One rule covers them, for sleep and steps alike
+// and whatever was removed before: every day up to a noted date is left alone in Health. An export never writes,
+// replaces or deletes anything of it. Only a removal the person asks for (`HealthExporter.removeAll`) does.
+// Source of truth: `HealthPlan.allGroups`, which plans nothing for those days.
 import Foundation
 import RingStore
 import RingTime
 
-/// A small JSON file, for each kind: the last day whose entries are left alone, whether older entries may be left
-/// after a removal, and whether everything was removed. No readings. A kind it says nothing about is unknown: this app
-/// may have sent some (an earlier install, a version that forgot what Health refused to delete).
+/// A small JSON file with one date. No readings, and nothing about what was sent or removed.
 public struct HealthKept: Equatable, Sendable {
-    private var days: [HealthKind: RingDay] = [:]
-    /// Kinds of which a removal could not reach everything, or was cut short.
-    private var older: Set<HealthKind> = []
-    /// Kinds of which everything was removed, and nothing was sent since.
-    private var removed: Set<HealthKind> = []
+    /// The last day (a night by its wake day) that is left alone, or nil when no deletion was made.
+    public private(set) var through: RingDay?
 
-    public init() {}
+    public init(through: RingDay? = nil) { self.through = through }
 
-    public var isEmpty: Bool { days.isEmpty && older.isEmpty && removed.isEmpty }
+    func covers(_ day: RingDay) -> Bool { through.map { day <= $0 } ?? false }
 
-    /// The last day (a night by its wake day) whose entries of `kind` are to be left alone, or nil.
-    public func through(_ kind: HealthKind) -> RingDay? { days[kind] }
-
-    /// Entries of `kind` that no identifier reaches may still be in Health.
-    public func mayHoldOlder(_ kind: HealthKind) -> Bool { older.contains(kind) }
-
-    /// Nothing of `kind` that this app sent is left in Health.
-    public func isRemoved(_ kind: HealthKind) -> Bool { removed.contains(kind) }
-
-    /// Every day of `kind` up to and including `day` is left alone. A later day already noted stays.
-    public mutating func keep(_ kind: HealthKind, through day: RingDay) {
-        days[kind] = max(days[kind] ?? day, day)
-        removed.remove(kind)
-    }
-
-    /// A removal of `kind` starts. Until `setRemoved`, some of it may be left.
-    public mutating func setOlder(_ kind: HealthKind) {
-        older.insert(kind)
-        removed.remove(kind)
-    }
-
-    /// Everything of `kind` was removed from Health: nothing of it is left to leave alone.
-    public mutating func setRemoved(_ kind: HealthKind) {
-        days[kind] = nil
-        older.remove(kind)
-        removed.insert(kind)
-    }
-
-    func covers(_ group: HealthGroup) -> Bool { days[group.kind].map { group.day <= $0 } ?? false }
-
-    /// For when nothing can tell: up to two days after `today`. An entry can carry tomorrow's date, and at the ends of
-    /// the world's time zones the day after's, when the phone travelled west.
-    private mutating func keepEverything(_ kind: HealthKind, today: RingDay) {
-        keep(kind, through: today.adding(days: 2) ?? today)
-    }
+    /// Two days after `today`. An entry can carry tomorrow's date, and at the ends of the world's time zones the day
+    /// after's, when the phone travelled west.
+    private static func last(_ today: RingDay) -> RingDay { today.adding(days: 2) ?? today }
 
     // MARK: the file
 
@@ -66,145 +28,116 @@ public struct HealthKept: Equatable, Sendable {
 
     private static func staging(_ url: URL) -> URL { url.appendingPathExtension("new") }
 
-    /// The type of what is at `url`, itself and not what a link leads to; nil when nothing is there. Throws when the
-    /// phone can't say.
-    private static func type(_ url: URL) throws -> mode_t? {
-        var info = stat()
-        if lstat(url.path, &info) == 0 { return info.st_mode & S_IFMT }
-        guard errno == ENOENT else { throw CocoaError(.fileReadUnknown) }
-        return nil
-    }
+    /// What is at a place.
+    private enum Found {
+        case nothing
+        case note(HealthKept)
+        /// Anything this app does not write, also a folder or a link, with the day that can still be made out.
+        case damage(RingDay?)
 
-    /// The note at `url`; empty when there is none. Anything there that this app does not write, also a folder or a
-    /// link, is replaced by a note that leaves everything alone, up to the later of `today` + 2 and the days it can
-    /// still make out. So damage never shortens what is left alone, nor stops sending for good. Throws when the phone
-    /// can't read or replace it: then nothing may be sent, and nothing deleted.
-    public static func load(_ url: URL, today: RingDay) throws -> HealthKept {
-        // With only the staging file there, the first write was cut short, or the note was being replaced.
-        let at = try type(url) == nil ? staging(url) : url
-        guard let found = try type(at) else { return HealthKept() }
-        let data = found == S_IFREG ? try read(at) : Data()
-        if at == url, let kept = decode(data) { return kept }
-        var kept = decode(data) ?? HealthKept()
-        if kept.isEmpty {
-            let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            for kind in HealthKind.allCases {
-                if let day = (said?[kind.rawValue] as? String).flatMap(RingDay.init(iso:)) { kept.keep(kind, through: day) }
-                kept.keepEverything(kind, today: today)
+        var day: RingDay? {
+            switch self {
+            case .nothing: return nil
+            case .note(let kept): return kept.through
+            case .damage(let day): return day
             }
         }
-        try kept.write(url)
-        return kept
+
+        var isNote: Bool { if case .note = self { true } else { false } }
+    }
+
+    /// Looks at `url` itself, never at what a link leads to. Throws when the phone can't say or can't read it.
+    private static func find(_ url: URL) throws -> Found {
+        guard let type = try FileType.of(url.path) else { return .nothing }
+        guard type == S_IFREG else { return .damage(nil) }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: largest + 1) ?? Data()
+        guard data.count <= largest, let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return .damage(nil) }
+        let day = (said["through"] as? String).flatMap(RingDay.init(iso:))
+        guard let day, said["version"] as? Int == version, said.count == 2 else { return .damage(day) }
+        return .note(HealthKept(through: day))
+    }
+
+    /// The note at `url`; empty when there is none. Anything there that this app does not write is replaced by a note
+    /// up to two days after `today`, or up to the day it can still make out when that is later. So damage never
+    /// shortens what is left alone, nor stops sending for good. Throws when the phone can't read or replace it: then
+    /// nothing may be sent, and nothing deleted.
+    public static func load(_ url: URL, today: RingDay) throws -> HealthKept {
+        let main = try find(url), new = try find(staging(url))
+        if case .note(let kept) = main { return kept }
+        switch (main, new) {
+        case (.nothing, .nothing):
+            return HealthKept()
+        case (.nothing, .note(let kept)):
+            // Stopped just before the note got its name.
+            try putInPlace(url, flush: DiskFlush.flush)
+            return kept
+        default:
+            let kept = HealthKept(through: [main.day, new.day, last(today)].compactMap { $0 }.max())
+            try kept.write(url)
+            return kept
+        }
     }
 
     /// The note at `url` for showing it: nil when there is none, or it makes no sense or can't be read. Changes nothing.
     public static func peek(_ url: URL) -> HealthKept? {
-        guard (try? type(url)) == S_IFREG else { return nil }
-        return (try? read(url)).flatMap(decode)
-    }
-
-    /// Before an export that sends `kinds`: the note, which no longer says that everything of them was removed.
-    public static func loadForSending(_ url: URL, kinds: Set<HealthKind>, today: RingDay) throws -> HealthKept {
-        var kept = try load(url, today: today)
-        guard !kept.removed.isDisjoint(with: kinds) else { return kept }
-        kept.removed.subtract(kinds)
-        try kept.write(url)
+        guard case .note(let kept)? = try? find(url) else { return nil }
         return kept
     }
 
-    private static func read(_ url: URL) throws -> Data {
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let data = try file.read(upToCount: largest + 1) ?? Data()
-        return data.count > largest ? Data() : data
+    /// Writes the note and has it on the disk before it returns: what comes next may be the deletion of the ledger. A
+    /// stop at any moment leaves the old note or the new one, never neither.
+    func write(_ url: URL, flush: (Int32) -> Bool = DiskFlush.flush) throws {
+        guard let through else { return }
+        let new = Self.staging(url)
+        // The staged file can be the only copy: it gets its name before it is written anew.
+        if try Self.find(new).isNote, try !Self.find(url).isNote { try Self.putInPlace(url, flush: flush) }
+        if try FileType.of(new.path) != nil { try FileManager.default.removeItem(at: new) }
+        try JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
+                                   options: .sortedKeys).write(to: new)
+        try Self.putInPlace(url, flush: flush)
     }
 
-    /// Nil for anything this app does not write: another version, a key it does not know, a day that is none, a kind
-    /// that is both removed and left alone, or a note that says nothing.
-    private static func decode(_ data: Data) -> HealthKept? {
-        guard let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              said["version"] as? Int == version else { return nil }
-        var kept = HealthKept()
-        func kinds(_ value: Any) -> Set<HealthKind>? {
-            guard let names = value as? [String] else { return nil }
-            let kinds = names.compactMap(HealthKind.init(rawValue:))
-            return kinds.count == names.count ? Set(kinds) : nil
-        }
-        for (key, value) in said where key != "version" {
-            if let kind = HealthKind(rawValue: key) {
-                guard let day = (value as? String).flatMap(RingDay.init(iso:)) else { return nil }
-                kept.days[kind] = day
-            } else if key == "older", let named = kinds(value) {
-                kept.older = named
-            } else if key == "removed", let named = kinds(value) {
-                kept.removed = named
-            } else {
-                return nil
-            }
-        }
-        guard !kept.isEmpty, kept.removed.isDisjoint(with: kept.older.union(kept.days.keys)) else { return nil }
-        return kept
-    }
-
-    private func encoded() throws -> Data {
-        var said: [String: Any] = ["version": Self.version]
-        for (kind, day) in days { said[kind.rawValue] = day.iso }
-        if !older.isEmpty { said["older"] = older.map(\.rawValue).sorted() }
-        if !removed.isEmpty { said["removed"] = removed.map(\.rawValue).sorted() }
-        return try JSONSerialization.data(withJSONObject: said, options: .sortedKeys)
-    }
-
-    /// Writes the note, or removes the file when it says nothing, and has it on the disk before it returns: what comes
-    /// next may be the deletion of the ledger, and a power cut must never leave neither.
-    public func write(_ url: URL) throws { try write(url, flush: DiskFlush.flush) }
-
-    func write(_ url: URL, flush: (Int32) -> Bool) throws {
-        let fm = FileManager.default, new = Self.staging(url), folder = url.deletingLastPathComponent()
+    /// Gives the staged file the note's name.
+    private static func putInPlace(_ url: URL, flush: (Int32) -> Bool) throws {
+        let new = staging(url), folder = url.deletingLastPathComponent()
         func flushed(_ url: URL) throws {
             let handle = open(url.path, O_RDONLY)
             guard handle >= 0 else { throw CocoaError(.fileWriteUnknown) }
             defer { close(handle) }
             guard flush(handle) else { throw CocoaError(.fileWriteUnknown) }
         }
-        if try Self.type(new) != nil { try fm.removeItem(at: new) }   // of a write that was cut short, or damage
-        if isEmpty {
-            if try Self.type(url) != nil { try fm.removeItem(at: url) }
-        } else {
-            try encoded().write(to: new)
-            try flushed(new)
-            if let found = try Self.type(url), found != S_IFREG {
-                // `rename` can't replace a folder. The staging file is on the disk under its name first: `load` takes it.
-                try flushed(folder)
-                try fm.removeItem(at: url)
-            }
-            guard rename(new.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try flushed(new)
+        if let type = try FileType.of(url.path), type != S_IFREG {
+            // `rename` can't replace a folder. The staged file is on the disk under its name first: `load` takes it.
+            try flushed(folder)
+            try FileManager.default.removeItem(at: url)
         }
+        guard rename(new.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         try flushed(folder)
     }
 
-    /// Before the ledger is deleted: each kind it has rows of is left alone in Health up to the latest day of them,
-    /// marks included (a mark can be an entry whose save landed), or up to the day already noted when that is later. A
-    /// kind that was removed stays so. Of any other, and of both when the ledger can't be read, nobody can tell what is
-    /// in Health: everything is left alone. `ledgerPath` is nil when there is no ledger. Looking changes nothing there.
-    /// Throws when the note is not certain to be on the disk: then the ledger must stay.
+    /// Before the ledger is deleted: everything in Health is left alone up to two days after `today`, or up to the last
+    /// day in the ledger or the day already noted when one is later (the phone's clock may have been set back since).
+    /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger; looking
+    /// changes nothing there. Throws when the note is not certain to be on the disk: then the ledger must stay.
     public static func remember(ledgerPath: String?, note: URL, today: RingDay) throws {
-        var kept = try load(note, today: today)
-        let last: [HealthKind: RingDay]?
-        if let ledgerPath {
-            last = try? type(URL(fileURLWithPath: ledgerPath)) == S_IFREG ? HealthLedger.lastDays(inFile: ledgerPath) : nil
-        } else {
-            last = [:]
-        }
-        for kind in HealthKind.allCases {
-            if last == nil {
-                kept.keepEverything(kind, today: today)
-            } else if let day = last?[kind] {
-                kept.keep(kind, through: day)
-            } else if kept.through(kind) == nil, !kept.isRemoved(kind) {
-                kept.keepEverything(kind, today: today)
-            }
-        }
-        try kept.write(note)
+        let noted = try load(note, today: today).through
+        let sent = ledgerPath.flatMap { try? HealthLedger.lastDay(inFile: $0) }
+        try HealthKept(through: [noted, sent, last(today)].compactMap { $0 }.max()).write(note)
+    }
+}
+
+/// The type of what is at a path, itself and not what a link leads to.
+enum FileType {
+    /// Nil when nothing is there. Throws when the phone can't say.
+    static func of(_ path: String) throws -> mode_t? {
+        var info = stat()
+        if lstat(path, &info) == 0 { return info.st_mode & S_IFMT }
+        guard errno == ENOENT else { throw CocoaError(.fileReadUnknown) }
+        return nil
     }
 }
 
