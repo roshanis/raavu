@@ -79,7 +79,7 @@ public enum HealthIDs {
         return prefix + "sleep." + wakeDay.iso + ".s" + padded
     }
 
-    /// Every identifier a group can have, for the sweep: for a steps day, the identifiers of its 96 slots from
+    /// Every identifier a group can have, for a removal by identifier: for a steps day, the identifiers of its 96 slots from
     /// 00:00 to 23:45; for a wake day, ".bed" and "s000" to "s124".
     public static func possible(_ group: HealthGroup) -> [String] {
         switch group.kind {
