@@ -719,7 +719,7 @@ struct TodayView: View {
                 .foregroundStyle(Ink.secondary)
                 .padding(.horizontal, 4)
         }
-        footer(lastSync: s.lastSync.map { "Last ring sync \($0)" + (s.battery.percent.map { " · ring \($0)%" } ?? "") })
+        footer(lastSync: s.lastSync.map { "Last ring sync \(Wording.stampForScreen($0))" + (s.battery.percent.map { " · ring \($0)%" } ?? "") })
             .id("end")
     }
 
@@ -952,7 +952,7 @@ struct ScoreCard: View {
         VStack(alignment: .leading, spacing: Space.m) {
             ScoreHeader(title: title, score: score, ink: ink, label: label)
             if let r = reason {
-                Text(Wording.spacedDurations(r))   // arrives worded ("7h 05m"): the phone's own gap
+                Text(Wording.forScreen(r))   // arrives worded ("7h 05m"): the phone's own gap
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -974,7 +974,7 @@ struct NoteCard: View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text("Morning note").font(DashFont.cardTitle).foregroundStyle(Ink.primary)
                 .accessibilityAddTraits(.isHeader)
-            Text(Wording.spacedDurations(note.text)).font(DashFont.body).foregroundStyle(Ink.primary)
+            Text(Wording.forScreen(note.text)).font(DashFont.body).foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(Wording.noteAuthor(note))
                 .font(DashFont.caption)

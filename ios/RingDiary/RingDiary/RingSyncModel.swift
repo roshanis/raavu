@@ -936,6 +936,7 @@ final class RingSyncModel: ObservableObject {
     /// range is never connected again and again).
     func planAutomaticSync() {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        ClockText.followPhone()   // a background run may write notifications before the app is next opened
         planReminders()
         planWeekReminders()
         planExpiryWarnings()

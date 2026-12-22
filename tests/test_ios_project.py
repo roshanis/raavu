@@ -1025,16 +1025,16 @@ def test_no_app_text_glues_a_number_to_its_unit_of_time():
 
 def test_worded_texts_are_shown_with_the_gap():
     # The note and the score lines arrive worded with the shared form ("7h 54m"), from RingKit or from the Mac.
-    # Every place that shows one passes it through `Wording.spacedDurations`; nothing stored is changed.
+    # Every place that shows one passes it through `Wording.forScreen`, which also puts its times on the phone's clock; nothing stored is changed.
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     data = (APP / "DashboardData.swift").read_text(encoding="utf-8")
-    assert ".accessibilityLabel(Wording.spacedDurations(note.text))" in cards
-    assert "let text = Wording.spacedDurations(note.text)\n        let parts = DashboardWording.firstSentence(text)" in cards
-    assert "Text(Wording.spacedDurations(note.text))" in today      # the note on its own card
-    assert "Text(Wording.spacedDurations(r))" in today              # the Mac summary's score cards
+    assert ".accessibilityLabel(Wording.forScreen(note.text))" in cards
+    assert "let text = Wording.forScreen(note.text)\n        let parts = DashboardWording.firstSentence(text)" in cards
+    assert "Text(Wording.forScreen(note.text))" in today      # the note on its own card
+    assert "Text(Wording.forScreen(r))" in today              # the Mac summary's score cards
     assert "self.insight = Wording.spacedDurations(insight)" in data    # the phone's own score cards
-    assert cards.count("Text(block.insight)") == 1
+    assert cards.count("Text(ClockText.inText(block.insight))") == 1
     # What a `.text` is read from, file by file. A note's text is read as `note.text` and in no other way, so the
     # rule below sees every read of one: `note?.text`, `note!.text`, `n.text` or `$0.text` fails here, and so does a
     # new owner of a `.text` until it is named here, with a look at what it holds. The other owners hold texts the
@@ -1055,7 +1055,7 @@ def test_worded_texts_are_shown_with_the_gap():
         assert (path.name, set(owner.findall(code))) == (path.name, owners.get(path.name, set()))
         # A note's text reaches the screen only through the gap; the one other use copies a note (sample mode).
         for use in re.findall(r"[\w.(]*\(?note\.text\)?", code):
-            assert "spacedDurations(note.text)" in use or (path.name == "RingSyncModel.swift" and use == "note.text"), \
+            assert "forScreen(note.text)" in use or (path.name == "RingSyncModel.swift" and use == "note.text"), \
                 f"{path.name}: {use}"
         assert "Text(r)" not in code, path.name
         # A score's one-line reason is never put on screen straight from the summary or the scores.
