@@ -86,7 +86,7 @@ final class HealthPlanTests: XCTestCase {
         // Nor does the sweep touch a skipped group.
         let swept = plan(wanted, ledger: [], stamp: 2_000, sweep: true)
         XCTAssertFalse(swept.contains { $0.group == HealthGroup(kind: .sleep, day: E.d18) })
-        XCTAssertEqual(swept.count, 2 * 30 - 1)
+        XCTAssertTrue(swept.allSatisfy { !$0.writes.isEmpty })
     }
 
     func testImportedDaysWritten() {
@@ -187,13 +187,14 @@ final class HealthPlanTests: XCTestCase {
     }
 
     func testSweepOnEmptyLedger() {
-        // Today's 12:00 slot has not ended: it is kept. Every possible identifier of every group in the window
-        // that is neither wanted nor kept is deleted; days with no data get all of theirs.
+        // Today's 12:00 slot has not ended: it is kept. A night that is written also deletes every
+        // other identifier it can have. Days with no data and steps slots with none are left alone: this app may have
+        // sent them, and they are the person's to keep.
         let rows = E.rows(steps: E.steps + [E.point("2026-11-19T12:00", 40)])
         let wanted = E.wanted(rows)
         XCTAssertEqual(wanted.keepIDs, ["roshiring.steps.2026-11-19T12:00"])
         let plans = plan(wanted, ledger: [], stamp: 1_000, sweep: true)
-        XCTAssertEqual(plans.count, 60)
+        XCTAssertEqual(plans.count, Set(wanted.samples.map(\.group)).count)
         XCTAssertEqual(plans.map(\.group), plans.map(\.group).sorted())
         let wantedIDs = Set(wanted.samples.map(\.syncID))
         let deletes = plans.flatMap(\.deletes)
@@ -203,14 +204,12 @@ final class HealthPlanTests: XCTestCase {
         func group(_ kind: HealthKind, _ day: RingDay) -> HealthGroupPlan? {
             plans.first { $0.group == HealthGroup(kind: kind, day: day) }
         }
-        XCTAssertEqual(group(.steps, E.d17)?.deletes.count, 94)
+        XCTAssertEqual(group(.steps, E.d17)?.deletes, [])
         XCTAssertEqual(group(.steps, E.d17)?.writes.count, 2)
-        XCTAssertEqual(group(.steps, E.d19)?.deletes.count, 95)
         XCTAssertEqual(group(.sleep, E.d18)?.deletes.count, 126 - 5)
-        XCTAssertEqual(group(.steps, E.window.lowerBound)?.deletes,
-                       HealthIDs.possible(HealthGroup(kind: .steps, day: E.window.lowerBound)))
-        XCTAssertEqual(group(.sleep, E.window.lowerBound)?.deletes.count, 126)
-        XCTAssertEqual(deletes.count, 30 * (96 + 126) - 11 - 1)
+        XCTAssertNil(group(.steps, E.window.lowerBound))
+        XCTAssertNil(group(.sleep, E.window.lowerBound))
+        XCTAssertEqual(deletes.count, 2 * 126 - wanted.samples.filter { $0.kind == .sleep }.count)
         // Without the sweep: no deletes at all.
         XCTAssertEqual(plan(wanted, ledger: [], stamp: 1_000, sweep: false).flatMap(\.deletes), [])
         // With ledger rows that are not wanted: deleted once.
@@ -336,7 +335,7 @@ final class HealthPlanTests: XCTestCase {
         XCTAssertFalse(E.ids(swept).contains(kept))
         XCTAssertFalse(swept.flatMap(\.deletes).contains(kept))
         XCTAssertFalse(swept.flatMap(\.deletes).contains("roshiring.steps.2026-11-18T09:15"))
-        XCTAssertEqual(swept.first { $0.group == HealthGroup(kind: .steps, day: E.d18) }?.deletes.count, 94)
+        XCTAssertNil(swept.first { $0.group == HealthGroup(kind: .steps, day: E.d18) })
     }
 
     func testPossibleIdentifiers() {
