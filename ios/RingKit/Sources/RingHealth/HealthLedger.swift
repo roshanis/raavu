@@ -126,13 +126,24 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
     struct NotALedger: Error {}
 
     /// The latest day in the ledger file at `path`, of any kind and marks included; rows whose day makes no sense are
-    /// left out. Only reads: the file is neither made nor changed, and a link is not followed. Throws for anything that
-    /// is no whole ledger.
+    /// left out. A link is not followed, and nothing is made. Nil for anything that is no whole ledger: no later try would
+    /// read it. Throws when the ledger may well be whole but can't be read now: then it must stay.
     static func lastDay(inFile path: String) throws -> RingDay? {
-        guard try FileType.of(path) == S_IFREG else { throw NotALedger() }
-        let file = try SQLiteConnection.openConcurrentReader(path: path)
-        return try file.query("SELECT DISTINCT day FROM health_samples")
-            .compactMap { $0.first?.string.flatMap(RingDay.init(iso:)) }.max()
+        guard try FileType.of(path) == S_IFREG else { return nil }
+        func read(_ file: SQLiteConnection) throws -> RingDay? {
+            try file.query("SELECT DISTINCT day FROM health_samples")
+                .compactMap { $0.first?.string.flatMap(RingDay.init(iso:)) }.max()
+        }
+        do {
+            do {
+                return try read(SQLiteConnection.openConcurrentReader(path: path))
+            } catch let error as SQLiteError where error.asksForAWriter {
+                // Stopped in the middle of a write: only a connection that may write can put that right.
+                return try read(HealthLedger(path: path).connection)
+            }
+        } catch let error as SQLiteError where error.saysNoLaterTryHelps {
+            return nil
+        }
     }
 
     /// The ledger at `url`, made when missing. Throws, and opens nothing, when the file or the folder it is in is a link
