@@ -18,7 +18,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Changed
 
-- Times follow the iPhone's clock (issue 178): "10:41 PM" where it uses the 12-hour clock, "22:41" where it uses the 24-hour one, on every screen, chart axis, notification and widget, and in VoiceOver. Every time goes through one formatter, `ClockText`; `tests/test_clock_text.py` stops a new one from being added beside it. Stored times, exports and the doctor report keep the 24-hour clock.
+- Times follow the iPhone's clock (issue 178): "10:41 PM" where it uses the 12-hour clock, "22:41" where it uses the 24-hour one, on every screen, chart axis, notification and widget, and in VoiceOver. That includes the morning note, the score updates, the day ribbon and the explainers, and phones in languages that write a part of the day instead of AM and PM. A change of the phone's clock shows when you come back to Raavu. Every time goes through one formatter, `ClockText`, with tests in `ClockTextTests` and `tests/test_clock_text.py`. (The gesture test's packet log, in test builds only, keeps "21:40:05".) Stored times, exports and the doctor report keep the 24-hour clock.
 - Units start as the iPhone's own (issue 178): °F and miles where the phone's measurement system is US, °C and km everywhere else (the UK too, for its °C), until you pick under Ring, Display, Units. A pick made before is kept; a US phone that never picked now shows °F and miles. The data coverage card on Trends follows the units, and the explainer cards give temperature differences in both. Stored data, exports and the doctor report are unchanged. (`UnitSystem.phoneDefault`)
 
 ### Fixed

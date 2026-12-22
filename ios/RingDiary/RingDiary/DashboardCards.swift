@@ -228,7 +228,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
-                                  insight: block.insight)
+                                  insight: ClockText.inText(block.insight))
     }
 
     /// What changed overnight next to the person's own usual (`OvernightChange`), from the day's row of the
@@ -336,7 +336,7 @@ struct ScoreHero: View {
                 Hairline()
                 noteView(note)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Wording.spacedDurations(note.text))
+                    .accessibilityLabel(Wording.forScreen(note.text))
             }
             if let calibratingNights {
                 // Its own VoiceOver element: the full calibrating sentence.
@@ -588,7 +588,7 @@ struct ScoreHero: View {
 
     @ViewBuilder private func noteView(_ note: TodaySummary.Note) -> some View {
         // The note arrives worded ("7h 54m"): shown with the phone's own gap ("7 h 54 m").
-        let text = Wording.spacedDurations(note.text)
+        let text = Wording.forScreen(note.text)
         let parts = DashboardWording.firstSentence(text)
         VStack(alignment: .leading, spacing: Space.s) {
             if noteExpanded || parts.rest.isEmpty {
@@ -698,7 +698,7 @@ struct ScoreDetailCard: View {
                         .foregroundStyle(Ink.secondary)
                 }
             }
-            Text(block.insight)
+            Text(ClockText.inText(block.insight))
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)

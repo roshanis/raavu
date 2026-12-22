@@ -26,9 +26,13 @@ struct AskSheet: View {
     /// showing Ask. Never kept. In a Release build there is no switch, so this stays false.
     @State private var sample = false
     @FocusState private var typing: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var clock = ClockText.style
 
     struct Answer: Equatable {
         var question: String
+        /// The question on the list that was answered, to word the answer again when the phone's clock changes.
+        var query: AskQuery?
         var facts: AskFacts?
         /// For a question not on the list: the closest one Apple Intelligence suggests, shown as a button.
         var suggestion: AskQuery?
@@ -106,6 +110,15 @@ struct AskSheet: View {
             }
         }
         .onDisappear { job?.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            ClockText.followPhone()
+            guard clock != ClockText.style else { return }
+            clock = ClockText.style
+            if let query = answer?.query {
+                answer?.facts = facts(for: query, sample: answer?.sample ?? false)
+            }
+        }
     }
 
     @ViewBuilder private func answerCard(_ a: Answer) -> some View {
@@ -176,6 +189,12 @@ struct AskSheet: View {
         answer = nil
     }
 
+    private func facts(for query: AskQuery, sample: Bool) -> AskFacts {
+        let input = AskRaavu.inputs(sample: sample, today: today, nights: nights, tags: tags, lastNightIn: lastNightIn)
+        return AskRaavu.facts(for: query, nights: input.nights, tags: input.tags, today: today,
+                              lastNightIn: input.lastNightIn)
+    }
+
     private func ask(_ question: String, query: AskQuery?) {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !busy else { return }
@@ -183,9 +202,6 @@ struct AskSheet: View {
         busy = true
         let apple = AskModelUse.asksModel(switchOn: useApple, availability: AskWriter.availability)
         let sample = sample
-        let input = AskRaavu.inputs(sample: sample, today: today, nights: nights, tags: tags, lastNightIn: lastNightIn)
-        let nights = input.nights, tags = input.tags
-        let today = today, lastNightIn = input.lastNightIn
         job?.cancel()
         let id = requests.start()
         job = Task { @MainActor in
@@ -199,9 +215,8 @@ struct AskSheet: View {
                 stillWanted: { requests.isCurrent(id) && !Task.isCancelled }) else { return }
             switch outcome {
             case .answer(let found):
-                let facts = AskRaavu.facts(for: found, nights: nights, tags: tags, today: today,
-                                           lastNightIn: lastNightIn)
-                answer = Answer(question: q, facts: facts, suggestion: nil, sample: sample)
+                answer = Answer(question: q, query: found, facts: facts(for: found, sample: sample), suggestion: nil,
+                                sample: sample)
             case .notOnList(let suggestion):
                 answer = Answer(question: q, facts: nil, suggestion: suggestion, sample: sample)
             }

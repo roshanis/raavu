@@ -162,7 +162,8 @@ enum ExplainerText {
             .bullet("Every input is an estimate from a finger ring that has not been compared with a reference device."),
         ])
 
-    static let sleep = ExplainerContent(
+    // The three that name a time of day are made when shown, so they follow a change of the phone's clock.
+    static var sleep: ExplainerContent { ExplainerContent(
         title: "Sleep",
         whatItIs: [
             .text("A score from 0 to 100 for last night: how long you slept, how settled it was, and when it happened."),
@@ -183,14 +184,14 @@ enum ExplainerText {
             .bullet("Deep sleep (15 out of 100). Deep sleep as a share of your sleep. Full marks at 16% or more, none at 5% or less."),
             .bullet("REM sleep (15 out of 100). REM (the dreaming stage) as a share of your sleep. Full marks at 20% or more, none at 8% or less."),
             .bullet("Restfulness (10 out of 100). Time awake during the night. Full marks at 15 minutes or less, none at 90 minutes."),
-            .bullet("Timing (10 out of 100). Once 14 steady nights exist, full marks when the middle of your night is within 45 minutes of your own 28-night usual midpoint, losing 30 marks for each hour past that. While learning (or with a scattered schedule), full marks is 00:00 to 04:00, losing 30 marks for each hour outside that window."),
+            .bullet("Timing (10 out of 100). Once 14 steady nights exist, full marks when the middle of your night is within 45 minutes of your own 28-night usual midpoint, losing 30 marks for each hour past that. While learning (or with a scattered schedule), full marks is \(ClockText.minute(0)) to \(ClockText.minute(4 * 60)), losing 30 marks for each hour outside that window."),
             .text("The other five targets are the same for everyone, not your own usual."),
         ],
         howSure: [
             .bullet("The sleep stages (deep, REM, light, awake) come from the ring's own software. They are rough and may be wrong, and this score leans on them heavily."),
             .bullet("Only the night's main sleep is read. Naps are not counted."),
             .bullet("The ring sends recent nights again and may change them, so last night's score can shift a little after a later sync."),
-        ])
+        ]) }
 
     static let sleepStages = ExplainerContent(
         title: "Sleep stages",
@@ -213,7 +214,7 @@ enum ExplainerText {
             .text("Rough. The ring's own software works out the stages, and it does not say how. Read the stages as a sketch, not a measurement."),
         ])
 
-    static let activity = ExplainerContent(
+    static var activity: ExplainerContent { ExplainerContent(
         title: "Activity",
         whatItIs: [
             .text("A score from 0 to 100 for how much you moved today, and how spread out it was."),
@@ -234,7 +235,7 @@ enum ExplainerText {
         howSure: [
             .text("Steps are counted by the ring on your finger, so some hand movements may count as steps and some walking with still hands may be missed."),
             .text("The 10,000 steps and the 10 active hours are fixed references for everyone, not personal goals."),
-        ])
+        ]) }
 
     static let stepsCalories = ExplainerContent(
         title: "Steps, distance and calories",
@@ -258,7 +259,7 @@ enum ExplainerText {
             .text("Your phone or watch counts steps its own way, so its total can differ from the ring's. Compare whole days, after the ring has synced, rather than today's total during the day."),
         ])
 
-    static let restingHeartRate = ExplainerContent(
+    static var restingHeartRate: ExplainerContent { ExplainerContent(
         title: "Resting heart rate",
         whatItIs: [
             .text("Your resting heart rate while you slept, in beats per minute: the middle one of your 3 lowest readings of the night, so one odd low reading does not set it."),
@@ -279,7 +280,7 @@ enum ExplainerText {
         howSure: [
             .text("The ring reads your heart rate every 30 minutes, so this is the lowest of only a few readings and can miss your true lowest point."),
             .text("Your 14-day average appears once there are readings on 3 of the 14 nights before. Your usual range needs readings on 21 of the 28 nights before the last week."),
-        ])
+        ]) }
 
     static let hrv = ExplainerContent(
         title: "HRV (heart rate variability)",
