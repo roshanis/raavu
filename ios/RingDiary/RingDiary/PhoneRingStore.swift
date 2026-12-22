@@ -159,8 +159,7 @@ actor PhoneRingStore {
                                 wallNow: { PhoneRingStore.wallNow() },
                                 ringClock: PhoneRingStore.ringClockZone(),
                                 onProgress: progress,
-                                onClockWrite: { PhoneRingStore.recordClockWrite($0) },
-                                onZoneLost: { PhoneRingStore.forgetClockSet() })
+                                onClockWrite: { PhoneRingStore.recordClockWrite($0) })
         running.set(engine)
         defer { running.set(nil) }
         let options: SyncOptions
@@ -207,8 +206,6 @@ actor PhoneRingStore {
     /// UserDefaults keys of the last clock set: its local day and the phone's UTC offset then.
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
-    /// Whether the ring is known to keep that offset (missing: an older app's, known when a day is kept).
-    static let clockConfirmedKey = "ringsync.clock-set-confirmed"
 
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
@@ -217,22 +214,18 @@ actor PhoneRingStore {
     }
 
     /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
-    /// (issue 191), with the phone's clock and offset read together, and whether the ring is known to keep it.
-    /// No offset before the first clock set, after a reinstall or after a switch to another ring
-    /// (`RingSyncModel` clears it): the sync then dates by the ring's own date, as its activity
-    /// replies show it, and a full one sets the clock.
+    /// (issue 191), with the phone's clock and offset read together. No offset before the first clock set, after a reinstall or after a switch to another ring
+    /// (`RingSyncModel` clears it): the sync then takes the ring's clock as the phone's, and a full one sets it.
     static func ringClockZone() -> RingClockZone {
         let memory = clockMemory()
-        return RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed,
-                             phoneNow: { PhoneRingStore.phoneNow() })
+        return RingClockZone(ringOffsetSeconds: memory.offsetSeconds, phoneNow: { PhoneRingStore.phoneNow() })
     }
 
-    /// The clock-set log, day, offset and whether it is known, as kept in UserDefaults.
+    /// The clock-set log, day and offset, as kept in UserDefaults.
     static func clockMemory() -> RingClockMemory {
         let d = UserDefaults.standard
         return RingClockMemory(log: d.stringArray(forKey: ClockSetLog.key) ?? [],
-                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int,
-                               confirmed: d.object(forKey: clockConfirmedKey) as? Bool)
+                               day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int)
     }
 
     static func saveClockMemory(_ memory: RingClockMemory) {
@@ -241,7 +234,6 @@ actor PhoneRingStore {
         if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }
         if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }
         else { d.removeObject(forKey: clockOffsetKey) }
-        d.set(memory.confirmed, forKey: clockConfirmedKey)
     }
 
     /// The phone's local wall clock and UTC offset, read from one moment and one zone.
@@ -256,20 +248,18 @@ actor PhoneRingStore {
     /// Keeps a clock set the sync wrote, as it happens (`SyncEngine`'s `onClockWrite`: once when written,
     /// once more when the ring's answer settles it), so it holds even if the app is stopped mid-sync.
     /// `ClockWrite.kept` decides, through `RingClockMemory.applying`: one the ring took goes in the log
-    /// with its day and offset; one written but not answered keeps its offset as not known for sure, goes in
-    /// the log as one the ring may have taken, and clears the day, so the next full sync sets the clock
-    /// again; a rejected one puts back the offset from before and clears the day. The log's seed from the
-    /// older keys is taken in at the first write, before they change.
+    /// with its day and offset; one written but not answered keeps its offset (the ring most likely took it)
+    /// and clears the day, so the next full sync sets the clock again; a rejected one puts back the offset
+    /// from before and clears the day. The log's seed from the older keys is taken in at the first write,
+    /// before they change.
     static func recordClockWrite(_ write: ClockWrite) {
-        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,
-                                               ringDay: write.ringDay))
+        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))
     }
 
-    /// Forgets the ring's clock set (the day and zone), for another ring or when the ring's date shows the zone is wrong; the clock-set log, which dates past readings, stays.
+    /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.
     static func forgetClockSet() {
         UserDefaults.standard.removeObject(forKey: clockDayKey)
         UserDefaults.standard.removeObject(forKey: clockOffsetKey)
-        UserDefaults.standard.removeObject(forKey: clockConfirmedKey)
     }
 
     /// Whether a full sync now should set the ring's clock.
@@ -279,7 +269,12 @@ actor PhoneRingStore {
                                        offset: zone.secondsFromGMT(for: now))
     }
 
-    /// The phone's local wall clock, the clock the ring keeps.
+    /// Whether the ring's clock keeps another zone than the phone's now (a flight, summer time).
+    static func clockZoneChanged(now: Date) -> Bool {
+        clockPolicy().zoneChanged(offset: TimeZone.current.secondsFromGMT(for: now))
+    }
+
+    /// The phone's local wall clock.
     static func wallNow() -> WallSecond { phoneNow().wall }
 
     // MARK: reading

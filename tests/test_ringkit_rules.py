@@ -414,49 +414,49 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert re.search(r"^import RingHealth$", text, re.M)
     # The sync passes on each clock set as it is written and as the ring's answer settles it, with the
     # phone's UTC offset read with that wall second (issue 191); the app keeps it at once.
-    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) }," in text
-    assert "onZoneLost: { PhoneRingStore.forgetClockSet() })" in text
+    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) })" in text
     assert "result.clockWrite" not in text
     # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
-    # and the next sync, in RingSyncTests), read from and saved to the four keys whole.
+    # and the next sync, in RingSyncTests), read from and saved to the three keys whole.
     write = text[text.index("    static func recordClockWrite(_ write: ClockWrite) {\n"):]
     write = write[:write.index("\n    }\n") + len("\n    }\n")]
     assert write == (
         "    static func recordClockWrite(_ write: ClockWrite) {\n"
-        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,\n"
-        "                                               ringDay: write.ringDay))\n"
+        "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept))\n"
         "    }\n"
     )
     load = text[text.index("    static func clockMemory() -> RingClockMemory {\n"):]
     load = load[:load.index("\n    }\n")]
     assert "d.stringArray(forKey: ClockSetLog.key) ?? []" in load
     assert "day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int" in load
-    assert "confirmed: d.object(forKey: clockConfirmedKey) as? Bool" in load
     save = text[text.index("    static func saveClockMemory(_ memory: RingClockMemory) {\n"):]
     save = save[:save.index("\n    }\n")]
     assert "d.set(memory.log, forKey: ClockSetLog.key)" in save
     assert "if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }" in save
     assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
     assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
-    assert "d.set(memory.confirmed, forKey: clockConfirmedKey)" in save
-    # The sync gets what is kept as it is, known for sure or not; a zone only assumed is never kept.
+    # The sync gets what is kept as it is; a zone only assumed is never kept.
     zone = text[text.index("    static func ringClockZone() -> RingClockZone {\n"):]
     zone = zone[:zone.index("\n    }\n")]
-    assert "RingClockZone(ringOffsetSeconds: memory.offsetSeconds, confirmed: memory.confirmed" in zone
+    assert "RingClockZone(ringOffsetSeconds: memory.offsetSeconds, phoneNow:" in zone
     assert "saveClockMemory" not in zone
     assert text.count("saveClockMemory(") == 2, "its definition and recordClockWrite"
     assert "return await engine.run(options)\n" in text
-    # Apple Health's map also gets the sets the ring may have taken.
-    runner = _swift(HEALTH_RUNNER)
-    assert "let memory = PhoneRingStore.clockMemory()\n" in runner
-    assert "RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log)," in runner
-    assert "unknownDays: memory.unknownDays, zone: rules)" in runner
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
-    assert 'static let clockConfirmedKey = "ringsync.clock-set-confirmed"' in text
     # Kept whatever any later switch says: nothing in it asks about Health.
     assert "health" not in (write + save).lower().replace("ringhealth", "")
     assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift"))
+
+
+def test_a_whole_sync_after_a_zone_change_is_a_full_pull():
+    """Issue 191: only a full pull sets the ring's clock, so the first whole sync after a flight is one."""
+    model = _swift(APP_DIR / "RingSyncModel.swift")
+    assert ("let scope: PullScope = !stepsOnly && PhoneRingStore.clockZoneChanged(now: startedAt)\n"
+            "            ? .full : policy.scope(log, now: startedAt)\n") in model
+    assert model.count("policy.scope(") == 1
+    text = _swift(APP_DIR / "PhoneRingStore.swift")
+    assert "clockPolicy().zoneChanged(offset: TimeZone.current.secondsFromGMT(for: now))" in text
 
 
 def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():
@@ -472,7 +472,6 @@ def test_a_ring_switch_or_forget_forgets_the_rings_clock_zone():
     forget = text[text.index("    static func forgetClockSet() {"):]
     forget = forget[:forget.index("\n    }\n")]
     assert "removeObject(forKey: clockDayKey)" in forget and "removeObject(forKey: clockOffsetKey)" in forget
-    assert "removeObject(forKey: clockConfirmedKey)" in forget
     assert "ClockSetLog" not in forget
 
 

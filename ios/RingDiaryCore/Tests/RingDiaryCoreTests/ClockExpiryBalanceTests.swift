@@ -21,6 +21,17 @@ final class RingClockPolicyTests: XCTestCase {
         XCTAssertFalse(p.shouldSet(full: false, today: "2027-03-14", offset: -18_000))
     }
 
+    /// The next whole sync is a full pull after a zone change either way, and only then: not with no set known, and
+    /// not after a set that got no answer, whose offset is kept without its day.
+    func testAZoneChangeAsksForAFullPull() {
+        let p = RingClockPolicy(lastSetDay: "2027-03-14", lastSetOffset: -21_600)
+        XCTAssertTrue(p.zoneChanged(offset: -18_000))
+        XCTAssertTrue(p.zoneChanged(offset: 39_600))
+        XCTAssertFalse(p.zoneChanged(offset: -21_600))
+        XCTAssertFalse(RingClockPolicy(lastSetDay: nil, lastSetOffset: nil).zoneChanged(offset: 0))
+        XCTAssertFalse(RingClockPolicy(lastSetDay: nil, lastSetOffset: 3600).zoneChanged(offset: 3600))
+    }
+
     func testDayTextUsesTheGivenZone() {
         let instant = ISO8601DateFormatter().date(from: "2026-11-18T03:30:00Z")!
         XCTAssertEqual(RingClockPolicy.dayText(instant, timeZone: TimeZone(identifier: "America/Chicago")!), "2026-11-17")

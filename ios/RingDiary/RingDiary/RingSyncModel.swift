@@ -676,7 +676,9 @@ final class RingSyncModel: ObservableObject {
         let openedEarly = onOpening && !stepsOnly && SmartWakeSync.isInEarlyWakeWindow(policy: policy, now: startedAt)
         // The same rule for Sync now, automatic syncs and syncs on opening the app; a steps-only sync
         // reads yesterday's steps by the same rule (`readsYesterdaysSteps`).
-        let scope = policy.scope(log, now: startedAt)
+        // After a zone change a whole sync is a full pull, so it can set the ring's clock (issue 191).
+        let scope: PullScope = !stepsOnly && PhoneRingStore.clockZoneChanged(now: startedAt)
+            ? .full : policy.scope(log, now: startedAt)
         let engineScope: SyncScope = stepsOnly
             ? .steps(yesterday: policy.readsYesterdaysSteps(log, now: startedAt))
             : Self.syncScope(scope)
@@ -896,7 +898,7 @@ final class RingSyncModel: ObservableObject {
             return CoreBluetoothLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
-        case .incomplete, .ringDateChanged, .ringDateUnknown:
+        case .incomplete, .ringDateChanged:
             return .partial
         case .alreadyRunning:
             return nil

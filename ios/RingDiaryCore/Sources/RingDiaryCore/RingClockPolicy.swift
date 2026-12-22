@@ -8,7 +8,8 @@ import Foundation
 ///   enforce the order), so whatever the ring discards is already on the phone;
 /// - at most once a local day (the first full sync of the day, usually the morning one, when the day's
 ///   own activity is smallest), or at once when the phone's UTC offset changed since the last set
-///   (daylight saving, a new time zone).
+///   (daylight saving, a new time zone): the next whole sync is then a full pull (`zoneChanged`), the only
+///   kind that sets the clock (issue 191).
 public struct RingClockPolicy: Equatable, Sendable {
     /// The local day ("2026-11-18") of the last clock set, or nil if the phone never set it.
     public var lastSetDay: String?
@@ -25,6 +26,14 @@ public struct RingClockPolicy: Equatable, Sendable {
         guard full else { return false }
         guard let day = lastSetDay, let last = lastSetOffset else { return true }
         return day != today || last != offset
+    }
+
+    /// Whether the phone's UTC offset changed since the last clock set, so the ring's clock keeps another zone.
+    /// The next whole sync is then a full pull, whatever `AutoSyncPolicy.scope` says, so it can set the clock.
+    /// False when no set is known: the ring is taken to keep the phone's zone.
+    public func zoneChanged(offset: Int) -> Bool {
+        guard let last = lastSetOffset else { return false }
+        return last != offset
     }
 
     /// The local day text the policy compares, for `date` in `timeZone`.

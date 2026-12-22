@@ -60,10 +60,7 @@ public struct ClockSet: Hashable, Sendable {
     }
 }
 
-/// The log of clock sets as the app stores it: an array of `ClockSet` texts, oldest first. A set that was
-/// written but that the ring never answered (it may have taken it or not) is kept too, as its text with "?"
-/// after it, until the answer settles it; one whose answer never comes stays. `parse` leaves those out, as an
-/// older app does; `parseUnsure` gives them.
+/// The log of clock sets as the app stores it: an array of `ClockSet` texts, oldest first.
 public enum ClockSetLog {
     /// The app's UserDefaults key for the log.
     public static let key = "ringsync.clock-sets"
@@ -79,23 +76,6 @@ public enum ClockSetLog {
     /// The entries that read as a `ClockSet`, in the log's order. Texts that do not read are dropped.
     public static func parse(_ texts: [String]) -> [ClockSet] {
         texts.compactMap { ClockSet(text: $0) }
-    }
-
-    /// The text of a set the ring may have taken.
-    public static func unsureText(_ set: ClockSet) -> String { set.text + "?" }
-
-    /// The sets the ring may have taken, in the log's order.
-    public static func parseUnsure(_ texts: [String]) -> [ClockSet] {
-        texts.compactMap { $0.hasSuffix("?") ? ClockSet(text: String($0.dropLast())) : nil }
-    }
-
-    /// A mark for a ring whose zone was not known until a clock set: "<" and the latest date it can have shown
-    /// before that, as "<YYYY-MM-DD". An older app drops it, as `parse` does.
-    public static func unknownText(through day: RingDay) -> String { "<" + day.iso }
-
-    /// The last date of each mark.
-    public static func parseUnknown(_ texts: [String]) -> [RingDay] {
-        texts.compactMap { $0.hasPrefix("<") ? RingDay(iso: String($0.dropFirst())) : nil }
     }
 
     /// The one entry made from the two keys the app kept before this log existed (the day of the last

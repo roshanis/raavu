@@ -7,10 +7,8 @@
 //   stress:<YYYY-MM-DD>   0x37 replies for that day
 //   big:<name>            big-data V2 frames/chunks; days_ago is relative to the moment the reply arrived
 //   held:<label>          a reply kept raw only, never decoded (live or on a replay): an HRV, stress or V2
-//                         reply, dated only as "days ago", when the ring's date it counts from was not
-//                         certain (issue 191: its midnight may have passed, or its zone is not known and
-//                         no activity reply showed its date yet). One dated later in the same sync is
-//                         stored again under its own label. Any other unknown kind is likewise kept raw
+//                         reply, dated only as "days ago", that came around the ring's midnight, so the
+//                         date it counts from is not certain (issue 191). Any other unknown kind is likewise kept raw
 //                         and writes nothing.
 //
 // Any of them may end in "@ring+<minutes>" or "@ring-<minutes>": how far the ring's clock was ahead of

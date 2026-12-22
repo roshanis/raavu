@@ -225,11 +225,6 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
     /// passed), so some replies may be dated a day off or were held raw; the clock was not set, and the next
     /// full pull reads the days again (issue 191).
     case ringDateChanged
-    /// The sync reached its end, but the zone the ring's clock keeps is not known, and the ring's activity
-    /// replies did not show its date for every other reply (`RingDateProof`), so readings dated only as
-    /// "days ago" were held raw, or the clock was not set because the ring's midnight could have passed. The next full
-    /// pull reads them again.
-    case ringDateUnknown
     /// Another sync on this engine is still running.
     case alreadyRunning
 
@@ -244,7 +239,6 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
         case .storage(let message): return "storage: \(message)"
         case .incomplete(let n): return "incomplete: \(n) request(s) without a usable reply"
         case .ringDateChanged: return "incomplete: the ring's date changed during the sync"
-        case .ringDateUnknown: return "incomplete: the ring's date is not known"
         case .alreadyRunning: return "another sync is running"
         }
     }
@@ -429,25 +423,6 @@ public enum SyncPlan {
         return commands
     }
 
-    /// The same requests in the order for a ring whose date the zone does not give (`RingDateProof`): the first and
-    /// the last activity request stand around everything dated as "days ago", and the heart-rate days, asked
-    /// for by date, come after all the activity they can. No two requests of one kind follow each other: a
-    /// reply the ring sends twice would pass for the next one's.
-    static func historyCommandsByRingDate(scope: SyncScope, today: RingDay, rereadNight: Bool = false) -> [RingCommand] {
-        let usual = historyCommands(scope: scope, today: today, rereadNight: rereadNight)
-        guard scope == .full else {
-            // One heart-rate day: last.
-            func isHeartRate(_ command: RingCommand) -> Bool { if case .hrLog = command { return true } else { return false } }
-            return usual.filter { !isHeartRate($0) } + usual.filter(isHeartRate)
-        }
-        func heartRate(_ n: Int) -> [RingCommand] { today.adding(days: -n).map { [.hrLog(day: $0)] } ?? [] }
-        var commands: [RingCommand] = [.activity(daysAgo: 0), .stress, .activity(daysAgo: 1), .v2(.sleep), .activity(daysAgo: 2), .v2(.spo2),
-                                       .activity(daysAgo: 3), .v2(.temperature), .activity(daysAgo: 4), .hrv(daysAgo: 0),
-                                       .activity(daysAgo: 5), .hrv(daysAgo: 1)]
-        for n in 0...4 { commands += heartRate(n) + [.hrv(daysAgo: n + 2)] }
-        return commands + heartRate(5) + [.activity(daysAgo: 6)] + heartRate(6)
-    }
-
     /// How many of a full pull's history requests (`historyCommands`) make up today's block: today's
     /// activity, heart-rate log and HRV, stress, and the V2 sleep, SpO2 and temperature frames. Once they
     /// are stored the engine reports `SyncProgress.todayStored`. Nil for every other scope, whose history
@@ -515,19 +490,12 @@ public struct ClockWrite: Sendable, Equatable {
     /// The offset the ring's clock was taken to keep before this write (`RingClockZone.ringOffsetSeconds`).
     /// Nil when none was remembered.
     public var previousOffsetSeconds: Int?
-    /// Whether the ring was known to keep `previousOffsetSeconds` (`RingClockZone.confirmed`).
-    public var previousConfirmed: Bool
-    /// When that was not known: the latest date the ring can have shown before this write.
-    public var ringDay: RingDay?
     public var outcome: Outcome
 
-    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, previousConfirmed: Bool = false,
-                ringDay: RingDay? = nil, outcome: Outcome) {
+    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, outcome: Outcome) {
         self.wall = wall
         self.offsetSeconds = offsetSeconds
         self.previousOffsetSeconds = previousOffsetSeconds
-        self.previousConfirmed = previousConfirmed
-        self.ringDay = ringDay
         self.outcome = outcome
     }
 
@@ -536,18 +504,13 @@ public struct ClockWrite: Sendable, Equatable {
     /// - `day`: the day of the last clock set the ring took; nil: the next full sync sets the clock again.
     /// - `offsetSeconds`: the offset its clock keeps. Written but unanswered (or the app stopped before the
     ///   answer): the ring most likely took it, so the new one. Rejected: the ring kept its old clock.
-    /// - `confirmed`: whether the ring is known to keep that offset. An unanswered set leaves it unknown,
-    ///   unless both offsets are the same.
-    /// - `log`: whether it goes in the clock-set log as a set the ring took.
-    /// - `maybe`: whether it goes there as one the ring may have taken, so Apple Health leaves out what could
-    ///   belong to either zone.
-    public var kept: (day: String?, offsetSeconds: Int?, confirmed: Bool, log: Bool, maybe: Bool) {
+    /// - `log`: whether it goes in the clock-set log, which holds the sets the ring took.
+    public var kept: (day: String?, offsetSeconds: Int?, log: Bool) {
         let offset = offsetSeconds ?? previousOffsetSeconds
         switch outcome {
-        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, offset != nil, true, false)
-        case .sending, .unconfirmed:
-            return (nil, offset, previousConfirmed && offset == previousOffsetSeconds, false, true)
-        case .rejected: return (nil, previousOffsetSeconds, previousConfirmed, false, false)
+        case .acknowledged, .sent: return (wall.minute.ringDay.iso, offset, true)
+        case .sending, .unconfirmed: return (nil, offset, false)
+        case .rejected: return (nil, previousOffsetSeconds, false)
         }
     }
 }
