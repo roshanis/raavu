@@ -77,7 +77,7 @@ public struct HealthExportReport: Sendable, Codable, Equatable {
 }
 
 /// Health did not delete by source, so only the entries with known identifiers were deleted: entries from before
-/// an earlier Delete all my data or reinstall, older than 30 days, may still be there.
+/// an earlier Delete all my data or reinstall may still be there.
 public struct HealthRemovedByIDOnly: Error {
     public var removed: Int
     public init(removed: Int) { self.removed = removed }
@@ -104,16 +104,17 @@ public struct HealthRemovalReport: Equatable, Sendable {
     public var removed = 0
     /// A ledger read, a delete or a ledger removal failed.
     public var failed = false
-    /// Kinds that Health doesn't let this app delete, unless it is known that everything of them was removed: what was
-    /// sent of them, by this install or an earlier one, is still in Health.
+    /// Kinds that are gone from Health: deleting by source found entries, and it takes all there are.
+    public var gone: Set<HealthKind> = []
+    /// Kinds that Health doesn't let this app delete now. What was ever sent of them is still in Health.
     public var refused: Set<HealthKind> = []
-    /// Kinds where only known identifiers could be deleted (`HealthRemovedByIDOnly`), now or in an earlier try.
+    /// Kinds where only known identifiers could be deleted (`HealthRemovedByIDOnly`).
     public var byIDOnly: Set<HealthKind> = []
+    /// Kinds of which nothing was found, by source or by identifier. Usually nothing is there, but Health doesn't say
+    /// so: this app can't read it.
+    public var foundNone: Set<HealthKind> = []
 
     public init() {}
-
-    /// Kinds that are gone from Health as far as this app can tell.
-    public var gone: Set<HealthKind> = []
 }
 
 public enum HealthExporter {
@@ -191,60 +192,38 @@ public enum HealthExporter {
     }
 
     /// Removes what this app sent, kind by kind (steps, then sleep). For a kind whose status is `.allowed`: its
-    /// ledger rows are marked and `note` says that some may be left; then `deleteAllFromThisApp` with the kind's ledger
-    /// identifiers and every `HealthIDs.possible` identifier of the kind's groups in `window`. Only when that has left
-    /// nothing of the kind does the note say so, and are its ledger rows removed. After a failure or a delete by
-    /// identifiers only, the marks and the note stay: they are what a later try, also after a restart, knows it by. Then
-    /// a try that finds nothing at all proves nothing, because the known identifiers may just be gone: only one that
-    /// deletes by source ends it. A failure of a kind this app has no trace of leaves the note as it was.
-    /// A kind that is not allowed is not deleted from Health, and what is known of it stays: it counts as `refused`,
-    /// unless the note says that everything of it was removed. The other kind still goes on. A note that can't be read
-    /// is a failure, and nothing is deleted.
-    public static func removeAll(ledger: HealthLedger, writer: any HealthWriting, window: ClosedRange<RingDay>,
-                                 note: URL) async -> HealthRemovalReport {
+    /// ledger rows are marked; then `deleteAllFromThisApp` with the kind's ledger identifiers and every
+    /// `HealthIDs.possible` identifier of the kind's groups in `window`. Only when that found entries by their source is
+    /// the kind `gone`, and are its ledger rows removed. In every other case the report says why it can't be sure, and
+    /// the marks stay, so a later try still knows the identifiers and an export writes again what it wants. Nothing is
+    /// remembered of an earlier try: each report says only what this one saw.
+    /// `ledger` is nil when it can't be opened: deleting by source needs none.
+    /// A kind that is not allowed is not deleted, and counts as `refused`. The other kind still goes on.
+    public static func removeAll(ledger: HealthLedger?, writer: any HealthWriting,
+                                 window: ClosedRange<RingDay>) async -> HealthRemovalReport {
         var report = HealthRemovalReport()
-        guard var kept = try? HealthKept.load(note, today: window.upperBound) else {
-            report.failed = true
-            return report
-        }
         for kind in HealthKind.allCases {
             guard writer.status(kind) == .allowed else {
-                if !kept.isRemoved(kind) { report.refused.insert(kind) }
+                report.refused.insert(kind)
                 continue
             }
-            let before = kept
             do {
-                let sent = try ledger.allSyncIDs(kind: kind)
-                var ids = Set(sent)
+                var ids = Set(try ledger?.allSyncIDs(kind: kind) ?? [])
                 for day in HealthPlan.days(window) {
                     ids.formUnion(HealthIDs.possible(HealthGroup(kind: kind, day: day)))
                 }
-                try ledger.markAll(of: kind)
-                kept.setOlder(kind)
-                try kept.write(note)
-                let count: Int
-                do {
-                    count = try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
-                } catch let partly as HealthRemovedByIDOnly {
-                    report.removed += partly.removed
-                    report.byIDOnly.insert(kind)
-                    continue
-                } catch {
-                    if sent.isEmpty, before.through(kind) == nil, !before.mayHoldOlder(kind) {
-                        kept = before
-                        try kept.write(note)
-                    }
-                    throw error
-                }
+                try ledger?.markAll(of: kind)
+                let count = try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
                 report.removed += count
-                if count == 0, before.mayHoldOlder(kind) {
-                    report.byIDOnly.insert(kind)
+                guard count > 0 else {
+                    report.foundNone.insert(kind)
                     continue
                 }
-                kept.setRemoved(kind)
-                try kept.write(note)
-                try ledger.removeAll(of: kind)
                 report.gone.insert(kind)
+                try ledger?.removeAll(of: kind)
+            } catch let partly as HealthRemovedByIDOnly {
+                report.removed += partly.removed
+                report.byIDOnly.insert(kind)
             } catch {
                 report.failed = true
             }
@@ -282,6 +261,8 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
     /// What choosing by source does in a delete-all.
     public enum BySource: Sendable { case works, findsNothing, fails }
     public var bySource = BySource.works
+    /// Deleting by identifier in a delete-all takes effect, and then says that it failed.
+    public var byIDFailsAfterwards = false
     /// The number (from 1, counting saves, deletes and delete-alls together) of the call that fails, or nil.
     public var failOnCall: Int?
     /// When true, the failing call first saves or deletes, then throws: the samples changed, but the caller
@@ -346,7 +327,11 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
             case .findsNothing: return 0
             case .fails: throw Failure.call(calls.count)
             }
-        }, byID: { remove(knownIDs.contains) })
+        }, byID: {
+            let count = remove(knownIDs.contains)
+            if byIDFailsAfterwards { throw Failure.call(calls.count) }
+            return count
+        })
         if let failing { throw failing }
         return count
     }
