@@ -11,6 +11,7 @@ struct RingDiaryApp: App {
     @StateObject private var deletion = DeleteAllRun.shared
 
     init() {
+        RingSyncModel.requireOwnBundleID()
         ClockText.followPhone()
         guard !DeleteAllRun.shared.blocksWork else { return }
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist

@@ -13,7 +13,9 @@ RING_BUNDLE_SUFFIX =
 // A Debug build for the Simulator has pretend rings with made-up readings (PretendRingLink), so it is an app of its
 // own there: its history, settings and ring are never those of a Release build. Empty for every other build.
 RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend
-PRODUCT_BUNDLE_IDENTIFIER = $(RING_BUNDLE_ID)$(RING_PRETEND_$(CONFIGURATION))$(RING_BUNDLE_SUFFIX)
+// The app's id in this build, for the app and for the keychain group that its widget joins (RingWidget.entitlements).
+RING_APP_ID = $(RING_BUNDLE_ID)$(RING_PRETEND_$(CONFIGURATION))
+PRODUCT_BUNDLE_IDENTIFIER = $(RING_APP_ID)$(RING_BUNDLE_SUFFIX)
 DEVELOPMENT_TEAM =
 
 #include? "Local.xcconfig"

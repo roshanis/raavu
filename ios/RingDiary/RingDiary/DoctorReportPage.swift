@@ -277,7 +277,7 @@ final class DoctorReportModel: ObservableObject {
 
     /// Makes the two files for the report shown, with the name as typed now, then opens the share sheet.
     func makeFiles() {
-        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
+        guard !RingSyncModel.pretendsRings, case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
               !DeleteAllRun.shared.blocksWork else { return }
         making = true
         Self.writing += 1
@@ -298,7 +298,7 @@ final class DoctorReportModel: ObservableObject {
     /// Makes the plain data files (JSON and CSV, `DataExport`) for the days shown, with no name, then opens the
     /// share sheet.
     func makeDataFiles() {
-        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
+        guard !RingSyncModel.pretendsRings, case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
               !DeleteAllRun.shared.blocksWork else { return }
         makingData = true
         Self.writing += 1

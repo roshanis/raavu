@@ -97,6 +97,8 @@ final class SummaryModel: ObservableObject {
             return
         }
 #endif
+        // An app with pretend rings reads no folder, also not one that an earlier build of it kept.
+        guard !RingSyncModel.pretendsRings else { return }
         hasFolder = defaults.data(forKey: bookmarkKey) != nil
         folderName = defaults.string(forKey: folderNameKey)
         SummaryCache.moveOut(of: defaults, key: oldSummaryKey)
@@ -112,6 +114,10 @@ final class SummaryModel: ObservableObject {
     /// Called with the folder the person picked in the Files sheet.
     func usePickedFolder(_ url: URL) {
         guard !DeleteAllRun.shared.blocksWork else { return }
+        guard !RingSyncModel.pretendsRings else {
+            if !isDemo { state = .problem(RingSyncModel.pretendNote) }
+            return
+        }
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -131,7 +137,7 @@ final class SummaryModel: ObservableObject {
     /// Read today.json again. A read already running is left alone, unless `force` (a new folder
     /// was picked): then a new read starts and the older one's result is dropped.
     func reload(force: Bool = false) {
-        guard !isDemo, !DeleteAllRun.shared.blocksWork, let bookmark = defaults.data(forKey: bookmarkKey) else { return }
+        guard !isDemo, !RingSyncModel.pretendsRings, !DeleteAllRun.shared.blocksWork, let bookmark = defaults.data(forKey: bookmarkKey) else { return }
         if state == .loading && !force { return }
         generation += 1
         let gen = generation

@@ -14,8 +14,8 @@ enum WidgetKeychain {
          kSecAttrAccount: WidgetShare.keychainAccount]
     }
 
-    /// A Debug build for the Simulator (the one with pretend rings) has an entry of its own: the keychain group is the
-    /// same as the ordinary app's there.
+    /// A Debug build for the Simulator (the one with pretend rings) has an entry of its own, also where an unsigned build
+    /// has no keychain group to keep it apart from the ordinary app's.
     private static var service: String {
 #if DEBUG && targetEnvironment(simulator)
         WidgetShare.pretendKeychainService
