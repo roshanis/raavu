@@ -88,10 +88,44 @@ final class RealDecoderTests: XCTestCase {
                        [[.text("2026-05-13T23:30"), .text("2026-05-14T07:30"), .text("stale")]])
     }
 
+    /// The 07:45 slot of 15 May ends at 08:00, against 30 days before a reply of 14 June.
+    func testASlotIsTooOldOnlyOnceItsEndIs() throws {
+        for (late, kept) in [(-14, true), (0, true), (1, false)] {
+            let store = try RingDatabase.inMemory()
+            let ingestor = RingIngestor(store: store)
+            let packets = [uart(0x43, 0xF0, 1, 0), uart(0x43, 0x26, 0x05, 0x15, 31, 0, 1, 7, 0, 0x2C, 0x01, 0xFA, 0x00)]
+            XCTAssertEqual(try ingestor.record(label: "steps:0", packets: packets, at: at.adding(minutes: 15 + late)!).rows,
+                           ["steps": kept ? 1 : 0], "\(late)")
+            for _ in 0..<2 {
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'steps'").count, kept ? 1 : 0)
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM past_samples WHERE kind = 'steps'").count, kept ? 0 : 1)
+                _ = try ingestor.reparse()
+            }
+        }
+    }
+
+    /// 0 steps is a reading, also from a ring with a wrong clock. Calories are missing, not zero, without the header.
+    func testAStaleSlotWithNoStepsIsSetAsideToo() throws {
+        let slot = uart(0x43, 0x00, 0x01, 0x01, 32, 0, 1, 0, 0, 0, 0, 0, 0)
+        for (packets, kinds) in [([uart(0x43, 0xF0, 1, 0), slot], ["calories", "distance", "steps"]),
+                                 ([slot], ["distance", "steps"])] {
+            let store = try RingDatabase.inMemory()
+            let ingestor = RingIngestor(store: store)
+            XCTAssertEqual(try ingestor.record(label: "steps:0", packets: packets, at: at).rows, ["steps": 0])
+            let expected = kinds.map { [SQLValue.text($0), .text("2000-01-01T08:00"), .real(0), .text("stale")] }
+            for _ in 0..<2 {
+                XCTAssertEqual(try store.connection.query("SELECT kind, ts, value, why FROM past_samples ORDER BY kind"),
+                               expected)
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM samples").count, 0)
+                _ = try ingestor.reparse()
+            }
+        }
+    }
+
     func testStaleYear2000And255DayReadingsAreQuarantinedToPastTablesAndPreservedAcrossReparse() throws {
         let store = try RingDatabase.inMemory()
         let ingestor = RingIngestor(store: store)
-        // 2026-06-14T08:00 (valid), 2000-01-01T08:00 (dead-battery clock reset), and 2026-05-15T07:45 (exact 30d boundary).
+        // 2026-06-14T08:00 (valid), 2000-01-01T08:00 (dead-battery clock reset), and 2026-05-15T07:45 (it starts exactly 30 days before).
         let steps = [uart(0x43, 0xF0, 1, 0),
                      uart(0x43, 0x26, 0x06, 0x14, 32, 0, 3, 7, 0, 0x2C, 0x01, 0xFA, 0x00),
                      uart(0x43, 0x00, 0x01, 0x01, 32, 1, 3, 7, 0, 0x2C, 0x01, 0xFA, 0x00),

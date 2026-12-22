@@ -1025,16 +1025,16 @@ def test_no_app_text_glues_a_number_to_its_unit_of_time():
 
 def test_worded_texts_are_shown_with_the_gap():
     # The note and the score lines arrive worded with the shared form ("7h 54m"), from RingKit or from the Mac.
-    # Every place that shows one passes it through `Wording.spacedDurations`; nothing stored is changed.
+    # Every place that shows one passes it through `Wording.forScreen`, which also puts its times on the phone's clock; nothing stored is changed.
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     data = (APP / "DashboardData.swift").read_text(encoding="utf-8")
-    assert ".accessibilityLabel(Wording.spacedDurations(note.text))" in cards
-    assert "let text = Wording.spacedDurations(note.text)\n        let parts = DashboardWording.firstSentence(text)" in cards
-    assert "Text(Wording.spacedDurations(note.text))" in today      # the note on its own card
-    assert "Text(Wording.spacedDurations(r))" in today              # the Mac summary's score cards
+    assert ".accessibilityLabel(Wording.forScreen(note.text))" in cards
+    assert "let text = Wording.forScreen(note.text)\n        let parts = DashboardWording.firstSentence(text)" in cards
+    assert "Text(Wording.forScreen(note.text))" in today      # the note on its own card
+    assert "Text(Wording.forScreen(r))" in today              # the Mac summary's score cards
     assert "self.insight = Wording.spacedDurations(insight)" in data    # the phone's own score cards
-    assert cards.count("Text(block.insight)") == 1
+    assert cards.count("Text(ClockText.inText(block.insight))") == 1
     # What a `.text` is read from, file by file. A note's text is read as `note.text` and in no other way, so the
     # rule below sees every read of one: `note?.text`, `note!.text`, `n.text` or `$0.text` fails here, and so does a
     # new owner of a `.text` until it is named here, with a look at what it holds. The other owners hold texts the
@@ -1055,7 +1055,7 @@ def test_worded_texts_are_shown_with_the_gap():
         assert (path.name, set(owner.findall(code))) == (path.name, owners.get(path.name, set()))
         # A note's text reaches the screen only through the gap; the one other use copies a note (sample mode).
         for use in re.findall(r"[\w.(]*\(?note\.text\)?", code):
-            assert "spacedDurations(note.text)" in use or (path.name == "RingSyncModel.swift" and use == "note.text"), \
+            assert "forScreen(note.text)" in use or (path.name == "RingSyncModel.swift" and use == "note.text"), \
                 f"{path.name}: {use}"
         assert "Text(r)" not in code, path.name
         # A score's one-line reason is never put on screen straight from the summary or the scores.
@@ -1679,15 +1679,21 @@ def test_small_files_are_read_with_a_size_limit():
 
 
 def test_ring_folder_is_made_in_one_place_for_these_files():
-    # Application Support/Ring and its protection: RingFolder, as PhoneRingStore.open makes it. The Health ledger,
-    # the gesture test's log and the cached summary use it and make no folder of their own.
+    # Application Support/Ring and its protection come from RingFolder alone, so its gate (`DataGate`, shut while
+    # everything is deleted) stops every file the app keeps, ring.db included.
     folder = _code(APP / "RingFolder.swift")
     assert ".applicationSupportDirectory" in folder and 'appendingPathComponent("Ring", isDirectory: true)' in folder
     assert "attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]" in folder
-    for name in ("HealthExportRunner.swift", "GestureTestPage.swift", "SummaryModel.swift"):
-        code = _code(APP / name)
-        assert "RingFolder." in code, name
-        assert "applicationSupportDirectory" not in code and "createDirectory(" not in code, name
+    made = folder[folder.index("static func url() throws"):]
+    assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
+    users = {"HealthExportRunner.swift", "GestureTestPage.swift", "SummaryModel.swift", "PhoneRingStore.swift",
+             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"}
+    for path in APP.rglob("*.swift"):
+        code = _code(path)
+        if path.name in users:
+            assert "RingFolder.file(" in code or "RingFolder.url()" in code, path.name
+        if path.name != "RingFolder.swift":
+            assert "applicationSupportDirectory" not in code and 'Component("Ring"' not in code, path.name
 
 
 def test_the_cached_summary_moves_only_once_a_good_copy_is_in_the_file():
@@ -1734,7 +1740,7 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     # Background app-refresh & pending-connect entry points.
     assert "backgroundRefreshArmed = true" in _body(model, "func backgroundRefresh() async")
     helper = _body(model, "static func pendingConnectTrigger(")
-    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .appOpen" in helper
+    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .automatic" in helper
     came_in = _body(model, "func ringCameIntoRange()")
     assert "Self.pendingConnectTrigger(" in came_in and "runSync(trigger: trigger)" in came_in
 

@@ -1,7 +1,9 @@
 """Every time the app and the widget show goes through `ClockText`, which follows the phone's 12- or 24-hour
-clock (issue 178). The rules are tested in ClockTextTests; here, that nothing formats a time on its own and that
-the app and the widget set the clock before they draw."""
+clock (issue 178). The rules are tested in ClockTextTests; here, the ways a time has got past it before, and that
+the app and the widget set the clock before they draw. The gesture test's packet times (test builds only) stay
+"21:40:05"."""
 
+import re
 from pathlib import Path
 
 IOS = Path(__file__).resolve().parents[1] / "ios"
@@ -18,6 +20,47 @@ def test_only_clock_text_formats_a_time_of_day():
                 if "%02d:" in line and not line.strip().startswith("//"):
                     bad.append(f"{path.name}:{n}: {line.strip()}")
     assert not bad, "\n".join(bad)
+
+
+def test_no_text_holds_a_fixed_or_a_stored_time():
+    """A time written into a sentence, a bare "%02d" hour, or a stored one put into a text as it is."""
+    bad = []
+    for root in (CORE, IOS / "RingDiary"):
+        for path in root.rglob("*.swift"):
+            if path.name in ("ClockText.swift", "GestureTestPage.swift"):
+                continue
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                code = re.sub(r"(?<!:)//.*", "", line)
+                for text in re.findall(r'"((?:[^"\\]|\\.)*)"', code):
+                    if (re.search(r"(?<![\d:T-])[0-2]\d:[0-5]\d(?![\d:])", text) or text == "%02d"
+                            or re.search(r"[a-z] \\\((?:\w+\.)*(?:updatedAt|recordedAt)\)", text)):
+                        bad.append(f"{path.name}:{n}: {text}")
+    assert not bad, "\n".join(bad)
+
+
+def test_worded_texts_are_shown_on_the_phones_clock():
+    """The note, the score lines and the Mac's "last sync" arrive with stored times in them."""
+    app = IOS / "RingDiary" / "RingDiary"
+    for path in app.glob("*.swift"):
+        if path.name != "DashboardData.swift":   # the score lines, whose times are done where they are drawn
+            assert "Wording.spacedDurations(" not in path.read_text(encoding="utf-8"), path.name
+    assert "Text(ClockText.inText(block.insight))" in (app / "DashboardCards.swift").read_text(encoding="utf-8")
+    today = (app / "TodayView.swift").read_text(encoding="utf-8")
+    assert "Text(Wording.forScreen(note.text))" in today
+    assert "Wording.stampForScreen($0)" in today
+
+
+def test_what_stays_open_follows_a_change_of_the_clock():
+    app = IOS / "RingDiary" / "RingDiary"
+    explainers = (app / "MetricExplainers.swift").read_text(encoding="utf-8")
+    for block in re.split(r"\n    static (?=let|var)", explainers)[1:]:
+        assert "ClockText" not in block or block.startswith("var"), block[:40]
+    ask = (app / "AskSheet.swift").read_text(encoding="utf-8")
+    front = ask[ask.index(".onChange(of: scenePhase)"):]
+    assert front.index("ClockText.followPhone()") < front.index("answer?.facts = facts(for: query")
+    model = (app / "RingSyncModel.swift").read_text(encoding="utf-8")
+    plan = model[model.index("func planAutomaticSync()"):]
+    assert plan.index("ClockText.followPhone()") < plan.index("planReminders()")
 
 
 def test_the_stored_form_is_only_calculated_with():

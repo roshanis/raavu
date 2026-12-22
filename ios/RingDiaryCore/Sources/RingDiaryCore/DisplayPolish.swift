@@ -1,6 +1,6 @@
 import Foundation
 
-/// Display unit preferences on this iPhone (metric by default). Storage stays in SI/metric;
+/// Display unit preferences on this iPhone (the phone's own Measurement System until the person picks). Storage stays in SI/metric;
 /// conversion happens only at display time.
 public enum UnitSystem: String, CaseIterable, Codable, Sendable {
     case metric
@@ -87,10 +87,18 @@ public enum UnitFormatting {
         }
     }
 
-    /// A temperature difference in both units, for the explainer cards: "0.2 °C (0.4 °F)".
+    /// A temperature difference in both units, for the explainer cards: "0.2 °C (0.36 °F)". These are limits the
+    /// app calculates with, so the °F one is exact and not rounded to a tenth.
     public static func differenceInBoth(celsius: Double, decimals: Int = 1) -> String {
         DashboardWording.number(celsius, decimals: decimals) + " °C ("
-            + DashboardWording.number(temperatureDelta(celsiusDelta: celsius, system: .imperial), decimals: decimals) + " °F)"
+            + exact(temperatureDelta(celsiusDelta: celsius, system: .imperial)) + " °F)"
+    }
+
+    /// Up to three decimals, without zeros at the end: "0.36", "1.8".
+    private static func exact(_ value: Double) -> String {
+        var text = DashboardWording.number(value, decimals: 3)
+        while text.hasSuffix("0") && !text.hasSuffix(".0") { text.removeLast() }
+        return text
     }
 
     public static func temperatureUnit(system: UnitSystem) -> String {

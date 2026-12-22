@@ -95,11 +95,11 @@ final class LinkWaits: @unchecked Sendable {
                 self.queue.async {
                     shot.install(continuation)
                     if shot.isDone { return }
-                    let timer = DispatchWorkItem {
-                        self.end(shot, with: onTimeout, cleanup: cleanup)
-                    }
-                    shot.attachTimer(timer)
-                    self.queue.asyncAfter(deadline: .now() + LinkWaits.interval(timeout), execute: timer)
+                    let deadline = DispatchTime.now() + LinkWaits.interval(timeout)
+                    let action = TimeoutAction { self.end(shot, with: onTimeout, cleanup: cleanup) }
+                    let timer = DispatchWorkItem { action.run() }
+                    shot.attachTimer(timer, action: action)
+                    self.queue.asyncAfter(deadline: deadline, execute: timer)
                     start(shot)
                 }
             }
@@ -127,19 +127,31 @@ final class LinkWaits: @unchecked Sendable {
     }
 }
 
+/// What a wait does when its time is up. Dispatch keeps a cancelled work item, and all it holds, until its
+/// deadline; so the item holds only this, and ending the wait early empties it. Used on the link's queue only.
+final class TimeoutAction: @unchecked Sendable {
+    private var body: (() -> Void)?
+    init(_ body: @escaping () -> Void) { self.body = body }
+    func run() { body?() }
+    func forget() { body = nil }
+}
+
 /// A continuation that is resumed at most once, from the link's queue. A result that comes before the
 /// continuation is installed (a cancel racing the start) is kept and delivered on install.
 final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
     private var continuation: CheckedContinuation<T, Error>?
     private var stored: Result<T, Error>?
     private var timer: DispatchWorkItem?
+    private var timeout: TimeoutAction?
     private(set) var isDone = false
 
-    func attachTimer(_ workItem: DispatchWorkItem) {
+    func attachTimer(_ workItem: DispatchWorkItem, action: TimeoutAction? = nil) {
         if isDone {
             workItem.cancel()
+            action?.forget()
         } else {
             timer = workItem
+            timeout = action
         }
     }
 
@@ -157,6 +169,8 @@ final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
         isDone = true
         timer?.cancel()
         timer = nil
+        timeout?.forget()
+        timeout = nil
         if let continuation {
             self.continuation = nil
             continuation.resume(with: result)

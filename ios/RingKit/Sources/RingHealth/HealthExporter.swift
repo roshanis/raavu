@@ -21,7 +21,8 @@ public protocol HealthWriting: Sendable {
     /// Deletes this app's samples of `kind` with these sync identifiers; returns how many were deleted.
     func delete(syncIDs: [String], kind: HealthKind) async throws -> Int
     /// Deletes every sample of `kind` this app wrote; `knownIDs` are the identifiers to delete by where
-    /// samples cannot be chosen by their source. Returns how many were deleted.
+    /// samples cannot be chosen by their source. Returns how many were deleted. Throws `HealthRemovedByIDOnly` when
+    /// only `knownIDs` could be deleted.
     func deleteAllFromThisApp(_ kind: HealthKind, knownIDs: [String]) async throws -> Int
 }
 
@@ -73,6 +74,30 @@ public struct HealthExportReport: Sendable, Codable, Equatable {
     }
 }
 
+/// Health refused to delete by source, so only the entries with known identifiers were deleted: entries from before
+/// an earlier Delete all my data or reinstall, older than 30 days, may still be there.
+public struct HealthRemovedByIDOnly: Error {
+    public var removed: Int
+    public init(removed: Int) { self.removed = removed }
+}
+
+/// What a removal came to.
+public struct HealthRemovalReport: Equatable, Sendable {
+    /// The sum of the counts the writer returned.
+    public var removed = 0
+    /// A ledger read, a delete or a ledger removal failed.
+    public var failed = false
+    /// Kinds with entries in the ledger that Health no longer lets this app delete: they are still in Health.
+    public var refused: Set<HealthKind> = []
+    /// Kinds where only known identifiers could be deleted (`HealthRemovedByIDOnly`).
+    public var byIDOnly: Set<HealthKind> = []
+
+    public init() {}
+
+    /// Kinds that are gone from Health as far as this app can tell.
+    public var gone: Set<HealthKind> = []
+}
+
 public enum HealthExporter {
     /// One export run:
     /// 1. The kinds whose status is `.allowed`. With none, the run does nothing. The other kinds are left as
@@ -90,14 +115,15 @@ public enum HealthExporter {
     ///    the plan recorded in the ledger in one transaction (`HealthLedger.commit`, which replaces the marks).
     /// A kind switched off during a run is left for a later run. If it was already marked,
     /// the marks stay so a later run can reconcile a save that landed before a pending delete.
+    /// `kept` are the days whose entries were left in Health by Delete all my data (`HealthPlan.make`).
     /// The first failure stops the run, and the groups recorded before it stay recorded. When the marking
     /// failed, the failed group's ledger rows stay as they were and no writer call was made for it; otherwise
     /// they keep their marks, so the next run that plans the group writes each marked sample still wanted
     /// again, with a greater version, and deletes each one neither wanted nor kept. There is no retry; the
     /// next run plans again.
     public static func run(rows: HealthSourceRows, ledger: HealthLedger, writer: any HealthWriting,
-                           highWater: any VersionHighWater, map: RingClockMap, zone: any ZoneRules,
-                           now: Int64) async -> HealthExportReport {
+                           highWater: any VersionHighWater, kept: HealthKept = HealthKept(),
+                           map: RingClockMap, zone: any ZoneRules, now: Int64) async -> HealthExportReport {
         var report = HealthExportReport(at: now)
         let kinds = Set(HealthKind.allCases.filter { writer.status($0) == .allowed })
         guard !kinds.isEmpty else { return report }
@@ -115,7 +141,7 @@ public enum HealthExporter {
         }
         let stamp = HealthPlan.runStamp(now: now, highWater: highWater.load())
         let all = HealthPlan.allGroups(wanted: wanted, ledger: ledgerRows, window: rows.window, kinds: kinds,
-                                       runStamp: stamp, sweep: sweep)
+                                       runStamp: stamp, sweep: sweep, kept: kept)
         report.unchanged = all.reduce(0) { $0 + $1.unchanged }
         let plans = all.filter { !$0.isEmpty }
         guard !plans.isEmpty else { return report }
@@ -149,33 +175,35 @@ public enum HealthExporter {
     /// Removes what this app sent, kind by kind (steps, then sleep). For a kind whose status is `.allowed`:
     /// `deleteAllFromThisApp` with the kind's ledger identifiers and every `HealthIDs.possible` identifier of
     /// the kind's groups in `window`, then the kind's ledger rows are removed. A kind that is not allowed is not
-    /// deleted from Health; its ledger rows are removed. When a kind's ledger read or delete fails, its ledger
-    /// rows stay and the other kind still goes on. `failed` is true when any ledger read, delete or ledger
-    /// removal failed. `removed` is the sum of the counts the writer returned.
+    /// deleted from Health, and its ledger rows stay, because its entries do: with rows it counts as `refused`.
+    /// When a kind's ledger read or delete fails, its ledger rows stay and the other kind still goes on.
     public static func removeAll(ledger: HealthLedger, writer: any HealthWriting,
-                                 window: ClosedRange<RingDay>) async -> (removed: Int, failed: Bool) {
-        var removed = 0
-        var failed = false
+                                 window: ClosedRange<RingDay>) async -> HealthRemovalReport {
+        var report = HealthRemovalReport()
         for kind in HealthKind.allCases {
-            if writer.status(kind) == .allowed {
-                do {
-                    var ids = Set(try ledger.allSyncIDs(kind: kind))
-                    for day in HealthPlan.days(window) {
-                        ids.formUnion(HealthIDs.possible(HealthGroup(kind: kind, day: day)))
-                    }
-                    removed += try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
-                } catch {
-                    failed = true
+            do {
+                let sent = try ledger.allSyncIDs(kind: kind)
+                guard writer.status(kind) == .allowed else {
+                    if !sent.isEmpty { report.refused.insert(kind) }
                     continue
                 }
-            }
-            do {
+                var ids = Set(sent)
+                for day in HealthPlan.days(window) {
+                    ids.formUnion(HealthIDs.possible(HealthGroup(kind: kind, day: day)))
+                }
+                do {
+                    report.removed += try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
+                } catch let partly as HealthRemovedByIDOnly {
+                    report.removed += partly.removed
+                    report.byIDOnly.insert(kind)
+                }
                 try ledger.removeAll(of: kind)
+                report.gone.insert(kind)
             } catch {
-                failed = true
+                report.failed = true
             }
         }
-        return (removed, failed)
+        return report
     }
 }
 
@@ -205,6 +233,8 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
     /// Saved samples ignored because the kept one's version was equal or greater.
     public private(set) var ignored = 0
     public var statuses: [HealthKind: HealthShareStatus]
+    /// When true, a delete-all says that Health let it delete only by identifier.
+    public var byIDOnly = false
     /// The number (from 1, counting saves, deletes and delete-alls together) of the call that fails, or nil.
     public var failOnCall: Int?
     /// When true, the failing call first saves or deletes, then throws: the samples changed, but the caller
@@ -261,6 +291,7 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
         let ids = stored.values.filter { $0.kind == kind }.map(\.syncID)
         for id in ids { stored[id] = nil }
         if let failing { throw failing }
+        if byIDOnly { throw HealthRemovedByIDOnly(removed: ids.count) }
         return ids.count
     }
 
