@@ -131,7 +131,7 @@ public enum HealthExporter {
     ///    the plan recorded in the ledger in one transaction (`HealthLedger.commit`, which replaces the marks).
     /// A kind switched off during a run is left for a later run. If it was already marked,
     /// the marks stay so a later run can reconcile a save that landed before a pending delete.
-    /// `kept` are the days that are left alone in Health (`HealthKept.forExport`, `HealthPlan.make`).
+    /// `kept` are the days that are left alone in Health (`HealthKept.decide`, `HealthPlan.make`).
     /// The first failure stops the run, and the groups recorded before it stay recorded. When the marking
     /// failed, the failed group's ledger rows stay as they were and no writer call was made for it; otherwise
     /// they keep their marks, so the next run that plans the group writes each marked sample still wanted

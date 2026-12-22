@@ -57,13 +57,6 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
         try connection.scalar("SELECT EXISTS (SELECT 1 FROM health_samples)")?.int != 1
     }
 
-    /// Whether every row of the ledger is a mark (value `markValue`), of any kind and day; true when it holds no
-    /// row. Then nothing is known to have been sent (`HealthKept.forExport`).
-    public func holdsOnlyMarks() throws -> Bool {
-        try connection.scalar("SELECT EXISTS (SELECT 1 FROM health_samples WHERE value <> ?)",
-                              [.integer(Int64(Self.markValue))])?.int != 1
-    }
-
     /// Every identifier in the ledger, or only those of `kind`, in identifier order.
     public func allSyncIDs(kind: HealthKind? = nil) throws -> [String] {
         let found: [[SQLValue]]
