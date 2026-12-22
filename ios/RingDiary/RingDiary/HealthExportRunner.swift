@@ -70,7 +70,7 @@ actor HealthExportRunner {
         return try RingFolder.url().appendingPathComponent(ledgerFileName)
     }
 
-    /// The day up to which sending leaves Health alone since Delete all my data (`HealthKept`): next to the ring
+    /// The day up to which sending leaves Health alone since Delete all my data or a new install (`HealthKept`): next to the ring
     /// folder, not in it, because that deletion makes it.
     static let keptFileName = "health-kept.json"
     private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
@@ -82,8 +82,22 @@ actor HealthExportRunner {
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
 
-    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks.
-    static func leftAloneThrough() -> String? { HealthKept.peek(keptURL)?.through?.iso }
+    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks. Before the first export it is
+    /// the day that export will note (`HealthKept.forExport`).
+    static func leftAloneThrough() -> String? {
+        if let kept = HealthKept.peek(keptURL) { return kept.through?.iso }
+        let sent = RingFolder.path.appendingPathComponent(ledgerFileName, isDirectory: false)
+        return FileManager.default.fileExists(atPath: sent.path) ? nil : (installed() ?? today())?.iso
+    }
+
+    private static func today() -> RingDay? { WallMinute(instant: Date(), timeZone: .current)?.ringDay }
+
+    /// The day this install made its database, at its first start.
+    private static func installed() -> RingDay? {
+        let database = RingFolder.path.appendingPathComponent("ring.db", isDirectory: false)
+        guard let made = try? database.resourceValues(forKeys: [.creationDateKey]).creationDate else { return nil }
+        return WallMinute(instant: made, timeZone: .current)?.ringDay
+    }
 
     private func openLedger() throws -> HealthLedger {
         if let ledger { return ledger }
@@ -95,6 +109,12 @@ actor HealthExportRunner {
     /// The window: the phone's local today and the 29 days before it.
     private static func window(now: Date, zone: TimeZone) -> ClosedRange<RingDay>? {
         WallMinute(instant: now, timeZone: zone).map { HealthMapping.window(today: $0.ringDay) }
+    }
+
+    /// The days this run leaves alone. Sample mode has a ledger of its own, and no earlier install.
+    private func kept(_ ledger: HealthLedger, today: RingDay) throws -> HealthKept {
+        guard ledgerURL.lastPathComponent == Self.ledgerFileName else { return HealthKept() }
+        return try HealthKept.forExport(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)
     }
 
     /// One export run over the last 30 days, read from `store`. Nil when a run or a removal is in progress.
@@ -116,7 +136,7 @@ actor HealthExportRunner {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
         guard let ledger = try? openLedger(),
-              let kept = try? HealthKept.load(Self.keptURL, today: window.upperBound) else {
+              let kept = try? kept(ledger, today: window.upperBound) else {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
         let rules = PhoneZoneRules(zone: zone)
