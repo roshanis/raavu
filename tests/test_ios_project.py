@@ -1740,7 +1740,7 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     # Background app-refresh & pending-connect entry points.
     assert "backgroundRefreshArmed = true" in _body(model, "func backgroundRefresh() async")
     helper = _body(model, "static func pendingConnectTrigger(")
-    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .appOpen" in helper
+    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .automatic" in helper
     came_in = _body(model, "func ringCameIntoRange()")
     assert "Self.pendingConnectTrigger(" in came_in and "runSync(trigger: trigger)" in came_in
 

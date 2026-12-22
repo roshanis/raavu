@@ -166,9 +166,10 @@ public final class RingDatabase {
         return rows.count
     }
 
-    /// Quarantines non-zero series readings into `past_samples` with `why` without touching `samples`.
-    public func keepPastSeries(kind: String, rows: [SeriesPoint], why: String) throws {
-        let real = rows.filter { $0.value != 0 }
+    /// Quarantines series readings into `past_samples` with `why` without touching `samples`. A zero is a blank
+    /// place there and is left out, unless `zerosCount`.
+    public func keepPastSeries(kind: String, rows: [SeriesPoint], why: String, zerosCount: Bool = false) throws {
+        let real = rows.filter { zerosCount || $0.value != 0 }
         guard !real.isEmpty else { return }
         let sql: SQL = "INSERT OR IGNORE INTO past_samples VALUES (?,?,?,?)"
         let kindVal = SQLValue.text(kind)
@@ -179,15 +180,17 @@ public final class RingDatabase {
         }
     }
 
-    /// Quarantines non-zero step, calorie and distance readings into `past_samples` with `why`.
+    /// Quarantines step, calorie and distance readings into `past_samples` with `why`. The ring sends a slot with 0
+    /// steps on purpose, so zeros are kept; calories the reply did not give are left out.
     public func keepPastSteps(_ rows: [StepRow], why: String) throws {
         guard !rows.isEmpty else { return }
         try connection.transaction {
-            try keepPastSeries(kind: "steps", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.steps)) }, why: why)
+            try keepPastSeries(kind: "steps", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.steps)) }, why: why, zerosCount: true)
             try keepPastSeries(kind: "calories", rows: rows.compactMap { row in
                 row.calories.map { SeriesPoint(ts: row.start, value: Double($0)) }
-            }, why: why)
-            try keepPastSeries(kind: "distance", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.distance)) }, why: why)
+            }, why: why, zerosCount: true)
+            try keepPastSeries(kind: "distance", rows: rows.map { SeriesPoint(ts: $0.start, value: Double($0.distance)) }, why: why,
+                               zerosCount: true)
         }
     }
 

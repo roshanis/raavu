@@ -676,6 +676,13 @@ final class RingSyncModel: ObservableObject {
         planAutomaticSync()
     }
 
+    /// What started a sync over the pending connect, for the sync log. Opening the app starts its own sync
+    /// (`syncAsOnOpening`), so with the app in front it is a sync that came due by itself.
+    static func pendingConnectTrigger(backgroundRefreshArmed: Bool,
+                                      applicationState: UIApplication.State) -> SyncTrigger {
+        (backgroundRefreshArmed || applicationState == .background) ? .background : .automatic
+    }
+
     /// Starts a sync. False, and nothing started, when one runs already, Choose my ring is searching, a page
     /// holds the link (Ring nearby), the phone's ring data can't be opened or no ring is chosen. `stepsOnly`
     /// (opening the app between the automatic syncs) reads today's steps, and yesterday's while they are not
@@ -685,11 +692,6 @@ final class RingSyncModel: ObservableObject {
     /// from 04:00 to the wake time too (`SmartWakeSync.shouldReadNight`). `onOpening` (opening the app)
     /// makes a whole sync that starts in those hours an early read, which does not count for the automatic
     /// syncs (`PhoneSyncLog.recording`, `openedEarly`).
-    static func pendingConnectTrigger(backgroundRefreshArmed: Bool,
-                                      applicationState: UIApplication.State) -> SyncTrigger {
-        (backgroundRefreshArmed || applicationState == .background) ? .background : .appOpen
-    }
-
     @discardableResult
     private func runSync(stepsOnly: Bool = false, userActive: Bool = false, onOpening: Bool = false,
                          profile: SettingsProfile? = nil, trigger: SyncTrigger) -> Bool {

@@ -68,6 +68,8 @@ public enum SyncSessionError: Error, Equatable, CustomStringConvertible {
 public enum SyncTrigger: String, Sendable, Equatable {
     case background
     case appOpen = "open"
+    /// A sync that came due while the app was running, by its own timing.
+    case automatic = "auto"
     case manual
     case unknown
 }
@@ -78,6 +80,7 @@ public struct SyncRunTelemetry: Sendable, Equatable {
     public static let currentVersion = 1
 
     public var version: Int
+    /// From the start of the sync to its last reply. Letting the ring go afterwards is not in it.
     public var durationMs: Int
     public var trigger: SyncTrigger
     public var scope: String

@@ -235,6 +235,35 @@ final class LinkWaitsTests: XCTestCase {
         XCTAssertFalse(waits.isOnQueue)
     }
 
+    /// The scheduled timeout lets go of the wait as soon as the wait is over, not at its deadline: Dispatch keeps a
+    /// cancelled item until then, and here that is ten minutes away.
+    func testAFinishedOrCancelledWaitIsNotHeldByItsTimeout() async throws {
+        final class Held: @unchecked Sendable {}
+        let waits = makeWaits()
+        for cancelled in [false, true] {
+            var held: Held? = Held()
+            weak var seen = held
+            let task: Task<Int, Error> = { [held] in
+                Task { [held] in
+                    try await waits.perform(timeout: .seconds(600), onTimeout: .success(0)) { (waiter: OneShot<Int>) in
+                        waits.park(waiter, in: .discover)
+                    } cleanup: { _ = held }
+                }
+            }()
+            held = nil
+            while !waits.sync({ waits.isWaiting(.discover) }) { try await Task.sleep(for: .milliseconds(1)) }
+            XCTAssertNotNil(seen)
+            if cancelled {
+                task.cancel()
+            } else {
+                waits.sync { (waits.take(.discover) as OneShot<Int>?)?.resume(.success(7)) }
+            }
+            _ = await task.result
+            for _ in 0..<500 where seen != nil { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertNil(seen, "cancelled: \(cancelled)")
+        }
+    }
+
     func testOneShotCancelsAttachedTimerOnEarlyResumeAndRejectsLateTimer() async throws {
         let fired = CancelFlag()
         let shot = OneShot<Int>()

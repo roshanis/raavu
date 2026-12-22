@@ -274,8 +274,9 @@ def upsert_steps(db, rows) -> int:
         return _steps_rows(db, rows)
 
 
-def _keep_past_series_rows(db, kind: str, rows, why: str) -> int:
-    real = [(kind, _iso(t), v, why) for t, v in rows if v]
+def _keep_past_series_rows(db, kind: str, rows, why: str, zeros_count: bool = False) -> int:
+    """A zero is a blank place in a series and is left out, unless `zeros_count`."""
+    real = [(kind, _iso(t), v, why) for t, v in rows if v or zeros_count]
     if real:
         db.executemany("INSERT OR IGNORE INTO past_samples VALUES (?,?,?,?)", real)
     return len(real)
@@ -292,9 +293,11 @@ def keep_past_series(db, kind: str, rows, why: str) -> None:
 
 
 def _keep_past_steps_rows(db, rows, why: str) -> int:
+    """The ring sends a slot with 0 steps on purpose, so zeros are kept; missing calories (None) are not."""
     n = 0
     for k, idx in (("steps", 1), ("calories", 2), ("distance", 3)):
-        n += _keep_past_series_rows(db, k, [(r[0], r[idx]) for r in rows if r[idx] is not None], why)
+        n += _keep_past_series_rows(db, k, [(r[0], r[idx]) for r in rows if r[idx] is not None], why,
+                                    zeros_count=True)
     return n
 
 

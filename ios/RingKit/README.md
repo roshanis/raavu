@@ -347,7 +347,7 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   `hr:<day>`, `.hrv(n)` → `hrv:<day n back from the request>`, `.stress` → `stress:<request day>`,
   `.v2(.sleep/.spo2/.temperature)` → `big:sleep/spo2/temp`; other requests are not history and return
   nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run. When
-  `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.background`, `.unknown`),
+  `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.automatic` / `"auto"`, `.background`, `.unknown`),
   `SyncEngine` attaches `SyncRunTelemetry` so `sync_runs.notes` JSON records `"v": 1`, `"duration_ms"`,
   `"trigger"`, `"scope"`, and `"packets"` alongside row counts (and `"error"` on failed runs), with no
   timezone or location fields; `SyncRunTelemetry.decode(notesJSON:)` returns `nil` for legacy rows.

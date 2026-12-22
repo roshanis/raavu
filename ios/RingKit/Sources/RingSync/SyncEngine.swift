@@ -102,12 +102,11 @@ public actor SyncEngine {
                         let elapsed = self.clock.elapsed - started
                         let (secs, attos) = elapsed.components
                         let ms = Int(max(0, secs * 1000 + attos / 1_000_000_000_000_000))
-                        let packets = state.steps.reduce(0) { $0 + $1.packets }
                         session.telemetry = SyncRunTelemetry(
                             durationMs: ms,
                             trigger: trigger,
                             scope: options.scope.label,
-                            packets: packets
+                            packets: state.packetsReceived
                         )
                     }
                 }
@@ -396,6 +395,7 @@ public actor SyncEngine {
             }
         }
 
+        state.packetsReceived += wait.packets.count   // also those of a reply that can't be stored
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
         let rows = try store(command, packets: wait.packets, requestedAt: requestedAt, session: session)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
@@ -512,6 +512,8 @@ final class RunState: @unchecked Sendable {
     var session: RingSyncSession?
     var steps: [SyncStepReport] = []
     var planned = 0
+    /// Packets that came as replies, for the sync log.
+    var packetsReceived = 0
     var battery: BatteryStatus?
     var settings: [RingSetting] = []
     var settingsDrift: [RingSetting] = []
