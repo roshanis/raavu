@@ -105,15 +105,22 @@ public enum HealthPlan {
     /// With `sweep`, every group of `kinds` with a day in `window` is planned, also one with no wanted sample
     /// and no ledger row, and its deletes also hold every identifier of `HealthIDs.possible(group)` that is not
     /// wanted and not in `wanted.keepIDs`.
+    ///
+    /// Days that `kept` covers hold entries the person left in Health with Delete all my data. Such a night gets no
+    /// plan: a second reading of it could be cut differently and lie over the entries there. Such a day's steps are
+    /// written (each slot has one identifier, so an entry is replaced and never doubled), but not swept.
     public static func make(wanted: HealthWanted, ledger: [HealthLedgerRow], window: ClosedRange<RingDay>,
-                            kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool) -> [HealthGroupPlan] {
-        allGroups(wanted: wanted, ledger: ledger, window: window, kinds: kinds, runStamp: runStamp, sweep: sweep)
+                            kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool,
+                            kept: HealthKept = HealthKept()) -> [HealthGroupPlan] {
+        allGroups(wanted: wanted, ledger: ledger, window: window, kinds: kinds, runStamp: runStamp, sweep: sweep,
+                  kept: kept)
             .filter { !$0.isEmpty }
     }
 
     /// `make`, with the empty plans too (the export run counts their unchanged samples).
     static func allGroups(wanted: HealthWanted, ledger: [HealthLedgerRow], window: ClosedRange<RingDay>,
-                          kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool) -> [HealthGroupPlan] {
+                          kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool,
+                          kept: HealthKept = HealthKept()) -> [HealthGroupPlan] {
         func inScope(_ kind: HealthKind, _ day: RingDay) -> Bool { kinds.contains(kind) && window.contains(day) }
         var wantedBy: [HealthGroup: [HealthSample]] = [:]
         for sample in wanted.samples where inScope(sample.kind, sample.day) && !wanted.keepIDs.contains(sample.syncID) {
@@ -133,6 +140,8 @@ public enum HealthPlan {
         }
         var out: [HealthGroupPlan] = []
         for group in groups.sorted() where !wanted.skippedGroups.contains(group) {
+            let isKept = kept.covers(group)
+            if isKept && group.kind == .sleep { continue }
             let rows = ledgerBy[group] ?? [:]
             var plan = HealthGroupPlan(group: group)
             var wantedIDs = Set<String>()
@@ -164,7 +173,7 @@ public enum HealthPlan {
                 plan.unchanged = same.count
             }
             var deletes = Set(rows.keys.filter { !wantedIDs.contains($0) && !wanted.keepIDs.contains($0) })
-            if sweep {
+            if sweep && !isKept {
                 for id in HealthIDs.possible(group) where !wantedIDs.contains(id) && !wanted.keepIDs.contains(id) {
                     deletes.insert(id)
                 }

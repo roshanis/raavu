@@ -195,6 +195,7 @@ final class RingSyncModel: ObservableObject {
     private var reminderPlan: Task<Void, Never>?
     private var weekPlan: Task<Void, Never>?
     private var expiryPlan: Task<Void, Never>?
+    private var driftTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private enum Key {
@@ -443,6 +444,7 @@ final class RingSyncModel: ObservableObject {
     /// The first time, iOS asks whether the app may use Bluetooth; the search waits for the answer.
     func findRing() {
         guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
+        guard !DeleteAllRun.shared.blocksWork else { return }
 #if RING_GESTURE_TEST
         guard linkLock.mayFindRing else { return }
 #endif
@@ -478,6 +480,7 @@ final class RingSyncModel: ObservableObject {
     /// be the ring chosen before is pinned only with `confirmed`; without it Settings asks first.
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
+        guard !DeleteAllRun.shared.blocksWork else { return }
 #if RING_GESTURE_TEST
         guard linkLock.mayFindRing else { return }
 #endif
@@ -554,16 +557,14 @@ final class RingSyncModel: ObservableObject {
     // MARK: deleting everything (DeleteAllRun)
 
     /// Something is reading or writing the phone's data or using the ring's link: a deletion waits.
-    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving }
+    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving || aTestIsRunning }
 
-    /// The deletion was confirmed and its mark is set: stop every plan, let the ring go and close the
-    /// database. Nothing here writes a setting or a file.
-    func closeForDeletion() {
-        startTask?.cancel()
+    /// The deletion was confirmed and its mark is set: stop every plan, let the ring go and close the database, then
+    /// wait for the plans that were already running. Each looks at its cancellation or at `blocksWork` before it
+    /// schedules or saves anything, so once this returns none of them can put a notification or a setting back.
+    /// Nothing here writes a setting or a file.
+    func closeForDeletion() async {
         armTimer?.cancel()
-        reminderPlan?.cancel()
-        weekPlan?.cancel()
-        expiryPlan?.cancel()
         link?.cancelPendingConnect()
         lastPhoneSnapshot = nil
         phoneSummary = nil
@@ -571,6 +572,9 @@ final class RingSyncModel: ObservableObject {
 #if canImport(BackgroundTasks)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: RingBackground.refreshTaskID)
 #endif
+        let running = [startTask, reminderPlan, weekPlan, expiryPlan, driftTask]
+        for task in running { task?.cancel() }
+        for task in running { await task?.value }
     }
 
     var hasRing: Bool { isDemo ? ringName != nil : pinStore.load() != nil }
@@ -939,6 +943,7 @@ final class RingSyncModel: ObservableObject {
     /// range is never connected again and again).
     func planAutomaticSync() {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        ClockText.followPhone()   // a background run may write notifications before the app is next opened
         planReminders()
         planWeekReminders()
         planExpiryWarnings()
@@ -1001,6 +1006,7 @@ final class RingSyncModel: ObservableObject {
         Task {
             let granted = (try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
             remindersOn = granted
             defaults.set(granted, forKey: Key.reminders)
             if !granted {
@@ -1035,6 +1041,7 @@ final class RingSyncModel: ObservableObject {
                 .filter { $0.hasPrefix(MorningReminder.idPrefix) }
             center.removePendingNotificationRequests(withIdentifiers: ours)
             for date in dates {
+                guard !Task.isCancelled else { return }
                 let content = UNMutableNotificationContent()
                 content.title = MorningReminder.title
                 content.body = MorningReminder.body
@@ -1065,6 +1072,7 @@ final class RingSyncModel: ObservableObject {
         Task {
             let granted = (try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
             driftNoticeOn = granted
             defaults.set(granted, forKey: Key.driftNotice)
             if !granted {
@@ -1098,12 +1106,12 @@ final class RingSyncModel: ObservableObject {
         content.sound = .default
         content.categoryIdentifier = DriftNotice.category
         let request = UNNotificationRequest(identifier: DriftNotice.id(day: day), content: content, trigger: nil)
-        Task {
+        driftTask = Task {
             let center = UNUserNotificationCenter.current()
             let status = await center.notificationSettings().authorizationStatus
             var added = false
             // Permission can return on another day, after quiet hours start, or after a new read.
-            if driftNoticeOn, status == .authorized || status == .provisional, !isDemo,
+            if driftNoticeOn, status == .authorized || status == .provisional, !isDemo, !Task.isCancelled,
                let now = WallMinute(instant: Date(), timeZone: .current),
                let latest = lastPhoneSnapshot, latest.summary?.day == day,
                DriftNotice.shouldNotify(on: driftNoticeOn, day: now.ringDay.iso, nights: latest.drift?.nights,
@@ -1116,7 +1124,7 @@ final class RingSyncModel: ObservableObject {
                     added = false
                 }
             }
-            if let sent = driftSending.finish(added: added) {
+            if let sent = driftSending.finish(added: added), !Task.isCancelled {
                 defaults.set(sent, forKey: Key.driftNotified)
             }
         }
@@ -1141,6 +1149,7 @@ final class RingSyncModel: ObservableObject {
         Task {
             let granted = (try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
             weekReminderOn = granted
             defaults.set(granted, forKey: Key.weekReminder)
             if !granted {
@@ -1169,6 +1178,7 @@ final class RingSyncModel: ObservableObject {
                 .filter { $0.hasPrefix(WeekReminder.idPrefix) }
             center.removePendingNotificationRequests(withIdentifiers: ours)
             for date in dates {
+                guard !Task.isCancelled else { return }
                 let content = UNMutableNotificationContent()
                 content.title = WeekReminder.title
                 content.body = WeekReminder.body
@@ -1209,12 +1219,13 @@ final class RingSyncModel: ObservableObject {
             center.removePendingNotificationRequests(withIdentifiers: ours)
             guard !warnings.isEmpty else { return }
             var status = await center.notificationSettings().authorizationStatus
-            if status == .notDetermined && canPrompt {
+            if status == .notDetermined && canPrompt && !Task.isCancelled {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound])
                 status = await center.notificationSettings().authorizationStatus
             }
             guard status == .authorized || status == .provisional else { return }
             for w in warnings {
+                guard !Task.isCancelled else { return }
                 let content = UNMutableNotificationContent()
                 content.title = w.title
                 content.body = w.body
@@ -1343,7 +1354,7 @@ final class RingSyncModel: ObservableObject {
 
     /// Imports the newest backup from the picked backups folder and shows what it added.
     func importFromMac() {
-        guard !isDemo, !isImporting, syncTask == nil else { return }
+        guard !isDemo, !isImporting, syncTask == nil, !DeleteAllRun.shared.blocksWork else { return }
         start()
         guard let store else {
             // The store did not open (a newer version's file, or it can't be read): say so, never nothing.
@@ -1391,7 +1402,8 @@ final class RingSyncModel: ObservableObject {
     /// locking) using the same add-only, `withNoDeletes` import path as `importFromMac`. A locked copy is
     /// opened with the keys in this phone's keychain (`BackupKeychain.all()`).
     func restorePhoneBackup(from url: URL) {
-        guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving else { return }
+        guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving,
+              !DeleteAllRun.shared.blocksWork else { return }
         start()
         guard let store else {
             restoreSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
@@ -1601,7 +1613,7 @@ final class RingSyncModel: ObservableObject {
     func startNearby() async -> NearbyEnd? {
         guard NearbyPolicy.mayStart(syncRunning: syncTask != nil, choosingRing: isFinding, linkHeld: exclusiveLinkUse,
                                     testRunning: aTestIsRunning),
-              !isDemo, pinStore.load() != nil, nearbyRange() == .inRange, nearbySessionsLeft() > 0,
+              !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil, nearbyRange() == .inRange, nearbySessionsLeft() > 0,
               UIApplication.shared.applicationState == .active else { return nil }
         // The page holds the link from here until its run has let the ring go.
         exclusiveLinkUse = true
@@ -1750,7 +1762,7 @@ final class RingSyncModel: ObservableObject {
     /// this model keeps, with the extra background time iOS allows; when that runs out, the test stops and
     /// the ring is let go.
     func runGestureTest() async -> GestureTestResult? {
-        guard linkLock.mayStartGestureTest, !isDemo, pinStore.load() != nil else { return nil }
+        guard linkLock.mayStartGestureTest, !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil else { return nil }
         armTimer?.cancel()
         armTimer = nil
         let link = makeLink()

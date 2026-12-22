@@ -4,13 +4,8 @@ import RingDiaryCore
 import UIKit
 import UserNotifications
 
-/// Ring tab > Settings > Delete all my data (docs/PRIVACY.md). It asks for Face ID or the passcode, removes the Apple
-/// Health entries first when asked to, then writes the mark (`DeleteAllMark`) and deletes the ring folder
-/// (database, tags, check-ins, experiments, Health record), the temporary copies, every setting, the widget's
-/// entry and all notifications. It never touches a folder the person chose, or the keys that open their backups.
-///
-/// The models that had the data open live as long as the app runs, so afterwards only its own screen shows,
-/// nothing syncs, and the next start goes over everything once more before anything is opened.
+/// Ring tab > Settings > Delete all my data (docs/PRIVACY.md), for the screens. The order of the steps and where a deletion that
+/// was cut short goes on are `DeleteAllFlow`'s; what each step does is `DeleteAllWorker`'s, below.
 @MainActor
 final class DeleteAllRun: ObservableObject {
     static let shared = DeleteAllRun()
@@ -18,80 +13,96 @@ final class DeleteAllRun: ObservableObject {
     @Published private(set) var state: DeleteAllState
     /// Why the last try deleted nothing, for the page.
     @Published private(set) var message: String?
-    private let mark: DeleteAllMark?
-    /// This run of the app may have opened its data: true unless it started with the mark set.
-    private let opened: Bool
+    private let flow: DeleteAllFlow
 
     private init() {
-        let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true)
-        mark = support.map { DeleteAllMark(in: $0) }
-        let atStart = DeleteAllState.atStart(markSet: mark?.isSet ?? false)
-        opened = atStart == .none
-        state = atStart
+        flow = DeleteAllFlow(folder: RingFolder.support, work: DeleteAllWorker())
+        state = flow.state
+        flow.changed = { [weak self] in
+            guard let self else { return }
+            state = flow.state
+            message = flow.message
+        }
     }
 
-    var blocksWork: Bool { state.blocksWork }
+    var blocksWork: Bool { flow.state.blocksWork }
 
-    /// "Delete everything" in the confirmation. Nothing is deleted unless every step before the mark worked.
     func start(removeFromHealth: Bool) async {
-        let ring = RingSyncModel.shared, health = HealthExportModel.shared
-        guard state == .none, !ring.isDemo else { return }
-        message = nil
-        guard !ring.busyForDeletion, health.queue.current == nil else {
-            message = DeleteAllWording.busy
-            return
-        }
-        // From here no sync, search or Health run can start, also not when the app comes back from Face ID.
-        state = .working
-        guard await Self.confirmed() else { return stop(DeleteAllWording.notConfirmed) }
-        if removeFromHealth {
-            await Self.waitUntilActive()   // Health is only written while the app is on screen
-            guard await health.removeForDeletion() else { return stop(DeleteAllWording.healthFailed) }
-        }
-        guard let mark, mark.set() else { return stop(DeleteAllWording.couldNotStart) }
-        ring.closeForDeletion()
-        deleteEverything()
+        guard !RingSyncModel.shared.isDemo else { return }
+        await flow.start(removeFromHealth: removeFromHealth)
+        message = flow.message
     }
 
-    /// The mark was set when the app started, or something was left over: go over everything (again).
-    func finish() {
-        guard state.hidesApp, state != .closeRaavu else { return }
-        deleteEverything()
-        if state == .none { RingSyncModel.shared.start() }
+    func retry() async { await flow.retry() }
+    func deleteOnPhoneOnly() async { await flow.deleteOnPhoneOnly() }
+    func keepData() { flow.keepData() }
+}
+
+/// Deletes the ring folder (database, tags, check-ins, experiments, Health record), the app's temporary copies, every
+/// setting, the widget's entry and all notifications. It never touches a folder the person chose, or the keys that
+/// open their backups.
+@MainActor
+final class DeleteAllWorker: DeleteAllWork {
+    var isBusy: Bool { RingSyncModel.shared.busyForDeletion || HealthExportModel.shared.queue.current != nil }
+
+    func removeFromHealth() async -> DeleteAllState.HealthLeft? {
+        await Self.waitUntilActive()   // Health is only written while the app is on screen
+        return await HealthExportModel.shared.removeForDeletion()
     }
 
-    private func stop(_ why: String) {
-        message = why
-        state = .none
+    func closeData() async {
+        DataGate.shared.set(shut: true)
+        await RingSyncModel.shared.closeForDeletion()
     }
 
-    private func deleteEverything() {
+    func erase() async -> [DeleteAllData.Left] {
+        DataGate.shared.set(shut: true)
         var left: [DeleteAllData.Left] = []
-        if let folder = try? RingFolder.url() {
-            if !DeleteAllData.removeFolder(folder) { left.append(.ringData) }
+        // The note comes first: once the ledger is gone, nobody knows what stayed in Health.
+        if HealthExportRunner.noteWhatStaysInHealth() {
+            if !DeleteAllData.removeFolder(RingFolder.path) { left.append(.ringData) }
         } else {
-            left.append(.ringData)
+            left.append(.healthNote)
         }
         if !DeleteAllData.emptyTemporary(FileManager.default.temporaryDirectory, isOurs: TempCopiesOnDisk.isOurs) {
             left.append(.temporaryCopies)
         }
         if !WidgetPublisher.removeForDeletion() { left.append(.widget) }
-        let center = UNUserNotificationCenter.current()
-        center.removeAllPendingNotificationRequests()
-        center.removeAllDeliveredNotifications()
-        // Last: `WidgetPublisher` keeps a setting of its own.
-        if let domain = Bundle.main.bundleIdentifier {
-            if !DeleteAllData.removeSettings(domain: domain) { left.append(.settings) }
-        } else {
-            left.append(.settings)
+        if await !Self.removeNotifications() { left.append(.notifications) }
+        // Last: `WidgetPublisher` keeps a setting of its own. `CFPreferencesAppSynchronize` waits until the emptied
+        // settings are on the disk, so they can't come back after a power cut that follows the mark's removal.
+        if let domain = Bundle.main.bundleIdentifier, DeleteAllData.removeSettings(domain: domain),
+           CFPreferencesAppSynchronize(domain as CFString) {
+            return left
         }
-        state = .after(left: left, opened: opened) { mark?.clear() ?? false }
+        return left + [.settings]
+    }
+
+    func resume() {
+        DataGate.shared.set(shut: false)
+        let ring = RingSyncModel.shared
+        ring.start()
+        ring.planAutomaticSync()
+    }
+
+    /// iOS removes notifications after the call has returned, so this looks again until none is left, for up to 3
+    /// seconds.
+    private static func removeNotifications() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        for _ in 0..<30 {
+            center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
+            let pending = await center.pendingNotificationRequests().count
+            let delivered = await center.deliveredNotifications().count
+            if pending == 0 && delivered == 0 { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
     }
 
     /// Face ID, Touch ID or the passcode. A phone without a passcode has nothing to ask, so there the
     /// confirmation is enough; any other reason it can't ask means no.
-    private nonisolated static func confirmed() async -> Bool {
+    nonisolated func confirmed() async -> Bool {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {

@@ -142,6 +142,17 @@ struct StepsNowCard: View {
 struct DayRibbon: View {
     let ribbon: TodayMoment.Ribbon
     let caption: String
+    @State private var chartWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.legibilityWeight) private var legibility
+
+    /// The hours whose labels fit at this text size; the chart has no y axis, so its plot is its whole width.
+    private var labelHours: [Int] {
+        let font = AxisText(typeSize: typeSize, legibility: legibility).font
+        let widest = [6, 10, 14, 18, 22].map { axisDateWidth(ClockText.hour($0), font: font) }.max() ?? 0
+        return TodayMoment.ribbonLabelHours(labelWidth: Double(widest), gap: NightAxis.labelGap,
+                                            plotWidth: Double(chartWidth))
+    }
 
     var body: some View {
         let top = Double(max(ribbon.scale, 1)) * 1.3
@@ -201,14 +212,15 @@ struct DayRibbon: View {
             .chartXAxis {
                 // Each hour's label centred under its mark (the default sits to its right and drops the 22 at the
                 // edge); the last one ends at the edge.
-                AxisMarks(values: [6.0, 10.0, 14.0, 18.0, 22.0]) { v in
+                AxisMarks(values: labelHours.map(Double.init)) { v in
                     let h = v.as(Double.self) ?? 0
                     AxisValueLabel(anchor: h >= 22 ? .topTrailing : h <= 6 ? .topLeading : .top,
                                    collisionResolution: .disabled) {
-                        Text(String(format: "%02d", Int(h)))
+                        Text(ClockText.hour(Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary).fixedSize()
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
             .chartYAxis(.hidden)
             .frame(height: 170)
             .accessibilityElement(children: .ignore)

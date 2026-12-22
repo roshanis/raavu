@@ -215,7 +215,7 @@ Your ring data stays in the iPhone app (and on your Mac, if you use the spare Ma
 1. **Locked phone backups (opt-in):** Only if you choose a backups folder in the iPhone app, it writes encrypted copies sealed with a key in your iCloud Keychain. The phone verifies the saved bytes before replacing a backup or skipping a duplicate.
 2. **Apple Health (opt-in):** Choose Sleep, Steps or both in Ring tab > Settings > Apple Health. Turning either off stops new transfers of that kind, even during an export. A request already sent to Health can finish. Remove can delete earlier entries while sending is off.
 
-To start over, or before you pass the phone on, use Ring tab > Settings > **Delete all my data**. It deletes everything Raavu keeps on the iPhone and, if you choose it, what it sent to Apple Health. Backup files in a folder you chose stay there.
+To start over, or before you pass the phone on, use Ring tab > Settings > **Delete all my data**. It deletes everything Raavu keeps on the iPhone and, if you choose it, what it sent to Apple Health. Backup files in a folder you chose stay there, and so does the key that opens them in your iCloud Keychain, so anyone who can use both could bring the history back. Before you pass the phone on, delete those files, forget the ring in iPhone Settings > Bluetooth if it is there, and erase the iPhone (iPhone Settings > General > Transfer or Reset iPhone).
 
 The spare Mac sync sends nothing anywhere: its backups stay in `backups/daily` (but iCloud Desktop & Documents sync uploads `ring.db` if the project folder lives in those folders).
 
@@ -238,7 +238,7 @@ This is not a medical device; it is a personal wellness project. Sleep stages co
 Current release: **0.5.2** (tag `v0.5.2`, 2026-12-20). What each release holds is in [CHANGELOG.md](CHANGELOG.md). Friends and family test it through TestFlight; `tools/testflight_upload.sh` builds the TestFlight copy on a Mac and uploads it only with `--upload` ([docs/IPHONE.md](docs/IPHONE.md#testflight)).
 
 ### Shipped on `main`
-- Native iPhone app (`RingDiary` + `RingKit` + `RingWidget`) with direct CoreBluetooth sync, configurable sensor logging, Apple Health per-kind switches, daily tags, personal experiments, morning check-in, interactive daily timeline, score revision history, weekly review, early-warning drift, privacy mode, metric/imperial units, report for your doctor (PDF and FHIR R4), and Ask Raavu (questions about your own nights).
+- Native iPhone app (`RingDiary` + `RingKit` + `RingWidget`) with direct CoreBluetooth sync, configurable sensor logging, Apple Health per-kind switches, daily tags, personal experiments, morning check-in, interactive daily timeline, score revision history, weekly review, early-warning drift, privacy mode, metric/imperial units (the iPhone's own Measurement System until you pick), report for your doctor (PDF and FHIR R4), and Ask Raavu (questions about your own nights).
 - Locked phone backups sealed with an AES-256-GCM key in iCloud Keychain, plus in-app restore.
 - Compacted `ring.db` schema (`WITHOUT ROWID`) and verified `.db.gz` backups with unchanged-day skipping.
 - Safer phone file handling: temporary database copies cleaned up, size-capped reads, imports that refuse anything but real tables, and App Store privacy manifests.
