@@ -115,7 +115,7 @@ struct DeleteAllScreen: View {
                     tryAgain(DeleteAllWording.tryAgain)
                 case .healthLeft(let left):
                     let couldNotGoOn = left == .couldNotGoOn
-                    heading(couldNotGoOn ? DeleteAllWording.couldNotGoOnTitle : DeleteAllWording.healthTitle)
+                    heading(DeleteAllWording.healthTitle(left))
                     Text(DeleteAllWording.healthBody(left))
                     if !couldNotGoOn { Text(DeleteAllWording.healthByHand) }
                     tryAgain(couldNotGoOn ? DeleteAllWording.tryAgain : DeleteAllWording.healthAgain)

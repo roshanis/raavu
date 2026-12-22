@@ -49,6 +49,45 @@ final class DeleteAllTests: XCTestCase {
         }
     }
 
+    /// A mark that was not there is never made by a removal: it would be a deletion nobody asked for.
+    func test_D8_removingAMarkNeverMakesOne() {
+        for failing in 1...3 {
+            var mark = mark()
+            let calls = Counter()
+            mark.flushed = { _ in calls.next() != failing }
+            for _ in 0..<3 {
+                _ = mark.clear()
+                XCTAssertEqual(mark.presence, .absent, "\(failing)")
+            }
+        }
+    }
+
+    /// Only an empty file is a mark. What else has its name confirms nothing, and a real mark takes its place without
+    /// anything outside being changed.
+    func test_D8_onlyAnEmptyFileIsAMark() throws {
+        let mark = mark(), url = root.appendingPathComponent(DeleteAllMark.eraseName), fm = FileManager.default
+        try write("elsewhere")
+        fm.createFile(atPath: root.appendingPathComponent("empty").path, contents: nil)
+        let others: [() throws -> Void] = [
+            { try self.write(DeleteAllMark.eraseName) },
+            { try self.write(DeleteAllMark.eraseName + "/in-it") },
+            { try fm.createSymbolicLink(at: url, withDestinationURL: self.root.appendingPathComponent("elsewhere")) },
+            { try fm.createSymbolicLink(at: url, withDestinationURL: self.root.appendingPathComponent("empty")) },
+            { try fm.createSymbolicLink(at: url, withDestinationURL: self.root.appendingPathComponent("not-there")) },
+        ]
+        for make in others {
+            try make()
+            XCTAssertEqual(mark.presence, .absent)
+            XCTAssertTrue(mark.clear())
+            XCTAssertTrue(mark.set())
+            XCTAssertEqual(mark.presence, .present)
+            XCTAssertTrue(mark.clear())
+            XCTAssertEqual(FilePresence.of(url.path), .absent)
+        }
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("elsewhere")), Data("x".utf8))
+        XCTAssertEqual(FilePresence.of(root.appendingPathComponent("not-there").path), .absent)
+    }
+
     /// A full flush that failed is not made good by a plain one, unless the disk has no full one.
     func test_D8_aFailedFlushIsAFailure() {
         for (code, works) in [(EIO, false), (ENOSPC, false), (ENOTSUP, true)] {
@@ -181,20 +220,33 @@ final class DeleteAllTests: XCTestCase {
             XCTAssertTrue(text.lowercased().contains("nothing"), text)
         }
         for left in [DeleteAllState.HealthLeft.interrupted, .couldNotGoOn, .removal(HealthRemoval(removed: 0, failed: true)), .removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))] {
-            XCTAssertTrue(DeleteAllWording.healthBody(left).contains("Your data in Raavu is not deleted yet. Sending to Health is off."), "\(left)")
+            XCTAssertTrue(DeleteAllWording.healthBody(left).contains("Your data in Raavu is not deleted yet."), "\(left)")
+            // Not said here: at a start, or after a failed save, nobody knows.
+            XCTAssertFalse(DeleteAllWording.healthBody(left).contains("Sending to Health is off"), "\(left)")
         }
         // Everything that is left is named at once.
         let all = DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 3, failed: true, refusedSleep: true,
                                                                      olderMayRemain: true)))
         for part in ["didn't remove everything", "remove sleep,", "Older ones"] { XCTAssertTrue(all.contains(part), part) }
-        // The note with the date is told wherever entries stay in Health, and what Keep my data can't undo before it.
-        for text in [DeleteAllWording.staysInHealth, DeleteAllWording.healthNote, DeleteAllWording.healthStays] {
-            XCTAssertTrue(text.contains("one note with a date"), text)
+        // Nothing found is no failure: the person is told how to go on, and what to look at.
+        let none = HealthRemoval(removed: 4, failed: false, foundNoSteps: true)
+        XCTAssertFalse(none.nothingLeft)
+        XCTAssertEqual(DeleteAllWording.healthTitle(.removal(none)), "Check Apple Health first")
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(none)).hasPrefix("Health found no steps from Raavu to remove."))
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(none)).contains("tap \(DeleteAllWording.deleteHere)."))
+        for left in [DeleteAllState.HealthLeft.interrupted, .removal(HealthRemoval(removed: 0, failed: true, foundNoSteps: true))] {
+            XCTAssertEqual(DeleteAllWording.healthTitle(left), "Not everything is removed from Apple Health")
         }
+        // The note with the date stays after every deletion, so the list of what stays names it, and so does the choice
+        // that leaves entries in Health.
+        XCTAssertTrue(stays.contains("One note with a date"))
+        XCTAssertTrue(stays.contains(DeleteAllWording.healthDate))
+        XCTAssertTrue(DeleteAllWording.healthStays.contains("one note with a date"))
         XCTAssertTrue(DeleteAllWording.healthNote.contains("First turns off sending"))
         XCTAssertTrue(DeleteAllWording.kept.contains("Sending to Apple Health is off"))
         XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))).contains("remove sleep,"))
         XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true, refusedSteps: true))).contains("remove sleep and steps,"))
+        XCTAssertTrue(DeleteAllWording.markNotSaved.contains("nothing was changed"))
         XCTAssertTrue(DeleteAllWording.healthAgain.contains("Health") && DeleteAllWording.healthAgain.contains("delete everything"))
         // The widget's entry outlives the app, so deleting the app is no way out.
         XCTAssertTrue(DeleteAllWording.failedBody([.widget]).contains("Deleting the app does not remove"))
@@ -249,9 +301,9 @@ final class DeleteAllFlowTests: XCTestCase {
         private(set) var working = false
         private(set) var flow: DeleteAllFlow!
 
-        init(_ phone: Phone) {
+        init(_ phone: Phone, marks: DeleteAllFlow.Marks = .init()) {
             self.phone = phone
-            flow = DeleteAllFlow(folder: phone.folder, work: self)
+            flow = DeleteAllFlow(folder: phone.folder, work: self, marks: marks)
             working = flow.state == .none
         }
 
@@ -592,6 +644,64 @@ final class DeleteAllFlowTests: XCTestCase {
         await app.flow.retry()
         assertOpen(app)
         XCTAssertEqual(phone.data, ["old"])
+    }
+
+    /// The phone could not say, then both marks are readable and absent, and the disk fails: no deletion comes of it.
+    func test_D8_aDoubtAboutTheMarksNeverStartsADeletion() async throws {
+        for failing in 1...3 {
+            let calls = Counter()
+            let marks = DeleteAllFlow.Marks(set: { $0.set() }, clear: { mark in
+                var mark = mark
+                mark.flushed = { _ in calls.next() != failing }
+                return mark.clear()
+            })
+            let app = App(phone, marks: marks)
+            XCTAssertEqual(app.flow.state, failing <= 2 ? .unknown : .none, "\(failing)")
+            await app.flow.retry()
+            assertOpen(app)
+            XCTAssertEqual(App(phone).flow.state, .none)
+            XCTAssertEqual(phone.log, [])
+            XCTAssertEqual(phone.data, ["old"])
+        }
+    }
+
+    /// The last run removed its mark and stopped before the disk had that. A power cut could bring the mark back, so
+    /// nothing opens, and nothing new is saved, until the disk has it.
+    func test_D8_aColdStartWaitsUntilNoMarkCanComeBack() async {
+        let app = App(phone, marks: .init(set: { _ in false }, clear: { _ in false }))
+        XCTAssertEqual(app.flow.state, .unknown)
+        XCTAssertFalse(app.working)
+        app.save("new")
+        XCTAssertEqual(phone.data, ["old"])
+        app.flow.marks = .init()
+        await app.flow.retry()
+        assertOpen(app)
+        app.save("new")
+        XCTAssertEqual(phone.data, ["old", "new"])
+    }
+
+    /// A mark that is there to see but may not be on the disk: neither Health nor the phone's data is touched while it
+    /// can't be written for certain, at a start, after a failed look and at every further try.
+    func test_D8_aMarkThatIsOnlySeenStartsNothing() async {
+        let fm = FileManager.default
+        for name in [DeleteAllMark.eraseName, DeleteAllMark.healthName] {
+            let path = phone.folder.appendingPathComponent(name).path
+            // The confirmation leaves a mark to see, and neither writing nor removing it is certain.
+            let app = App(phone)
+            app.flow.marks = .init(set: { _ = $0.set(); return false }, clear: { _ in false })
+            await app.flow.start(removeFromHealth: name == DeleteAllMark.healthName)
+            XCTAssertEqual(app.flow.state, .unknown)
+            XCTAssertTrue(phone.has(name))
+            for _ in 0..<3 { await app.flow.retry() }
+            let next = App(phone, marks: .init(set: { _ in false }, clear: { _ in false }))
+            for _ in 0..<3 { await next.flow.retry() }
+            XCTAssertEqual(next.flow.state, name == DeleteAllMark.eraseName ? .failed([.mark]) : .healthLeft(.interrupted))
+            if name == DeleteAllMark.healthName { XCTAssertEqual(next.flow.message, DeleteAllWording.markNotSaved) }
+            XCTAssertEqual(phone.log, [], name)
+            XCTAssertEqual(phone.data, ["old"])
+            XCTAssertEqual(phone.health, ["steps", "sleep"])
+            try? fm.removeItem(atPath: path)
+        }
     }
 
     /// The choices of the Health step do nothing at any other time.

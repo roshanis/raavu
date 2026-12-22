@@ -41,8 +41,8 @@ final class HealthExportModel: ObservableObject {
     @Published private(set) var queue = HealthWorkQueue()
     /// How the last removal ended, shown until the switch is turned on again.
     @Published private(set) var removal: HealthRemoval? = nil
-    /// Up to which day entries stay as they are since Delete all my data.
-    @Published private(set) var leftAlone = HealthLeftAlone()
+    /// The last day ("2026-12-21") that sending leaves alone since Delete all my data.
+    @Published private(set) var leftAlone: String?
     /// The note about steps, before Apple's sheet until Continue was tapped once. Afterwards the card keeps
     /// the same text behind "About steps in Health".
     @Published var showingStepsNote = false
@@ -75,8 +75,7 @@ final class HealthExportModel: ObservableObject {
         guard let writer else { return }
         sleepShare = Self.share(writer.status(.sleep))
         stepsShare = Self.share(writer.status(.steps))
-        let days = HealthExportRunner.daysLeftAlone()
-        leftAlone = HealthLeftAlone(sleep: days.sleep, steps: days.steps)
+        leftAlone = HealthExportRunner.leftAloneThrough()
     }
 
     private static func share(_ status: HealthShareStatus) -> HealthShare {
@@ -253,6 +252,7 @@ final class HealthExportModel: ObservableObject {
             if case .ran(let report)? = await runner.run(store: store, now: Date()) {
                 saveReport(report)
             }
+            refreshStatuses()   // the run may have repaired the note with the day
             workEnded()
         }
     }

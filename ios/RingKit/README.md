@@ -88,7 +88,8 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
   PROTOCOL.md promises no reply. Where PROTOCOL.md is silent the tracker waits, and the engine's
   timeout ends the wait.
 - `RingSetting` and `SettingsProfile`: the §5 settings, their read and write payloads, read-reply
-  decoding and the read-back comparison (`unconfirmed(by:)`).
+  decoding and the read-back comparison (`unconfirmed(by:)`). `SettingsKnown`: what the phone keeps of them
+  between syncs, and whether the next sync gets the profile.
 - `RingBLE` and `RingCharacteristic`: service and characteristic UUIDs (protocol constants) and the
   services to discover (never all of them).
 - `BatteryStatus`, `LiveReading`, `DeviceEvent`: the battery reply, live readings and unsolicited
