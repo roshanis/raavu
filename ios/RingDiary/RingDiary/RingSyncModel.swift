@@ -386,13 +386,14 @@ final class RingSyncModel: ObservableObject {
 
     /// Opening the app's decision (`SmartWakeSync.openSync`): a whole sync, a steps read, or only the
     /// automatic sync planned again. Never while a sync runs, the chooser searches or a page holds the link.
-    /// Also run when a page lets the ring go while the app is in front (`endExclusiveUse`).
-    private func syncAsOnOpening() {
+    /// Also run when a page lets the ring go while the app is in front (`endExclusiveUse`): the same decision, but
+    /// nobody opened the app, so the sync log says it came due by itself.
+    private func syncAsOnOpening(trigger: SyncTrigger = .appOpen) {
         let open: OpenSync = pinStore.load() != nil && syncTask == nil && !isFinding && !exclusiveLinkUse
             ? SmartWakeSync.openSync(policy: policy, log: log, now: Date(), night: night) : .noSync
         switch open {
-        case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)
-        case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)
+        case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)
+        case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)
         case .noSync: planAutomaticSync()
         }
     }
@@ -1579,7 +1580,7 @@ final class RingSyncModel: ObservableObject {
             syncNowAsked = false
             if !runSync(userActive: true, trigger: .manual) { planAutomaticSync() }
         } else if UIApplication.shared.applicationState == .active {
-            syncAsOnOpening()
+            syncAsOnOpening(trigger: .automatic)
         } else {
             planAutomaticSync()
         }

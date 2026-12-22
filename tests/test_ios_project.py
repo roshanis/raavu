@@ -1732,9 +1732,12 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     assert "runSync(userActive: true, trigger: .manual)" in _body(model, "private func endExclusiveUse()")
 
     # Foreground / app-open entry points.
-    opening = _body(model, "private func syncAsOnOpening()")
-    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)" in opening
-    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)" in opening
+    assert "private func syncAsOnOpening(trigger: SyncTrigger = .appOpen)" in model
+    assert "syncAsOnOpening()" in _body(model, "func appBecameActive()")
+    assert "syncAsOnOpening(trigger: .automatic)" in _body(model, "private func endExclusiveUse()")
+    opening = _body(model, "private func syncAsOnOpening(")
+    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)" in opening
+    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)" in opening
     assert "backgroundRefreshArmed = false" in _body(model, "func appBecameActive()")
 
     # Background app-refresh & pending-connect entry points.

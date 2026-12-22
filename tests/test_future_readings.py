@@ -225,11 +225,11 @@ def test_a_slot_is_too_old_only_once_its_end_is(db, minute, kept):
     assert _dump(db) == live
 
 
-def test_a_slot_that_starts_too_far_ahead_is_dropped_by_its_start(db):
-    at = datetime(2025, 6, 19, 1, 0)
-    ingest.ingest(db, "steps:0", steps_reply((25, 6, 20)), at)
-    assert stored_steps(db) == ["2025-06-20T01:00"]
-    ingest.ingest(db, "steps:0", steps_reply((25, 6, 20)), at - timedelta(minutes=1))
+@pytest.mark.parametrize("minutes_ahead, kept", [(1440, True), (1441, False)])
+def test_a_slot_that_starts_too_far_ahead_is_dropped_by_its_start(db, minutes_ahead, kept):
+    at = datetime(2025, 6, 20, 1, 0) - timedelta(minutes=minutes_ahead)
+    assert ingest.ingest(db, "steps:0", steps_reply((25, 6, 20)), at) == {"steps": int(kept)}
+    assert stored_steps(db) == (["2025-06-20T01:00"] if kept else [])
     assert db.execute("SELECT COUNT(*) FROM past_samples").fetchone()[0] == 0
 
 

@@ -640,7 +640,19 @@ final class AsyncSyncSessionTests: XCTestCase {
         XCTAssertEqual(telemetry.trigger, .manual)
         XCTAssertEqual(telemetry.scope, "today")
         XCTAssertGreaterThan(telemetry.packets, 0)
-        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 0)
+        // The wait for the reply that never came is in it.
+        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 5_000)
+        XCTAssertLessThanOrEqual(.milliseconds(telemetry.durationMs), h.fake.clock.elapsed)
+    }
+
+    /// No reply at all: the time spent waiting is still said.
+    func testTheDurationOfASyncWithoutAnyReplyIsItsWaiting() async throws {
+        let h = try SyncHarness(build: .readOnly)
+        for _ in 0..<20 { h.fake.script(where: { _ in true }, []) }
+        _ = await h.run(SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual))
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: try h.runs()[0].notes))
+        XCTAssertEqual(telemetry.packets, 0)
+        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 5_000)
     }
 
     /// A reply that came but could not be stored counts in the log all the same.
