@@ -101,8 +101,8 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   so it never deletes anything you added later. If removing from Apple Health does not finish, none of
   your data on the phone is deleted until you choose; sending to Health is off from then on. What is
   in Health then is not changed or removed by a later export, also what Raavu has no record of. If you
-  delete the app itself and install it again, that note is gone too: it then replaces only the days your
-  ring still holds, and removes nothing else.
+  delete the app itself and install it again, it leaves everything in Health up to the day of the new
+  install as it is. (Both go by the phone's date, so they hold while that is right.)
 
 ## Privacy
 

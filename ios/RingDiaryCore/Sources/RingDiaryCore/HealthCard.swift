@@ -135,7 +135,7 @@ public struct HealthCard: Equatable, Sendable {
     /// - `work`: the run or removal in progress (`HealthWorkQueue.current`), or nil.
     /// - `removal`: how the last removal ended, while it is still to be shown (the app forgets it when the
     ///   switch is turned on again).
-    /// - `leftAlone`: the last day ("2026-12-21") that sending leaves alone since Delete all my data, or nil. Said while
+    /// - `leftAlone`: the last day ("2026-12-21") that sending leaves alone since Delete all my data or a new install, or nil. Said while
     ///   sending is on, for as long as it holds back a day of the last 30.
     /// - `now`, `calendar`, `locale`: for the time of the last run (`HealthWording.sentLine`).
     ///

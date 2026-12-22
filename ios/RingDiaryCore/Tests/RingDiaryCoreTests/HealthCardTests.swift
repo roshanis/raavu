@@ -138,7 +138,7 @@ final class HealthCardTests: XCTestCase {
                              leftAlone: iso(days))
         }
         func line(_ days: Int) -> String {
-            "Since you deleted your data in Raavu, it leaves everything in Health up to \(DashboardWording.longDay(iso(days), locale: gb)) as it is. Only later days are sent."
+            "Raavu leaves everything in Health up to \(DashboardWording.longDay(iso(days), locale: gb)) as it is, because it can be from before you installed the app or deleted your data. Only later days are sent."
         }
         for days in [0, 2] {
             XCTAssertEqual(texts(card(days)), [HealthWording.nothingToSendYet, "Sending sleep and steps.", line(days)], "\(days)")

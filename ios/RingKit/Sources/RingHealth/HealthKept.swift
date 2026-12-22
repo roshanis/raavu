@@ -1,7 +1,7 @@
-// RingHealth: what "Delete all my data" has to remember about Health. That deletion takes the ledger with it, so
-// afterwards this app no longer knows which entries there are its own. One rule covers them, for sleep and steps alike
-// and whatever was removed before: every day up to a noted date is left alone in Health. An export never writes,
-// replaces or deletes anything of it. Only a removal the person asks for (`HealthExporter.removeAll`) does.
+// RingHealth: what this app has to remember about entries in Health that its ledger can't know: those from before
+// "Delete all my data", which takes the ledger with it, and those of an earlier install. One rule covers them, for sleep
+// and steps alike: every day up to a noted date is left alone in Health. An export never writes, replaces or deletes
+// anything of it. Only a removal the person asks for (`HealthExporter.removeAll`) does.
 // Source of truth: `HealthPlan.allGroups`, which plans nothing for those days.
 import Foundation
 import RingStore
@@ -9,7 +9,7 @@ import RingTime
 
 /// A small JSON file with one date. No readings, and nothing about what was sent or removed.
 public struct HealthKept: Equatable, Sendable {
-    /// The last day (a night by its wake day) that is left alone, or nil when no deletion was made.
+    /// The last day (a night by its wake day) that is left alone, or nil when there is nothing to leave alone.
     public private(set) var through: RingDay?
 
     public init(through: RingDay? = nil) { self.through = through }
@@ -81,6 +81,18 @@ public struct HealthKept: Equatable, Sendable {
         }
     }
 
+    /// The note for an export. When there is none and `ledger` tells of nothing sent, this is the first export of this
+    /// install, and an earlier one may have left entries in Health that this app can't see. It can have made them only up
+    /// to the day this one was installed, so that day (`installed`, or `today` when it isn't known or is later) is noted,
+    /// before anything is sent. A ledger with sent entries is an install that was sending already: nothing changes for it.
+    public static func forExport(_ url: URL, ledger: HealthLedger, installed: RingDay?, today: RingDay) throws -> HealthKept {
+        let kept = try load(url, today: today)
+        guard kept.through == nil, try ledger.holdsOnlyMarks() else { return kept }
+        let first = HealthKept(through: min(installed ?? today, today))
+        try first.write(url)
+        return first
+    }
+
     /// The note at `url` for showing it: nil when there is none, or it makes no sense or can't be read. Changes nothing.
     public static func peek(_ url: URL) -> HealthKept? {
         guard case .note(let kept)? = try? find(url) else { return nil }
@@ -89,18 +101,20 @@ public struct HealthKept: Equatable, Sendable {
 
     /// Writes the note and has it on the disk before it returns: what comes next may be the deletion of the ledger. A
     /// stop at any moment leaves the old note or the new one, never neither.
-    func write(_ url: URL, flush: (Int32) -> Bool = DiskFlush.flush) throws {
+    func write(_ url: URL, flush: (Int32) -> Bool = DiskFlush.flush,
+               stage: (Data, URL) throws -> Void = { try $0.write(to: $1) }) throws {
         guard let through else { return }
         let new = Self.staging(url)
-        // The staged file can be the only copy: it gets its name before it is written anew. Not when a damaged note still
-        // tells a later day: that one is then the copy to keep until the new text has its name.
+        // The staged file can be the only one that tells a day, or the later one, damaged or not: it gets its name before
+        // it is written anew. Not when the note is whole, or damaged and tells a later day: then that one is the copy to
+        // keep until the new text has its name.
         let main = try Self.find(url)
-        if case .note(let staged) = try Self.find(new), !main.isNote, main.day.map(staged.covers) ?? true {
+        if !main.isNote, let staged = try Self.find(new).day, main.day.map({ $0 <= staged }) ?? true {
             try Self.putInPlace(url, flush: flush)
         }
         if try FileType.of(new.path) != nil { try FileManager.default.removeItem(at: new) }
-        try JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
-                                   options: .sortedKeys).write(to: new)
+        try stage(JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
+                                         options: .sortedKeys), new)
         try Self.putInPlace(url, flush: flush)
     }
 

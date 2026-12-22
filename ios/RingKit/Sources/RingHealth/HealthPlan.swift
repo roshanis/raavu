@@ -102,24 +102,19 @@ public enum HealthPlan {
     /// zone).
     /// Each ledger row of the group whose identifier is not wanted is deleted.
     ///
-    /// With `sweep` the ledger can't say what an earlier install sent. A night with a wanted sample then also deletes
-    /// every other identifier it can have (`HealthIDs.possible`), except those in `wanted.keepIDs`: parts of the old
-    /// version would lie over the new one. Nothing else is deleted unseen. A day with no wanted sample is left alone, and
-    /// so is a steps slot without one: a slot has one identifier, so an old entry is never counted beside a new one.
-    ///
-    /// Days that `kept` covers hold entries the person left in Health with Delete all my data. They get no plan at all:
+    /// Nothing the ledger doesn't know is deleted. Days that `kept` covers may hold entries from before Delete all my data
+    /// or of an earlier install. They get no plan at all:
     /// nothing of them is written, replaced or deleted.
     public static func make(wanted: HealthWanted, ledger: [HealthLedgerRow], window: ClosedRange<RingDay>,
-                            kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool,
+                            kinds: Set<HealthKind>, runStamp: Int64,
                             kept: HealthKept = HealthKept()) -> [HealthGroupPlan] {
-        allGroups(wanted: wanted, ledger: ledger, window: window, kinds: kinds, runStamp: runStamp, sweep: sweep,
-                  kept: kept)
+        allGroups(wanted: wanted, ledger: ledger, window: window, kinds: kinds, runStamp: runStamp, kept: kept)
             .filter { !$0.isEmpty }
     }
 
     /// `make`, with the empty plans too (the export run counts their unchanged samples).
     static func allGroups(wanted: HealthWanted, ledger: [HealthLedgerRow], window: ClosedRange<RingDay>,
-                          kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool,
+                          kinds: Set<HealthKind>, runStamp: Int64,
                           kept: HealthKept = HealthKept()) -> [HealthGroupPlan] {
         func inScope(_ kind: HealthKind, _ day: RingDay) -> Bool { kinds.contains(kind) && window.contains(day) }
         var wantedBy: [HealthGroup: [HealthSample]] = [:]
@@ -163,13 +158,7 @@ public enum HealthPlan {
             } else {
                 plan.unchanged = same.count
             }
-            var deletes = Set(rows.keys.filter { !wantedIDs.contains($0) && !wanted.keepIDs.contains($0) })
-            if sweep && group.kind == .sleep && !wantedIDs.isEmpty {
-                for id in HealthIDs.possible(group) where !wantedIDs.contains(id) && !wanted.keepIDs.contains(id) {
-                    deletes.insert(id)
-                }
-            }
-            plan.deletes = deletes.sorted()
+            plan.deletes = rows.keys.filter { !wantedIDs.contains($0) && !wanted.keepIDs.contains($0) }.sorted()
             out.append(plan)
         }
         return out
