@@ -122,11 +122,8 @@ public enum HealthExporter {
     /// 1. The kinds whose status is `.allowed`. With none, the run does nothing. The other kinds are left as
     ///    they are: no save, no delete, and their ledger rows stay.
     /// 2. The samples wanted of those kinds (`HealthMapping.wanted`).
-    /// 3. Whether the ledger holds no row but marks (`HealthLedger.holdsOnlyMarks`), and its rows of those kinds
-    ///    in `rows.window`.
-    /// 4. The run stamp from `highWater` (`HealthPlan.runStamp`), and the plans (`HealthPlan.make`), which
-    ///    sweep when the ledger held no row but marks. So the first run sweeps, and so does the next one when
-    ///    the first stopped before it recorded a group with a write.
+    /// 3. The ledger's rows of those kinds in `rows.window`.
+    /// 4. The run stamp from `highWater` (`HealthPlan.runStamp`), and the plans (`HealthPlan.make`).
     /// 5. When there is a plan, the stamp, or the largest version the plans write when that is greater, is
     ///    stored in `highWater` before the first ledger mark, save or delete.
     /// 6. Each group plan still allowed, in order: marked in the ledger in one transaction (`HealthLedger.mark`), then its
@@ -134,7 +131,7 @@ public enum HealthExporter {
     ///    the plan recorded in the ledger in one transaction (`HealthLedger.commit`, which replaces the marks).
     /// A kind switched off during a run is left for a later run. If it was already marked,
     /// the marks stay so a later run can reconcile a save that landed before a pending delete.
-    /// `kept` are the days whose entries were left in Health by Delete all my data (`HealthPlan.make`).
+    /// `kept` are the days that are left alone in Health (`HealthKept.forExport`, `HealthPlan.make`).
     /// The first failure stops the run, and the groups recorded before it stay recorded. When the marking
     /// failed, the failed group's ledger rows stay as they were and no writer call was made for it; otherwise
     /// they keep their marks, so the next run that plans the group writes each marked sample still wanted
@@ -149,10 +146,8 @@ public enum HealthExporter {
         let wanted = HealthMapping.wanted(rows, kinds: kinds, map: map, now: now, zone: zone)
         report.skipped = wanted.skippedSlots + wanted.skippedNights
         report.clockSkips = wanted.clockSkips
-        let sweep: Bool
         let ledgerRows: [HealthLedgerRow]
         do {
-            sweep = try ledger.holdsOnlyMarks()
             ledgerRows = try ledger.rows(kinds: kinds, window: rows.window)
         } catch {
             report.failed = true
@@ -160,7 +155,7 @@ public enum HealthExporter {
         }
         let stamp = HealthPlan.runStamp(now: now, highWater: highWater.load())
         let all = HealthPlan.allGroups(wanted: wanted, ledger: ledgerRows, window: rows.window, kinds: kinds,
-                                       runStamp: stamp, sweep: sweep, kept: kept)
+                                       runStamp: stamp, kept: kept)
         report.unchanged = all.reduce(0) { $0 + $1.unchanged }
         let plans = all.filter { !$0.isEmpty }
         guard !plans.isEmpty else { return report }
