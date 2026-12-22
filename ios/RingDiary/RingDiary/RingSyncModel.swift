@@ -355,6 +355,7 @@ final class RingSyncModel: ObservableObject {
             return
         }
         start()
+        recheckNotifications()
         // A widget left on the placeholder after a restart reads its entry again now that the phone is unlocked.
         WidgetPublisher.reloadOnceAfterLaunch()
         // A Privacy mode entry that was not confirmed in place is tried again (P2).
@@ -1003,15 +1004,22 @@ final class RingSyncModel: ObservableObject {
             remindersOn = granted
             defaults.set(granted, forKey: Key.reminders)
             if !granted {
-                notificationProblem = Self.notificationsOff
+                notificationProblem = SettingsLayout.notificationsOff
             }
             planReminders()
         }
     }
 
-    /// What the Notifications section says when the person turned a reminder on and notifications are not allowed.
-    private static let notificationsOff =
-        "Notifications are off for Raavu. Turn them on in iPhone Settings > Notifications > Raavu."
+    /// Back in Raavu with "Notifications are off" on the Settings page: looks again without asking, and takes the
+    /// line away when they are allowed now.
+    private func recheckNotifications() {
+        guard notificationProblem != nil else { return }
+        Task {
+            let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+            notificationProblem = SettingsLayout.notificationProblem(
+                shown: notificationProblem, allowedNow: [.authorized, .provisional, .ephemeral].contains(status))
+        }
+    }
 
     /// Dated 08:30 reminders for the next 7 days, today's only while last night is not in. Renewed at
     /// every run and after every sync, so they keep coming even if the app is not opened for days.
@@ -1060,7 +1068,7 @@ final class RingSyncModel: ObservableObject {
             driftNoticeOn = granted
             defaults.set(granted, forKey: Key.driftNotice)
             if !granted {
-                notificationProblem = Self.notificationsOff
+                notificationProblem = SettingsLayout.notificationsOff
             }
         }
     }
@@ -1136,7 +1144,7 @@ final class RingSyncModel: ObservableObject {
             weekReminderOn = granted
             defaults.set(granted, forKey: Key.weekReminder)
             if !granted {
-                notificationProblem = Self.notificationsOff
+                notificationProblem = SettingsLayout.notificationsOff
             }
             planWeekReminders()
         }

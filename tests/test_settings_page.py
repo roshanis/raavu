@@ -53,11 +53,23 @@ def test_the_ring_tab_keeps_the_ring_and_opens_settings_with_a_labelled_button()
 def test_refused_notifications_are_said_beside_the_switches():
     """The line used to sit in the Ring section, which is not on the Settings page."""
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("notificationProblem = Self.notificationsOff") == 3
+    assert model.count("notificationProblem = SettingsLayout.notificationsOff") == 3
     assert model.count("notificationProblem = nil\n") >= 3
-    assert not re.search(r"\bmessage = Self\.notificationsOff", model)
+    assert not re.search(r"\bmessage = \w+\.notificationsOff", model)
     section = PAGE[PAGE.index("struct NotificationsSection"):]
     assert "if let problem = ring.notificationProblem {" in section
+
+
+def test_coming_back_to_raavu_looks_at_notifications_again_without_asking():
+    """Allowed in iPhone Settings meanwhile: the line goes (SettingsLayoutTests), and no switch is touched."""
+    model = _code(APP / "RingSyncModel.swift")
+    front = model[model.index("func appBecameActive()"):]
+    assert "recheckNotifications()" in front[:front.index("\n    }\n")]
+    again = model[model.index("private func recheckNotifications()"):]
+    again = again[:again.index("\n    }\n")]
+    assert "SettingsLayout.notificationProblem(" in again
+    for other in ("requestAuthorization", "remindersOn", "weekReminderOn", "driftNoticeOn"):
+        assert other not in again, other
 
 
 def test_no_text_sends_anyone_to_the_ring_tab_for_a_moved_setting():
@@ -75,7 +87,7 @@ def test_the_phones_own_settings_are_called_iphone_settings():
     for path in [*APP.glob("*.swift"), *CORE.glob("*.swift")]:
         for line in _code(path).splitlines():
             for text in re.findall(r'"((?:[^"\\]|\\.)*)"', line):
-                assert not re.search(r"(?<!iPhone )(?<!tab > )\bSettings > ", text), f"{path.name}: {text}"
+                assert not re.search(r"(?<!iPhone )(?<!tab > )\bSettings(?: >|, Raavu)", text), f"{path.name}: {text}"
 
 
 def test_the_rows_symbol_column_grows_with_the_text_size():

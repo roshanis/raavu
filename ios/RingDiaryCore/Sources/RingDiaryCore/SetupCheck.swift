@@ -143,7 +143,7 @@ public enum SetupCheck {
         case .bluetoothOff?:
             return Line(.problem, "Ring link", "Bluetooth is off")
         case .bluetoothNotAllowed?:
-            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (Settings, Raavu)")
+            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (iPhone Settings > Raavu > Bluetooth)")
         case .anotherRingPaired?:
             return Line(.check, "Ring link", "another ring is paired to this iPhone")
         case .ringNotRecognised?:
@@ -197,7 +197,7 @@ public enum SetupCheck {
     }
 
     static func backups(_ f: Facts, now: Date) -> Line {
-        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab, Settings, Your backups)") }
+        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab > Settings > Your backups)") }
         guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
         return Line(now.timeIntervalSince(last) <= backupLate ? .ok : .check, "Backups",
                     "last copy saved \(ago(last, now: now))")

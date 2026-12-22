@@ -37,6 +37,27 @@ final class SettingsLayoutTests: XCTestCase {
         }
     }
 
+    /// A read again needs a sync; the note must not promise one by itself.
+    func testTheWakeNoteSaysWhatStartsAReadAgain() {
+        XCTAssertTrue(SettingsLayout.wakeNote(wakeMinute: 450).contains("when you open the app or at a later sync that day"))
+    }
+
+    /// Promise P2: what Privacy mode hides, and how to turn it off.
+    func testThePrivacyNoteNamesWhatItHidesAndHowToTurnItOff() {
+        for words in ["Hides the scores and readings", "Today", "Trends", "the doctor report", "the widget",
+                      "until you turn it off here"] {
+            XCTAssertTrue(SettingsLayout.privacyNote.contains(words), words)
+        }
+    }
+
+    func testTheNotificationsLineGoesOnlyWhenTheyAreAllowed() {
+        let off = SettingsLayout.notificationsOff
+        XCTAssertTrue(off.contains("iPhone Settings > Notifications > Raavu"))
+        XCTAssertEqual(SettingsLayout.notificationProblem(shown: off, allowedNow: false), off)
+        XCTAssertNil(SettingsLayout.notificationProblem(shown: off, allowedNow: true))
+        XCTAssertNil(SettingsLayout.notificationProblem(shown: nil, allowedNow: false))
+    }
+
     func testAboutSaysNothingAboutAMacOrXcode() {
         XCTAssertEqual(SettingsLayout.about.first?.hasPrefix("Raavu reads your ring over Bluetooth"), true)
         XCTAssertEqual(SettingsLayout.about.last, Wording.notMedical)

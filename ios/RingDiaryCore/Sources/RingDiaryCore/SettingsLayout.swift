@@ -30,7 +30,7 @@ public enum SettingsLayout {
         let policy = AutoSyncPolicy.forWake(wakeMinute)
         return "Raavu reads last night at \(AutoSyncPolicy.clock(wakeMinute)), or sooner if you open it from "
             + "\(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) on. If you were still asleep, it reads the "
-            + "night again later that day until it stops changing: at most \(policy.maxNightRereads) times, before "
+            + "night again when you open the app or at a later sync that day, until it stops changing: at most \(policy.maxNightRereads) times, before "
             + "\(AutoSyncPolicy.clock(policy.nightRereadEndMinute))."
     }
 
@@ -41,6 +41,16 @@ public enum SettingsLayout {
 
     /// Under the notification switches while they are off because no ring is chosen.
     public static let notificationsNeedARing = "Choose your ring on the Ring tab first."
+
+    /// Under the notification switches after a switch was turned on and iOS said no.
+    public static let notificationsOff =
+        "Notifications are off for Raavu. Turn them on in iPhone Settings > Notifications > Raavu."
+
+    /// The line to show once the person is back in Raavu, maybe from iPhone Settings: gone when notifications
+    /// are allowed now, otherwise what was shown before. The switches stay as the person left them.
+    public static func notificationProblem(shown: String?, allowedNow: Bool) -> String? {
+        allowedNow ? nil : shown
+    }
 
     /// Under "Privacy mode".
     public static let privacyNote = "Hides the scores and readings on Today, Trends, the doctor report and the widget until you turn it off here."
