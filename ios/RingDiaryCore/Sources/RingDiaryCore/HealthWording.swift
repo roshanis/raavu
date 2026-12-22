@@ -57,6 +57,19 @@ public enum HealthWording {
         }
     }
 
+    /// Since Delete all my data left entries in Health; nil when no day is held back.
+    public static func leftAloneLine(sleep: String?, steps: String?, locale: Locale = .current) -> String? {
+        func day(_ iso: String) -> String { DashboardWording.longDay(iso, locale: locale) }
+        let what: String
+        switch (sleep, steps) {
+        case (let a?, let b?): what = a == b ? "sleep and steps up to \(day(a))" : "sleep up to \(day(a)) and steps up to \(day(b))"
+        case (let a?, nil): what = "sleep up to \(day(a))"
+        case (nil, let b?): what = "steps up to \(day(b))"
+        case (nil, nil): return nil
+        }
+        return "Since you deleted your data in Raavu, it doesn't change \(what) in Health. Only later days are sent."
+    }
+
     /// The line when `n` step counts or nights were left out around a clock change; nil when none.
     public static func clockSkipLine(_ n: Int) -> String? {
         n > 0 ? "Some times around a clock change were left out." : nil
@@ -88,7 +101,7 @@ public enum HealthWording {
 
     /// After a removal that could only delete the entries Raavu has a record of.
     public static let olderMayRemain =
-        "Raavu removed the entries it has a record of. Older ones, from before an earlier deletion or reinstall, may still be in Health."
+        "Raavu could only remove the entries it has a record of. Older ones, from before an earlier deletion or reinstall, may still be in Health."
 
     /// While Health refuses Raavu at least one kind (added in part 3b): Remove cannot delete that kind,
     /// so the card says how to remove it (design 3.9).

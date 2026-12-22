@@ -111,11 +111,23 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     assert chosen.count("!deleting") == 2 and chosen.rindex("!deleting") < chosen.index("defaults.set(")
     # Health is asked again after a cold start without making the ring model, which reads and tidies the settings.
     assert "RingSyncModel.shared" not in _function(health, "private func makeRunner()")
-    removal = _function(health, "func removeForDeletion() async") + _function(health, "private func removeNow() async")
+    removal = _function(health, "func removeForDeletion() async") + _function(health, "private func removeNow(")
     assert "RingSyncModel" not in removal
-    assert "if result.nothingLeft {" in removal
-    work = _function(_code(APP / "DeleteAllRun.swift"), "func removeFromHealth() async")
-    assert work.index("setSwitch(false)") < work.index("await ")
+    # A deletion that ends with Keep my data has not hidden when the last run was.
+    assert "removeNow(keepingLastRun: true)" in removal and "!keepingLastRun {" in removal
+    worker = _code(APP / "DeleteAllRun.swift")
+    assert "HealthExportModel.shared.turnOffForDeletion()" in _function(worker, "func turnOffHealth() -> Bool")
+    off = _function(health, "func turnOffForDeletion() -> Bool")
+    assert off.index("turnedOff()") < off.index("saveSwitch()") < off.index("return CFPreferencesAppSynchronize(")
+    assert "available" not in off
+    # A report for the doctor is written outside the main actor, also after its page was closed.
+    assert "DoctorReportModel.isWriting" in _function(worker, "var isBusy: Bool")
+    report = _code(APP / "DoctorReportPage.swift")
+    assert report.count("Task.detached") == 2
+    for opener in ("func makeFiles()", "func makeDataFiles()"):
+        make = _function(report, opener)
+        assert make.index("blocksWork") < make.index("Self.writing += 1") < make.index("Task.detached")
+        assert make.index("show(urls") < make.index("Self.writing -= 1")
     assert "aTestIsRunning" in ring[ring.index("var busyForDeletion"):][:200]
     summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
     for code, opener in ((summary, "func reload("), (summary, "private func apply("), (summary, "func usePickedFolder("),
@@ -139,6 +151,14 @@ def test_face_id_has_its_text_and_a_failed_question_means_no():
     assert info["NSFaceIDUsageDescription"] == "Raavu asks for Face ID before it deletes all your data."
     asked = _function(_code(APP / "DeleteAllRun.swift"), "nonisolated func confirmed() async -> Bool")
     assert "return error?.code == LAError.passcodeNotSet.rawValue" in asked
+
+
+def test_the_date_note_is_told_whenever_health_is_not_cleared():
+    page = _code(APP / "DeleteAllPage.swift")
+    assert "if !offersHealth { Text(DeleteAllWording.staysInHealth) }" in page
+    left = page[page.index("case .healthLeft(let left):"):page.index("case .closeRaavu:")]
+    assert "couldNotGoOn ? DeleteAllWording.tryAgain : DeleteAllWording.healthAgain" in left
+    assert "run.message" in left
 
 
 def test_docs_name_the_page():
