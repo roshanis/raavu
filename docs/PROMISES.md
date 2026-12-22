@@ -99,8 +99,8 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 - **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone, or says
   what is left. Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
   so it never deletes anything you added later. If removing from Apple Health does not finish, none of
-  your data on the phone is deleted until you choose; sending to Health is off from then on. Entries you
-  leave in Health are not changed or removed by a later export, also those Raavu has no record of.
+  your data on the phone is deleted until you choose; sending to Health is off from then on. What is
+  in Health then is not changed or removed by a later export, also what Raavu has no record of.
 
 ## Privacy
 

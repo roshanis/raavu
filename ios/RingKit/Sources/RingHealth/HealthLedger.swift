@@ -3,6 +3,7 @@
 // last, or a mark (value -1) left by a group plan that was marked and not recorded. Values always go in as
 // bound parameters through RingStore's SQLiteConnection.
 // Source of truth: the health_samples table below and `HealthGroupPlan`.
+import Foundation
 import RingStore
 import RingTime
 
@@ -122,21 +123,24 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
         }
     }
 
-    struct BadDay: Error {}
+    struct NotALedger: Error {}
 
-    /// The latest day of each kind's rows in the ledger file at `path`, marks included; a kind without rows is left
-    /// out. Only reads: the file is neither made nor changed. Throws for a file that is no whole ledger (an empty one
-    /// has no table) and for a row whose day makes no sense.
-    static func lastDays(inFile path: String) throws -> [HealthKind: RingDay] {
+    /// The latest day in the ledger file at `path`, of any kind and marks included; rows whose day makes no sense are
+    /// left out. Only reads: the file is neither made nor changed, and a link is not followed. Throws for anything that
+    /// is no whole ledger.
+    static func lastDay(inFile path: String) throws -> RingDay? {
+        guard try FileType.of(path) == S_IFREG else { throw NotALedger() }
         let file = try SQLiteConnection.openConcurrentReader(path: path)
-        var out: [HealthKind: RingDay] = [:]
-        for kind in HealthKind.allCases {
-            let found = try file.query("SELECT MAX(day) FROM health_samples WHERE kind = ?", [.text(kind.rawValue)])
-            guard let value = found.first?.first, value != .null else { continue }
-            guard let day = value.string.flatMap(RingDay.init(iso:)) else { throw BadDay() }
-            out[kind] = day
-        }
-        return out
+        return try file.query("SELECT DISTINCT day FROM health_samples")
+            .compactMap { $0.first?.string.flatMap(RingDay.init(iso:)) }.max()
+    }
+
+    /// The ledger at `url`, made when missing. Throws, and opens nothing, when the file or the folder it is in is a link
+    /// or anything else than a file in a folder: what a link leads to is not this app's to change.
+    public static func open(at url: URL) throws -> HealthLedger {
+        guard try FileType.of(url.deletingLastPathComponent().path) == S_IFDIR else { throw NotALedger() }
+        if let type = try FileType.of(url.path), type != S_IFREG { throw NotALedger() }
+        return try HealthLedger(path: url.path)
     }
 
     /// Marks every row of `kind`, before its entries are deleted from Health: whatever becomes of that delete, the
