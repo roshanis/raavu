@@ -1,3 +1,4 @@
+#if DEBUG && (targetEnvironment(simulator) || !os(iOS))   // as PretendRingLink.swift
 import RingGuard
 import RingKit
 import RingTime
@@ -24,12 +25,13 @@ final class PretendRingLinkTests: XCTestCase {
 
     private func pin(_ ring: PretendRingLink.Ring) -> RingPin { RingPin(address: ring.address, peripheralID: ring.id) }
 
-    private func sync(_ link: PretendRingLink, _ history: RingHistory) async throws -> SyncResult {
+    /// `writes`: as the app asks before the settings are confirmed; afterwards it only reads them.
+    private func sync(_ link: PretendRingLink, _ history: RingHistory, writes: Bool = true) async throws -> SyncResult {
         let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true),
                                            .stress(enabled: true), .hrv(enabled: true), .temperature(enabled: true)])
         let engine = SyncEngine(link: link, history: history, buildMode: .owner, settingsWrites: true, markerMode: { .owner },
                                 wallNow: { SyncFixture.start }, timeouts: SyncFixture.timeouts)
-        return await engine.run(SyncOptions(settingsProfile: profile))
+        return await engine.run(SyncOptions(settingsProfile: writes ? profile : nil))
     }
 
     @MainActor
@@ -48,7 +50,7 @@ final class PretendRingLinkTests: XCTestCase {
         XCTAssertNotNil(result.clockSetTo)
         XCTAssertTrue(result.settingsDrift.isEmpty)
         // The app opened again, a new link: the ring still has the settings it was given.
-        let again = try await sync(self.link(kept), history)
+        let again = try await sync(self.link(kept), history, writes: false)
         XCTAssertEqual(again.outcome, .complete)
         XCTAssertEqual(Set(again.settings), Set(result.settings))
         XCTAssertTrue(again.settings.contains(.heartRate(enabled: true, intervalMinutes: 30)))
@@ -62,14 +64,36 @@ final class PretendRingLinkTests: XCTestCase {
         XCTAssertNil(kept.load())
     }
 
+    @MainActor
     func testTheRingThatStopsOnceIsReadInWholeTheNextTime() async throws {
-        let kept = MemoryPinStore(pin(.stopsOnce)), history = try RingHistory.inMemory()
-        let stopped = try await sync(link(kept), history)
-        XCTAssertNotEqual(stopped.outcome, .complete)
+        let kept = MemoryPinStore(), pins = TrialPinStore(kept), link = link(pins), history = try RingHistory.inMemory()
+        let end = await RingTryout.choose(pin(.stopsOnce), link: link, pins: pins) { pins.keep() }
+        XCTAssertEqual(end, .reached)
+        let stopped = try await sync(link, history)
+        XCTAssertEqual(stopped.outcome, .failed)
+        XCTAssertTrue(String(describing: stopped.failure).contains("pretend drop"), String(describing: stopped.failure))
+        XCTAssertEqual(stopped.settings.count, SettingKind.allCases.count, "stopped after the settings")
+        XCTAssertGreaterThan(stopped.rows.values.reduce(0, +), 0, "and in the middle of the history")
         XCTAssertNil(stopped.clockSetTo)
-        let retried = try await sync(link(kept), history)
+        let retried = try await sync(link, history, writes: false)
         XCTAssertEqual(retried.outcome, .complete)
         XCTAssertNotNil(retried.clockSetTo)
+    }
+
+    func testAPinThatIsNotWhollyThisRingsIsNotConnectedTo() async throws {
+        for wrong in [RingPin(address: PretendRingLink.Ring.stopsOnce.address, peripheralID: PretendRingLink.Ring.works.id),
+                      RingPin(address: PretendRingLink.Ring.works.address, peripheralID: UUID())] {
+            do {
+                try await link(MemoryPinStore(wrong)).connect(timeout: .seconds(1))
+                XCTFail("connected")
+            } catch { XCTAssertEqual(error as? RingLinkError, .ringNotRecognised) }
+        }
+        let slow = PretendRingLink(pinStore: MemoryPinStore(pin(.works)), defaults: defaults,
+                                   pace: .init(search: .zero, connect: .seconds(60), request: .zero))
+        do {
+            try await slow.connect(timeout: .milliseconds(1))
+            XCTFail("connected")
+        } catch { XCTAssertEqual(error as? RingLinkError, .connectTimedOut) }
     }
 
     func testALinkThatLetGoAnswersNothing() async throws {
@@ -82,3 +106,4 @@ final class PretendRingLinkTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RingLinkError, .notConnected) }
     }
 }
+#endif

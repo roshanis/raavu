@@ -33,6 +33,7 @@ enum WidgetPublisher {
     /// entry the keychain refuses removes the old entry instead, so its scores never stay on the widget (P2).
     @discardableResult
     static func publish(_ snapshot: WidgetSnapshot) -> WidgetWrite.Outcome {
+        guard !RingSyncModel.pretendsRings else { return .unchanged }
         let outcome = WidgetWrite.publish(snapshot, previous: current(), write: { store($0) }, remove: { removeEntry() })
         hiddenWritePending = WidgetWrite.retryOnForeground(outcome)
         switch outcome {

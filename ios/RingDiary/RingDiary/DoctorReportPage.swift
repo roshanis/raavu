@@ -240,6 +240,7 @@ final class DoctorReportModel: ObservableObject {
     private var ticket = TempExport.Ticket()
 
     var canShare: Bool {
+        if RingSyncModel.pretendsRings { return false }   // made-up readings stay in the Simulator
         if case .ready(let r) = state { return !r.isEmpty && !making && !makingData }
         return false
     }

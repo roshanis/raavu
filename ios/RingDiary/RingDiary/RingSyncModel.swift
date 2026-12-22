@@ -256,6 +256,17 @@ final class RingSyncModel: ObservableObject {
 #endif
     }
 
+    /// This app has pretend rings (`PhoneLink`), so its history is made up: no real history comes in, and nothing goes
+    /// to Apple Health, the widget, a backup or a report. Not in sample mode, which has no ring at all.
+    nonisolated static var pretendsRings: Bool {
+#if DEBUG && targetEnvironment(simulator)
+        demoFile == nil && (ProcessInfo.processInfo.environment["RING_DIARY_DEMO_SETUP"] ?? "").isEmpty
+#else
+        false
+#endif
+    }
+    private static let pretendNote = "This Simulator app has pretend rings, so no history can be brought in or saved outside it."
+
     private init() {
         backups = PhoneBackupModel()
         let defaults = UserDefaults.standard
@@ -1510,6 +1521,10 @@ final class RingSyncModel: ObservableObject {
     /// Imports the newest backup from the picked backups folder and shows what it added.
     func importFromMac() {
         guard !isDemo, !isImporting, syncTask == nil, !DeleteAllRun.shared.blocksWork else { return }
+        guard !Self.pretendsRings else {
+            importSummary = ImportSummary(title: Self.pretendNote, lines: [])
+            return
+        }
         start()
         guard let store else {
             // The store did not open (a newer version's file, or it can't be read): say so, never nothing.
@@ -1559,6 +1574,10 @@ final class RingSyncModel: ObservableObject {
     func restorePhoneBackup(from url: URL) {
         guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving,
               !DeleteAllRun.shared.blocksWork else { return }
+        guard !Self.pretendsRings else {
+            restoreSummary = ImportSummary(title: Self.pretendNote, lines: [])
+            return
+        }
         start()
         guard let store else {
             restoreSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
@@ -1626,6 +1645,10 @@ final class RingSyncModel: ObservableObject {
     /// are then.
     func chooseBackupFolder(_ url: URL) {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        guard !Self.pretendsRings else {
+            restoreSummary = ImportSummary(title: Self.pretendNote, lines: [])
+            return
+        }
         start()
         backups.chooseFolder(url) { [weak self] in
             (store: self?.store, hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
@@ -1636,6 +1659,10 @@ final class RingSyncModel: ObservableObject {
     /// Back up now (Ring tab > Settings > Your backups). Never starts a sync and never asks the ring for anything.
     func backUpNow() {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        guard !Self.pretendsRings else {
+            restoreSummary = ImportSummary(title: Self.pretendNote, lines: [])
+            return
+        }
         start()
         backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
     }

@@ -1,7 +1,8 @@
 // RingSync: pretend rings for the Simulator, which has no Bluetooth. They let a person go through the whole
 // first setup there: look for rings, tap one, the first sync, and what happens next. All readings are made up
-// (`FakeRing`). Debug builds for the Simulator use this link in place of `CoreBluetoothLink`; it is not
-// compiled for an iPhone at all, nor into any Release build. It is built elsewhere only for its tests.
+// (`FakeRing`). The app's Debug build for the Simulator uses this link in place of `CoreBluetoothLink`, and is an app
+// of its own there (Config/Shared.xcconfig). It is not compiled for an iPhone at all, nor into any Release build. A
+// Debug build of this package on a Mac or on Linux has it too, for the tests.
 #if DEBUG && (targetEnvironment(simulator) || !os(iOS))
 import Foundation
 import RingGuard
@@ -99,12 +100,16 @@ public final class PretendRingLink: RingSignalReading, @unchecked Sendable {
     // MARK: - RingLink
 
     public func connect(timeout: Duration) async throws {
-        guard let id = pins.load()?.peripheralID, let ring = Ring.allCases.first(where: { $0.id == id }) else {
+        guard let pin = pins.load(), let ring = Ring.allCases.first(where: { $0.id == pin.peripheralID || $0.address == pin.address }) else {
             throw RingLinkError.ringNotFound
+        }
+        // The same rule as for a real ring: both must be the chosen one's.
+        guard pin.sighting(address: ring.address, peripheralID: ring.id) == .pinned else {
+            throw RingLinkError.ringNotRecognised
         }
         if lock.withLock({ open?.ring }) == ring { return }   // the first sync takes the open connection over
         try await Task.sleep(for: min(timeout, pace.connect))
-        guard ring != .noAnswer else { throw RingLinkError.connectTimedOut }
+        guard ring != .noAnswer, pace.connect <= timeout else { throw RingLinkError.connectTimedOut }
         let fake = FakeRing(today: today())
         // A new ring doesn't log by itself.
         fake.settings = [.heartRate(enabled: false, intervalMinutes: 30), .spo2(enabled: false), .stress(enabled: false),

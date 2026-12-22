@@ -54,7 +54,7 @@ final class HealthExportModel: ObservableObject {
     private var runner: HealthExportRunner?
 
     private init() {
-        available = HealthKitWriter.isAvailable
+        available = HealthKitWriter.isAvailable && !RingSyncModel.pretendsRings
         writer = available ? HealthKitWriter() : nil
         healthSwitch = HealthSwitch.stored(UserDefaults.standard.data(forKey: Key.healthSwitch))
         exportSleep = (UserDefaults.standard.object(forKey: Key.exportSleep) as? Bool) ?? true

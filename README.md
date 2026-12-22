@@ -111,7 +111,7 @@ docs/                 Architecture, protocol, scoring, iPhone, privacy, and accu
 
 ## Use it with your ring
 
-- **On iPhone:** Build and install `ios/RingDiary` with Xcode using a free or paid Apple ID; see [docs/IPHONE.md](docs/IPHONE.md) for the step-by-step guide (no Mac sync required).
+- **On iPhone:** Build and install `ios/RingDiary` with Xcode using a free or paid Apple ID; see [docs/IPHONE.md](docs/IPHONE.md) for the step-by-step guide (no Mac sync required). To see the first setup without a ring, use [the pretend rings in the Simulator](docs/IPHONE.md#trying-the-setup-in-the-simulator).
 - **Spare Mac sync (frozen):** Run `./raavu` to see its commands (`pin`, `sync`, `backup`, `settings`, `probe`). Use it only if the phone app cannot sync: the ring keeps about 7 days.
 
 <details>

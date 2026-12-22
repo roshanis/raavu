@@ -302,7 +302,9 @@ def test_widget_bundle_id_is_derived_not_written():
         assert "RING_BUNDLE_SUFFIX" not in config
     shared = SHARED.read_text()
     assert re.search(r"^RING_BUNDLE_SUFFIX =\s*$", shared, re.M)
-    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_BUNDLE_ID\)\$\(RING_BUNDLE_SUFFIX\)\s*$", shared, re.M)
+    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_BUNDLE_ID\)\$\(RING_PRETEND_\$\(CONFIGURATION\)\)\$\(RING_BUNDLE_SUFFIX\)\s*$", shared, re.M)
+    # Only a Debug build for the Simulator gets another id, so its pretend rings never share a real app's data.
+    assert re.findall(r"^RING_PRETEND.*$", shared, re.M) == ["RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend"]
     # The suffix RingDiaryCore names for the widget's id is the one the project adds.
     assert 'public static let extensionSuffix = ".widget"' in WIDGET_CORE.read_text()
 
@@ -693,7 +695,7 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
             assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
     keychain = swift["Shared/WidgetKeychain.swift"]
     query = _body(keychain, "static var query: [CFString: Any]")
-    assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: WidgetShare.keychainService,\n"
+    assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: service,\n"
             "         kSecAttrAccount: WidgetShare.keychainAccount]") in query
     read = _body(keychain, "static func read() -> (status: OSStatus, data: Data?)")
     assert "SecItemCopyMatching(match as CFDictionary, &found)" in read

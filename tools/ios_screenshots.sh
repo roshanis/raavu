@@ -10,7 +10,7 @@
 set -euo pipefail
 OUT="${1:-screenshots}"
 mkdir -p "$OUT"
-BUNDLE=local.example.ringdiary   # the Simulator bundle id in ios/RingDiary/Config/Shared.xcconfig
+BUNDLE=local.example.ringdiary.pretend   # a Debug build's Simulator bundle id, from ios/RingDiary/Config/Shared.xcconfig
 WORK_TMP=""
 if [ -n "${RUNNER_TEMP:-}" ]; then
   WORK="$RUNNER_TEMP/ring-diary-shots"

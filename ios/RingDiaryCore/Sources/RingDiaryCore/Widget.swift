@@ -510,6 +510,8 @@ public enum WidgetShare {
     /// The keychain entry that holds the snapshot: a generic password with this service and account. Never
     /// change them: the widget finds the app's entry by them.
     public static let keychainService = "ringdiary.widget"
+    /// The entry of the Simulator's app with pretend rings (a Debug build).
+    public static let pretendKeychainService = "ringdiary.widget.pretend"
     public static let keychainAccount = fileName
     /// The app's settings key that says this install has written the keychain entry. An entry can outlive
     /// deleting the app; the app's settings cannot, so the app trusts the entry only after it wrote it.

@@ -119,6 +119,18 @@ jobs:
           unset XCODE_XCCONFIG_FILE
           xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Release \
             -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: The app with pretend rings is one of its own
+        run: |
+          unset XCODE_XCCONFIG_FILE
+          id() {
+            xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -target "$1" -configuration "$2" -sdk "$3" \
+              -showBuildSettings > "$RUNNER_TEMP/settings"
+            sed -n 's/^ *PRODUCT_BUNDLE_IDENTIFIER = //p' "$RUNNER_TEMP/settings"
+          }
+          test "$(id RingDiary Debug iphonesimulator)" = local.example.ringdiary.pretend
+          test "$(id RingWidget Debug iphonesimulator)" = local.example.ringdiary.pretend.widget
+          test "$(id RingDiary Release iphonesimulator)" = local.example.ringdiary
+          test "$(id RingWidget Release iphonesimulator)" = local.example.ringdiary.widget
 
   # Screenshots of the iPhone app in the Simulator, with sample data only (never a real ring).
   # Manual only: start the workflow by hand with "screenshots" ticked. The pictures go to a new

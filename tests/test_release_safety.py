@@ -901,6 +901,30 @@ def test_the_pretend_rings_are_in_simulator_debug_builds_only():
           "PhoneLink is not the Bluetooth link outside Debug Simulator builds")
 
 
+def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out():
+    """The Debug Simulator app is an app of its own (Shared.xcconfig, checked by CI with Xcode's own answer). In it no
+    import, restore or backup starts, and nothing goes to Apple Health, the widget or a report."""
+    app = IOS / "RingDiary" / "RingDiary"
+    model = code_only((app / "RingSyncModel.swift").read_text(encoding="utf-8"))
+    flag = model[model.index("static var pretendsRings: Bool"):]
+    check(re.match(r"static var pretendsRings: Bool \{\n#if DEBUG && targetEnvironment\(simulator\)\n[^#]*#else\n\s*false\n#endif", flag)
+          is not None, "pretendsRings can be true outside a Debug Simulator build")
+    for opener, work in (("func importFromMac()", "store.importBackup("), ("func restorePhoneBackup(", "store.importPhoneBackup("),
+                         ("func chooseBackupFolder(", "backups.chooseFolder("), ("func backUpNow()", "backups.backUpNow(")):
+        body = model[model.index(opener):]
+        check(body.index("guard !Self.pretendsRings else {") < body.index("start()") < body.index(work), opener)
+    for name, line in (("HealthExport.swift", "available = HealthKitWriter.isAvailable && !RingSyncModel.pretendsRings"),
+                       ("WidgetPublisher.swift", "guard !RingSyncModel.pretendsRings else { return .unchanged }"),
+                       ("DoctorReportPage.swift", "if RingSyncModel.pretendsRings { return false }")):
+        check(line in (app / name).read_text(encoding="utf-8"), f"{name}: {line}")
+    keychain = next((IOS / "RingDiary").glob("*/WidgetKeychain.swift")).read_text(encoding="utf-8")
+    check('#if DEBUG && targetEnvironment(simulator)\n        WidgetShare.pretendKeychainService\n#else\n        WidgetShare.keychainService\n#endif' in keychain,
+          "the pretend app's widget reads the ordinary app's entry")
+    steps = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    check('test "$(id RingDiary Debug iphonesimulator)" = local.example.ringdiary.pretend' in steps
+          and 'test "$(id RingDiary Release iphonesimulator)" = local.example.ringdiary\n' in steps, "ci.yml doesn't ask Xcode")
+
+
 def _ask_positions(sheet: str):
     """The lines of `sheet`, and the indexes (found in `code_only`, so a commented or quoted copy never
     counts) of the `sample` declaration, the switch, the `#if` that guards it and that `#if`'s `#endif`.
