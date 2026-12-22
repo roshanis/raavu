@@ -9,9 +9,10 @@ extension PhoneTime {
         return WallSecond(secondsSince1970: wall.secondsSince1970 + Int64(shift)) ?? wall
     }
 
-    /// An offset consistent with this date, in order of preference. A date can disprove
-    /// an offset. It cannot tell us a new time zone to remember between syncs.
-    func projection(for day: RingDay, hint: Int?) -> Int? {
+    /// Encode a demonstrated day at this single instant for the receipt-time
+    /// cutoff, replay label or heart-rate guard. Never advance this value to
+    /// another instant. A date does not establish a time of day.
+    func labelOffset(for day: RingDay, hint: Int?) -> Int? {
         guard let phone = offsetSeconds, RingClockZone.valid(phone) else { return nil }
         if let hint, RingClockZone.valid(hint), projected(in: hint).minute.ringDay == day { return hint }
         if wall.minute.ringDay == day { return phone }
@@ -65,18 +66,42 @@ struct TimedReply {
 
 struct PullDates {
     var lastEvidence: PhoneTime?
+    var evidenceAgo: Int?
     var observed: RingDay?
+    /// After a contradiction the only reliable clock information is a date.
+    /// Relative data needs matching observations on both sides.
+    var dateOnly = false
+    /// A single 43 may belong to the previous request. Check an unexpected
+    /// switch once, before choosing another heart-rate day.
+    var candidate: RingDay?
+    var reread: [RingCommand] = []
     var conflict = false
     var invalidated = false
     var pending: [TimedReply] = []
     var asked: Set<RingDay> = []
+
+    /// A previous activity response can arrive in the next request's slot.
+    /// Time can only move forward. With a clock hint, its own midnight must
+    /// be reachable. Without one, check every civil offset, allowing drift.
+    func couldAdvance(to day: RingDay, at now: PhoneTime, hint: Int?) -> Bool {
+        guard let previous = observed, day == previous.adding(days: 1), let lastEvidence else { return false }
+        let margin = RingClockZone.driftSeconds
+        func spans(_ offset: Int?) -> Bool {
+            let first = lastEvidence.projected(in: offset).secondsSince1970 - margin
+            let last = now.projected(in: offset).secondsSince1970 + margin
+            return first < day.timegm && day.timegm <= last
+        }
+        if !dateOnly { return spans(hint) }
+        return stride(from: RingClockZone.offsets.lowerBound, through: RingClockZone.offsets.upperBound,
+                      by: 900).contains { spans($0) }
+    }
 
     /// Only after raw storage. Decoding, plausibility and the future check are
     /// the same as for ingestion. Reject dates no civil offset could produce.
     static func activityDays(_ rows: [StepRow], ago: Int, receipt: PhoneTime, hint: Int?) -> Set<RingDay> {
         Set(RingIngestor.plausibleSteps(rows).compactMap { slot in
             guard let day = slot.start.ringDay.adding(days: ago) else { return nil }
-            let zone = receipt.projection(for: day, hint: hint)
+            let zone = receipt.labelOffset(for: day, hint: hint)
             let at = receipt.projected(in: zone).minute
             guard at.ringDay == day,
                   !RingIngestor.notFuture([slot], at: at, when: { $0.start }).isEmpty else { return nil }

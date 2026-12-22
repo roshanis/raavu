@@ -443,13 +443,29 @@ re-exports nothing; import `RingKit` too).
 - **Travel (issue 206).** The phone loads a hint only for a matching pin with an explicit closed
   flag. Before sending `01` it opens the flag. The log for Health and its two legacy seed keys
   survive independently. A silent write reaches the log, but only a successful closing battery
-  read with no queued rejection can settle it. Each callback starts with the pre-sync log.
+  read with no queued rejection can settle it. An explicit acknowledgment stays open
+  until the link drains and any requested closing read succeeds. With battery reads disabled
+  an acknowledgment can settle after draining, while silence leaves the zone open. A write
+  that throws after the final check leaves the zone unknown even on a second run of the same
+  engine. Each callback starts with the pre-sync log.
 - Store activity before decoding its slots. A plausible date plus the requested days ago gives
   the ring's day. If that contradicts the hint, drop the hint and defer the set. Until the date
   is settled, prefer heart-rate dates shared by both weeks, then preserve phone coverage. If
   late evidence leaves one hole, a single guarded `15` after history asks for that missing day.
   An incomplete week, a rollover or an unresolved date blocks the set. The clock has a final
-  two-minute midnight margin after the link is ready. A shorter sync keeps its original scope.
+  two-minute midnight margin after the link is ready.
+- For a contradicted offset, use the demonstrated day separately at each receipt. Never
+  advance an inferred offset as a clock. Hold relative replies until another dated activity
+  reply confirms the day. The last group can need another `43` for the day that supplied
+  evidence. If today has become empty, try yesterday. A surprising change of day gets one
+  repeat of its `43` and must fit a possible midnight. A mixed-date reply supplies no date.
+  If a rollover leaves some replies ambiguous, keep the originals raw and ask once more for
+  the affected HRV, stress or V2 data, checking the date again as needed. The pull stays
+  partial. An ordinary full pull keeps its 25 history commands. Steps-only pulls add none.
+- The first activity batch is stored under `held:` before deriving the day or applying the
+  future cutoff. As with pending relative data, the independently replayable copy adds raw
+  storage. If the app is killed between the two commits the original survives without a
+  decodable copy.
 - A readiness wait precedes the actual send. The last data packet ends the dating interval.
   A trailing `FF` has no values. For a reply that spans midnight the original batch stays raw
   and the prefix on the send day is replayed separately. The decoder reads complete V2 frames

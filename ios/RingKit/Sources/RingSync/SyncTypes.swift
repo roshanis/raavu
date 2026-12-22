@@ -472,7 +472,10 @@ public struct ClockWrite: Sendable, Equatable {
     public enum Outcome: String, Sendable, Equatable {
         /// Written; no answer yet. The ring may already have taken it.
         case sending
-        /// The ring answered with its set-time reply.
+        /// The ring acknowledged the write. Keep the log but leave the zone open
+        /// until the requested battery read succeeds and the queue has drained.
+        case acknowledgedOpen
+        /// The ring acknowledged the write and the closing checks finished.
         case acknowledged
         /// The ring sent no reply in time, which the set-time request allows: the usual success. An error reply
         /// can still come until the sync's last request.
@@ -511,7 +514,7 @@ public struct ClockWrite: Sendable, Equatable {
     public var kept: (took: Bool, sure: Bool) {
         switch outcome {
         case .acknowledged, .sent: return (true, true)
-        case .silent: return (true, false)
+        case .acknowledgedOpen, .silent: return (true, false)
         case .sending, .unconfirmed, .rejectedLate: return (false, false)
         case .rejected: return (false, true)
         }

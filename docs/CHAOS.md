@@ -128,6 +128,14 @@ They also cover missing or conflicting activity dates, a failed raw insert, a wa
 transmission, a queued reply, a value-free FF after midnight, the rolling temperature window
 and a pull ending 30 seconds before midnight.
 
+The round 1 tests on PR 209 move the fake through midnight after activity 0 or 6.
+They compare actual day values before and after replay, including the rolling R09
+window. Other tests cross a quarter-hour without crossing midnight, deliver yesterday’s
+activity for the wrong request, mix dates in one reply, and supply a lone step slot
+25 hours east of the phone. They check the missing confirmation, a killed app with
+no steps yet today, a write throwing after the final check, and an acknowledgment
+followed by a failed, cancelled or intentionally omitted battery read.
+
 `RingClockMemoryTests` checks an older app's two clock keys through a rejected morning write
 and an afternoon retry. The interrupted closing read test checks the noon slot through the
 Health clock map. `PhoneSyncTests` checks that a due clock still leaves a missing night on the

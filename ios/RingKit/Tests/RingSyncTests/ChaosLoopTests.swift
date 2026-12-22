@@ -246,7 +246,7 @@ final class ChaosLoopTests: XCTestCase {
         let east = 17 * 3600   // the phone flew from UTC-6 to UTC+11 since the last clock set: its date is a day on
         let old = ChaosWorld.ringOffset(for: Int64(east))
         let ways: [(name: String, outcomes: [ClockWrite.Outcome], reply: [FakeRing.Reply]?, cancel: RingCommand?)] = [
-            ("acknowledged", [.sending, .acknowledged], [.uart(SyntheticRing.packet(RingCommandID.setTime, []))], nil),
+            ("acknowledged", [.sending, .acknowledgedOpen, .acknowledged], [.uart(SyntheticRing.packet(RingCommandID.setTime, []))], nil),
             ("silent", [.sending, .silent, .sent], nil, nil),
             ("rejected", [.sending, .rejected], [.uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
             ("rejected late", [.sending, .silent, .rejectedLate], [.pause(.seconds(1)), .uart(SyntheticRing.errorReply(RingCommandID.setTime))], nil),
