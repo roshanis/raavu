@@ -59,7 +59,9 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     private var peripheral: CBPeripheral?
     private var restoredPeripherals: [CBPeripheral] = []
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
-    private var events: [RingLinkEvent] = []
+    private var events: [RingArrival] = []
+    /// The phone's clock for `RingArrival.at`. On the queue.
+    private var arrivalClock: (@Sendable () -> PhoneTime)?
     private var candidates: [UUID: RingCandidate] = [:]
     private var scanningForPin: RingPin?
     /// What the current connect's search has seen, kept after its scan stops: it decides the error.
@@ -451,7 +453,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         }
     }
 
-    public func write(_ request: GuardedWrite) async throws {
+    public func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
         let uuid = CBUUID(string: request.target.uuidString)
         let type: CBCharacteristicWriteType = request.writeKind == .withoutResponse ? .withoutResponse : .withResponse
         if type == .withoutResponse {
@@ -469,6 +471,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 }
             }
         }
+        let sent = CancelFlag()   // set once the bytes go out
         try await waits.perform(timeout: .seconds(10), onTimeout: .failure(RingLinkError.writeFailed("timed out"))) {
             (shot: OneShot<Void>) in
             guard let peripheral = self.peripheral, peripheral.state == .connected else {
@@ -479,10 +482,17 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 shot.resume(.failure(RingLinkError.missingCharacteristic(request.characteristic.rawValue)))
                 return
             }
+            // Asked here, after every wait, with nothing between the answer and the write.
+            guard check() else {
+                shot.resume(.success(()))
+                return
+            }
+            sent.set()
             if type == .withResponse { self.waits.park(shot, in: .write) }
             peripheral.writeValue(Data(request.bytes), for: characteristic, type: type)
             if type == .withoutResponse { shot.resume(.success(())) }
         }
+        return sent.isSet
     }
 
     /// One reading of the ring's signal strength on this app's own connection, in dBm (`RingSignalReading`,
@@ -503,7 +513,15 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     public func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {
-        try await waits.perform(timeout: timeout, onTimeout: .success(nil)) { (shot: OneShot<RingLinkEvent?>) in
+        try await nextArrival(timeout: timeout)?.event
+    }
+
+    public func stampArrivals(with phoneNow: @escaping @Sendable () -> PhoneTime) {
+        queue.async { self.arrivalClock = phoneNow }
+    }
+
+    public func nextArrival(timeout: Duration) async throws -> RingArrival? {
+        try await waits.perform(timeout: timeout, onTimeout: .success(nil)) { (shot: OneShot<RingArrival?>) in
             if !self.events.isEmpty {
                 shot.resume(.success(self.events.removeFirst()))
             } else {
@@ -516,7 +534,9 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     /// that was just cancelled (the background time ran out), and the link must still ask the system to
     /// drop the connection, then wait up to 5 s, on its own timer, for the system to confirm. When
     /// Bluetooth is not on, there is no connection to wait for: the request is sent as soon as it is on.
-    public func disconnect() async {
+    public func disconnect() async { _ = await disconnectAndDrain() }
+
+    public func disconnectAndDrain() async -> [RingLinkEvent] {
         _ = try? await waits.perform(timeout: .seconds(5), onTimeout: .success(()), cancellable: false) {
             (shot: OneShot<Void>) in
             self.stopEverything()
@@ -532,11 +552,12 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
             self.waits.park(shot, in: .disconnect)
             self.central.cancelPeripheralConnection(peripheral)
         }
-        waits.sync {
+        return waits.sync {
             characteristics.removeAll()
             pendingServiceUUIDs.removeAll()
             pendingNotifyUUIDs.removeAll()
-            events.removeAll()
+            defer { events.removeAll() }
+            return events.map(\.event)
         }
     }
 
@@ -724,11 +745,12 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     private func deliver(_ event: RingLinkEvent) {
-        let waiter: OneShot<RingLinkEvent?>? = waits.take(.event)
+        let arrival = RingArrival(event: event, at: arrivalClock?())
+        let waiter: OneShot<RingArrival?>? = waits.take(.event)
         if let waiter, !waiter.isDone {
-            waiter.resume(.success(event))
+            waiter.resume(.success(arrival))
         } else {
-            events.append(event)
+            events.append(arrival)
         }
     }
 

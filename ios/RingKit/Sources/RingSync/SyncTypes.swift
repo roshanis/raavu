@@ -221,6 +221,9 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
     /// The sync reached its end, but this many of the requests it needs did not get a usable reply
     /// (extras are not counted; `SyncStepReport.extra`).
     case incomplete(failedRequests: Int)
+    /// The ring crossed midnight, gave conflicting dates or left its day unresolved.
+    /// Disputed readings remain raw and the clock stays due.
+    case ringDateChanged
     /// Another sync on this engine is still running.
     case alreadyRunning
 
@@ -234,6 +237,7 @@ public enum SyncFailure: Error, Sendable, Equatable, CustomStringConvertible {
         case .cancelled: return "cancelled"
         case .storage(let message): return "storage: \(message)"
         case .incomplete(let n): return "incomplete: \(n) request(s) without a usable reply"
+        case .ringDateChanged: return "incomplete: the ring's date changed or could not be established"
         case .alreadyRunning: return "another sync is running"
         }
     }
@@ -277,6 +281,10 @@ public struct SyncResult: Sendable, Equatable {
     public var settingsDrift: [RingSetting]
     /// The time written to the ring's clock, when owner mode set it.
     public var clockSetTo: WallSecond?
+    /// The clock set once it was written, confirmed or not (the ring may have taken a write whose reply
+    /// never came, for example on a cancel), with the phone's UTC offset at that moment. The app keeps
+    /// that offset as the ring's zone (issue 191).
+    public var clockWrite: ClockWrite?
     /// Whether the ring still looked connected at system level after the disconnect.
     public var systemHold: Bool
     /// Unsolicited packets seen during the sync (device events, packet size; §8).
@@ -455,5 +463,63 @@ public enum SyncPlan {
         commands += historyCommands(scope: options.scope, today: today, rereadNight: options.rereadNight)
         if options.readBattery { commands.append(.battery) }
         return commands
+    }
+}
+
+/// A clock set the sync wrote to the ring (`SyncResult.clockWrite`, and `SyncEngine`'s `onClockWrite` as it
+/// happens).
+public struct ClockWrite: Sendable, Equatable {
+    public enum Outcome: String, Sendable, Equatable {
+        /// Written; no answer yet. The ring may already have taken it.
+        case sending
+        /// The ring answered with its set-time reply.
+        case acknowledged
+        /// The ring sent no reply in time, which the set-time request allows: the usual success. An error reply
+        /// can still come until the sync's last request.
+        case silent
+        /// The same, and no error reply came until the last request.
+        case sent
+        /// The ring answered with an error reply: it kept its old clock.
+        case rejected
+        /// A rejection after the wait. Undo any tentative log entry and reopen the hint.
+        case rejectedLate
+        /// The wait ended without an answer some other way (timeout, stall, cancel, disconnect): unknown.
+        case unconfirmed
+    }
+
+    /// The wall time written.
+    public var wall: WallSecond
+    /// The phone's UTC offset when `wall` was read, when known.
+    public var offsetSeconds: Int?
+    /// The offset the ring's clock was taken to keep before this write (`RingClockZone.ringOffsetSeconds`).
+    /// Nil when none was remembered.
+    public var previousOffsetSeconds: Int?
+    public var outcome: Outcome
+
+    public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, outcome: Outcome) {
+        self.wall = wall
+        self.offsetSeconds = offsetSeconds
+        self.previousOffsetSeconds = previousOffsetSeconds
+        self.outcome = outcome
+    }
+
+    /// What the phone keeps after this write (RingHealth's `RingClockMemory`, tested through the next sync in
+    /// `ChaosLoopTests`).
+    /// - `took`: the ring took it, so it is kept and logged as the last clock set.
+    /// - `sure`: which zone the ring's clock keeps now is known. Not while no answer came, or a late rejection
+    ///   still could: the next sync then takes the ring's clock as the phone's, as with no zone kept.
+    public var kept: (took: Bool, sure: Bool) {
+        switch outcome {
+        case .acknowledged, .sent: return (true, true)
+        case .silent: return (true, false)
+        case .sending, .unconfirmed, .rejectedLate: return (false, false)
+        case .rejected: return (false, true)
+        }
+    }
+
+    /// Same decision as RingClockMemory, including a missing offset.
+    var ringOffsetSeconds: Int? {
+        guard kept.sure else { return nil }
+        return kept.took ? offsetSeconds : previousOffsetSeconds
     }
 }

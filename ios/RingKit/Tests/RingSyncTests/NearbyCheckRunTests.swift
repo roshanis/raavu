@@ -824,8 +824,10 @@ final class NearbyStubLink: RingSignalReading, @unchecked Sendable {
         locked { _discovers += 1 }
     }
 
-    func write(_ request: GuardedWrite) async throws {
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard check() else { return false }
         locked { _writes += 1 }
+        return true
     }
 
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {

@@ -90,12 +90,24 @@ public protocol RingLink: AnyObject, Sendable {
     func discover(timeout: Duration) async throws
 
     /// Writes one request the guard has passed, to the characteristic the guard named, in the write
-    /// kind it named (UART without response, V2 with response; docs/PROTOCOL.md §1).
-    func write(_ request: GuardedWrite) async throws
+    /// kind it named (UART without response, V2 with response; docs/PROTOCOL.md §1). `check` is asked
+    /// after any wait for the ring to be ready and right before the bytes go out: when it says no, nothing
+    /// is written and the answer is false.
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool
 
     /// The next notification or disconnect, in arrival order, or nil when nothing arrived within
     /// `timeout`. Events that arrive while nobody waits are kept for the next call.
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent?
+
+    /// The same with the moment the event reached the link, by the clock given to `stampArrivals`: it may have
+    /// waited in the link's queue since. Without a clock `at` is nil.
+    func nextArrival(timeout: Duration) async throws -> RingArrival?
+
+    /// The phone's clock to stamp each event with as it reaches the link.
+    func stampArrivals(with phoneNow: @escaping @Sendable () -> PhoneTime)
+
+    /// Disconnect and return notifications still waiting when the queue closes.
+    func disconnectAndDrain() async -> [RingLinkEvent]
 
     /// Ends the connection, also when it is half set up. Safe to call more than once.
     func disconnect() async
@@ -106,6 +118,36 @@ public protocol RingLink: AnyObject, Sendable {
     /// reached the pinned ring, which it answers at once (`false`). The engine does not ask
     /// after a cancelled sync.
     func checkSystemHold() async -> Bool
+}
+
+/// One event, and the phone's clock when it reached the link.
+public struct RingArrival: Sendable {
+    public var event: RingLinkEvent
+    public var at: PhoneTime?
+
+    public init(event: RingLinkEvent, at: PhoneTime?) {
+        self.event = event
+        self.at = at
+    }
+}
+
+extension RingLink {
+    public func disconnectAndDrain() async -> [RingLinkEvent] {
+        await disconnect()
+        return []
+    }
+
+    /// For a link that keeps no arrival times.
+    public func nextArrival(timeout: Duration) async throws -> RingArrival? {
+        try await nextEvent(timeout: timeout).map { RingArrival(event: $0, at: nil) }
+    }
+
+    public func stampArrivals(with phoneNow: @escaping @Sendable () -> PhoneTime) {}
+
+    /// Writes one request with no last check.
+    public func write(_ request: GuardedWrite) async throws {
+        _ = try await write(request, onlyIf: { true })
+    }
 }
 
 /// A link that can also connect through the link iOS already holds with the pinned ring, and only through

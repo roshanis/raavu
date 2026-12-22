@@ -1,0 +1,201 @@
+{
+ "_about": "Issue 191: the '@ring+<minutes>' / '@ring-<minutes>' label ending (RingLabel.swift, reference/ingest.py). Read by RingIngestTests/LabelEndingGoldenTests.swift (via Golden.load) and tests/test_future_readings.py, so both sides agree. Hand-made: synthetic steps replies (300 steps per 15-minute slot), no real readings.",
+ "endings": [
+  {
+   "label": "steps:0",
+   "ring_minutes": 0
+  },
+  {
+   "label": "hrv:2026-11-10@ring+60",
+   "ring_minutes": 60
+  },
+  {
+   "label": "big:sleep@ring-780",
+   "ring_minutes": -780
+  },
+  {
+   "label": "hr:2026-11-10@ring+345",
+   "ring_minutes": 345
+  },
+  {
+   "label": "stress:2026-11-10@ring+1560",
+   "ring_minutes": 1560
+  },
+  {
+   "label": "big:spo2@ring-1560",
+   "ring_minutes": -1560
+  },
+  {
+   "label": "steps:3@ring+0060",
+   "ring_minutes": 60
+  },
+  {
+   "label": "steps@ring+60",
+   "ring_minutes": 60
+  },
+  {
+   "label": "steps:0@ring+0",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring-0",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+1575",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring-1575",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+7",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+60x",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring 60",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring",
+   "bad": true
+  },
+  {
+   "label": "steps:0@",
+   "bad": true
+  },
+  {
+   "label": "steps:0@2025-06-20T09:30",
+   "bad": true
+  },
+  {
+   "label": "steps:0@RING+60",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+\u0666\u0660",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring-15@ring+15",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring++60",
+   "bad": true
+  },
+  {
+   "label": "steps:0@ring+00060",
+   "bad": true
+  },
+  {
+   "label": "big:sleep@ring+9999999999999999999999",
+   "bad": true
+  },
+  {
+   "label": "steps:0@\u0301ring+60",
+   "bad": true
+  }
+ ],
+ "replays": [
+  {
+   "note": "no ending: 24 hours after synced_at 09:30",
+   "label": "steps:0",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "4325062126010307002c01fa000000e7",
+    "4325062127020307002c01fa000000e9"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-21T09:30"
+   ]
+  },
+  {
+   "note": "ring 17 h ahead: at = 06-21 02:30, kept up to 06-22 02:30",
+   "label": "steps:0@ring+1020",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "432506220a010307002c01fa000000cc",
+    "432506220b020307002c01fa000000ce"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-22T02:30"
+   ]
+  },
+  {
+   "note": "ring 13 h behind: at = 06-19 20:30, kept up to 06-20 20:30",
+   "label": "steps:0@ring-780",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "4325062052010307002c01fa00000012",
+    "4325062053020307002c01fa00000014"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-20T20:30"
+   ]
+  },
+  {
+   "note": "ring 26 h ahead (the most): at = 06-21 11:30",
+   "label": "steps:0@ring+1560",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "432506222e010307002c01fa000000f0",
+    "432506222f020307002c01fa000000f2"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-22T11:30"
+   ]
+  },
+  {
+   "note": "ring 26 h behind (the most): at = 06-19 07:30",
+   "label": "steps:0@ring-1560",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "432506201e010307002c01fa000000de",
+    "432506201f020307002c01fa000000e0"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-20T07:30"
+   ]
+  },
+  {
+   "note": "no ':' in the label: routed on the base label 'steps', both sides; ring 1 h ahead",
+   "label": "steps@ring+60",
+   "synced_at": "2025-06-20T09:30",
+   "packets": [
+    "43f00100000000000000000000000034",
+    "4325061904000307002c01fa000000bc",
+    "432506212a010307002c01fa000000eb",
+    "432506212b020307002c01fa000000ed"
+   ],
+   "steps": [
+    "2025-06-19T01:00",
+    "2025-06-21T10:30"
+   ]
+  }
+ ]
+}

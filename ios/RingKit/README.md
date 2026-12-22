@@ -194,6 +194,12 @@ random, truncated and sliced inputs and check that nothing traps.
   transaction, reporting a bad batch without stopping (but stopping with the error if SQLite rolled the
   transaction back). `keepFrame:` lets the caller skip reassembled V2 frames (skipped ones count under
   `"skipped_frames"`); the default decodes every frame, as ingest.py does.
+- A label may end in `@ring+N` or `@ring-N`, a nonzero difference in minutes in steps of 15
+  up to 1,560. The link stamps the first packet on the phone clock. The label projects that
+  receipt time onto the ring day for the future cutoff and V2 replay. Swift and Python share
+  `Tests/Golden/ring-label-endings.json`. The original `held:` batch never decodes. If a later
+  activity reply resolves it, the phone appends a dated copy. This can add raw rows but leaves
+  the original bytes and the guard against updates intact.
 - RingIngest calls the decoders only through the `RingReplyDecoding` protocol. `RingDecodeAdapter` is
   the real one (RingDecode's `RingDecoder` mapped to RingStore's rows), and `RingIngestor(store:)` uses
   it. The re-parse golden below still uses a stand-in decoder, because it checks ingest.py's routing
@@ -389,8 +395,10 @@ re-exports nothing; import `RingKit` too).
 
 - **`RingLink`** (protocol, `Sendable`): the transport for one sync. `connect(timeout:)`,
   `discover(timeout:)` (the UART and V2 services and their write and notify characteristics, then
-  notifications on), `write(_: GuardedWrite)`, `nextEvent(timeout:) -> RingLinkEvent?` (`.uart(bytes)`,
+  notifications on), `write(_:onlyIf:)` with a last check before transmission, `nextEvent(timeout:) -> RingLinkEvent?` (`.uart(bytes)`,
   `.bigData(chunk)`, `.disconnected(why)`, or nil on timeout), `disconnect()`, `checkSystemHold() -> Bool`.
+  `nextArrival` includes receipt time. `disconnectAndDrain` lets the engine check for a rejection already
+  behind the closing battery reply.
   Errors are `RingLinkError` (`bluetoothUnavailable`, `bluetoothNotAllowed`, `noPinnedRing`, `ringNotFound`, `heldBySystem`, `ringNotRecognised`,
   `connectTimedOut`, `connectFailed`, `discoveryFailed`, `missingCharacteristic`, `notConnected`,
   `writeFailed`, `notHeldBySystem`). `SyncClock` is the monotonic clock waits are measured with (`SystemSyncClock`, and the
@@ -402,9 +410,10 @@ re-exports nothing; import `RingKit` too).
   of the ring's signal strength in dBm, or nil when none came; no command is sent to the ring). They are
   separate protocols, so the sync engine, which takes any `RingLink`, can reach neither. `FakeRing` and
   `CoreBluetoothLink` conform.
-- **`SyncEngine`** (actor): `init(link:history:buildMode:markerMode:wallNow:clock:timeouts:onProgress:)`,
+- **`SyncEngine`** (actor): `init(link:history:buildMode:settingsWrites:markerMode:wallNow:ringClock:clock:timeouts:onProgress:onClockWrite:onZoneLost:)`,
   `run(_ options: SyncOptions) async -> SyncResult` (never throws), `nonisolated cancel()`, `effectiveMode`.
   Give it its own `RingHistory` (for example opened on the same file); it uses it only inside the actor.
+  The guard uses the phone wall clock for a clock set and the evidenced ring day for heart rate.
   One sync, in the plan's order:
   1. live stops `6A 01 00 00` / `6A 03 00 00` when `liveOpen` is set;
   2. battery `03` (unless `readBattery` is off);
@@ -431,8 +440,22 @@ re-exports nothing; import `RingKit` too).
      the history flag, which is set only when every history request completed (an extra too). In read-only mode the
      guard refuses it, nothing is written, and the step says `.notAllowed(refusal)`;
   6. battery again (unless `readBattery` is off).
+- **Travel (issue 206).** The phone loads a hint only for a matching pin with an explicit closed
+  flag. Before sending `01` it opens the flag. The log for Health and its two legacy seed keys
+  survive independently. A silent write reaches the log, but only a successful closing battery
+  read with no queued rejection can settle it. Each callback starts with the pre-sync log.
+- Store activity before decoding its slots. A plausible date plus the requested days ago gives
+  the ring's day. If that contradicts the hint, drop the hint and defer the set. Until the date
+  is settled, prefer heart-rate dates shared by both weeks, then preserve phone coverage. If
+  late evidence leaves one hole, a single guarded `15` after history asks for that missing day.
+  An incomplete week, a rollover or an unresolved date blocks the set. The clock has a final
+  two-minute midnight margin after the link is ready. A shorter sync keeps its original scope.
+- A readiness wait precedes the actual send. The last data packet ends the dating interval.
+  A trailing `FF` has no values. For a reply that spans midnight the original batch stays raw
+  and the prefix on the send day is replayed separately. The decoder reads complete V2 frames
+  from that prefix. The next pull may no longer contain the oldest temperature day.
 - Every request goes through `PacketGuard.prepare(_:context:)` with `GuardContext(buildMode:,
-  markerMode: markerMode(), hostNow: wallNow(), historyPulled:)`; the marker is read before every
+  markerMode: markerMode(), hostNow: hostNow, historyPulled:)`; the marker is read before every
   request, so lowering it takes effect at once. The engine never builds bytes.
 - Every reply is followed by RingProtocol's `ReplyTracker` (protocol end markers), with safety nets from
   `SyncTimeouts`: `firstReply` (no packet yet → `.timedOut`), `stall` (packets stopped before the end marker →

@@ -896,6 +896,26 @@ final class NightRereadTests: XCTestCase {
         return (asked, wholeSyncs, log)
     }
 
+    func testRejectedTravelClockStillCountsMissingNightRetries() {
+        let full = t("2026-11-16T07:45")
+        let due = RingClockPolicy(lastSetDay: "2026-11-16", lastSetOffset: -5 * 3600)
+        XCTAssertTrue(due.shouldSet(full: true, today: "2026-11-16", offset: -6 * 3600))
+        var log = PhoneSyncLog(lastGoodSync: full, lastFullSync: full)
+        for (index, hour) in ["09:00", "09:45", "10:30"].enumerated() {
+            let now = t("2026-11-16T" + hour)
+            XCTAssertTrue(policy.rereadsNight(log, now: now, night: .missing))
+            let isFull = policy.scope(log, now: now) == .full
+            XCTAssertFalse(isFull)
+            log = log.recording(.partial, full: isFull, startedAt: now, heldBySystem: false,
+                                night: .init(planned: true, reachedRing: true, nightsRead: 0))
+            XCTAssertEqual(log.nightRereads, index + 1)
+            XCTAssertEqual(log.lastFullSync, full)
+            XCTAssertFalse(policy.opensForNight(log, now: now.addingTimeInterval(300), night: .missing))
+            XCTAssertFalse(policy.rereadsNight(log, now: now.addingTimeInterval(2699), night: .missing))
+        }
+        XCTAssertFalse(policy.rereadsNight(log, now: t("2026-11-16T11:15"), night: .missing))
+    }
+
     func testADayWithNoNightCostsOneWholeSyncAndTwoRequestsInSyncsThatRunAnyway() {
         // The ring had no night for today at 07:40 (it was not worn), and it never gets one. The app
         // is opened every 10 minutes all day.

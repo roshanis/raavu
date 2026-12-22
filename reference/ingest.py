@@ -8,6 +8,12 @@ Labels (as stored in raw_packets):
   stress:<YYYY-MM-DD>   0x37 replies for that day
   big:<name>            big-data V2 frames/chunks; days_ago is relative to `at`,
                         the moment the reply arrived (not the sync start)
+  held:<label>          immutable original, ignored by live ingest and replay.
+                        Resolved bytes are appended as a separately dated batch.
+
+An optional @ring+N or @ring-N projects the phone receipt time onto the ring day.
+N is a positive multiple of 15 minutes up to 26 hours. A malformed suffix raises
+ValueError. These rules match RingLabel.swift and keep the existing database format.
 
 A reading or night dated more than FUTURE_LIMIT after `at` is not stored: the ring's
 clock was wrong when it was taken. Nor is a reading no body can give (PLAUSIBLE, for example a
@@ -80,8 +86,30 @@ def _date(label: str) -> datetime:
     return datetime.fromisoformat(label.split(":", 1)[1])
 
 
+# The most the ring's clock can be ahead of or behind the phone's: 26 hours (UTC-12 to UTC+14).
+MAX_RING_MINUTES = 26 * 60
+
+
+def split_label(label: str) -> tuple:
+    """(base label, ring clock's difference from the phone's in minutes, 0 when there is no ending).
+    ValueError for a malformed ending (see the module docstring)."""
+    if "@" not in label:
+        return label, 0
+    base, ending = label.split("@", 1)
+    sign, digits = ending[4:5], ending[5:]
+    if (not ending.startswith("ring") or sign not in ("+", "-") or not digits or len(digits) > 4
+            or not all(c in "0123456789" for c in digits)):
+        raise ValueError(f"bad label ending: {label!r}")
+    n = int(digits)
+    if n == 0 or n > MAX_RING_MINUTES or n % 15:
+        raise ValueError(f"bad label ending: {label!r}")
+    return base, -n if sign == "-" else n
+
+
 def ingest(db, label: str, packets, at: datetime) -> dict:
     """Parse one labelled batch and upsert it. Returns {kind: rows}."""
+    label, ring_minutes = split_label(label)
+    at = at + timedelta(minutes=ring_minutes)  # on the ring's clock (see the module docstring)
     kind = label.split(":", 1)[0]
     pk = [bytes(p) for p in packets]
     if kind == "steps":

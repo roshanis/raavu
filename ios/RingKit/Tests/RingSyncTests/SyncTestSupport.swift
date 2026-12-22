@@ -12,9 +12,11 @@ enum SyncFixture {
 
     static func day(_ daysAgo: Int) -> RingDay { today.adding(days: -daysAgo)! }
 
-    /// The wall clock `elapsed` after the start (the fake's virtual time moves it on).
-    static func wall(after elapsed: Duration) -> WallSecond {
-        WallSecond(secondsSince1970: start.secondsSince1970 + elapsed.components.seconds)!
+    /// The wall clock `elapsed` after the start (the fake's virtual time moves it on, never back), moved by
+    /// `shift` whole seconds, added on its own so a negative shift is never cut toward zero with the
+    /// elapsed time's fraction.
+    static func wall(after elapsed: Duration, shift: Int64 = 0) -> WallSecond {
+        WallSecond(secondsSince1970: start.secondsSince1970 + elapsed.components.seconds + shift)!
     }
 
     /// Short safety nets, so the virtual time of a test stays small. The rules are the same.
@@ -136,7 +138,7 @@ func isHistory(_ command: RingCommand) -> Bool {
     }
 }
 
-func isSetTime(_ command: RingCommand) -> Bool {
+@Sendable func isSetTime(_ command: RingCommand) -> Bool {
     if case .setTime = command { return true }
     return false
 }

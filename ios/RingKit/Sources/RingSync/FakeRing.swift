@@ -76,9 +76,12 @@ public enum SyntheticRing {
 
     /// Heart-rate log (§6.2) for one day: a header (3 packets, 5-minute slots), packet 1 with the day's
     /// midnight and 9 values, packet 2 with 13 values. 22 readings from 00:00.
+    /// Each day's values are its own (they rise by one per day of the week, 0 to 6), so a reading saved on
+    /// another day's date shows.
     public static func heartRateLog(day: RingDay) -> [[UInt8]] {
-        let first = (0..<9).map { UInt8(58 + $0) }
-        let second = (0..<13).map { UInt8(64 + $0) }
+        let k = Int(((day.timegm / 86_400) % 7 + 7) % 7)
+        let first = (0..<9).map { UInt8(58 + k + $0) }
+        let second = (0..<13).map { UInt8(64 + k + $0) }
         return [
             packet(RingCommandID.heartRateLog, [0x00, 3, 5]),
             packet(RingCommandID.heartRateLog, [0x01] + le32(day.timegm) + first),
@@ -123,34 +126,36 @@ public enum SyntheticRing {
     }
 
     /// Sleep (§7.3): one night ending today, 23:00 to 07:00, in five stages that add up to 480 minutes.
-    public static func sleepFrame() -> [UInt8] {
+    /// `midnights`: how many the ring's clock passed since it was recorded, here and in the next two.
+    public static func sleepFrame(midnights: Int = 0) -> [UInt8] {
         let stages: [UInt8] = [0x02, 120, 0x03, 90, 0x04, 60, 0x02, 150, 0x05, 60]
-        let record: [UInt8] = [0, UInt8(4 + stages.count)] + le16(23 * 60) + le16(7 * 60) + stages
+        let record: [UInt8] = [UInt8(clamping: midnights), UInt8(4 + stages.count)] + le16(23 * 60) + le16(7 * 60) + stages
         return frame(type: BigDataType.sleep.rawValue, payload: [1] + record)
     }
 
-    /// SpO2 (§7.1): yesterday's and today's blocks, 24 hourly (min, max) pairs each.
-    public static func spo2Frame() -> [UInt8] {
+    /// SpO2 (§7.1): yesterday's and today's blocks, 24 hourly (min, max) pairs each; yesterday's one lower,
+    /// so a block saved on the other day's date shows.
+    public static func spo2Frame(midnights: Int = 0) -> [UInt8] {
         var payload: [UInt8] = []
-        for daysAgo in [1, 0] {
-            payload.append(UInt8(daysAgo))
-            for hour in 0..<24 { payload += [UInt8(94 + hour % 3), UInt8(97 + hour % 3)] }
+        for daysAgo in [1, 0] where daysAgo + midnights >= 0 {
+            payload.append(UInt8(clamping: daysAgo + midnights))
+            for hour in 0..<24 { payload += [UInt8(94 + hour % 3 - daysAgo), UInt8(97 + hour % 3 - daysAgo)] }
         }
         return frame(type: BigDataType.spo2.rawValue, payload: payload)
     }
 
     /// Skin temperature (§7.2): one day's block in one frame: days_ago, parameter 30, 48 half-hour
     /// values (value / 10 + 20 °C). Every value is non-zero, so each frame decodes to 48 readings.
-    public static func temperatureFrame(daysAgo: Int = 0) -> [UInt8] {
-        let shift = 3 * max(0, daysAgo)
+    public static func temperatureFrame(daysAgo: Int = 0, midnights: Int = 0) -> [UInt8] {
+        let shift = 3 * (((daysAgo - midnights) % 7 + 7) % 7)
         let values = (0..<48).map { UInt8(130 + ($0 + shift) % 20) }
         return frame(type: BigDataType.temperature.rawValue, payload: [UInt8(clamping: daysAgo), 0x1E] + values)
     }
 
     /// Skin temperature as the R09 answers the request (§7.2): one frame per day, days_ago 02, 01 and
-    /// 00, in that order.
-    public static func temperatureFrames() -> [[UInt8]] {
-        [2, 1, 0].map { temperatureFrame(daysAgo: $0) }
+    /// 00, in that order. Unlike the stored nights this window rolls forward every midnight.
+    public static func temperatureFrames(midnights: Int = 0) -> [[UInt8]] {
+        [2, 1, 0].map { temperatureFrame(daysAgo: $0, midnights: midnights) }
     }
 
     /// The empty V2 replies (§7): payload length 0 for SpO2, `00` for sleep, `00 1E` for temperature.
@@ -237,11 +242,17 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public static let pinnedRingAddress = RingAddress(bytes: [0x02, 0, 0, 0, 0, 1])!
 
     public let clock: VirtualClock
-    /// The ring's "today" for its synthetic history.
-    public let today: RingDay
+    /// The ring's "today" for its synthetic history. `passMidnight` moves it on.
+    public var today: RingDay { locked { newestDay.adding(days: midnights) ?? newestDay } }
+    /// The newest day it holds readings of, and how many midnights its clock passed since. The readings keep
+    /// their dates, so each moves one "days ago" on at a midnight, and the new day has none.
+    private let newestDay: RingDay
+    private var midnights = 0
 
     private let lock = NSLock()
     private var pending: [(at: Duration, order: Int, event: RingLinkEvent)] = []
+    /// Events that reached the link while nobody waited (`letQueueFill`), each with its stamp.
+    private var arrived: [RingArrival] = []
     private var order = 0
     private var scripts: [(match: @Sendable (RingCommand) -> Bool, replies: [Reply])] = []
     private var isConnected = false
@@ -270,6 +281,8 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     private var _emptyActivityDays: Set<Int> = []
     private var _onWrite: (@Sendable (RingCommand) -> Void)?
     private var _clockSetTo: WallSecond?
+    private var _writeReadyAfter: Duration = .zero
+    private var _arrivalClock: (@Sendable () -> PhoneTime)?
     private var _discovers = 0
     private var _heldOnlyConnects = 0
     private var _signalAnswers: [FakeSignal] = []
@@ -285,7 +298,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public let gap: Duration
 
     public init(today: RingDay, clock: VirtualClock = VirtualClock(), gap: Duration = .milliseconds(20)) {
-        self.today = today
+        self.newestDay = today
         self.clock = clock
         self.gap = gap
     }
@@ -312,6 +325,29 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     /// Drops every script no request has met yet, so the next requests get the healthy answer.
     public func clearScripts() {
         locked { scripts.removeAll() }
+    }
+
+    /// The ring's midnight passes (or its clock is set to the next date): requests answered from now on count
+    /// "days ago" from the new date.
+    public func passMidnight() { moveDate(days: 1) }
+
+    /// The ring's clock is set `days` dates on (back when negative; readings dated after its new today are then
+    /// not given, nor any older than its week before).
+    public func moveDate(days: Int) { locked { midnights += days } }
+
+    /// The phone does not get to run for `length`: the clock moves on, and what the ring sends meanwhile reaches
+    /// the link, stamped with its own time, and waits in the queue.
+    public func letQueueFill(for length: Duration) {
+        let end = clock.elapsed + length
+        while let next = locked({ pending.first }), next.at <= end {
+            clock.advance(to: next.at)
+            let stamp = locked({ _arrivalClock })?()
+            locked {
+                pending.removeFirst()
+                arrived.append(RingArrival(event: next.event, at: stamp))
+            }
+        }
+        clock.advance(to: end)
     }
 
     /// `connect` fails with this error.
@@ -386,6 +422,12 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public var emptyActivityDays: Set<Int> {
         get { locked { _emptyActivityDays } }
         set { locked { _emptyActivityDays = newValue } }
+    }
+
+    /// How long each write waits for the ring to be ready to take it (the Bluetooth link's wait).
+    public var writeReadyAfter: Duration {
+        get { locked { _writeReadyAfter } }
+        set { locked { _writeReadyAfter = newValue } }
     }
 
     /// Called after each write, outside the fake's lock (tests use it to cancel at a chosen point).
@@ -490,6 +532,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
             _reachedRing = true
             isConnected = true
             pending.removeAll()
+            arrived.removeAll()
             _lateSignals.removeAll()
             return nil
         }
@@ -505,19 +548,35 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         }
     }
 
-    public func write(_ request: GuardedWrite) async throws {
-        let hook: (@Sendable (RingCommand) -> Void)? = try locked { () throws -> (@Sendable (RingCommand) -> Void)? in
-            guard isConnected else { throw RingLinkError.notConnected }
+    public func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard locked({ isConnected }) else { throw RingLinkError.notConnected }
+        // As on the Bluetooth link: after any wait for the ring to be ready, right before the bytes go out.
+        clock.advance(by: writeReadyAfter)
+        guard check() else { return false }
+        let hook = locked { () -> (@Sendable (RingCommand) -> Void)? in
             _writes.append(request)
             return _onWrite
         }
         let replies = answer(to: request.command)
         enqueue(replies)
         hook?(request.command)
+        return true
     }
 
     public func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {
-        locked { () -> RingLinkEvent? in
+        try await nextArrival(timeout: timeout)?.event
+    }
+
+    public func stampArrivals(with phoneNow: @escaping @Sendable () -> PhoneTime) {
+        locked { _arrivalClock = phoneNow }
+    }
+
+    public func nextArrival(timeout: Duration) async throws -> RingArrival? {
+        if let waited = locked({ arrived.isEmpty ? nil : arrived.removeFirst() }) {
+            if case .disconnected = waited.event { locked { isConnected = false } }
+            return waited
+        }
+        let event = locked { () -> RingLinkEvent? in
             let now = clock.elapsed
             if let first = pending.first, first.at <= now + timeout {
                 pending.removeFirst()
@@ -528,16 +587,23 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
             clock.advance(by: timeout)
             return nil
         }
+        guard let event else { return nil }
+        return RingArrival(event: event, at: locked({ _arrivalClock })?())
     }
 
-    public func disconnect() async {
+    public func disconnect() async { _ = await disconnectAndDrain() }
+
+    public func disconnectAndDrain() async -> [RingLinkEvent] {
         let cancelled = Task.isCancelled
-        locked {
+        return locked {
+            let tail = arrived.map(\.event) + pending.prefix { $0.at <= clock.elapsed }.map(\.event)
             _disconnects += 1
             if cancelled { _disconnectsWhileCancelled += 1 }
             isConnected = false
             pending.removeAll()
+            arrived.removeAll()
             _lateSignals.removeAll()
+            return tail
         }
     }
 
@@ -576,6 +642,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
             _reachedRing = true
             isConnected = true
             pending.removeAll()
+            arrived.removeAll()
             _lateSignals.removeAll()
             return nil
         }
@@ -711,19 +778,22 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         case .battery:
             return [.uart(SyntheticRing.battery(_battery))]
         case .activity(let daysAgo):
-            let day = _emptyActivityDays.contains(daysAgo) ? nil : today.adding(days: -daysAgo)
+            let day = _emptyActivityDays.contains(daysAgo) || !(0...6).contains(daysAgo - midnights) ? nil
+                : newestDay.adding(days: midnights - daysAgo)
             return SyntheticRing.activity(day: day).map { .uart($0) }
         case .hrLog(let day):
             // Only the ring's own last seven days are kept: a day after its today, or before that week, has
             // nothing (a phone whose date differs from the ring's asks for one: chaos loop round 4).
-            if day > today || today.adding(days: -6).map({ day < $0 }) == true {
+            if day > newestDay || day > (newestDay.adding(days: midnights) ?? newestDay) || newestDay.adding(days: max(midnights, 0) - 6).map({ day < $0 }) == true {
                 return SyntheticRing.heartRateLogNoData().map { .uart($0) }
             }
             return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
         case .hrv(let daysAgo):
             // Each day its own values, so a reading saved on the wrong day shows (issue 191).
-            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * max(0, min(daysAgo, 30))).map { .uart($0) }
+            guard (0...6).contains(daysAgo - midnights) else { return [.uart(SyntheticRing.packet(RingCommandID.hrv, [0xFF]))] }
+            return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * min(daysAgo - midnights, 30)).map { .uart($0) }
         case .stress:
+            guard midnights == 0 else { return [.uart(SyntheticRing.packet(RingCommandID.stress, [0xFF]))] }
             return SyntheticRing.halfHourSeries(RingCommandID.stress, base: 20).map { .uart($0) }
         case .settingsRead(let kind):
             guard let setting = _settings.first(where: { $0.kind == kind }) else { return [] }
@@ -737,11 +807,11 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         case .v2(let type):
             let frame: [UInt8]
             switch type {
-            case .sleep: frame = SyntheticRing.sleepFrame()
-            case .spo2: frame = SyntheticRing.spo2Frame()
+            case .sleep: frame = midnights < 0 ? SyntheticRing.emptyFrame(.sleep) : SyntheticRing.sleepFrame(midnights: midnights)
+            case .spo2: frame = SyntheticRing.spo2Frame(midnights: midnights)
             case .temperature:
                 // Three frames, one notification each, as the R09 sends them.
-                return SyntheticRing.temperatureFrames().map { .bigData($0) }
+                return SyntheticRing.temperatureFrames(midnights: midnights).map { .bigData($0) }
             }
             return SyntheticRing.chunks(frame).map { .bigData($0) }
         case .liveStart, .liveStop:
