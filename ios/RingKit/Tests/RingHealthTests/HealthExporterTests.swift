@@ -651,6 +651,32 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertFalse(try decided(installed: E.d18).covers(E.d17))
     }
 
+    /// A phone already sending lost the foreground after saving the revised night but before removing the old
+    /// last stage. Even a short write of the first upgrade note must leave that correction eligible for retry.
+    func test_D8_aShortWriteOnUpgradeDoesNotFreezeAnUnfinishedNight() async throws {
+        let old = E.rows(steps: [], nights: [E.d18: E.night18])
+        let new = E.rows(steps: [], nights: [E.d18: E.night18Reread])
+        _ = await run(old)
+        failCall(2)
+        let interrupted = await run(new)
+        XCTAssertTrue(interrupted.failed)
+        XCTAssertEqual(try marked(), sleepIDs(E.d18.iso, 4))
+        let stale = HealthIDs.stage(wakeDay: E.d18, place: 3)
+        XCTAssertNotNil(writer.stored[stale])
+
+        // Before any more Health calls, writing the upgrade decision runs out of space.
+        XCTAssertThrowsError(try HealthKept(through: HealthKept.beforeAll).write(note, stage: { bytes, url in
+            try bytes.prefix(5).write(to: url)
+            throw CocoaError(.fileWriteOutOfSpace)
+        }))
+        writer.failOnCall = nil
+        let retried = await run(new, kept: try decided(installed: E.d18))
+        XCTAssertFalse(retried.failed)
+        XCTAssertNil(writer.stored[stale])
+        XCTAssertEqual(try marked(), [])
+        XCTAssertEqual(E.content(writer.samples), E.content(E.wanted(new).samples))
+    }
+
     func test_D8_daysAfterTheNoteAreSentAsAlways() async throws {
         let report = await run(E.base, kept: try forgetLedger(through: E.d18))
         XCTAssertFalse(report.failed)
