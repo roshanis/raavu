@@ -122,6 +122,23 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
         }
     }
 
+    struct BadDay: Error {}
+
+    /// The latest day of `kind`'s rows, marks included; nil without rows. Throws for a row whose day makes no sense.
+    public func lastDay(of kind: HealthKind) throws -> RingDay? {
+        let found = try connection.query("SELECT MAX(day) FROM health_samples WHERE kind = ?", [.text(kind.rawValue)])
+        guard let value = found.first?.first, case .text(let iso) = value else { return nil }
+        guard let day = RingDay(iso: iso) else { throw BadDay() }
+        return day
+    }
+
+    /// Marks every row of `kind`, before its entries are deleted from Health: whatever becomes of that delete, the
+    /// next export writes those still wanted again, and a later removal still knows that some were sent.
+    public func markAll(of kind: HealthKind) throws {
+        try connection.execute("UPDATE health_samples SET value = ? WHERE kind = ?",
+                               [.integer(Int64(Self.markValue)), .text(kind.rawValue)])
+    }
+
     /// Removes every row.
     public func removeAll() throws {
         try connection.execute("DELETE FROM health_samples")

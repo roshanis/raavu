@@ -13,11 +13,10 @@ struct TrendsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
     @State var range = 7
     @State var scrolled = false
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
     /// starts only then). A struct, because a mixed array literal would not be Equatable.
@@ -480,7 +479,7 @@ struct WeekendSleepCard: View {
 struct DataCoverageCard: View {
     let trends: [TrendDay]
     let throughISO: String
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
     @State private var selectedID: CoverageCell.ID? = nil
 
     private var grid: CoverageGrid {
@@ -496,7 +495,7 @@ struct DataCoverageCard: View {
             )
         }
         return DataCoverageCalendar.build(days: inputs, throughISO: throughISO, windowDays: 7,
-                                          units: UnitSystem.from(raw: unitSystemRaw))
+                                          units: unitSystem)
     }
 
     private func dotColor(_ state: CoverageState) -> Color {

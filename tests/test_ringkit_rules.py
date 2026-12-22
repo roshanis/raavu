@@ -981,8 +981,8 @@ def test_every_ring_user_in_the_app_checks_exclusive_link_use():
     rest = code[start:end]
     assert rest.index("if syncNowAsked {") < rest.index("syncNowAsked = false") \
         < rest.index("runSync(userActive: true, trigger: .manual)") \
-        < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening()") \
-        < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening()"))
+        < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening(trigger: .automatic)") \
+        < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening("))
     assert "@Published private(set) var exclusiveLinkUse = false" in code
     assert _line_of(code, code.index("var exclusiveLinkUse = false")) not in flagged
     # startNearby's first guard starts with the shared rule, as a condition of its own; the gesture test's lock

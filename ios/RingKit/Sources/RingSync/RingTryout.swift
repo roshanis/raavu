@@ -42,6 +42,16 @@ public final class TrialPinStore: RingPinStore, @unchecked Sendable {
         }
     }
 
+    /// Whether the ring being tried, with what the link learned about it, is another ring than the one chosen
+    /// before; nil when none was chosen before or none is being tried. Asked right before `keep`: a paired ring
+    /// can be tapped without its address, and the try can still learn that it is the old one.
+    public func triesAnotherRing() -> Bool? {
+        lock.withLock {
+            guard let trial, let before = kept.load() else { return nil }
+            return !before.isSameRing(as: trial)
+        }
+    }
+
     /// Ends the try. The phone's store still holds what it held before.
     public func drop() {
         lock.withLock { trial = nil }
@@ -50,8 +60,8 @@ public final class TrialPinStore: RingPinStore, @unchecked Sendable {
 
 /// How trying a ring ended.
 public enum RingTryoutEnd: Equatable, Sendable {
-    /// Connected, and it has the ring's two services. The connection is open and the try is still on: the
-    /// caller keeps the ring (`TrialPinStore.keep`) and syncs, or lets it go.
+    /// Connected, and it has the ring's two services. The connection is open. After `run` the try is still on:
+    /// the caller keeps the ring (`TrialPinStore.keep`) and syncs, or lets it go. After `choose` its `keep` has run.
     case reached
     /// It could not be connected to, or it is not a ring of this kind. It was let go and the try dropped.
     case notReached(RingLinkError)

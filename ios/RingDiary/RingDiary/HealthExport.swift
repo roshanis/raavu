@@ -158,7 +158,7 @@ final class HealthExportModel: ObservableObject {
     /// the switch goes back off and nothing runs (debug builds print the error, for check M2). The note was
     /// already seen, so the next switch-on goes straight to Apple's sheet.
     private func askThenRun() {
-        guard let writer else { return }
+        guard let writer, !DeleteAllRun.shared.blocksWork else { return }
         Task {
             do {
                 try await writer.requestPermission()
@@ -166,6 +166,7 @@ final class HealthExportModel: ObservableObject {
                 #if DEBUG
                 print("Health permission request failed: \(error)")
                 #endif
+                guard !DeleteAllRun.shared.blocksWork else { return }   // answered during a deletion: saves nothing
                 healthSwitch.turnedOff()
                 saveSwitch()
                 return
@@ -216,7 +217,7 @@ final class HealthExportModel: ObservableObject {
 
     private func makeRunner() -> HealthExportRunner? {
         if let runner { return runner }
-        guard let writer, let url = try? HealthExportRunner.ledgerURL(sample: RingSyncModel.shared.isDemo) else {
+        guard let writer, let url = try? HealthExportRunner.ledgerURL(sample: RingSyncModel.demoFile != nil) else {
             return nil
         }
         let gated = ForegroundOnlyWriter(base: writer,
@@ -273,17 +274,14 @@ final class HealthExportModel: ObservableObject {
     /// Delete all my data with "Also remove from Apple Health": the same removal, awaited. Nil when nothing Raavu sent
     /// is left there as far as it can tell. Nothing is removed when another job is in progress.
     func removeForDeletion() async -> DeleteAllState.HealthLeft? {
-        guard available, queue.current == nil else { return .failed }
+        let notStarted = HealthRemoval(removed: 0, failed: true)
+        guard available, queue.current == nil else { return .removal(notStarted) }
         healthSwitch.removed()
         saveSwitch()
         removal = nil
-        guard queue.removeRequested() else { return .failed }
+        guard queue.removeRequested() else { return .removal(notStarted) }
         let result = await removeNow()
-        if result.failed { return .failed }
-        if result.refusedSleep || result.refusedSteps {
-            return .notAllowed(sleep: result.refusedSleep, steps: result.refusedSteps)
-        }
-        return result.olderMayRemain ? .olderMayRemain : nil
+        return result.nothingLeft ? nil : .removal(result)
     }
 
     private func startRemove() {
@@ -293,8 +291,8 @@ final class HealthExportModel: ObservableObject {
     @discardableResult
     private func removeNow() async -> HealthRemoval {
         let result = await makeRunner()?.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
-        // After a removal without a failure nothing sent is left, so neither is the last run's time.
-        if !result.failed {
+        // Once nothing sent is left, neither is the last run's time.
+        if result.nothingLeft {
             defaults.removeObject(forKey: Key.lastReport)
             lastRun = nil
         }

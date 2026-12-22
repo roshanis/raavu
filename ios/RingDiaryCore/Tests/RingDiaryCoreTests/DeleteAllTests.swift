@@ -51,6 +51,48 @@ final class DeleteAllTests: XCTestCase {
         XCTAssertTrue(DeleteAllData.removeFolder(root.appendingPathComponent("Ring")), "already gone")
     }
 
+    /// The ring history goes also when the note about Apple Health can't be written; only the Health record waits for it.
+    func test_D8_theHealthRecordWaitsForItsNoteAndNothingElseDoes() throws {
+        let ring = root.appendingPathComponent("Ring"), record = "health-export.db"
+        func names() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: ring.path)) ?? []).sorted() }
+        for name in ["ring.db", "day-tags.json", record, record + "-wal", "later/new-file"] { try write("Ring/" + name) }
+        var asked: [String?] = []
+        XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: record) { asked.append($0); return false }, [.healthNote])
+        XCTAssertEqual(names(), [record, record + "-wal"])
+        XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: record) {
+            asked.append($0)
+            XCTAssertEqual(names(), [record, record + "-wal"], "the record is there while the note is made")
+            return true
+        }, [])
+        XCTAssertEqual(asked, Array(repeating: ring.appendingPathComponent(record).path, count: 2))
+        XCTAssertEqual(FilePresence.of(ring.path), .absent)
+        // No folder, and no record in it: an older note is still looked at.
+        for make in [false, true] {
+            if make { try write("Ring/ring.db") }
+            asked = []
+            XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: record) { asked.append($0); return true }, [])
+            XCTAssertEqual(asked, [nil])
+        }
+    }
+
+    /// A file where the ring folder should be, or a link: it goes, and no try gets stuck on it.
+    func test_D8_aFileInPlaceOfTheRingFolderGoes() throws {
+        let ring = root.appendingPathComponent("Ring")
+        try write("Ring")
+        XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: "health-export.db") { $0 == nil }, [])
+        XCTAssertEqual(FilePresence.of(ring.path), .absent)
+        try write("elsewhere/file")
+        try FileManager.default.createSymbolicLink(at: ring, withDestinationURL: root.appendingPathComponent("elsewhere"))
+        XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: "health-export.db") { $0 == nil }, [])
+        XCTAssertEqual(FilePresence.of(ring.path), .absent)
+        XCTAssertEqual(FilePresence.of(root.appendingPathComponent("elsewhere/file").path), .present)
+        // Where the phone can't say what is there, nothing is touched.
+        try write("a-file")
+        let under = root.appendingPathComponent("a-file/Ring")
+        XCTAssertEqual(DeleteAllData.removeRing(under, healthRecord: "health-export.db") { _ in XCTFail("asked"); return true },
+                       [.ringData])
+    }
+
     func testOnlyTheAppsOwnTemporaryCopiesGo() throws {
         try write("tmp/phone-backup-1/ring.db")
         try write("tmp/of-ios")
@@ -86,11 +128,21 @@ final class DeleteAllTests: XCTestCase {
         for text in [DeleteAllWording.busy, DeleteAllWording.notConfirmed, DeleteAllWording.couldNotStart] {
             XCTAssertTrue(text.lowercased().contains("nothing"), text)
         }
-        for left in [DeleteAllState.HealthLeft.interrupted, .failed, .olderMayRemain, .notAllowed(sleep: true, steps: false)] {
-            XCTAssertTrue(DeleteAllWording.healthBody(left).contains("Nothing in Raavu is deleted yet."), "\(left)")
+        for left in [DeleteAllState.HealthLeft.interrupted, .couldNotGoOn, .removal(HealthRemoval(removed: 0, failed: true)), .removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))] {
+            XCTAssertTrue(DeleteAllWording.healthBody(left).contains("Your data in Raavu is not deleted yet. Sending to Health is off."), "\(left)")
         }
-        XCTAssertTrue(DeleteAllWording.healthBody(.notAllowed(sleep: true, steps: false)).contains("remove sleep."))
-        XCTAssertTrue(DeleteAllWording.healthBody(.notAllowed(sleep: true, steps: true)).contains("remove sleep and steps."))
+        // Everything that is left is named at once.
+        let all = DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 3, failed: true, refusedSleep: true,
+                                                                     olderMayRemain: true)))
+        for part in ["didn't remove everything", "remove sleep.", "Older ones"] { XCTAssertTrue(all.contains(part), part) }
+        // The note with the date is told wherever entries stay in Health, and what Keep my data can't undo before it.
+        for text in [DeleteAllWording.staysInHealth, DeleteAllWording.healthNote, DeleteAllWording.healthStays] {
+            XCTAssertTrue(text.contains("one note with the date"), text)
+        }
+        XCTAssertTrue(DeleteAllWording.healthNote.contains("First turns off sending"))
+        XCTAssertTrue(DeleteAllWording.kept.contains("Sending to Apple Health is off"))
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))).contains("remove sleep."))
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true, refusedSteps: true))).contains("remove sleep and steps."))
         // The widget's entry outlives the app, so deleting the app is no way out.
         XCTAssertTrue(DeleteAllWording.failedBody([.widget]).contains("Deleting the app does not remove"))
         XCTAssertFalse(DeleteAllWording.failedBody([.ringData]).contains("Deleting the app"))
@@ -106,7 +158,9 @@ final class DeleteAllFlowTests: XCTestCase {
     private final class Phone {
         let folder: URL
         var data: Set<String> = ["old"]
-        var health: Set<String> = ["old"]
+        var health: Set<String> = ["steps", "sleep"]
+        /// What the app noted to leave alone in Health, once its record of it is gone.
+        var note: Set<String>?
         var healthAllowed = true
         var log: [String] = []
         init(_ folder: URL) { self.folder = folder }
@@ -150,8 +204,10 @@ final class DeleteAllFlowTests: XCTestCase {
         func removeFromHealth() async -> DeleteAllState.HealthLeft? {
             phone.log.append("health")
             await at?("health")
-            if healthFails { return .failed }
-            guard phone.healthAllowed else { return .notAllowed(sleep: true, steps: false) }
+            if healthFails { return .removal(HealthRemoval(removed: 0, failed: true)) }
+            guard phone.healthAllowed else { return .removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true)) }
+            phone.health.remove("steps")
+            await at?("between kinds")
             phone.health = []
             return nil
         }
@@ -168,7 +224,14 @@ final class DeleteAllFlowTests: XCTestCase {
             phone.log.append("erase")
             await at?("erase")
             guard left.isEmpty else { return left }
+            phone.data.remove("old")
+            await at?("before the note")
+            if phone.data.contains("record") || phone.note == nil { phone.note = phone.health }
+            await at?("before the record goes")
+            phone.data.remove("record")
+            await at?("before the settings go")
             phone.data = []
+            await at?("after the settings")
             return []
         }
 
@@ -195,13 +258,13 @@ final class DeleteAllFlowTests: XCTestCase {
     func test_D8_aConfirmedDeletionEndsWithNothingLeft() async {
         for health in [true, false] {
             phone.data = ["old"]
-            phone.health = ["old"]
+            phone.health = ["steps", "sleep"]
             let app = App(phone)
             app.lateWrite = { self.phone.data.insert("late") }
             await app.flow.start(removeFromHealth: health)
             XCTAssertEqual(app.flow.state, .closeRaavu)
             XCTAssertEqual(phone.data, [])
-            XCTAssertEqual(phone.health, health ? [] : ["old"])
+            XCTAssertEqual(phone.health, health ? [] : ["steps", "sleep"])
             app.save("new")
             XCTAssertEqual(phone.data, [], "nothing is saved until the app has started again")
             // A write that slipped through all the same is gone after the second pass.
@@ -245,12 +308,14 @@ final class DeleteAllFlowTests: XCTestCase {
 
     /// The app is stopped at each step, then started again.
     func test_D8_aStopAtAnyStepNeverLosesTheChoiceOrNewData() async throws {
-        for stop in ["confirm", "health", "erase"] {
+        let steps = ["confirm", "health", "between kinds", "erase", "before the note", "before the record goes",
+                     "before the settings go", "after the settings"]
+        for stop in steps {
             for name in [DeleteAllMark.eraseName, DeleteAllMark.healthName] {
                 try? FileManager.default.removeItem(at: phone.folder.appendingPathComponent(name))
             }
-            phone.data = ["old"]
-            phone.health = ["old"]
+            phone.data = ["old", "record"]
+            phone.health = ["steps", "sleep"]
             phone.log = []
             let app = App(phone), reached = expectation(description: stop)
             app.at = { step in
@@ -265,12 +330,12 @@ final class DeleteAllFlowTests: XCTestCase {
             switch stop {
             case "confirm":
                 XCTAssertEqual(next.flow.state, .none)
-                XCTAssertEqual(phone.data, ["old"])
-            case "health":
+                XCTAssertEqual(phone.data, ["old", "record"])
+            case "health", "between kinds":
                 // Not opened and not deleted: the person decides.
                 XCTAssertEqual(next.flow.state, .healthLeft(.interrupted))
                 XCTAssertFalse(next.working)
-                XCTAssertEqual(phone.data, ["old"])
+                XCTAssertEqual(phone.data, ["old", "record"])
                 await next.flow.retry()
                 XCTAssertEqual(next.flow.state, .closeRaavu)
                 XCTAssertEqual(phone.data, [])
@@ -284,12 +349,91 @@ final class DeleteAllFlowTests: XCTestCase {
         }
     }
 
+    /// Entries stay in Health, and the app is stopped at each step of the first pass and of the one after it: the note
+    /// of what stays is there whenever the record is gone.
+    func test_D8_aStopNeverLosesWhatStaysInHealth() async {
+        let steps = ["erase", "before the note", "before the record goes", "before the settings go", "after the settings"]
+        for pass in 1...2 {
+            for stop in steps {
+                for name in [DeleteAllMark.eraseName, DeleteAllMark.healthName] {
+                    try? FileManager.default.removeItem(at: phone.folder.appendingPathComponent(name))
+                }
+                phone.data = ["old", "record"]
+                phone.health = ["steps", "sleep"]
+                phone.note = nil
+                if pass == 2 { await App(phone).flow.start(removeFromHealth: false) }
+                let app = App(phone), reached = expectation(description: "\(pass) \(stop)")
+                app.at = { step in
+                    guard step == stop else { return }
+                    reached.fulfill()
+                    await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }   // never comes back
+                }
+                Task { pass == 1 ? await app.flow.start(removeFromHealth: false) : await app.flow.retry() }
+                await fulfillment(of: [reached], timeout: 5)
+                XCTAssertTrue(phone.data.contains("record") || phone.note == ["steps", "sleep"], "\(pass) \(stop)")
+                let next = App(phone)
+                XCTAssertEqual(next.flow.state, .finishing)
+                await next.flow.retry()
+                XCTAssertEqual(phone.data, [])
+                XCTAssertEqual(phone.note, ["steps", "sleep"])
+                assertOpen(next)
+            }
+        }
+    }
+
+    /// A full disk: the marks can't be written. Health is not asked a second time, and nothing on the phone goes
+    /// without the mark.
+    func test_D8_aMarkThatCannotBeWrittenIsSaidAsWhatItIs() async {
+        let app = App(phone)
+        app.flow.marks.set = { _ in false }
+        await app.flow.start(removeFromHealth: true)
+        XCTAssertEqual(app.flow.message, DeleteAllWording.couldNotStart)
+        XCTAssertEqual(phone.log, [])
+        assertOpen(app)
+        app.flow.marks.set = { [folder = phone.folder] mark in
+            mark.set() && FilePresence.of(folder.appendingPathComponent(DeleteAllMark.eraseName).path) == .absent
+        }
+        await app.flow.start(removeFromHealth: true)
+        XCTAssertEqual(app.flow.state, .healthLeft(.couldNotGoOn))
+        XCTAssertEqual(phone.data, ["old"])
+        XCTAssertEqual(phone.health, [])
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .healthLeft(.couldNotGoOn))
+        app.flow.marks = .init()
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .closeRaavu)
+        XCTAssertEqual(phone.log, ["health", "close", "erase"])
+        XCTAssertEqual(phone.data, [])
+    }
+
+    func test_D8_aMarkThatCannotBeRemovedIsNamedAndTriedAgain() async {
+        let app = App(phone)
+        app.flow.marks.clear = { _ in false }
+        await app.flow.start(removeFromHealth: true)
+        XCTAssertEqual(app.flow.state, .failed([.mark]), "the Health mark")
+        app.flow.marks = .init()
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .closeRaavu)
+        let next = App(phone)
+        next.flow.marks.clear = { [folder = phone.folder] mark in
+            FilePresence.of(folder.appendingPathComponent(DeleteAllMark.healthName).path) == .absent
+                && mark.presence == .absent
+        }
+        await next.flow.retry()
+        XCTAssertEqual(next.flow.state, .failed([.mark]), "the erase mark")
+        XCTAssertFalse(next.working)
+        XCTAssertTrue(DeleteAllWording.failedBody([.mark]).contains("note that a deletion was started"))
+        next.flow.marks = .init()
+        await next.flow.retry()
+        assertOpen(next)
+    }
+
     func test_D8_healthThatDoesNotFinishKeepsTheDataUntilThePersonDecides() async {
         // Tried again, and it works.
         var app = App(phone)
         app.healthFails = true
         await app.flow.start(removeFromHealth: true)
-        XCTAssertEqual(app.flow.state, .healthLeft(.failed))
+        XCTAssertEqual(app.flow.state, .healthLeft(.removal(HealthRemoval(removed: 0, failed: true))))
         XCTAssertEqual(phone.data, ["old"])
         app.healthFails = false
         await app.flow.retry()
@@ -298,11 +442,11 @@ final class DeleteAllFlowTests: XCTestCase {
 
         // Kept.
         phone.data = ["old"]
-        phone.health = ["old"]
+        phone.health = ["steps", "sleep"]
         phone.healthAllowed = false
         app = App(phone)
         await app.flow.start(removeFromHealth: true)
-        XCTAssertEqual(app.flow.state, .healthLeft(.notAllowed(sleep: true, steps: false)))
+        XCTAssertEqual(app.flow.state, .healthLeft(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))))
         app.flow.keepData()
         XCTAssertEqual(phone.data, ["old"])
         XCTAssertEqual(app.flow.message, DeleteAllWording.kept)
@@ -313,7 +457,7 @@ final class DeleteAllFlowTests: XCTestCase {
         await app.flow.deleteOnPhoneOnly()
         XCTAssertEqual(app.flow.state, .closeRaavu)
         XCTAssertEqual(phone.data, [])
-        XCTAssertEqual(phone.health, ["old"])
+        XCTAssertEqual(phone.health, ["steps", "sleep"])
         XCTAssertFalse(phone.has(DeleteAllMark.healthName))
     }
 
@@ -398,7 +542,7 @@ final class DeleteAllFlowTests: XCTestCase {
         XCTAssertFalse(DeleteAllState.none.hidesApp)
         XCTAssertTrue(DeleteAllState.working.blocksWork)
         XCTAssertFalse(DeleteAllState.working.hidesApp)
-        for state in [DeleteAllState.unknown, .removingFromHealth, .healthLeft(.failed), .finishing, .erasing, .closeRaavu,
+        for state in [DeleteAllState.unknown, .removingFromHealth, .healthLeft(.removal(HealthRemoval(removed: 0, failed: true))), .finishing, .erasing, .closeRaavu,
                       .failed([])] {
             XCTAssertTrue(state.blocksWork && state.hidesApp, "\(state)")
         }

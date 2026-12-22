@@ -176,6 +176,12 @@ public enum DashboardWording {
         return hour < dayEndHour
     }
 
+    /// The "Yours" line of a score's explainer: "Today: 82 out of 100 · Good", and for today's Activity when its
+    /// steps were read, " · as of 7:42 AM". The card words it while it draws, so it follows the phone's clock.
+    public static func yours(_ score: String, asOf read: Date?, timeZone: TimeZone = .current) -> String {
+        score + (read.map { " · as of " + RingWording.hourMinute($0, timeZone: timeZone) } ?? "")
+    }
+
     /// The Activity card's line under today's steps: "As of 07:42".
     public static func stepsAsOf(_ time: String) -> String {
         "As of " + time

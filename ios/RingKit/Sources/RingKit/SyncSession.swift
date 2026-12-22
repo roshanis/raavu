@@ -80,7 +80,8 @@ public struct SyncRunTelemetry: Sendable, Equatable {
     public static let currentVersion = 1
 
     public var version: Int
-    /// From the start of the sync to its last reply. Letting the ring go afterwards is not in it.
+    /// From the start of the sync until its requests are over: connecting, every reply and its storing, and the wait
+    /// for a last reply that never came. Letting the ring go afterwards, and the check who holds it, are not in it.
     public var durationMs: Int
     public var trigger: SyncTrigger
     public var scope: String

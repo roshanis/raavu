@@ -114,14 +114,18 @@ struct DeleteAllScreen: View {
                     Text(DeleteAllWording.unknownBody)
                     tryAgain
                 case .healthLeft(let left):
-                    heading(DeleteAllWording.healthTitle)
+                    let couldNotGoOn = left == .couldNotGoOn
+                    heading(couldNotGoOn ? DeleteAllWording.couldNotGoOnTitle : DeleteAllWording.healthTitle)
                     Text(DeleteAllWording.healthBody(left))
-                    Text(DeleteAllWording.healthByHand)
+                    if !couldNotGoOn { Text(DeleteAllWording.healthByHand) }
                     tryAgain
                     Button(DeleteAllWording.keepData) { run.keepData() }
                         .buttonStyle(.bordered)
-                    Button(DeleteAllWording.deleteHere, role: .destructive) { Task { await run.deleteOnPhoneOnly() } }
-                        .buttonStyle(.bordered)
+                    if !couldNotGoOn {
+                        Button(DeleteAllWording.deleteHere, role: .destructive) { Task { await run.deleteOnPhoneOnly() } }
+                            .buttonStyle(.bordered)
+                        Text(DeleteAllWording.healthStays).font(DashFont.caption).foregroundStyle(Ink.secondary)
+                    }
                 case .closeRaavu:
                     heading(DeleteAllWording.doneTitle)
                     Text(DeleteAllWording.doneBody)

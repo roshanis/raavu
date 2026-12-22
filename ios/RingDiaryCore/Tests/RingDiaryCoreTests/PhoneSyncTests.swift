@@ -1546,7 +1546,7 @@ final class TodaySourceTests: XCTestCase {
         let usual = RingWording.tapYourRing(.standard)
         for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
                       "If the ring was set differently before, that changes.",
-                      "It reads what the ring has stored, and then sends this iPhone's time to the ring.", "40 seconds"] {
+                      "It reads what the ring has stored, and then sends this iPhone's time to the ring, unless it already did today.", "40 seconds"] {
             XCTAssertTrue(usual.contains(words), words)
         }
         // What the person picked in Raavu, not always the usual settings.
@@ -1605,7 +1605,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertFalse(notFound.contains("Mac"))
         XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
         // App permission lives under the app's own page in Settings, not under Bluetooth.
-        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Raavu > Bluetooth"))
+        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Privacy & Security > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
     }
 

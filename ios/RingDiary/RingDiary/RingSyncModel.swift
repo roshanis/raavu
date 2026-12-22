@@ -236,6 +236,16 @@ final class RingSyncModel: ObservableObject {
 
     private var policy: AutoSyncPolicy { AutoSyncPolicy.forWake(wakeMinute, calendar: .current) }
 
+    /// Sample mode's file; nil in every build a person has. Known without making the model, which reads and tidies the
+    /// settings: a deletion that waits for an answer about Apple Health opens nothing else.
+    nonisolated static var demoFile: String? {
+#if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["RING_DIARY_DEMO_FILE"]
+#else
+        nil
+#endif
+    }
+
     private init() {
         backups = PhoneBackupModel()
         let defaults = UserDefaults.standard
@@ -274,7 +284,7 @@ final class RingSyncModel: ObservableObject {
         phoneHasData = defaults.object(forKey: Key.phoneHasData) as? Bool ?? (lastSync != nil)
 #if DEBUG && targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment
-        if let path = env["RING_DIARY_DEMO_FILE"] {
+        if let path = Self.demoFile {
             isDemo = true
             phoneHasData = false   // sample mode decides for itself
             ownSleepNeed = nil     // sample mode starts on Automatic and never stores a choice
@@ -388,13 +398,14 @@ final class RingSyncModel: ObservableObject {
 
     /// Opening the app's decision (`SmartWakeSync.openSync`): a whole sync, a steps read, or only the
     /// automatic sync planned again. Never while a sync runs, the chooser searches or a page holds the link.
-    /// Also run when a page lets the ring go while the app is in front (`endExclusiveUse`).
-    private func syncAsOnOpening() {
+    /// Also run when a page lets the ring go while the app is in front (`endExclusiveUse`): the same decision, but
+    /// nobody opened the app, so the sync log says it came due by itself.
+    private func syncAsOnOpening(trigger: SyncTrigger = .appOpen) {
         let open: OpenSync = pinStore.load() != nil && syncTask == nil && !isFinding && !exclusiveLinkUse
             ? SmartWakeSync.openSync(policy: policy, log: log, now: Date(), night: night) : .noSync
         switch open {
-        case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)
-        case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)
+        case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)
+        case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)
         case .noSync: planAutomaticSync()
         }
     }
@@ -528,7 +539,7 @@ final class RingSyncModel: ObservableObject {
         tryoutTask = Task {
             let end = await RingTryout.choose(nextPin, link: link, pins: trialPins) {
                 tryoutEnded()
-                keep(candidate, as: nextPin)
+                keep(candidate)
             }
             if end != .reached {
                 tryoutEnded()
@@ -547,8 +558,8 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// The tapped ring answered: it is now the chosen ring, and its first sync takes the open connection over.
-    private func keep(_ candidate: RingCandidate, as nextPin: RingPin) {
-        let switchedRing = pinStore.load().map { !$0.isSameRing(as: nextPin) } ?? (lastSync != nil || loggingIsOn != nil)
+    private func keep(_ candidate: RingCandidate) {
+        let switchedRing = trialPins.triesAnotherRing() ?? (lastSync != nil || loggingIsOn != nil)
         // What was known about the ring before goes first: stopped halfway, the app only reads more than it needs.
         if switchedRing {
             resetDeviceSyncState()
@@ -1428,7 +1439,7 @@ final class RingSyncModel: ObservableObject {
         let settled = WeekReview.isSettled(weekEnd: weekEnd, lastFullSync: log.lastFullSync,
                                            yesterdaysStepsReadAt: log.yesterdaysStepsReadAt,
                                            settledWeekEnd: stored, calendar: policy.calendar)
-        if settled, stored.map({ $0 < weekEnd }) ?? true {
+        if settled, !DeleteAllRun.shared.blocksWork, stored.map({ $0 < weekEnd }) ?? true {
             defaults.set(weekEnd, forKey: Key.weekSettled)
         }
         return settled
@@ -1438,7 +1449,7 @@ final class RingSyncModel: ObservableObject {
     /// week's Monday notification from Notification Center if it was already delivered, and plans the
     /// Monday notifications again without it. Sample mode stores nothing.
     func markWeekSeen(_ weekEnd: String) {
-        guard !isDemo, defaults.string(forKey: Key.weekSeen) != weekEnd else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork, defaults.string(forKey: Key.weekSeen) != weekEnd else { return }
         defaults.set(weekEnd, forKey: Key.weekSeen)
         if let delivered = WeekReminder.id(weekEnd: weekEnd) {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [delivered])
@@ -1566,7 +1577,7 @@ final class RingSyncModel: ObservableObject {
     /// after the folder check reads the store, whether the phone has data and whether a sync runs as they
     /// are then.
     func chooseBackupFolder(_ url: URL) {
-        guard !isDemo else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
         start()
         backups.chooseFolder(url) { [weak self] in
             (store: self?.store, hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
@@ -1576,7 +1587,7 @@ final class RingSyncModel: ObservableObject {
 
     /// Back up now (Ring tab > Settings > Your backups). Never starts a sync and never asks the ring for anything.
     func backUpNow() {
-        guard !isDemo else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
         start()
         backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
     }
@@ -1653,7 +1664,7 @@ final class RingSyncModel: ObservableObject {
             syncNowAsked = false
             if !runSync(userActive: true, trigger: .manual) { planAutomaticSync() }
         } else if UIApplication.shared.applicationState == .active {
-            syncAsOnOpening()
+            syncAsOnOpening(trigger: .automatic)
         } else {
             planAutomaticSync()
         }

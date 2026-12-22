@@ -251,7 +251,8 @@ final class LinkWaitsTests: XCTestCase {
                 }
             }()
             held = nil
-            while !waits.sync({ waits.isWaiting(.discover) }) { try await Task.sleep(for: .milliseconds(1)) }
+            try await waitUntilParked(waits, .discover)
+            guard waits.sync({ waits.isWaiting(.discover) }) else { return task.cancel() }
             XCTAssertNotNil(seen)
             if cancelled {
                 task.cancel()

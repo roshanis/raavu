@@ -488,7 +488,7 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate, as nextPin: RingPin)",
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)",
                  "func forgetRing()"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head
@@ -1732,9 +1732,12 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     assert "runSync(userActive: true, trigger: .manual)" in _body(model, "private func endExclusiveUse()")
 
     # Foreground / app-open entry points.
-    opening = _body(model, "private func syncAsOnOpening()")
-    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)" in opening
-    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)" in opening
+    assert "private func syncAsOnOpening(trigger: SyncTrigger = .appOpen)" in model
+    assert "syncAsOnOpening()" in _body(model, "func appBecameActive()")
+    assert "syncAsOnOpening(trigger: .automatic)" in _body(model, "private func endExclusiveUse()")
+    opening = _body(model, "private func syncAsOnOpening(")
+    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)" in opening
+    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)" in opening
     assert "backgroundRefreshArmed = false" in _body(model, "func appBecameActive()")
 
     # Background app-refresh & pending-connect entry points.
