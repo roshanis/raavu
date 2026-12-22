@@ -14,13 +14,6 @@ If a change breaks a tested promise, the test fails and the change cannot merge 
 Changing a promise on purpose requires the repository owner's approval in a comment and an
 update to this page and its tests in the same pull request (see AGENTS.md).
 
-Broken today, being fixed (the owner said go ahead on 2026-12-14; each has a test marked as an expected failure, or a
-note here until it has one):
-
-- **R3**: the list of nearby rings refuses two that match your pin, but the live search connects to
-  the first signal carrying your ring's address (only a device pretending to be your ring could
-  use this).
-
 ## The scores (Sleep, Activity, Readiness)
 
 - **S1** Every score, and every part that makes up a score, is a whole number from 0 to 100, or
@@ -86,6 +79,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   settings delete are always refused.
 - **R2** History is read before the ring's clock is set, on the phone and the Mac.
 - **R3** Sync connects only to your own pinned ring, and refuses rather than guesses.
+  On the phone, the search needs this iPhone's own identifier for the ring, and the ring's address too
+  when the app has saved it. A device that only carries the address is never connected to. If your own
+  ring can't be confirmed, you choose it again by hand.
 
 ## Your data
 

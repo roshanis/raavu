@@ -329,7 +329,7 @@ func niceDomain(_ values: [Double], band: [ClosedRange<Double>] = [], minSpan: D
 | Overnight HR | `floor5(min−3)…ceil5(max+3)` | 3 | `%.0f` |
 | Blood oxygen | `min(90, floor5(lowest−2))…100` (the Mac keeps 85…100) | 2 (bottom, 100) | `%.0f` |
 | Steps per hour | 0…max(1000, ceil500(max)) | 3 | `%.0f` with grouping |
-| Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out | bottom labelled; an unlabelled gridline at 100 | `%.0f` |
+| Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out while any day is finished | both ends labelled (the bottom and 100) | `%.0f` |
 | Steps (trend) | `0…ceil5000(max(10,000, highest))` | 0, 10k, top (or 0, 5k, 10k), so the Activity score's 10,000 reference line has its label | `5k` style |
 | Battery level | 0…100 | 0, 50, 100 | `%.0f%%` |
 
@@ -501,7 +501,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - **Scrolled header:** on every tab ScrollView, add `.toolbarBackground(Surface.page, for: .navigationBar)` and
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
-- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week` and `trends-week-more` select the Trends tab
+- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac` and `ring-backups` select the Ring tab
   (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
@@ -609,8 +609,8 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
    each row as one element.
 1. **Scores**, three small-multiple rows (Readiness, Sleep, Activity) in the 07 module pattern: the name on the left, the latest value in its ink
    on the right, a 56pt monotone line, and x labels on the last row only. There is no legend, because each row's title is the legend. **Today's in-progress
-   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): the last segment is dashed `[3,3]`, the end dot is hollow (stroke only), and there is an
-   annotation "so far". One caption under the card: "Your three scores each day. Look for the direction, not a single day."
+   Activity** (until its steps were read at or after 21:00, the same rule as `scoreBand`): a hollow dot with no line to it when its score is inside the row's range (0.6.0; before, a dashed line dropped to it like a crash), and the
+   value says "7 so far" either way. The finished line keeps its ringed endpoint. One caption under the card: "Your three scores each day, out of 100. Look for the direction, not a single day."
 2. **Recovery**: resting heart rate, HRV, skin temperature, blood oxygen. Each is a `TrendChart` module with a neutral usual band.
 3. **Day**: stress and steps per day (the Activity score's 10,000 reference stays as the dashed `RuleMark`).
 
@@ -630,11 +630,12 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
    `ProgressView(value: ring.syncFraction)` under it while syncing.
    - **One battery number:** the Level shows the newest of `ring.lastSync.battery` and `battery.levels.last`, by time. When it is the history
      reading, add "at 05:00". The 68% / 76% mismatch goes away without any change to the data.
-2. **Battery history**: the Level chart module, with a linear line, gradient area, no per-reading dots, a ringed endpoint labelled "68%", and its
-   existing caption. Under it, a **Nights** list (when there are nights): the title "Nights" in `DashFont.moduleTitle` as a VoiceOver
-   heading, then up to 7 `BatteryNightRow`s, newest first, between hairlines: the day ("Tue 17 Nov") over the two times ("22:41 → 07:35")
-   on the left, the result ("4.2 %/h" in `Ink.primary`, or a reason such as "On the charger" in `Ink.secondary`) over the levels
-   ("92% → 55%") on the right; at accessibility sizes the right half moves under the left. Each row is one VoiceOver element. Then
+2. **Battery history**: the Level chart module, with a linear line, gradient area, no per-reading dots (only a lone reading gets one), a ringed
+   endpoint, and its caption. The number is in the title ("latest 68%"). Line and area break after a whole day without a reading. The title
+   and VoiceOver add "charge soon" when the warning is about that very reading and the ring was not charging (`chargeSoonAtLastLevel`). Under it, a **Nights** list (when there are nights): the title "Nights" in `DashFont.moduleTitle` as a VoiceOver
+   heading, then up to 7 `BatteryNightRow`s, newest first, between hairlines: the night, named by its morning ("Night to Tue 17 Nov"), over the two times ("22:41 → 07:35")
+   on the left, the result ("4.2 %/h" in `Ink.primary`, or a reason such as "On the charger that night" in `Ink.secondary`) over the levels
+   ("92% → 55%") on the right; from XXXL on the right half moves under the left. Each row is one VoiceOver element. Then
    the caption `DashboardWording.Caption.batteryNights`. Under that, `DisclosureGroup("Drain details")` holds the Drain chart: dots in `Metric.battery.opacity(0.5)` at `symbolSize(12)`, a
    domain of 0…2, and a dashed `RuleMark(y: battery.rate)` labelled "recent 1.0 %/h". Its existing caption stays.
 3. **Ring**: the `RingSettingsSection` rows. "Paired to this iPhone" uses `checkmark.circle.fill` in `Status.good`. The button labels get symbols
@@ -766,9 +767,10 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     mode (`inProgressOpacity`), because orange at 45% on the dark track turned brown. A Mac summary is judged at the time
     the Mac wrote it, so a stale 08:02 snapshot reads "In progress", not a red "Low". An old Mac summary's title is its day,
     not "Today", and its banner has a "Show this phone's data" button.
-  - *Scores trend:* each row has its own domain, clamped at 0, with today's in-progress Activity left out of it. A partial
-    score outside the row is said only in the title ("7 so far"). The 100 gridline has no label, and the caption says
-    "out of 100".
+  - *Scores trend:* each row has its own domain, clamped at 0, with today's in-progress Activity left out of it (on the first morning, with no finished score, today's sets it). A partial
+    score outside the row is said only in the title ("7 so far"). Both ends of each row are labelled (0.6.0: with only the lower
+    end labelled, the 30 and 20 of two rows read as one scale), and the caption says "out of 100". The rules and words are
+    `ScoreTrend` in RingDiaryCore.
   - *Wording:* "22:59 → 05:35 · 6h 36m in bed" next to "Asleep 6h 29m", so the morning note's night length and the time
     asleep are both labelled. "From this phone" as the note's author line. Stage times are short ("7m", "1h 50m"), and so
     were their targets ("1h–1h 50m"; since then the guides are Deep "16%+" and REM "20%+" of the time asleep, where the

@@ -49,7 +49,8 @@ struct MainTabs: View {
             // Sample mode only (screenshots): open the tab the screenshot shows.
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
-            case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more": tab = .trends
+            case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
+                 "trends-scores", "trends-scores-low": tab = .trends
             case "battery", "battery-nights", "settings", "ring-mac", "ring-backups", "doctor-report": tab = .ring
             default: break
             }

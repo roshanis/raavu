@@ -64,6 +64,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     private var arrivalClock: (@Sendable () -> PhoneTime)?
     private var candidates: [UUID: RingCandidate] = [:]
     private var scanningForPin: RingPin?
+    /// What the current connect's search has seen, kept after its scan stops: it decides the error.
+    private var search: PinnedSearch?
     /// The app asked for a pending connect to the pinned ring (`armPendingConnect`).
     private var wantsPendingConnect = false
     /// The pinned ring connected through a pending connect (or was restored connected) and no sync has
@@ -299,11 +301,29 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     /// When iOS holds a ring that is not the pinned one (or the pin has no identifier for this phone),
     /// another ring is paired to this phone. The scan still runs, since the pinned ring may be advertising
     /// nearby, but if it is not found the connect fails with `.heldBySystem` rather than `.ringNotFound`.
+    ///
+    /// A device that carries the pinned ring's address but that this phone does not know as that ring is
+    /// never connected to. The search goes on without it, and ends with `.ringNotRecognised` if the pinned
+    /// ring does not turn up (`PinnedSearch`). A device that no longer carries the address the pin has is not
+    /// noticed, and a connect by identifier that fails meanwhile ends the search with `.connectFailed`.
     public func connect(timeout: Duration) async throws {
-        waits.sync { reachedPinnedRing = false }
+        waits.sync {
+            reachedPinnedRing = false
+            search = nil
+        }
         guard let pin = pinStore.load() else { throw RingLinkError.noPinnedRing }
         try await waitForPoweredOn(timeout: min(timeout, .seconds(5)))
-        let notFound = waits.sync { systemHold(for: pin).hold.notFoundError }
+        let hold = waits.sync { systemHold(for: pin).hold }
+        do {
+            try await reach(pin, timeout: timeout, notFound: hold.notFoundError)
+        } catch let error as RingLinkError where error == hold.notFoundError {
+            // Known only now that the search is over: what it saw.
+            throw waits.sync { search }?.timeoutError(hold: hold) ?? error
+        }
+    }
+
+    /// `connect`'s search for `pin`, ending with `notFound` at the timeout.
+    private func reach(_ pin: RingPin, timeout: Duration, notFound: RingLinkError) async throws {
         try await waits.perform(timeout: timeout, onTimeout: .failure(notFound)) {
             (shot: OneShot<Void>) in
             self.characteristics.removeAll()
@@ -350,10 +370,11 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                     self.startConnect(ring)
                 }
             }
-            // Scan for the pinned ring: by the address in its advertisement, which proves it is our ring,
-            // or, for a ring pinned while it was paired (no address known), by this phone's identifier.
+            // Scan for the pinned ring: by this phone's identifier for it and, when the pin has one, the
+            // address in its advertisement (`RingPin.sighting`). The address alone proves nothing.
             self.waits.park(shot, in: .connect)
             self.scanningForPin = pin
+            self.search = PinnedSearch(pin: pin)
             self.central.scanForPeripherals(withServices: [Self.advertisedServiceUUID],
                                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         } cleanup: {
@@ -800,9 +821,9 @@ extension CoreBluetoothLink: CBCentralManagerDelegate {
         let manufacturer = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
         let address = manufacturer.flatMap { RingAdvertisement.address(fromManufacturerData: $0) }
         if let pin = scanningForPin {
-            // Only this ring model's advertisements; then the address decides, or, for a pin without
-            // one (chosen while paired), this phone's identifier.
-            guard let address, pin.isRing(address: address, peripheralID: peripheral.identifier) else { return }
+            // Only the ring this phone knows as the chosen one. Its address on any other device is noted
+            // and the scan goes on: the chosen ring may still turn up.
+            guard search?.take(address: address, peripheralID: peripheral.identifier) == true else { return }
             central.stopScan()
             scanningForPin = nil
             let seen = RingPin(address: pin.address ?? address, peripheralID: peripheral.identifier)

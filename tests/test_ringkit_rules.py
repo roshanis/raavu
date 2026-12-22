@@ -845,6 +845,27 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
     assert "case power, connect, discover, write, ready, event, disconnect, signal\n" in waits
 
 
+def test_R3_the_search_connects_only_to_a_ring_this_phone_knows():
+    """Promise R3: in `didDiscover`, a search for the pinned ring goes on to connect exactly when
+    `PinnedSearch.take` says so (its rules: PromiseSyncTests), with nothing else deciding before or after."""
+    text = _swift(CB_LINK)
+    found = text[text.index("didDiscover peripheral: CBPeripheral"):]
+    search = found[found.index("if let pin = scanningForPin {"):found.index("startConnect(peripheral)")]
+    lines = [ln.strip() for ln in search.splitlines() if ln.strip() and not ln.strip().startswith("//")]
+    assert lines[1] == ("guard search?.take(address: address, peripheralID: peripheral.identifier) == true "
+                        "else { return }")
+    assert lines[2] == "central.stopScan()"
+    assert search.count("return") == 1, "a second way out would keep the pinned ring from being reached"
+    assert "adopt(peripheral)" in lines and "isRing(" not in search
+    # Each connect starts clean, and the error comes from what this search saw.
+    start, end = _function_body(text, "connect")
+    body = text[start:end]
+    assert body.index("search = nil") < body.index("reach(") < body.index("?.timeoutError(hold: hold)")
+    start, end = _function_body(text, "reach")
+    assert "self.search = PinnedSearch(pin: pin)" in text[start:end]
+    assert text.count("search = nil") == 1 and text.count("PinnedSearch(pin:") == 1
+
+
 def test_the_held_only_connect_never_scans():
     text = _swift(CB_LINK)
     start, end = _function_body(text, "connectHeldOnly")
@@ -853,7 +874,7 @@ def test_the_held_only_connect_never_scans():
         assert word not in body, word
     # First it clears what the last connection left, exactly as connect's start block does, then it routes.
     assert body.count(_CLEAR_LAST_CONNECTION) == 1
-    c_start, c_end = _function_body(text, "connect")
+    c_start, c_end = _function_body(text, "reach")   # connect's search
     assert _CLEAR_LAST_CONNECTION in text[c_start:c_end]
     assert body.index(_CLEAR_LAST_CONNECTION) < body.index("ConnectRoute.plan(")
     # Only the system's own link: connect only on .systemLink, with the held peripheral of that identifier,

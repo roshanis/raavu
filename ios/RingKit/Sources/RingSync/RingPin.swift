@@ -137,6 +137,18 @@ public enum RingPinMatch: Equatable, Sendable {
     case several([RingCandidate])
 }
 
+/// What a sync's search saw (`RingPin.sighting(address:peripheralID:)`).
+public enum RingSighting: Equatable, Sendable {
+    /// The chosen ring, as this phone knows it: connect.
+    case pinned
+    /// The chosen ring's address on a device this phone does not know as that ring: never connected to.
+    /// It can be a device copying the address, or the chosen ring after iOS gave it a new identifier (a
+    /// new phone). The person chooses the ring again, by hand.
+    case lookalike
+    /// Another ring.
+    case other
+}
+
 /// The owner's ring. A ring chosen while it advertised is kept by its address, which every scan checks,
 /// and this phone's identifier for it. A ring chosen while iOS held it paired to this phone is kept by
 /// this phone's identifier only (its address is not seen then); the address is added once the ring is
@@ -187,6 +199,17 @@ public struct RingPin: Hashable, Sendable, Codable {
         if let address, let seen { return address == seen }
         guard let peripheralID else { return false }
         return peripheralID == id
+    }
+
+    /// What an advertisement seen during a sync's search is, for this pin (promise R3). `.pinned`, the only
+    /// one the search connects to, needs this phone's identifier for the chosen ring and, when the pin has
+    /// an address, that address too. The address alone is not enough: any device can put it in its
+    /// advertisement. iOS gives such a device an identifier of its own, so it is a `.lookalike`.
+    public func sighting(address seen: RingAddress?, peripheralID id: UUID) -> RingSighting {
+        guard let seen else { return .other }   // not this ring model's advertisement
+        if let address, address != seen { return .other }
+        if peripheralID == id { return .pinned }
+        return address == nil ? .other : .lookalike
     }
 
     /// Whether `other` can be shown to be the same physical ring as `self`: matching address when both

@@ -91,6 +91,8 @@ public enum SetupCheck {
             return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (Settings, Raavu)")
         case .anotherRingPaired?:
             return Line(.check, "Ring link", "another ring is paired to this iPhone")
+        case .ringNotRecognised?:
+            return Line(.check, "Ring link", "a ring like yours was seen but not confirmed; choose your ring again")
         case .notFound?:
             return Line(.check, "Ring link", "the ring was not found nearby on the last try")
         case .interrupted?:

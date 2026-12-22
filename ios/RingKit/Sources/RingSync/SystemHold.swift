@@ -50,6 +50,41 @@ public enum SystemHold: Equatable, Sendable {
     }
 }
 
+/// One search for the pinned ring: what it has seen, which device it goes to, and why it ended without a
+/// connection. `CoreBluetoothLink` and `FakeRing` both decide with it. Each connect starts a new one.
+public struct PinnedSearch: Equatable, Sendable {
+    public let pin: RingPin
+    /// The pinned ring itself advertised, so the search is over and a connection to it is being made.
+    public private(set) var foundPinned = false
+    /// The pinned ring's address was seen on a device this phone does not know as that ring.
+    public private(set) var sawLookalike = false
+
+    public init(pin: RingPin) { self.pin = pin }
+
+    /// Takes one advertisement. True only when this advertisement is the pinned ring's (`RingPin.sighting`),
+    /// the one device to connect to; what came before never changes the answer (`foundPinned` keeps that, for
+    /// the error). A lookalike is noted and the search goes on: the pinned ring may still turn up.
+    public mutating func take(address: RingAddress?, peripheralID: UUID) -> Bool {
+        switch pin.sighting(address: address, peripheralID: peripheralID) {
+        case .pinned:
+            foundPinned = true
+            return true
+        case .lookalike:
+            sawLookalike = true
+            return false
+        case .other:
+            return false
+        }
+    }
+
+    /// The error when the time runs out. A lookalike is the reason only if the pinned ring never turned up:
+    /// once it has, the phone knows it, and a slow connection is a reason to try again, not to choose the
+    /// ring again. Another ring held by iOS comes first, as without a lookalike.
+    public func timeoutError(hold: SystemHold) -> RingLinkError {
+        hold.notFoundError == .ringNotFound && sawLookalike && !foundPinned ? .ringNotRecognised : hold.notFoundError
+    }
+}
+
 /// How `connect` looks for the pinned ring.
 public enum ConnectRoute: Equatable, Sendable {
     /// iOS holds the pinned ring: connect to that peripheral, which completes at once.

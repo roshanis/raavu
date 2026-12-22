@@ -154,8 +154,8 @@ def test_the_last_week_card_has_its_screenshot():
     assert shots[trends + 2].strip().startswith('shot "08a2-trends-week-more-$look" trends-week-more ')
     # Both sample mode values open the Trends tab.
     tabs = _code(APP / "TodayView.swift")
-    assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more": tab = .trends'
-            in tabs)
+    assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",\n'
+            '                 "trends-scores", "trends-scores-low": tab = .trends' in tabs)
     # In sample mode the card's "More about last week" is open for the two week values and closed for every
     # other; outside sample mode the card gets nil and leaves the stored state alone.
     trends_screen = " ".join(_code(APP / "TrendsScreen.swift").split())

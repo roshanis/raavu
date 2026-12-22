@@ -502,7 +502,7 @@ final class RingSyncModel: ObservableObject {
             saveLog()
         }
         message = nil
-        if syncProblem == .anotherRingPaired { syncProblem = nil }
+        if syncProblem == .anotherRingPaired || syncProblem == .ringNotRecognised { syncProblem = nil }
         refreshPairing()
         planAutomaticSync()
         publishWidget()
@@ -851,7 +851,7 @@ final class RingSyncModel: ObservableObject {
         }
         if loggingAsked {
             if result.settings.isEmpty {
-                message = "Raavu couldn't read the ring's settings. Keep the ring close to the phone and try again."
+                message = RingWording.settingsNotRead(after: problem)
             } else if loggingIsOn == true {
                 message = loggingPrefs.appliedMessage
             } else {
@@ -886,6 +886,8 @@ final class RingSyncModel: ObservableObject {
         switch failure {
         case .connect(.heldBySystem):
             return .anotherRingPaired
+        case .connect(.ringNotRecognised):
+            return .ringNotRecognised
         case .connect(.ringNotFound), .connect(.connectTimedOut), .connect(.connectFailed):
             return .notFound
         case .connect(.bluetoothNotAllowed):

@@ -118,7 +118,8 @@ struct TrendsScreen: View {
                     // limit keeps the shot working when there is no week.
                     guard model.isDemo, let screen = model.demoScreen,
                           screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30"
-                            || screen == "trends-week-more"
+                            || screen == "trends-week-more" || screen == "trends-scores"
+                            || screen == "trends-scores-low"
                     else { return }
                     // "trends-30": the 30-day charts, for the shot that checks their date labels.
                     if screen == "trends-30" { range = 30 }
@@ -126,6 +127,10 @@ struct TrendsScreen: View {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                     try? await Task.sleep(for: .milliseconds(400))
+                    if screen == "trends-scores-low" {
+                        proxy.scrollTo("trends-scores", anchor: .bottom)   // the Activity row and its axis
+                        return
+                    }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
                 }
             }
@@ -134,8 +139,21 @@ struct TrendsScreen: View {
         }
     }
 
+    /// Sample mode's "trends-scores-low" only: the last days' Activity as 80, 5, 70 and today's 1 so far, so
+    /// the picture shows today's hollow dot inside the row. Otherwise the days as they are.
+    private func sampleLowActivity(_ days: [TrendDay]) -> [TrendDay] {
+#if DEBUG && targetEnvironment(simulator)
+        guard model.isDemo, model.demoScreen == "trends-scores-low" else { return days }
+        var days = days
+        for (k, score) in zip(days.indices.suffix(4), [80, 5, 70, 1]) { days[k].activity = score }
+        return days
+#else
+        return days
+#endif
+    }
+
     @ViewBuilder func content(_ index: DashboardIndex) -> some View {
-        let shown = Array(index.trends.suffix(range))
+        let shown = sampleLowActivity(Array(index.trends.suffix(range)))
         // Today is still in progress until its steps were read at or after 21:00 (the same rule as the
         // score's band on Today): judged by the time of the read, not the clock now.
         let todayInProgress = DashboardWording.activityInProgress(day: index.today, today: index.today,
@@ -154,6 +172,7 @@ struct TrendsScreen: View {
             }
         } else {
             ScoresTrendCard(days: shown, activityInProgress: activityInProgress)
+                .id("trends-scores")
             DashCard(title: "Recovery") {
                 TrendChart(title: "Resting heart rate", unit: "bpm", decimals: 0, color: Metric.heartRate,
                            ink: Metric.heartRateInk, days: shown, value: { $0.restingHR }, band: { $0.restingBand },

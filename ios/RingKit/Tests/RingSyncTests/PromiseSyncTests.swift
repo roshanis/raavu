@@ -62,6 +62,78 @@ final class PromiseSyncTests: XCTestCase {
         }
     }
 
+    func test_R3_theSearchNeverTakesADeviceOnItsAddressAlone() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        XCTAssertEqual(pin.sighting(address: address(7), peripheralID: uuid(7)), .pinned)
+        XCTAssertEqual(pin.sighting(address: address(7), peripheralID: uuid(8)), .lookalike)
+        XCTAssertEqual(pin.sighting(address: address(8), peripheralID: uuid(7)), .other)
+        XCTAssertEqual(pin.sighting(address: address(8), peripheralID: uuid(8)), .other)
+        XCTAssertEqual(pin.sighting(address: nil, peripheralID: uuid(7)), .other)
+        // Pinned while paired (no address known): this phone's identifier decides.
+        let paired = RingPin(address: nil, peripheralID: uuid(7))
+        XCTAssertEqual(paired.sighting(address: address(7), peripheralID: uuid(7)), .pinned)
+        XCTAssertEqual(paired.sighting(address: address(7), peripheralID: uuid(8)), .other)
+        // An address and no identifier: choose the ring again.
+        XCTAssertEqual(RingPin(address: address(7)).sighting(address: address(7), peripheralID: uuid(7)), .lookalike)
+    }
+
+    func test_R3_aCopyOfYourRingsAddressIsNeverConnectedTo() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.ringAdvertising = false
+        h.fake.lookalikeAdvertising = true
+        let refused = await h.run()
+        XCTAssertEqual(refused.failure, .connect(.ringNotRecognised))
+        XCTAssertFalse(refused.systemHold)
+        XCTAssertTrue(h.fake.writes.isEmpty)
+        XCTAssertEqual(h.fake.connectsByScan + h.fake.connectsThroughSystemLink, 0)
+        // Seen first, it does not keep the sync from the real ring either.
+        h.fake.ringAdvertising = true
+        let reached = await h.engine.run()
+        XCTAssertNil(reached.failure)
+        XCTAssertEqual(h.fake.connectsByScan, 1)
+    }
+
+    func test_R3_aSlowConnectionToYourRingIsNotAskedToBeChosenAgain() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.lookalikeAdvertising = true
+        h.fake.connectionStalls = true
+        let slow = await h.run()
+        XCTAssertEqual(slow.failure, .connect(.ringNotFound))
+        XCTAssertTrue(h.fake.writes.isEmpty)
+        // The next try starts clean, and the pin is as it was.
+        h.fake.connectionStalls = false
+        let reached = await h.engine.run()
+        XCTAssertNil(reached.failure)
+    }
+
+    func test_R3_whatASearchSawDecidesItsError() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        var search = PinnedSearch(pin: pin)
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertFalse(search.take(address: address(8), peripheralID: uuid(9)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertFalse(search.take(address: address(7), peripheralID: uuid(8)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotRecognised)
+        XCTAssertEqual(search.timeoutError(hold: .anotherRing), .heldBySystem)
+        // The copy first, then the real ring: it is taken, and a timeout now is only a slow connection.
+        XCTAssertTrue(search.take(address: address(7), peripheralID: uuid(7)))
+        XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound)
+        XCTAssertEqual(PinnedSearch(pin: pin).timeoutError(hold: .none), .ringNotFound)
+    }
+
+    func test_R3_anAdvertisementAfterYourRingIsJudgedOnItsOwn() {
+        let pin = RingPin(address: address(7), peripheralID: uuid(7))
+        let others: [(String, RingAddress?, UUID)] = [("a copy", address(7), uuid(8)), ("another ring", address(8), uuid(9)),
+                                                      ("no address", nil, uuid(9))]
+        for (name, otherAddress, id) in others {
+            var search = PinnedSearch(pin: pin)
+            XCTAssertTrue(search.take(address: address(7), peripheralID: uuid(7)), name)
+            XCTAssertFalse(search.take(address: otherAddress, peripheralID: id), name)
+            XCTAssertTrue(search.foundPinned, name)
+            XCTAssertEqual(search.timeoutError(hold: .none), .ringNotFound, name)
+        }
+    }
+
     func test_R3_aRingThatCannotBeShownToBeYoursIsNeverPinnedSilently() {
         let pin = RingPin(address: address(7), peripheralID: uuid(7))
         // Advertising with no address and not paired: nothing could prove it later.

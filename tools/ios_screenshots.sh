@@ -233,12 +233,16 @@ for look in light dark; do
   shot "08-trends-$look" trends             # the Last week card (closed) and the top of the 7-day scores
   shot "08a-trends-week-$look" trends-week  # the Last week card with "More about last week" open
   shot "08a2-trends-week-more-$look" trends-week-more  # the same card scrolled to "More about last week", open
+  shot "08a3-trends-scores-$look" trends-scores  # the three score rows: both ends of each scale, today's Activity apart
+  shot "08a4-trends-scores-low-$look" trends-scores-low  # Activity 80, 5, 70, today 1: the hollow dot inside the row
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
+  shot "08e2-trends-scores-largest-$look" trends-scores
+  shot "08e3-trends-scores-low-largest-$look" trends-scores-low   # the Activity row with its lower axis label
   # The other charts at the same size (issue 182): y numbers whole, clock and date labels thinned, never
   # running together or cut off, the sleep need ("7 h 28 m") shrunk to fit its column. Each shot scrolls to
   # the chart itself, so its whole plot and axes are in view.
