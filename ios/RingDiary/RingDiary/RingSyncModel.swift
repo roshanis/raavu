@@ -257,16 +257,28 @@ final class RingSyncModel: ObservableObject {
 #endif
     }
 
-    /// This app has pretend rings (`PhoneLink`), so its history is made up: no real history comes in, and nothing goes
-    /// to Apple Health, the widget, a backup or a report. Not in sample mode, which has no ring at all.
+    /// This app has pretend rings (`PhoneLink`), so its history is made up: nothing real comes in, and nothing goes to
+    /// Apple Health, a backup or a report. True for every launch of such an app, also one that shows sample files:
+    /// what one launch stores, the next one reads.
     nonisolated static var pretendsRings: Bool {
 #if DEBUG && targetEnvironment(simulator)
-        demoFile == nil && (ProcessInfo.processInfo.environment["RING_DIARY_DEMO_SETUP"] ?? "").isEmpty
+        true
 #else
         false
 #endif
     }
-    private static let pretendNote = "This Simulator app has pretend rings, so no history can be brought in or saved outside it."
+
+    /// Stops a Debug Simulator app that doesn't have its own bundle id (`Config/Shared.xcconfig`; a `Local.xcconfig` can
+    /// set another one), before it opens anything: it would use an ordinary app's history.
+    nonisolated static func requireOwnBundleID() {
+#if DEBUG && targetEnvironment(simulator)
+        guard Bundle.main.bundleIdentifier?.hasSuffix(".pretend") == true else {
+            fatalError("This build has pretend rings, so its bundle id must end in .pretend. In Config/Local.xcconfig set RING_BUNDLE_ID, not the whole id.")
+        }
+#endif
+    }
+
+    static let pretendNote = "This Simulator app has pretend rings, so no history can be brought in or saved outside it."
 
     private init() {
         backups = PhoneBackupModel()
@@ -307,6 +319,14 @@ final class RingSyncModel: ObservableObject {
         phoneHasData = defaults.object(forKey: Key.phoneHasData) as? Bool ?? (lastSync != nil)
 #if DEBUG && targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment
+        if env["RING_DIARY_DEMO_SETUP"]?.isEmpty == false || Self.demoFile != nil {
+            // The same app may have a pretend ring from another launch: a picture shows none of it.
+            ringName = nil
+            setupStep = nil
+            startedWithRing = false
+            loggingIsOn = nil
+            loggingSummary = nil
+        }
         if let screen = env["RING_DIARY_DEMO_SETUP"], !screen.isEmpty {
             isDemo = true
             loadDemoSetup(screen)

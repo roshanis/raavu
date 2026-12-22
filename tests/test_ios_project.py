@@ -29,7 +29,7 @@ WIDGET_ENTITLEMENTS = CONFIG / "RingWidget.entitlements"
 WIDGET_CORE = HERE / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Widget.swift"
 # The widget joins the app's own keychain group: the team id, a dot and the app's bundle id, filled in at build
 # time when a team is set.
-KEYCHAIN_GROUP = {"keychain-access-groups": ["$(AppIdentifierPrefix)$(RING_BUNDLE_ID)"]}
+KEYCHAIN_GROUP = {"keychain-access-groups": ["$(AppIdentifierPrefix)$(RING_APP_ID)"]}
 # Every key the app's entitlements may hold, for every feature. Each feature's own test checks its keys and values.
 APP_ENTITLEMENT_KEYS = {"com.apple.developer.healthkit", "com.apple.developer.healthkit.access"}
 
@@ -201,7 +201,7 @@ def test_widget_entitlements_are_exact():
         **KEYCHAIN_GROUP, "com.apple.developer.default-data-protection": "NSFileProtectionComplete"}
     body = WIDGET_ENTITLEMENTS.read_text()
     assert not re.search(r"\b[A-Z0-9]{10}\b", body), "looks like a team id"
-    assert re.findall(r"\$\([^)]*\)", body) == ["$(AppIdentifierPrefix)", "$(RING_BUNDLE_ID)"]
+    assert re.findall(r"\$\([^)]*\)", body) == ["$(AppIdentifierPrefix)", "$(RING_APP_ID)"]
     assert body.count("$(") == 2
     assert "DEVELOPMENT_TEAM" not in body and "PRODUCT_BUNDLE_IDENTIFIER" not in body
     assert "application-groups" not in body
@@ -302,7 +302,8 @@ def test_widget_bundle_id_is_derived_not_written():
         assert "RING_BUNDLE_SUFFIX" not in config
     shared = SHARED.read_text()
     assert re.search(r"^RING_BUNDLE_SUFFIX =\s*$", shared, re.M)
-    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_BUNDLE_ID\)\$\(RING_PRETEND_\$\(CONFIGURATION\)\)\$\(RING_BUNDLE_SUFFIX\)\s*$", shared, re.M)
+    assert re.search(r"^RING_APP_ID = \$\(RING_BUNDLE_ID\)\$\(RING_PRETEND_\$\(CONFIGURATION\)\)$", shared, re.M)
+    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_APP_ID\)\$\(RING_BUNDLE_SUFFIX\)$", shared, re.M)
     # Only a Debug build for the Simulator gets another id, so its pretend rings never share a real app's data.
     assert re.findall(r"^RING_PRETEND.*$", shared, re.M) == ["RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend"]
     # The suffix RingDiaryCore names for the widget's id is the one the project adds.

@@ -54,8 +54,9 @@ final class HealthExportModel: ObservableObject {
     private var runner: HealthExportRunner?
 
     private init() {
-        available = HealthKitWriter.isAvailable && !RingSyncModel.pretendsRings
-        writer = available ? HealthKitWriter() : nil
+        // Sample mode shows the card as a phone does. An app with pretend rings has no way to write either way.
+        available = HealthKitWriter.isAvailable && (!RingSyncModel.pretendsRings || RingSyncModel.demoFile != nil)
+        writer = available && !RingSyncModel.pretendsRings ? HealthKitWriter() : nil
         healthSwitch = HealthSwitch.stored(UserDefaults.standard.data(forKey: Key.healthSwitch))
         exportSleep = (UserDefaults.standard.object(forKey: Key.exportSleep) as? Bool) ?? true
         exportSteps = (UserDefaults.standard.object(forKey: Key.exportSteps) as? Bool) ?? true

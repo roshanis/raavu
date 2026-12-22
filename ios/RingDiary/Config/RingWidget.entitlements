@@ -6,7 +6,7 @@
 	<string>NSFileProtectionComplete</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)$(RING_BUNDLE_ID)</string>
+		<string>$(AppIdentifierPrefix)$(RING_APP_ID)</string>
 	</array>
 </dict>
 </plist>
