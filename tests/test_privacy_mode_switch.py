@@ -84,7 +84,7 @@ def test_a_failed_hidden_widget_write_is_handled():
     assert pub.index("if action.publish { publish() }") < pub.index("if action.reload { WidgetCenter")
     rules = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/WidgetFaceRules.swift").read_text(encoding="utf-8")
     assert "retry = WidgetWrite.retryOnForeground(outcome)" in rules
-    assert "let publish = foreground && (retry || (first && hidden))" in rules
+    assert "let publish = foreground && (retry || (hidden && askAtOpening))" in rules
     assert "return (publish, !publish && !hidden && (first || clockReload))" in rules
 
 

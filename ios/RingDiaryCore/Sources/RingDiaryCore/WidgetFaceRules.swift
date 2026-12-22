@@ -340,22 +340,29 @@ public enum WidgetWrite {
 public struct WidgetRefresh: Sendable {
     private var firstForeground = true
     private var retry = false
-    /// Until this launch, also one in the background, first finds the entry hidden or gone. The app may have been
-    /// stopped after hiding it and before asking for the widget to be drawn, so each launch asks once. The first
-    /// foreground asks again: the phone may have been locked before, and the widget can't draw then.
+    /// This launch, also one in the background, has not asked for the hidden widget yet. The app may have been
+    /// stopped after hiding the entry and before asking.
     private var hiddenRedraw = true
+    /// The next opening asks for the hidden widget again. A request made before it may have come while the phone
+    /// was locked, and the widget can't draw then.
+    private var askAtOpening = true
+    /// The next `published` answers the publish that `update` asked for on opening the app.
+    private var opening = false
+    /// A failed hide left the visible entry in place. Showing it again needs a request, even if it is identical.
+    private var visibleRedraw = false
 
     public init() {}
 
-    /// Check a hidden entry on the first foreground even if there was no publish in this process.
+    /// Check a hidden entry on the first foreground even if there was no publish in this process, and on the
+    /// first one after a request that may have been made on a locked phone.
     /// Only a visible widget needs the one-off reload after unlocking the phone.
     public mutating func update(foreground: Bool, hidden: Bool, clockReload: Bool) -> (publish: Bool, reload: Bool) {
         // A locale notification can arrive before the first unlock request. Let that request cover both.
         guard foreground || !firstForeground else { return (false, false) }
         let first = firstForeground
         firstForeground = false
-        if first && hidden { hiddenRedraw = true }
-        let publish = foreground && (retry || (first && hidden))
+        let publish = foreground && (retry || (hidden && askAtOpening))
+        opening = publish
         // A publish handles its own reload. Combine the first unlock and a clock change into one request.
         return (publish, !publish && !hidden && (first || clockReload))
     }
@@ -363,12 +370,22 @@ public struct WidgetRefresh: Sendable {
     /// After a failed hide the old entry can still match the visible scores. In that case turning
     /// privacy off needs a reload too, since the phone's clock may have changed while hidden.
     public mutating func published(_ outcome: WidgetWrite.Outcome, hidden: Bool) -> Bool {
-        let showingAgain = retry && !hidden && outcome == .unchanged
-        let hiddenBefore = hiddenRedraw && hidden && outcome == .unchanged
-        // After a failed hide the request still waits: no reload may read the old scores.
-        if hidden && outcome != .failed { hiddenRedraw = false }
+        let atOpening = opening
+        opening = false
+        let sameEntry = outcome == .unchanged && (hidden ? hiddenRedraw || atOpening : visibleRedraw)
+        let ask = outcome == .written || outcome == .removed || sameEntry
+        if hidden && outcome == .failed {
+            // No reload may read the old scores: every request waits until the entry is hidden or gone.
+            (hiddenRedraw, askAtOpening, visibleRedraw) = (true, true, true)
+        } else {
+            if hidden {
+                hiddenRedraw = false
+                if atOpening { askAtOpening = false } else if ask { askAtOpening = true }
+            }
+            if outcome != .keptOld { visibleRedraw = false }
+        }
         retry = WidgetWrite.retryOnForeground(outcome)
-        return outcome == .written || outcome == .removed || showingAgain || hiddenBefore
+        return ask
     }
 }
 
