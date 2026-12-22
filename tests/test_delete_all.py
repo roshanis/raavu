@@ -153,12 +153,28 @@ def test_face_id_has_its_text_and_a_failed_question_means_no():
     assert "return error?.code == LAError.passcodeNotSet.rawValue" in asked
 
 
-def test_the_date_note_is_told_whenever_health_is_not_cleared():
+def test_the_page_says_what_happens_with_health():
     page = _code(APP / "DeleteAllPage.swift")
+    # The note with the date is one of the things that stay (DeleteAllTests), so the page always tells of it.
+    assert "ForEach(DeleteAllWording.stays, id: \\.self) { Text($0) }" in page
     assert "if !offersHealth { Text(DeleteAllWording.staysInHealth) }" in page
     left = page[page.index("case .healthLeft(let left):"):page.index("case .closeRaavu:")]
+    assert "heading(DeleteAllWording.healthTitle(left))" in left
     assert "couldNotGoOn ? DeleteAllWording.tryAgain : DeleteAllWording.healthAgain" in left
     assert "run.message" in left
+
+
+def test_the_health_record_is_opened_only_as_a_file_in_its_own_folder():
+    runner = _code(APP / "HealthExportRunner.swift")
+    assert "HealthLedger.open(at: ledgerURL)" in runner and "HealthLedger(path:" not in runner
+    # Every outcome of the removal reaches the page and the card.
+    remove = _function(runner, "func remove(now: Date) async")
+    for outcome in ("result.failed", "refused.contains(.sleep)", "refused.contains(.steps)", "foundNone.contains(.sleep)",
+                    "foundNone.contains(.steps)", "!result.byIDOnly.isEmpty"):
+        assert outcome in remove, outcome
+    # The day is looked at again after a run, which may have repaired the note.
+    start = _function(_code(APP / "HealthExport.swift"), "private func startRun()")
+    assert start.index("runner.run(") < start.rindex("refreshStatuses()") < start.rindex("workEnded()")
 
 
 def test_docs_name_the_page():

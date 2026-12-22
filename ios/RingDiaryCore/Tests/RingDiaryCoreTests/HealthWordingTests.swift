@@ -18,7 +18,7 @@ final class HealthWordingTests: XCTestCase {
     private var allTexts: [String] {
         let n = calendar("America/Chicago")
         return [
-            HealthWording.sectionHeader, HealthWording.toggle, HealthWording.footerOff, HealthWording.footerOn,
+            HealthWording.sectionHeader, HealthWording.toggle, HealthWording.footerOff, HealthWording.footerOn(),
             HealthWording.notAvailable, HealthWording.stepsNoteTitle, HealthWording.stepsNoteBody,
             HealthWording.stepsNoteContinue, HealthWording.stepsNoteCancel, HealthWording.aboutStepsLabel,
             HealthWording.notSentYet, HealthWording.sendingNow, HealthWording.notAllowed, HealthWording.failed,
@@ -35,7 +35,9 @@ final class HealthWordingTests: XCTestCase {
                                    calendar: n, locale: gb),
             HealthWording.sendingLine(sleep: true, steps: true)!, HealthWording.sendingLine(sleep: true, steps: false)!,
             HealthWording.sendingLine(sleep: false, steps: true)!, HealthWording.clockSkipLine(1)!,
-            HealthWording.removed(1), HealthWording.removed(12),
+            HealthWording.removed(1), HealthWording.removed(12), HealthWording.nothingToSendYet,
+            HealthWording.footerOn(after: "2026-11-18", locale: gb), HealthWording.leftAloneLine(through: "2026-11-18", locale: gb),
+            HealthWording.foundNone(HealthRemoval(removed: 0, failed: false, foundNoSleep: true))!,
         ]
     }
 
@@ -45,7 +47,7 @@ final class HealthWordingTests: XCTestCase {
         XCTAssertEqual(HealthWording.footerOff,
                        "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until "
                        + "you turn this on, and nothing is read from Health.")
-        XCTAssertEqual(HealthWording.footerOn,
+        XCTAssertEqual(HealthWording.footerOn(),
                        "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this "
                        + "iPhone, for the last 30 days and from now on. It sends while Raavu is open, so Health "
                        + "shows new data after you open the app. Health may keep a copy in your iCloud, as your "

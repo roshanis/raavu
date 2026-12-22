@@ -56,7 +56,7 @@ public enum FirstSetup {
 
     /// What is known about the first sync: its two changes on the ring, and whether it read all the ring has.
     /// The three facts are kept on the phone, each on its own, so they read the same after Continue and after
-    /// the app was closed. Work that runs later never takes one back.
+    /// the app was closed. A later sync takes one back only when it reads a setting with another value.
     public struct FirstSync: Equatable, Sendable {
         /// A sync runs that can finish what is missing, or one tried again later. A steps-only read (opening the app)
         /// can't.
@@ -113,14 +113,15 @@ public enum FirstSetup {
     }
 
     public static func ringSaved(_ name: String?) -> String { "Ring saved: \(RingWording.candidateName(name))" }
-    /// Instead of the line above, once the first sync is done and another one runs.
+    /// Instead of the next line, once a full sync has finished and another one runs, whatever is still open.
     public static let laterSyncRunning = "Raavu is syncing with your ring."
     public static let syncRunning = "The first sync is still running. Keep Raavu open and the ring close to the phone."
     public static let canContinue = "You can continue. The sync goes on while Raavu is open."
     public static let syncAgain = "Sync again"
 
-    /// A sync that ended with an answer missing: which one, and whether it was history, isn't known here.
-    public static let partial = "The sync didn't finish: an answer from the ring is missing. What arrived is saved."
+    /// A sync that ended without a good answer to every request (none, or an error): which one, and whether it was
+    /// history, isn't known here.
+    public static let partial = "Raavu couldn't complete every request to the ring. What arrived is saved."
 
     /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring
     /// tab: setup says how to get there.
