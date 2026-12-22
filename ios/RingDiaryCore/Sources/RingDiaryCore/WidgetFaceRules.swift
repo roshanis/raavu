@@ -341,7 +341,8 @@ public struct WidgetRefresh: Sendable {
     private var firstForeground = true
     private var retry = false
     /// Until this launch, also one in the background, first finds the entry hidden or gone. The app may have been
-    /// stopped after hiding it and before asking for the widget to be drawn, so each launch asks once.
+    /// stopped after hiding it and before asking for the widget to be drawn, so each launch asks once. The first
+    /// foreground asks again: the phone may have been locked before, and the widget can't draw then.
     private var hiddenRedraw = true
 
     public init() {}
@@ -353,6 +354,7 @@ public struct WidgetRefresh: Sendable {
         guard foreground || !firstForeground else { return (false, false) }
         let first = firstForeground
         firstForeground = false
+        if first && hidden { hiddenRedraw = true }
         let publish = foreground && (retry || (first && hidden))
         // A publish handles its own reload. Combine the first unlock and a clock change into one request.
         return (publish, !publish && !hidden && (first || clockReload))

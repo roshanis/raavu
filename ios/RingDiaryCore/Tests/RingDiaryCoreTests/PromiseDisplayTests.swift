@@ -334,7 +334,9 @@ final class PromiseDisplayTests: XCTestCase {
                         XCTAssertFalse(opened.reload)
                     }
                     publish(outcome)
-                    XCTAssertEqual(requests, n < failures ? 0 : 1, "\(first) \(failures) \(opensAfter) \(n)")
+                    // Once in the background, where the phone may be locked, and once more after opening the app.
+                    let expected = n < failures ? 0 : failures < opensAfter && opensAfter <= n ? 2 : 1
+                    XCTAssertEqual(requests, expected, "\(first) \(failures) \(opensAfter) \(n)")
                     XCTAssertFalse(refresh.update(foreground: false, hidden: true, clockReload: clockChanged).reload)
                 }
             }
