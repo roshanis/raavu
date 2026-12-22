@@ -55,6 +55,12 @@ def test_what_stays_open_follows_a_change_of_the_clock():
     explainers = (app / "MetricExplainers.swift").read_text(encoding="utf-8")
     for block in re.split(r"\n    static (?=let|var)", explainers)[1:]:
         assert "ClockText" not in block or block.startswith("var"), block[:40]
+    # A sheet is handed the time itself, never the finished text, and words it while it draws.
+    cards = (app / "DashboardCards.swift").read_text(encoding="utf-8")
+    assert "    var asOf: Date? = nil\n" in cards and "insight: block.insight)" in cards
+    assert "    var asOf: Date? = nil\n" in explainers and "DashboardWording.yours($0, asOf: asOf)" in explainers
+    assert "asOf: stepsAsOf," in (app / "TodayView.swift").read_text(encoding="utf-8")
+    assert "Text(ClockText.inText(request.insight))" in (app / "ScorePointsSheet.swift").read_text(encoding="utf-8")
     ask = (app / "AskSheet.swift").read_text(encoding="utf-8")
     front = ask[ask.index(".onChange(of: scenePhase)"):]
     assert front.index("ClockText.followPhone()") < front.index("answer?.facts = facts(for: query")

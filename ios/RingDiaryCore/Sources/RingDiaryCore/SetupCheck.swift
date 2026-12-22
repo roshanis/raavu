@@ -176,7 +176,7 @@ public enum SetupCheck {
         switch f.loggingIsOn {
         case true?: return Line(.ok, "Overnight logging", "on")
         case false?: return Line(.check, "Overnight logging", "the ring hasn't confirmed the settings chosen in Raavu; "
-                                 + (blocked ? "update Raavu first" : "a full sync sends them"))
+                                 + (blocked ? "update Raavu first" : "a full sync checks them again"))
         case nil: return Line(.check, "Overnight logging", "not known; "
                               + (blocked ? "update Raavu first" : "a full sync reads the ring's settings"))
         }

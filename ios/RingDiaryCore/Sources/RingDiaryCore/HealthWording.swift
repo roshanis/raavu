@@ -86,6 +86,10 @@ public enum HealthWording {
     public static let removeFailed =
         "Couldn't remove everything from Health this time. Try again, or delete it in the Health app."
 
+    /// After a removal that could only delete the entries Raavu has a record of.
+    public static let olderMayRemain =
+        "Raavu removed the entries it has a record of. Older ones, from before an earlier deletion or reinstall, may still be in Health."
+
     /// While Health refuses Raavu at least one kind (added in part 3b): Remove cannot delete that kind,
     /// so the card says how to remove it (design 3.9).
     public static let removeLimit =

@@ -42,15 +42,18 @@ public struct DeleteAllMark: Sendable {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = open(url.path, O_WRONLY | O_CREAT, 0o600)
         guard file >= 0 else { return false }
-        let written = fsync(file) == 0
+        let written = Self.flush(file)
         close(file)
         return Self.flush(folder) && written && presence == .present
     }
 
-    /// Removes the mark; true only when it is certainly gone.
+    /// Removes the mark; true only when it is certainly gone. What was deleted before it is on the disk first, so a
+    /// power cut can't bring the files back without the mark.
     public func clear() -> Bool {
+        let folder = url.deletingLastPathComponent()
+        guard Self.flush(folder) else { return false }
         if unlink(url.path) != 0, errno != ENOENT { return false }
-        return Self.flush(url.deletingLastPathComponent()) && presence == .absent
+        return Self.flush(folder) && presence == .absent
     }
 
     /// Puts the folder's list of files on the disk. A folder that isn't there has nothing to write.
@@ -58,8 +61,15 @@ public struct DeleteAllMark: Sendable {
         let handle = open(folder.path, O_RDONLY)
         guard handle >= 0 else { return errno == ENOENT }
         defer { close(handle) }
-        // A disk that can't do this for a folder says so with EINVAL or ENOTSUP: then there is nothing to wait for.
-        return fsync(handle) == 0 || errno == EINVAL || errno == ENOTSUP
+        return flush(handle)
+    }
+
+    private static func flush(_ handle: Int32) -> Bool {
+#if canImport(Darwin)
+        // `fsync` alone leaves the data in the drive's own memory (Apple's fsync manual page).
+        if fcntl(handle, F_FULLFSYNC) == 0 { return true }
+#endif
+        return fsync(handle) == 0
     }
 }
 
@@ -70,12 +80,46 @@ public enum DeleteAllData {
         case ringData, temporaryCopies, settings, widget, notifications
         /// The day up to which entries stay in Apple Health could not be noted (`HealthKept`), so its record stays.
         case healthNote
+        /// The note that a deletion was started (`DeleteAllMark`).
+        case mark
     }
 
     /// Removes `folder` with everything in it. True when it is certainly gone, also when it was never there.
     public static func removeFolder(_ folder: URL) -> Bool {
         try? FileManager.default.removeItem(at: folder)
         return FilePresence.of(folder.path) == .absent
+    }
+
+    /// Removes the ring folder. Everything but the Health record goes first. That record goes once `note` has written
+    /// down what stays in Apple Health: it is handed the record's path, or nil when there is none, and says whether the
+    /// note is certainly on the disk. So a full disk can keep the record, never the ring history.
+    public static func removeRing(_ folder: URL, healthRecord: String, note: (String?) -> Bool) -> [Left] {
+        let fm = FileManager.default
+        var info = stat()
+        guard lstat(folder.path, &info) == 0 else {
+            guard errno == ENOENT else { return [.ringData] }
+            return note(nil) ? [] : [.healthNote]
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else {
+            // Something else has the folder's name, so there is no record in it.
+            let gone = removeFolder(folder), noted = note(nil)
+            return (gone ? [] : [.ringData]) + (noted ? [] : [.healthNote])
+        }
+        func others() -> [String]? {
+            // SQLite's own files next to the record ("-wal", "-shm") are part of it.
+            (try? fm.contentsOfDirectory(atPath: folder.path))?.filter { !$0.hasPrefix(healthRecord) }
+        }
+        for name in others() ?? [] { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+        let othersGone = others()?.isEmpty ?? false
+        let record = folder.appendingPathComponent(healthRecord, isDirectory: false).path
+        let noted: Bool
+        switch FilePresence.of(record) {
+        case .present: noted = note(record)
+        case .absent: noted = note(nil)
+        case .unknown: noted = false
+        }
+        guard noted else { return (othersGone ? [] : [.ringData]) + [.healthNote] }
+        return removeFolder(folder) ? [] : [.ringData]
     }
 
     /// Removes the app's own copies from its temporary folder: the names that are `isOurs`. iOS may keep files of
@@ -102,12 +146,10 @@ public enum DeleteAllState: Equatable, Sendable {
     public enum HealthLeft: Equatable, Sendable {
         /// The app was closed or stopped while it removed them.
         case interrupted
-        /// Health answered with an error, or the app left the screen.
-        case failed
-        /// Health no longer lets Raavu remove sleep, steps or both.
-        case notAllowed(sleep: Bool, steps: Bool)
-        /// Only entries Raavu has a record of could be removed; older ones may be left.
-        case olderMayRemain
+        /// The removal ended with something left (`HealthRemoval.nothingLeft` is false).
+        case removal(HealthRemoval)
+        /// The Health part is over, but the deletion on the phone could not start (its mark could not be written).
+        case couldNotGoOn
     }
 
     /// No deletion: the app works as always.
@@ -171,6 +213,12 @@ public final class DeleteAllFlow {
     private let eraseMark: DeleteAllMark
     private let healthMark: DeleteAllMark
     private let work: any DeleteAllWork
+    /// Writing and removing a mark; a test makes them fail, as a full disk does.
+    struct Marks {
+        var set: (DeleteAllMark) -> Bool = { $0.set() }
+        var clear: (DeleteAllMark) -> Bool = { $0.clear() }
+    }
+    var marks = Marks()
     /// This run of the app may have had its data open: something still running could write once more, so the mark
     /// stays after the pass, and the next start goes over everything again.
     private var opened = false
@@ -210,7 +258,7 @@ public final class DeleteAllFlow {
         state = .working
         guard await work.confirmed() else { return stop(DeleteAllWording.notConfirmed) }
         if removeFromHealth {
-            guard healthMark.set() else { return couldNotStart(healthMark) }
+            guard marks.set(healthMark) else { return couldNotStart(healthMark) }
             await removeHealth()
         } else {
             await beginErase()
@@ -228,6 +276,8 @@ public final class DeleteAllFlow {
             } else if state == .finishing {
                 await erase()
             }
+        case .healthLeft(.couldNotGoOn):
+            await beginErase()
         case .healthLeft:
             await removeHealth()
         case .finishing, .failed:
@@ -246,7 +296,7 @@ public final class DeleteAllFlow {
     /// The Health part did not finish, and the person wants to keep what is on the phone.
     public func keepData() {
         guard case .healthLeft = state else { return }
-        guard healthMark.clear() else {
+        guard marks.clear(healthMark) else {
             state = .unknown
             return
         }
@@ -264,7 +314,7 @@ public final class DeleteAllFlow {
     }
 
     private func beginErase() async {
-        guard eraseMark.set() else { return couldNotStart(eraseMark) }
+        guard marks.set(eraseMark) else { return couldNotStart(eraseMark) }
         opened = true
         await erase()
     }
@@ -273,29 +323,32 @@ public final class DeleteAllFlow {
         state = .erasing
         if opened { await work.closeData() }
         var left = await work.erase()
-        if left.isEmpty, !healthMark.clear() { left = [.settings] }
+        if left.isEmpty, !marks.clear(healthMark) { left = [.mark] }
         if !left.isEmpty {
             state = .failed(left)
         } else if opened {
             state = .closeRaavu
-        } else if eraseMark.clear() {
+        } else if marks.clear(eraseMark) {
             state = .none
             opened = true
             work.resume()
         } else {
-            state = .failed([])
+            state = .failed([.mark])
         }
     }
 
     /// A mark could not be written for certain. Only when neither is there may the app go on.
     private func couldNotStart(_ mark: DeleteAllMark) {
-        guard mark.clear() else {
+        guard marks.clear(mark) else {
             state = .unknown
             return
         }
-        // After a Health part, its own mark is still there: the person decides again.
-        state = Self.look(eraseMark, healthMark)
-        if state == .none { stop(DeleteAllWording.couldNotStart) }
+        switch Self.look(eraseMark, healthMark) {
+        case .none: stop(DeleteAllWording.couldNotStart)
+        // After a Health part, its own mark is still there: the person decides again, and Health isn't asked twice.
+        case .healthLeft: state = .healthLeft(.couldNotGoOn)
+        case let other: state = other
+        }
     }
 
     private func stop(_ why: String) {
@@ -334,10 +387,12 @@ public enum DeleteAllWording {
         "The ring's entry in iPhone Settings > Bluetooth, if it is paired there.",
         "An iCloud or computer backup of this iPhone made earlier. It can hold the old data until a newer one replaces it.",
     ]
+    /// What leaving the entries in Health means, wherever that can be chosen or happens.
+    public static let healthDate = "Raavu keeps one note with the date of the last one. It never changes or removes anything up to that day, and sends only later days if you turn Apple Health on again."
     /// Shown while the choice below can't be offered (Health doesn't let Raavu write now).
-    public static let staysInHealth = "Anything Raavu sent to Apple Health. Delete it in the Health app."
+    public static let staysInHealth = "Anything Raavu sent to Apple Health. Delete it in the Health app. \(healthDate)"
     public static let healthToggle = "Also remove from Apple Health"
-    public static let healthNote = "Removes the sleep and steps Raavu sent to Health. If you leave this off, they stay there, you can delete them in the Health app, and Raavu keeps one note with the date, so it never removes them later. Raavu can only remove what Health still lets it write."
+    public static let healthNote = "First turns off sending to Health and removes the sleep and steps Raavu sent there. That can't be undone, also if you stop before the rest is deleted. Raavu can only remove what Health still lets it write. If you leave this off, the entries stay in Health, where you can delete them. \(healthDate)"
     public static let button = "Delete all my data"
     public static let confirmTitle = "Delete all your data?"
     public static let confirmMessage = "Everything Raavu keeps on this iPhone will be deleted. It can't be undone."
@@ -350,29 +405,35 @@ public enum DeleteAllWording {
     public static let busy = "Raavu is still syncing or saving. Wait for it to finish, then try again. Nothing was deleted."
     public static let notConfirmed = "Not confirmed, so nothing was deleted."
     public static let couldNotStart = "Couldn't start deleting. Nothing in Raavu was deleted. Restart your iPhone and try again."
-    public static let kept = "Stopped. Everything in Raavu was kept. What was already removed from Apple Health stays removed."
+    public static let kept = "Stopped. Everything you see in Raavu was kept. Sending to Apple Health is off, and what was already removed there stays removed."
 
     public static let unknownTitle = "Raavu can't open yet"
     public static let unknownBody = "Your iPhone couldn't say whether a deletion is still unfinished, so Raavu opens nothing and deletes nothing. Try again. If it keeps failing, restart your iPhone."
 
     public static let healthRemoving = "Removing from Apple Health"
     public static let healthTitle = "Not everything is removed from Apple Health"
-    public static let healthKeepsData = "Nothing in Raavu is deleted yet."
+    public static let healthKeepsData = "Your data in Raavu is not deleted yet. Sending to Health is off."
+    public static let couldNotGoOnTitle = "Raavu couldn't go on"
+    /// Under "Delete it in Raavu only".
+    public static let healthStays = "If you delete it in Raavu only, what is left in Health stays there. \(healthDate)"
     public static let healthByHand = "You can remove the rest yourself: in the Health app, open your profile, then Apps, Raavu, and delete its data."
     public static let deleteHere = "Delete it in Raavu only"
     public static let keepData = "Keep my data"
 
     public static func healthBody(_ left: DeleteAllState.HealthLeft) -> String {
-        let why: String
+        var why: [String] = []
         switch left {
-        case .interrupted: why = "Raavu was closed before it finished."
-        case .failed: why = "Health didn't remove everything. Keep Raavu open while it tries again."
-        case .notAllowed(let sleep, let steps):
-            let what = sleep && steps ? "sleep and steps" : sleep ? "sleep" : "steps"
-            why = "Health no longer lets Raavu remove \(what). To allow it, open the Health app, your profile, then Apps, Raavu."
-        case .olderMayRemain: why = "Raavu removed the entries it has a record of. Entries from before an earlier deletion or reinstall may still be there."
+        case .interrupted: why = ["Raavu was closed before it finished."]
+        case .couldNotGoOn: why = ["It couldn't start deleting what it keeps on this iPhone. Try again. If it keeps failing, restart your iPhone."]
+        case .removal(let result):
+            if result.failed { why.append("Health didn't remove everything. Keep Raavu open while it tries again.") }
+            if result.refusedSleep || result.refusedSteps {
+                let what = result.refusedSleep && result.refusedSteps ? "sleep and steps" : result.refusedSleep ? "sleep" : "steps"
+                why.append("Health no longer lets Raavu remove \(what). To allow it, open the Health app, your profile, then Apps, Raavu.")
+            }
+            if result.olderMayRemain { why.append(HealthWording.olderMayRemain) }
         }
-        return "\(why) \(healthKeepsData)"
+        return (why + [healthKeepsData]).joined(separator: " ")
     }
 
     public static let doneTitle = "Your data is deleted"
@@ -390,6 +451,7 @@ public enum DeleteAllWording {
             case .widget: return "the widget's numbers"
             case .notifications: return "notifications"
             case .healthNote: return "Raavu's record of what it sent to Apple Health"
+            case .mark: return "Raavu's note that a deletion was started"
             }
         }
         let what = names.isEmpty ? "" : " Still here: \(names.joined(separator: ", "))."

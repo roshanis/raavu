@@ -129,6 +129,8 @@ final class HealthCardTests: XCTestCase {
                        [HealthCardLine("Removed 12 entries from Health. Sending is off.", .done)])
         XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 1, failed: false)).lines,
                        [HealthCardLine("Removed 1 entry from Health. Sending is off.", .done)])
+        XCTAssertEqual(texts(card(on: false, removal: HealthRemoval(removed: 5, failed: false, olderMayRemain: true))),
+                       [HealthWording.removed(5), HealthWording.olderMayRemain])
         XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 5, failed: true)).lines,
                        [HealthCardLine(HealthWording.removeFailed, .problem)])
         // Switched on again, the removal's line is gone from the status lines.

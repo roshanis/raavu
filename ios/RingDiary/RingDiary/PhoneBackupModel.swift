@@ -59,6 +59,10 @@ final class PhoneBackupModel: ObservableObject {
 
     var hasFolder: Bool { folderName != nil }
 
+    /// Delete all my data is under way. It waits for a backup that runs, so this stops what comes late: an answer from
+    /// the folder picker, or iCloud's answer about the last copy.
+    private var deleting: Bool { DeleteAllRun.shared.blocksWork }
+
     /// This install's random owner number, made once (not tied to a person, a device or a ring).
     private var owner: String {
         if let owner = defaults.string(forKey: Key.owner), !owner.isEmpty { return owner }
@@ -74,6 +78,7 @@ final class PhoneBackupModel: ObservableObject {
     }
 
     private func keep(_ next: PhoneBackupState) {
+        guard !deleting else { return }
         state = next
         lastBackupAt = next.lastBackupAt
         defaults.set(next.encoded(), forKey: Key.state)
@@ -86,7 +91,7 @@ final class PhoneBackupModel: ObservableObject {
 
     /// A saved bookmark that turned out stale is replaced by the fresh one, if it is still the one in use.
     private func refresh(_ fresh: Data?, replacing used: Data) {
-        guard let fresh, defaults.data(forKey: Key.bookmark) == used else { return }
+        guard let fresh, !deleting, defaults.data(forKey: Key.bookmark) == used else { return }
         defaults.set(fresh, forKey: Key.bookmark)
     }
 
@@ -115,7 +120,7 @@ final class PhoneBackupModel: ObservableObject {
     func chooseFolder(_ url: URL,
                       current: @escaping @MainActor () -> (store: PhoneRingStore?, hasData: Bool, busy: Bool,
                                                            unavailable: String?)) {
-        guard !isDemo, !isSaving else { return }
+        guard !isDemo, !isSaving, !deleting else { return }
         guard let bookmark = PhoneBackupFiles.bookmark(forPicked: url) else {
             problem = Self.text(.noAccess, folderInUse: false)
             return
@@ -131,6 +136,7 @@ final class PhoneBackupModel: ObservableObject {
                 PhoneBackupFiles.check(bookmark: bookmark, owner: owner, written: written, day: day)
             }
             isSaving = false
+            guard !deleting else { return }
             if case .failure(let p) = checked.result, !p.keepsChosenFolder {
                 problem = Self.text(p, folderInUse: false)
                 return
@@ -203,7 +209,7 @@ final class PhoneBackupModel: ObservableObject {
     /// nothing.
     func backUpNow(store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?) {
         let foreground = UIApplication.shared.applicationState == .active
-        guard !isDemo, !isSaving, let bookmark = defaults.data(forKey: Key.bookmark) else { return }
+        guard !isDemo, !isSaving, !deleting, let bookmark = defaults.data(forKey: Key.bookmark) else { return }
         guard let store else {
             problem = unavailable ?? StoreAvailability.backupBlockedLine(nil)
             return
