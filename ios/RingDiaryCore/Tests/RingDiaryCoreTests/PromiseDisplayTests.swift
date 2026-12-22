@@ -271,6 +271,84 @@ final class PromiseDisplayTests: XCTestCase {
         XCTAssertFalse(WidgetWrite.retryOnForeground(plain))
     }
 
+    /// Exercise foreground, keychain failure, the clock and the reload decision together. The old
+    /// scores survive both failures, even when the process and its in-memory retry flag do not.
+    func test_P2_firstForegroundAndUnhideAfterFailedWidgetWrites() {
+        let now = Date(timeIntervalSince1970: 1_764_500_000)
+        let calendar = Calendar(identifier: .gregorian)
+        let visible = WidgetSnapshot.example(now: now, calendar: calendar)
+        let hidden = WidgetSnapshot.make(summary: nil, todayReadinessNights: nil, nightEnd: nil, read: false,
+                                         ringChosen: true, wakeMinute: 450, lastSync: nil, lastFullSync: nil,
+                                         appExpires: nil, previous: visible, now: now, calendar: calendar,
+                                         readingsHidden: true)
+        for relaunched in [false, true] {
+            var refresh = WidgetRefresh(), clock = WidgetClock(.hours12)
+            var events: [String] = []
+            func publish(_ snapshot: WidgetSnapshot) {
+                let outcome = WidgetWrite.publish(snapshot, previous: visible, write: { _ in
+                    events.append("write")
+                    return false
+                }, remove: {
+                    events.append("remove")
+                    return false
+                })
+                if refresh.published(outcome, hidden: snapshot.readingsHidden == true) { events.append("reload") }
+            }
+            func update(foreground: Bool, privacy: Bool) {
+                let change = clock.now(.hours24, hidden: privacy)
+                let action = refresh.update(foreground: foreground, hidden: privacy, clockReload: change.reload)
+                if action.publish { publish(privacy ? hidden : visible) }
+                if action.reload { events.append("reload") }
+            }
+            publish(hidden)
+            if relaunched { refresh = WidgetRefresh() }
+            update(foreground: false, privacy: true)   // locale notification before the first foreground
+            XCTAssertEqual(events, ["write", "remove"])
+            for _ in 1...2 {
+                events = []
+                update(foreground: true, privacy: true)
+                XCTAssertEqual(events, ["write", "remove"])
+            }
+            events = []
+            publish(visible)   // privacy off, old entry still identical
+            update(foreground: true, privacy: false)
+            publish(visible)
+            XCTAssertEqual(events, ["reload"])
+        }
+    }
+
+    func test_P2_widgetRequestsAfterUnlockAndSuccessfulRecovery() {
+        var refresh = WidgetRefresh()
+        var clock = WidgetClock(.hours12)
+        func requested(_ style: ClockText.Style, foreground: Bool = true) -> Bool {
+            let action = refresh.update(foreground: foreground, hidden: false,
+                                        clockReload: clock.now(style, hidden: false).reload)
+            XCTAssertFalse(action.publish)
+            return action.reload
+        }
+        XCTAssertFalse(requested(.hours24, foreground: false))  // before first foreground
+        XCTAssertTrue(requested(.hours24))    // first unlock, even on the same clock
+        XCTAssertFalse(requested(.hours24, foreground: false))
+        XCTAssertTrue(requested(.hours12))
+        XCTAssertFalse(requested(.hours12))
+        XCTAssertTrue(requested(.hours24, foreground: false))
+        XCTAssertFalse(requested(.hours24))
+        XCTAssertTrue(requested(.hours12))
+        XCTAssertFalse(refresh.published(.failed, hidden: true))
+        XCTAssertTrue(refresh.published(.removed, hidden: true))
+        let retry = refresh.update(foreground: true, hidden: true, clockReload: true)
+        XCTAssertTrue(retry.publish)
+        XCTAssertFalse(retry.reload)
+        XCTAssertTrue(refresh.published(.written, hidden: true))
+        let safe = refresh.update(foreground: true, hidden: true, clockReload: true)
+        XCTAssertFalse(safe.publish)
+        XCTAssertFalse(safe.reload)
+        XCTAssertFalse(refresh.published(.unchanged, hidden: true))
+        XCTAssertTrue(refresh.published(.written, hidden: false))
+        XCTAssertFalse(refresh.published(.keptOld, hidden: false))
+        XCTAssertFalse(refresh.published(.unchanged, hidden: false))
+    }
+
     /// The hidden entry can be neither written nor its old one removed, and the phone's clock changes: the old scores
     /// are never asked to be drawn again, however often that goes on. With privacy off, one request a change.
     func test_P2_aClockChangeNeverDrawsAnEntryThatCouldNotBeHidden() {
@@ -280,7 +358,7 @@ final class PromiseDisplayTests: XCTestCase {
         }
         for style in [ClockText.Style.hours24, .hours12, .hours24, .hours24] { comesBack(style, hidden: true) }
         XCTAssertEqual(reloads, 0)
-        // Turned off with the same clock: the entry is written again, which draws it, so nothing is asked here.
+        // Turning privacy off is handled by WidgetRefresh.published, including for an unchanged entry.
         comesBack(.hours24, hidden: false)
         XCTAssertEqual(reloads, 0)
         for (style, total) in [(ClockText.Style.hours12, 1), (.hours12, 1), (.hours24, 2), (.hours12, 3), (.hours12, 3)] {

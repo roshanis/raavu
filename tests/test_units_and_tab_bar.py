@@ -15,7 +15,9 @@ def test_the_units_are_worked_out_in_one_place_and_no_screen_is_made_again_for_t
     # Looked at on coming to the front and when the phone says its locale changed, whichever is last.
     assert app.count("followPhoneUnits()") == 3 and "NSLocale.currentLocaleDidChangeNotification)" in app
     told = app[app.index("NSLocale.currentLocaleDidChangeNotification)"):]
-    assert told.index("ring.followPhoneClock()") < told.index("followPhoneUnits()") < told.index("private func")
+    assert (told.index("guard !DeleteAllRun.shared.blocksWork else { return }")
+            < told.index("ClockText.followPhone()") < told.index("ring.refreshWidgetClock(foreground: false)")
+            < told.index("followPhoneUnits()") < told.index("private func"))
     core = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/DisplayPolish.swift").read_text(encoding="utf-8")
     assert "phone(Locale.autoupdatingCurrent.measurementSystem)" in core and "Locale.current." not in core
     assert ".id(" not in app

@@ -79,7 +79,13 @@ def test_a_failed_hidden_widget_write_is_handled():
     assert "WidgetWrite.publish(snapshot, previous: current()" in pub
     assert "SecItemDelete(WidgetKeychain.query as CFDictionary)" in pub
     sync = _read("RingSyncModel.swift")
-    assert "if WidgetPublisher.hiddenWritePending { publishWidget() }" in sync
+    assert "refreshWidgetClock(foreground: true)" in sync
+    assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in sync
+    assert pub.index("if action.publish { publish() }") < pub.index("if action.reload { WidgetCenter")
+    rules = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/WidgetFaceRules.swift").read_text(encoding="utf-8")
+    assert "retry = WidgetWrite.retryOnForeground(outcome)" in rules
+    assert "let publish = foreground && (retry || (first && hidden))" in rules
+    assert "return (publish, !publish && !hidden && (first || clockReload))" in rules
 
 
 def test_the_ring_tab_warns_when_the_widget_may_still_show_old_scores():
