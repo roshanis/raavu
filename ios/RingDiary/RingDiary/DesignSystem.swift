@@ -478,14 +478,26 @@ struct Banner: View {
     }
 }
 
-/// A settings row's label with its symbol in a fixed 28pt column, so rows with wide symbols
+/// A settings row's label with its symbol in one column, so rows with wide symbols
 /// (dot.radiowaves.left.and.right) and narrow ones (folder) start their words at the same place.
 struct RowIconLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
+        RowIconLabel(icon: configuration.icon, title: configuration.title)
+    }
+}
+
+/// The symbols grow with the text size, so their column does too: at the largest sizes a fixed one let the
+/// wide symbol run into the words.
+private struct RowIconLabel<Icon: View, Title: View>: View {
+    let icon: Icon
+    let title: Title
+    /// The widest symbol at the text size in use (about 23pt at the standard size).
+    @ScaledMetric(relativeTo: .body) private var widest: CGFloat = 23
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-            configuration.icon
-                .frame(width: 28, alignment: .center)
-            configuration.title
+            icon.frame(width: max(28, widest), alignment: .center)
+            title
         }
     }
 }
