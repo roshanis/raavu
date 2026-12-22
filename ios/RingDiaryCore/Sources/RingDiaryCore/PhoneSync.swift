@@ -784,7 +784,7 @@ extension RingWording {
         "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
     public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth."
     public static let bluetoothNotAllowed =
-        "Raavu isn't allowed to use Bluetooth. Turn it on in iPhone Settings > Raavu > Bluetooth."
+        "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
     public static let interrupted = "The sync stopped early. What arrived is saved."
@@ -811,13 +811,12 @@ extension RingWording {
     public static let nothingFound =
         "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
 
-    /// Under the list of rings: what tapping one does, so the two changes on the ring are no surprise.
     /// What a tap on a ring changes on it, in the order it happens. Said before the first ring in the list.
     public static func firstSyncChanges(_ prefs: RingLoggingPreferences) -> [String] {
         func isOn(_ on: Bool) -> String { on ? "on" : "off" }
         return [
             "It sets what the ring records, also overnight: heart rate every \(prefs.hrIntervalMinutes) minutes, daytime stress \(isOn(prefs.stressEnabled)), blood oxygen \(isOn(prefs.spo2Enabled)), HRV on, skin temperature on. If the ring was set differently before, that changes.",
-            "It reads what the ring has stored, and then sends this iPhone's time to the ring.",
+            "It reads what the ring has stored, and then sends this iPhone's time to the ring, unless it already did today.",
         ]
     }
     public static let firstConnection = "The first connection can take about 40 seconds."

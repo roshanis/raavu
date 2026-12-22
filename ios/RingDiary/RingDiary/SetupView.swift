@@ -161,7 +161,8 @@ private struct SetupFirstSync: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Status.good)
             }
-            if ring.firstSync == .running {
+            let sync = ring.firstSync
+            if sync.isRunning {
                 ProgressView(value: ring.syncFraction ?? 0) {
                     Text(ring.syncStageLabel ?? "Reading your ring…")
                         .font(.footnote)
@@ -169,12 +170,14 @@ private struct SetupFirstSync: View {
                 }
                 .tint(Ink.primary)
                 SetupNote(whileRunning)
-            } else {
-                ForEach(FirstSetup.result(loggingIsOn: ring.loggingIsOn, timeSent: ring.timeSent), id: \.self) { SetupText($0) }
-                let problem = ring.message ?? ring.syncProblemText
+            }
+            ForEach(sync.result, id: \.self) { SetupText($0) }
+            if !sync.isRunning {
+                let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem, step: ring.setupStep ?? .ring)
                 if let problem { SetupProblem(problem) }
-                if ring.firstSync.offersSync || problem != nil {
+                if sync.offersSync || problem != nil {
                     Button(FirstSetup.syncAgain) { ring.syncNow() }
+                        .disabled(ring.isSyncing)   // a steps-only read has the ring
                 }
             }
         }

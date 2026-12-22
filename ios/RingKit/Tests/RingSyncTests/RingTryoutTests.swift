@@ -173,11 +173,31 @@ final class RingTryoutTests: XCTestCase {
         h.fake.ringAdvertising = false
         h.fake.lookalikeAdvertising = true
         let kept = MemoryPinStore(pin(1)), pins = TrialPinStore(kept)
-        let end = await RingTryout.run(RingPin(address: FakeRing.pinnedRingAddress, peripheralID: FakeRing.pinnedRingID),
-                                       link: h.fake, pins: pins, timeouts: SyncFixture.timeouts)
+        let tapped = RingPin(address: FakeRing.pinnedRingAddress, peripheralID: FakeRing.pinnedRingID)
+        let link = OneConnectionLink(h.fake, pins: pins)
+        let end = await RingTryout.run(tapped, link: link, pins: pins, timeouts: SyncFixture.timeouts)
+        XCTAssertEqual(link.pinsAtConnect, [tapped], "searched for as the ring that was tapped")
         XCTAssertEqual(end, .notReached(.ringNotRecognised))
         XCTAssertTrue(h.fake.writes.isEmpty)
         XCTAssertEqual(kept.load(), pin(1))
+        XCTAssertEqual(pins.load(), pin(1))
+    }
+
+    /// The ring chosen before, paired and with a new identifier, is tapped without an address. Its address,
+    /// learned during the try, shows that it is the same ring, so nothing known about it is forgotten.
+    func test_theOldRingLearnedDuringTheTryIsNotAnotherRing() {
+        let before = pin(1), newID = pin(9).peripheralID
+        for (learned, isAnother) in [(before.address, false), (pin(2).address, true), (nil, true)] {
+            let pins = TrialPinStore(MemoryPinStore(before))
+            XCTAssertNil(pins.triesAnotherRing())
+            pins.begin(RingPin(address: nil, peripheralID: newID))
+            XCTAssertEqual(pins.triesAnotherRing(), true)
+            if let learned { pins.save(RingPin(address: learned, peripheralID: newID)) }
+            XCTAssertEqual(pins.triesAnotherRing(), isAnother)
+        }
+        let first = TrialPinStore(MemoryPinStore())
+        first.begin(pin(1))
+        XCTAssertNil(first.triesAnotherRing(), "no ring was chosen before")
     }
 }
 
@@ -222,6 +242,7 @@ private final class OneConnectionLink: RingLink, @unchecked Sendable {
     let pins: TrialPinStore
     private var isOpen = false
     private(set) var connections = 0
+    private(set) var pinsAtConnect: [RingPin] = []
 
     init(_ fake: FakeRing, pins: TrialPinStore) {
         self.fake = fake
@@ -229,6 +250,7 @@ private final class OneConnectionLink: RingLink, @unchecked Sendable {
     }
 
     func connect(timeout: Duration) async throws {
+        if let pin = pins.load() { pinsAtConnect.append(pin) }
         guard pins.load()?.peripheralID == FakeRing.pinnedRingID else { throw RingLinkError.ringNotFound }
         if isOpen { return }
         guard connections == 0 else { throw RingLinkError.ringNotFound }

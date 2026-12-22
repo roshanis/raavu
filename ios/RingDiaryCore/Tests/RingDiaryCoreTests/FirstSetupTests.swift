@@ -21,48 +21,103 @@ final class FirstSetupTests: XCTestCase {
         XCTAssertEqual(FirstSetup.action(ringSaved: true, searched: true), .goOn)
     }
 
-    func testTheFirstSyncStaysPendingUntilTheRingConfirmedAndTheTimeWasSent() {
-        typealias Row = (running: Bool, logging: Bool?, time: Bool, FirstSetup.FirstSync)
-        let rows: [Row] = [
-            (true, nil, false, .running), (true, true, true, .running),
-            (false, nil, false, .pending), (false, nil, true, .pending),
-            (false, true, false, .pending),       // the clock step was skipped: the history was not read in whole
-            (false, false, false, .unconfirmed),  // the ring read back other settings, with no sync error
-            (false, false, true, .unconfirmed),
-            (false, true, true, .done),
-        ]
-        for row in rows {
-            let sync = FirstSetup.firstSync(running: row.running, loggingIsOn: row.logging, timeSent: row.time)
-            XCTAssertEqual(sync, row.3, "\(row)")
-            XCTAssertEqual(sync.offersSync, !row.running && row.3 != .done, "\(row)")
+    private func sync(running: Bool = false, stepsOnly: Bool = false, whole: Bool, logging: Bool?, time: Bool) -> FirstSetup.FirstSync {
+        FirstSetup.FirstSync(running: running, stepsOnly: stepsOnly, readInWhole: whole, loggingIsOn: logging, timeSent: time)
+    }
+
+    /// Every mix of the three facts, with nothing running, a whole sync and a steps-only read.
+    func testTheFirstSyncIsDoneOnlyWithAllThreeFacts() {
+        for whole in [true, false] {
+            for logging in [Bool?.none, false, true] {
+                for time in [true, false] {
+                    let allDone = whole && logging == true && time
+                    let still = sync(whole: whole, logging: logging, time: time)
+                    XCTAssertEqual(still.isDone, allDone, "\(still)")
+                    XCTAssertEqual(still.offersSync, !allDone, "\(still)")
+                    // A steps-only read can't finish what is missing, so it changes nothing here.
+                    XCTAssertEqual(sync(running: true, stepsOnly: true, whole: whole, logging: logging, time: time), still)
+                    // A whole sync shows as running only while something is missing.
+                    let running = sync(running: true, whole: whole, logging: logging, time: time)
+                    XCTAssertEqual(running.isRunning, !allDone, "\(running)")
+                    XCTAssertFalse(running.offersSync)
+                    XCTAssertTrue(Set(running.result).isSubset(of: still.result), "nothing done already is taken back")
+                    XCTAssertEqual(running.tonight, still.tonight)
+                }
+            }
         }
     }
 
-    /// Continue while the sync runs, the connection drops, the app is closed and opened again: the last screen
-    /// has the stored step and the same two facts, so it still says what is missing.
-    func testContinueThenAnInterruptedSyncIsStillSaidAfterARelaunch() throws {
-        let stored = FirstSetup.Step.next.rawValue
-        let step = try XCTUnwrap(FirstSetup.Step(rawValue: stored))
-        XCTAssertTrue(FirstSetup.isShown(step: step, inUse: true, newerDatabase: false))
-        let sync = FirstSetup.firstSync(running: false, loggingIsOn: nil, timeSent: false)
-        XCTAssertTrue(sync.offersSync)
-        XCTAssertFalse(FirstSetup.nextLines(sync)[0].detail.contains("doesn't have to be open"))
-        XCTAssertTrue(FirstSetup.nextLines(.done)[0].detail.contains("doesn't have to be open"))
+    /// The settings are confirmed and the time is sent, then the connection drops at the last request (the
+    /// battery): both stay, and the app that is opened again still offers the sync. RingKit's
+    /// `testADropAtTheLastRequestKeepsTheSettingsAndTheTimeButIsNotComplete` runs that sync.
+    func testADropAtTheEndOfTheFirstSyncIsStillSaidAfterARelaunch() throws {
+        let start = Date(timeIntervalSince1970: 1_790_000_000)
+        func relaunched(_ log: PhoneSyncLog) throws -> PhoneSyncLog {
+            try JSONDecoder().decode(PhoneSyncLog.self, from: JSONEncoder().encode(log))
+        }
+        XCTAssertEqual(FirstSetup.Step(rawValue: FirstSetup.Step.next.rawValue), .next)
+        for outcome in [PhoneSyncLog.Outcome.failed, .partial] {
+            let log = try relaunched(PhoneSyncLog().recording(outcome, full: true, startedAt: start, heldBySystem: false, stepsRead: true))
+            let stopped = sync(whole: log.lastFullSync != nil, logging: true, time: true)
+            XCTAssertTrue(stopped.offersSync, "\(outcome)")
+            XCTAssertEqual(stopped.result, ["The ring confirmed its settings. It records overnight.", "Raavu sent the time to your ring.",
+                                            "Raavu hasn't read everything the ring has stored yet."])
+            // A steps-only read in between finishes nothing; the retry does.
+            let opened = try relaunched(log.recording(.complete, full: false, startedAt: start + 1900, heldBySystem: false,
+                                                      stepsRead: true, stepsOnly: true))
+            XCTAssertFalse(sync(whole: opened.lastFullSync != nil, logging: true, time: true).isDone)
+            let retried = try relaunched(opened.recording(.complete, full: true, startedAt: start + 2000, heldBySystem: false))
+            XCTAssertTrue(sync(whole: retried.lastFullSync != nil, logging: true, time: true).isDone)
+        }
     }
 
     func testTheResultSaysOnlyWhatIsKnown() {
-        XCTAssertEqual(FirstSetup.result(loggingIsOn: true, timeSent: true),
+        XCTAssertEqual(sync(whole: true, logging: true, time: true).result,
                        ["The ring confirmed its settings. It records overnight.", "Raavu sent the time to your ring."])
         for logging in [Bool?.none, false] {
-            let lines = FirstSetup.result(loggingIsOn: logging, timeSent: false)
+            let lines = sync(whole: false, logging: logging, time: false).result
             XCTAssertTrue(lines[0].contains("may not record"), lines[0])
             XCTAssertTrue(lines[0].contains("next sync that reads"), "a steps-only sync skips the settings")
-            XCTAssertTrue(lines[1].contains("hasn't been sent"), lines[1])
         }
+        // Without a note of it, the time may still have gone out and the settings may have been read.
+        let unknown = sync(whole: false, logging: nil, time: false).result
+        XCTAssertTrue(unknown[1].hasPrefix("The clock update is still pending."), unknown[1])
+        for word in ["hasn't been sent", "haven't been read"] { XCTAssertFalse(unknown.joined().contains(word), word) }
         // A ring needn't answer when the time is sent, so its clock is never called set.
-        XCTAssertFalse(FirstSetup.result(loggingIsOn: true, timeSent: true).joined().contains("clock"))
+        XCTAssertFalse(sync(whole: true, logging: true, time: true).result.joined().contains("clock"))
         // A saved ring can be out of reach.
         XCTAssertEqual(FirstSetup.ringSaved("R09 one"), "Ring saved: R09 one")
+    }
+
+    /// The card and the paragraph under it agree: what the settings say about tonight, and the clock apart.
+    func testTonightSaysTheSameAsTheResult() {
+        for whole in [true, false] {
+            for time in [true, false] {
+                let confirmed = sync(whole: whole, logging: true, time: time)
+                XCTAssertTrue(confirmed.result[0].contains("It records overnight"))
+                XCTAssertTrue(confirmed.tonight.hasPrefix("It records by itself."))
+                XCTAssertEqual(confirmed.tonight.contains("clock update"), !time)
+                XCTAssertEqual(FirstSetup.nextLines(confirmed)[0].detail, confirmed.tonight)
+                for logging in [Bool?.none, false] {
+                    let open = sync(whole: whole, logging: logging, time: time)
+                    XCTAssertTrue(open.tonight.contains("may not record"))
+                    XCTAssertFalse((open.result + [open.tonight]).joined().contains("It records"))
+                }
+            }
+        }
+    }
+
+    /// Choose my ring is not on setup's screens, so a problem that names it says the way there.
+    func testAProblemThatNeedsTheRingTabSaysHowToGetThere() throws {
+        for problem in [SyncProblem.anotherRingPaired, .ringNotRecognised] {
+            let usual = try XCTUnwrap(RingWording.text(for: problem))
+            XCTAssertEqual(FirstSetup.problemText(problem, step: .ring),
+                           usual + " The Ring tab opens after setup: tap Continue, then Start using Raavu.")
+            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " The Ring tab opens after setup: tap Start using Raavu.")
+        }
+        for problem in [nil, .notFound, .interrupted, .bluetoothOff] as [SyncProblem?] {
+            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), RingWording.text(for: problem))
+        }
     }
 
     func testARingThatIsNotKnownToBeAnR09IsMarked() {
@@ -82,11 +137,10 @@ final class FirstSetupTests: XCTestCase {
                      FirstSetup.syncRunning, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard)
-        for sync in [FirstSetup.FirstSync.pending, .done] {
-            for line in FirstSetup.nextLines(sync) { texts += [line.title, line.detail] }
-        }
         for logging in [Bool?.none, false, true] {
-            texts += FirstSetup.result(loggingIsOn: logging, timeSent: logging == true)
+            let state = sync(whole: logging == true, logging: logging, time: logging == true)
+            texts += state.result
+            for line in FirstSetup.nextLines(state) { texts += [line.title, line.detail] }
         }
         for text in texts {
             for word in ["Mac", "\u{2014}", "diagnos"] {

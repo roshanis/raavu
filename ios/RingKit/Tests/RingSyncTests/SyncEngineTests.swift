@@ -185,6 +185,40 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(result.failure, .incomplete(failedRequests: 1))
     }
 
+    /// The first sync with a new ring: its settings are changed and read back, the time is sent, and then the
+    /// connection drops at the closing battery read. The settings and the time are reported as done, the sync
+    /// is not complete, and a second one is.
+    func testADropAtTheLastRequestKeepsTheSettingsAndTheTimeButIsNotComplete() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 5)])
+        let options = SyncOptions(settingsProfile: profile)
+        h.fake.script(.battery, [.uart(SyntheticRing.battery(BatteryStatus(percent: 76, charging: false)))])
+        h.fake.script(.battery, [.disconnect("gone")])
+        let stopped = await h.run(options)
+        XCTAssertNotEqual(stopped.outcome, .complete)
+        XCTAssertNotNil(stopped.failure)
+        XCTAssertEqual(h.fake.commands.last, .battery)
+        XCTAssertNotNil(stopped.clockSetTo)
+        XCTAssertTrue(profile.settings.allSatisfy(stopped.settings.contains))
+
+        let retried = await h.run(options)
+        XCTAssertEqual(retried.outcome, .complete)
+        XCTAssertNil(retried.failure)
+    }
+
+    /// The connection drops, or the ring answers with an error, right after the time was sent: the ring may have
+    /// it, and the result doesn't say that it was set.
+    func testATimeThatWentOutWithoutAGoodEndIsNotReportedAsSet() async throws {
+        for ending in [FakeRing.Reply.disconnect("gone"), .uart(SyntheticRing.errorReply(0x01))] {
+            let h = try SyncHarness(build: .owner, marker: .owner)
+            h.fake.script(where: { if case .setTime = $0 { return true }; return false }, [ending])
+            let result = await h.run()
+            XCTAssertEqual(h.fake.commands.filter(isSetTime).count, 1, "\(ending)")
+            XCTAssertNil(result.clockSetTo, "\(ending)")
+            XCTAssertNotEqual(result.outcome, .complete, "\(ending)")
+        }
+    }
+
     func testTheMarkerLowersAnOwnerBuildToReadOnly() async throws {
         let h = try SyncHarness(build: .owner, marker: .readOnly)
         let result = await h.run()

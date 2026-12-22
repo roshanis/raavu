@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import RingDiaryCore
 
@@ -87,7 +88,7 @@ final class ClockTextTests: XCTestCase {
     /// Stored as "22:41", said as "10:41 PM", and said the other way again after the switch, without a restart.
     func testAScoreRevisionStoresTheOldFormAndFollowsTheClock() throws {
         func shot(_ sleep: Int, _ at: String) -> ScoreRevisionSnapshot {
-            ScoreRevisionSnapshot(day: "2026-11-18", sleepScore: sleep, readinessScore: 81, asleepMinutes: 392,
+            ScoreRevisionSnapshot(day: "2026-11-18", sleepScore: sleep, readinessScore: 81, asleepMinutes: sleep * 5,
                                   remMinutes: 58, deepMinutes: 70, inBedMinutes: 420, recordedAt: at)
         }
         ClockText.style = .hours12
@@ -101,9 +102,51 @@ final class ClockTextTests: XCTestCase {
         XCTAssertEqual(read, made)
         XCTAssertEqual(read.updatedAt, "22:41")
         XCTAssertEqual(read.id, "2026-11-18-22:41")
-        XCTAssertTrue(read.reasonLine.contains("Updated at 10:41\u{00A0}PM"), read.reasonLine)
+        let detail = "latest sync added 40\u{00A0}m of sleep."
+        XCTAssertEqual(read.reasonLine, "Updated at 10:41\u{00A0}PM: \(detail)")
         ClockText.style = .hours24
-        XCTAssertTrue(read.reasonLine.contains("Updated at 22:41"), read.reasonLine)
+        XCTAssertEqual(read.reasonLine, "Updated at 22:41: \(detail)")
+    }
+
+    /// An open sheet, as SwiftUI follows it: what a view reads while it draws is watched, and a change draws it
+    /// again. 12 to 24 hours and back, with no sync and no restart.
+    func testWhatIsOpenIsDrawnAgainWhenTheClockChanges() throws {
+        final class Page: @unchecked Sendable {
+            var text = "", drawn = 0, stale = false
+            func draw(_ body: () -> String) {
+                stale = false
+                drawn += 1
+                text = withObservationTracking(body) { self.stale = true }
+            }
+        }
+        ClockText.style = .hours12
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let read = Date(timeIntervalSince1970: 1_763_451_720)   // 07:42
+        let activity = { DashboardWording.yours("Today: 42 out of 100 · In progress", asOf: read, timeZone: utc)
+            + " / " + ClockText.minute(21 * 60) }
+        let history = { "Recorded at \(ClockText.shown("07:35")), updated at \(ClockText.shown("22:41"))" }
+        let points = { ClockText.inText("Asleep from 22:59") }
+        for (body, twelve, twentyFour) in [
+            (activity, "Today: 42 out of 100 · In progress · as of 7:42\u{00A0}AM / 9:00\u{00A0}PM",
+             "Today: 42 out of 100 · In progress · as of 07:42 / 21:00"),
+            (history, "Recorded at 7:35\u{00A0}AM, updated at 10:41\u{00A0}PM", "Recorded at 07:35, updated at 22:41"),
+            (points, "Asleep from 10:59\u{00A0}PM", "Asleep from 22:59"),
+        ] {
+            let page = Page()
+            page.draw(body)
+            XCTAssertEqual(page.text, twelve)
+            ClockText.style = .hours12
+            XCTAssertFalse(page.stale, "the same clock again draws nothing")
+            ClockText.style = .hours24
+            XCTAssertTrue(page.stale)
+            page.draw(body)
+            XCTAssertEqual(page.text, twentyFour)
+            ClockText.style = .hours12
+            XCTAssertTrue(page.stale)
+            page.draw(body)
+            XCTAssertEqual(page.text, twelve)
+        }
+        XCTAssertEqual(DashboardWording.yours("Today: 82 out of 100 · Good", asOf: nil), "Today: 82 out of 100 · Good")
     }
 
     func testAnOldMacSummaryNamesItsSyncOnThePhonesClock() {

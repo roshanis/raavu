@@ -16,8 +16,8 @@ def _func(head: str) -> str:
 def test_tapping_a_ring_saves_nothing_before_it_has_answered():
     choose = _func("func choose(_ candidate: RingCandidate")
     # Whether it is kept is RingKit's decision (RingTryout.choose, run by RingTryoutTests).
-    assert re.search(r"RingTryout\.choose\(nextPin, link: link, pins: trialPins\) \{[^}]*keep\(candidate, as: nextPin\)\s+\}", choose)
-    assert MODEL.count("keep(candidate, as:") == 1 and "RingTryout.run(" not in MODEL
+    assert re.search(r"RingTryout\.choose\(nextPin, link: link, pins: trialPins\) \{[^}]*keep\(candidate\)\s+\}", choose)
+    assert MODEL.count(" keep(candidate)") == 1 and "RingTryout.run(" not in MODEL
     for word in ("pinStore.save", "defaults.", "ringName =", "resetDeviceSyncState", "saveLog", "trialPins.keep"):
         assert word not in choose, word
     # One place keeps a tried ring, and the link reads its ring only through the store that can hold a try.
@@ -29,6 +29,8 @@ def test_tapping_a_ring_saves_nothing_before_it_has_answered():
 
 def test_the_first_sync_starts_from_nothing_known_about_the_ring_before():
     keep = _func("private func keep(_ candidate: RingCandidate")
+    # Whether it is another ring is asked while the try, with all the link learned, is still on.
+    assert keep.index("trialPins.triesAnotherRing()") < keep.index("trialPins.keep()")
     assert keep.index("resetDeviceSyncState()") < keep.index("trialPins.keep()") < keep.index("runSync(userActive: true")
     assert "link?.cancelConnectionNow()" in keep
     # The ring's clock too: a ring chosen on a day the last one's clock was set gets its own.
@@ -52,6 +54,8 @@ def test_the_list_says_what_a_tap_changes_on_the_ring():
     section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
     assert section.index("RingWording.tapYourRing(ring.loggingPrefs)") < section.index("ForEach(ring.candidates)")
     assert "RingWording.connecting(to:" in section
+    # What the ring records is the person's choice, so the section's other text names no fixed values.
+    assert "every 30 minutes" not in section
 
 
 def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_ring():

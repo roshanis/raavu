@@ -427,7 +427,7 @@ final class NearbyRefusalTests: XCTestCase {
         XCTAssertEqual(refusal(range: .unknown), "Checking whether this iPhone is connected to your ring…")
         XCTAssertEqual(refusal(range: .off), "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth.")
         XCTAssertEqual(refusal(range: .allowedNot),
-                       "Raavu isn't allowed to use Bluetooth. Turn it on in iPhone Settings > Raavu > Bluetooth.")
+                       "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth.")
     }
 
     func testTheOrder() {

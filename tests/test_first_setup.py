@@ -47,12 +47,17 @@ def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
     assert "FirstSetup.nextLines(ring.firstSync)" in last and ".disabled(" not in last
     assert "Connected to" not in SETUP
     # Kept on the phone, so they are the same after a relaunch.
+    assert "readInWhole: log.lastFullSync != nil" in _func("var firstSync: FirstSetup.FirstSync")
+    # A steps-only read is not the first sync, and a problem that points to the Ring tab says the way there.
+    assert "syncIsStepsOnly = stepsOnly" in MODEL and "stepsOnly: syncIsStepsOnly" in MODEL
+    assert "FirstSetup.problemText(ring.syncProblem" in SETUP and "syncProblemText" not in SETUP
     assert "clockPolicy().lastSetDay != nil" in MODEL and "defaults.object(forKey: Key.loggingIsOn)" in MODEL
 
 
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
-    assert "for page in ring lookalikes connecting failed syncing unfinished synced next-unfinished next; do" in shots
+    assert "for page in ring lookalikes connecting failed syncing unfinished clock-pending settings-pending " \
+           "synced next-unfinished next-clock-pending next-settings-pending next; do" in shots
     assert 'env["RING_DIARY_DEMO_SETUP"]' in MODEL
 
 

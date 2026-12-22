@@ -106,9 +106,8 @@ public enum HealthPlan {
     /// and no ledger row, and its deletes also hold every identifier of `HealthIDs.possible(group)` that is not
     /// wanted and not in `wanted.keepIDs`.
     ///
-    /// Days that `kept` covers hold entries the person left in Health with Delete all my data. Such a night gets no
-    /// plan: a second reading of it could be cut differently and lie over the entries there. Such a day's steps are
-    /// written (each slot has one identifier, so an entry is replaced and never doubled), but not swept.
+    /// Days that `kept` covers hold entries the person left in Health with Delete all my data. They get no plan at all:
+    /// nothing of them is written, replaced or deleted.
     public static func make(wanted: HealthWanted, ledger: [HealthLedgerRow], window: ClosedRange<RingDay>,
                             kinds: Set<HealthKind>, runStamp: Int64, sweep: Bool,
                             kept: HealthKept = HealthKept()) -> [HealthGroupPlan] {
@@ -139,9 +138,7 @@ public enum HealthPlan {
             }
         }
         var out: [HealthGroupPlan] = []
-        for group in groups.sorted() where !wanted.skippedGroups.contains(group) {
-            let isKept = kept.covers(group)
-            if isKept && group.kind == .sleep { continue }
+        for group in groups.sorted() where !wanted.skippedGroups.contains(group) && !kept.covers(group) {
             let rows = ledgerBy[group] ?? [:]
             var plan = HealthGroupPlan(group: group)
             var wantedIDs = Set<String>()
@@ -173,7 +170,7 @@ public enum HealthPlan {
                 plan.unchanged = same.count
             }
             var deletes = Set(rows.keys.filter { !wantedIDs.contains($0) && !wanted.keepIDs.contains($0) })
-            if sweep && !isKept {
+            if sweep {
                 for id in HealthIDs.possible(group) where !wantedIDs.contains(id) && !wanted.keepIDs.contains(id) {
                     deletes.insert(id)
                 }

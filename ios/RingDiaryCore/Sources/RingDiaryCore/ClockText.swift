@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Every time of day the app and the widget show: "22:41", or "10:41 PM" on a phone set to the 12-hour
 /// clock. Times are stored, compared and exported as before ("22:41"); only the text on the screen, in
@@ -6,17 +7,31 @@ import Foundation
 public enum ClockText {
     public enum Style: Sendable { case hours24, hours12 }
 
-    private final class Box: @unchecked Sendable {
-        let lock = NSLock()
-        var style = Style.hours24
+    /// Observed: a view that words a time while it draws is drawn again when the clock changes, also inside a
+    /// sheet that was open all along. So a time that is kept for later is kept as a `Date` or in its stored
+    /// form, never as the finished text.
+    private final class Box: @unchecked Sendable, Observable {
+        private let lock = NSLock()
+        private let registrar = ObservationRegistrar()
+        private var kept = Style.hours24
+        var style: Style {
+            get {
+                registrar.access(self, keyPath: \.style)
+                return lock.withLock { kept }
+            }
+            set {
+                guard lock.withLock({ kept }) != newValue else { return }
+                registrar.withMutation(of: self, keyPath: \.style) { lock.withLock { kept = newValue } }
+            }
+        }
     }
     private static let box = Box()
 
     /// The clock in use. 24-hour until the app or the widget sets it from the phone (`followPhone`), so
     /// anything else that uses this package, its tests included, reads the same everywhere.
     public static var style: Style {
-        get { box.lock.withLock { box.style } }
-        set { box.lock.withLock { box.style = newValue } }
+        get { box.style }
+        set { box.style = newValue }
     }
 
     /// The phone's own clock: the region's, or the person's "24-Hour Time" switch, which iOS puts into

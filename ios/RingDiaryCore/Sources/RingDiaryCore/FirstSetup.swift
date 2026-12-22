@@ -54,27 +54,59 @@ public enum FirstSetup {
 
     // MARK: the first sync
 
-    /// How far the first sync got with its two changes. It goes only by what is kept on the phone, so it reads
-    /// the same after Continue and after the app was closed.
-    public enum FirstSync: Equatable, Sendable {
-        case running
-        /// Something has not been done yet: the ring's settings were not read, or its time was not sent.
-        case pending
-        /// The ring answered, and at least one setting is not as asked.
-        case unconfirmed
-        case done
+    /// What is known about the first sync: its two changes on the ring, and whether it read all the ring has.
+    /// The three facts are kept on the phone, each on its own, so they read the same after Continue and after
+    /// the app was closed. Work that runs later never takes one back.
+    public struct FirstSync: Equatable, Sendable {
+        /// A sync runs that can still finish what is missing. A steps-only read (opening the app) can't.
+        public let isRunning: Bool
+        /// A sync read all the ring has stored, to its end (`PhoneSyncLog.lastFullSync`).
+        public let readInWhole: Bool
+        /// Whether the ring confirmed every setting asked for; nil when no answer was saved.
+        public let loggingIsOn: Bool?
+        /// Whether a sync noted that it sent the time. When it didn't, the time may still have gone out: the
+        /// connection can drop right after it.
+        public let timeSent: Bool
 
+        public init(running: Bool, stepsOnly: Bool = false, readInWhole: Bool, loggingIsOn: Bool?, timeSent: Bool) {
+            isRunning = running && !stepsOnly && !(readInWhole && loggingIsOn == true && timeSent)
+            self.readInWhole = readInWhole
+            self.loggingIsOn = loggingIsOn
+            self.timeSent = timeSent
+        }
+
+        public var isDone: Bool { readInWhole && loggingIsOn == true && timeSent }
         /// Whether the screen offers "Sync again".
-        public var offersSync: Bool { self == .pending || self == .unconfirmed }
-    }
+        public var offersSync: Bool { !isRunning && !isDone }
 
-    /// `loggingIsOn` nil: the settings were never read from this ring.
-    public static func firstSync(running: Bool, loggingIsOn: Bool?, timeSent: Bool) -> FirstSync {
-        if running { return .running }
-        switch loggingIsOn {
-        case false?: return .unconfirmed
-        case true? where timeSent: return .done
-        case true?, nil: return .pending
+        /// What is known, a line each. While the sync runs, only what is done already.
+        public var result: [String] {
+            var lines: [String] = []
+            switch loggingIsOn {
+            case true?: lines.append("The ring confirmed its settings. It records overnight.")
+            case false? where !isRunning:
+                lines.append("The ring didn't confirm every setting, so it may not record everything overnight. Raavu tries again at the next sync that reads the settings.")
+            case nil where !isRunning:
+                lines.append("Raavu couldn't confirm the ring's settings yet, so the ring may not record overnight. Raavu tries again at the next sync that reads them.")
+            default: break
+            }
+            // Sent, not confirmed: the ring doesn't have to answer the time.
+            if timeSent {
+                lines.append("Raavu sent the time to your ring.")
+            } else if !isRunning {
+                lines.append("The clock update is still pending. Raavu sends the time once it has read all the ring has stored.")
+            }
+            if !readInWhole && !isRunning { lines.append("Raavu hasn't read everything the ring has stored yet.") }
+            return lines
+        }
+
+        /// The last screen's first paragraph: tonight. It says the same about the settings as `result`.
+        public var tonight: String {
+            guard loggingIsOn == true else {
+                return "Your ring may not record the whole night until it has confirmed its settings."
+            }
+            let records = "It records by itself. The app doesn't have to be open."
+            return timeSent ? records : records + " Until the clock update is done, a night can show at the wrong time."
         }
     }
 
@@ -83,18 +115,17 @@ public enum FirstSetup {
     public static let canContinue = "You can continue. The sync goes on while Raavu is open."
     public static let syncAgain = "Sync again"
 
-    /// Only what is known: the ring confirms its settings, but it doesn't have to answer when the time is sent.
-    public static func result(loggingIsOn: Bool?, timeSent: Bool) -> [String] {
-        let settings: String
-        switch loggingIsOn {
-        case true?: settings = "The ring confirmed its settings. It records overnight."
-        case false?:
-            settings = "The ring didn't confirm every setting, so it may not record everything overnight. Raavu tries again at the next sync that reads the settings."
-        case nil:
-            settings = "The ring's settings haven't been read yet, so it may not record overnight. Raavu tries again at the next sync that reads them."
+    /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring
+    /// tab: setup says how to get there.
+    public static func problemText(_ problem: SyncProblem?, step: Step) -> String? {
+        guard let text = RingWording.text(for: problem) else { return nil }
+        switch problem {
+        case .anotherRingPaired?, .ringNotRecognised?:
+            let way = step == .ring ? "tap \(RingAction.goOn.title), then \(done)" : "tap \(done)"
+            return text + " The Ring tab opens after setup: \(way)."
+        default:
+            return text
         }
-        return [settings, timeSent ? "Raavu sent the time to your ring."
-                                   : "The time hasn't been sent to your ring yet. Raavu sends it once it has read all the ring has stored."]
     }
 
     public static let nextTitle = "What happens next"
@@ -106,8 +137,7 @@ public enum FirstSetup {
     public static func nextLines(_ sync: FirstSync) -> [Line] {
         [
             Line(title: "Wear your ring tonight",
-                 detail: sync == .done ? "It records by itself. The app doesn't have to be open."
-                                       : "It records by itself once the first sync is done. Until then a night may be missing."),
+                 detail: sync.tonight),
             Line(title: "Open Raavu in the morning",
                  detail: "Keep the ring close to the phone. Your Sleep score shows once the night has been read."),
             Line(title: "Give it a few nights",

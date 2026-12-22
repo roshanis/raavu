@@ -488,7 +488,7 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate, as nextPin: RingPin)",
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)",
                  "func forgetRing()"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head
@@ -1100,8 +1100,10 @@ def test_trends_says_why_a_sync_did_not_finish():
     assert 'PageHeader(title: "Trends", subtitle: pageSubtitle, updating: ring.isSyncing) ' + banner in trends
     shown = {path.name: _code(path).count("syncProblemText") for path in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in shown.items() if n} == {
-        "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "SetupView.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
+        "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
     assert "if let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
+    # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
+    assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():
@@ -1733,9 +1735,12 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     assert "runSync(userActive: true, trigger: .manual)" in _body(model, "private func endExclusiveUse()")
 
     # Foreground / app-open entry points.
-    opening = _body(model, "private func syncAsOnOpening()")
-    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: .appOpen)" in opening
-    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: .appOpen)" in opening
+    assert "private func syncAsOnOpening(trigger: SyncTrigger = .appOpen)" in model
+    assert "syncAsOnOpening()" in _body(model, "func appBecameActive()")
+    assert "syncAsOnOpening(trigger: .automatic)" in _body(model, "private func endExclusiveUse()")
+    opening = _body(model, "private func syncAsOnOpening(")
+    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)" in opening
+    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)" in opening
     assert "backgroundRefreshArmed = false" in _body(model, "func appBecameActive()")
 
     # Background app-refresh & pending-connect entry points.
