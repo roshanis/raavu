@@ -399,6 +399,10 @@ enum ExplainerText {
 struct ExplainerRequest: Identifiable {
     let explainer: Explainer
     var current: String? = nil
+    /// When today's steps were read, for Activity: worded by the card, so an open card follows the phone's clock.
+    var asOf: Date? = nil
+    /// Opened from a vital: worded by the card, so an open card follows a change of units.
+    var vital: VitalBlock? = nil
 
     var id: String { explainer.id }
 }
@@ -409,6 +413,9 @@ struct ExplainerRequest: Identifiable {
 struct ExplainerCard: View {
     let explainer: Explainer
     var current: String? = nil
+    var asOf: Date? = nil
+    var vital: VitalBlock? = nil
+    @Environment(\.units) private var unitSystem
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .title3) private var dot: CGFloat = 12
 
@@ -417,7 +424,7 @@ struct ExplainerCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 header(content.title)
-                if let current, !current.isEmpty {
+                if let current = vital?.spoken(unitSystem) ?? current.map({ DashboardWording.yours($0, asOf: asOf) }), !current.isEmpty {
                     yours(current)
                 }
                 ForEach(content.sections) { section in

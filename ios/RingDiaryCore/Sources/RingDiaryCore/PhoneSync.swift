@@ -784,7 +784,7 @@ extension RingWording {
         "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
     public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth."
     public static let bluetoothNotAllowed =
-        "Raavu isn't allowed to use Bluetooth. Turn it on in iPhone Settings > Raavu > Bluetooth."
+        "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
     public static let interrupted = "The sync stopped early. What arrived is saved."

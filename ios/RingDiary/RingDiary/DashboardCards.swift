@@ -158,8 +158,8 @@ struct HeroScore: Identifiable {
     /// Today's Activity until its steps were read at or after 21:00: "In progress", faded ring, never a
     /// band colour.
     var inProgress = false
-    /// Today's Activity: when its steps were read ("07:42"), added to the explainer's "Yours" line.
-    var asOf: String? = nil
+    /// Today's Activity: when its steps were read, added to the explainer's "Yours" line.
+    var asOf: Date? = nil
     /// Today's Activity while in progress: the day's steps so far, shown at the top of Today in place of
     /// a score that is low only because the day has just begun. The score stays in the Activity card.
     var stepsSoFar: Int? = nil
@@ -184,9 +184,6 @@ struct HeroScore: Identifiable {
 /// per score that opens its card, then one sentence per vital, then the note. At accessibility text sizes
 /// the scores stack as rows with their rings, as before.
 struct ScoreHero: View {
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
-
     let heading: String
     let scores: [HeroScore]
     let note: TodaySummary.Note?
@@ -231,7 +228,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
-                                  insight: ClockText.inText(block.insight))
+                                  insight: block.insight)
     }
 
     /// What changed overnight next to the person's own usual (`OvernightChange`), from the day's row of the
@@ -332,7 +329,7 @@ struct ScoreHero: View {
                 Hairline()
                 VitalStrip(vitals: vitals) { kind in
                     explainer = ExplainerRequest(explainer: Explainer(kind),
-                                                 current: vitals.first { $0.kind == kind }?.spoken(unitSystem))
+                                                 vital: vitals.first { $0.kind == kind })
                 }
             }
             if let note {
@@ -361,7 +358,7 @@ struct ScoreHero: View {
             .strokeBorder(Surface.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .sheet(item: $explainer) { r in
-            ExplainerCard(explainer: r.explainer, current: r.current)
+            ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
         .sheet(item: $pointsRequest) { r in
             ScorePointsSheet(request: r)
@@ -380,7 +377,7 @@ struct ScoreHero: View {
                 explain(s)
             } else {
                 explainer = ExplainerRequest(explainer: demo,
-                                             current: vitals.first { Explainer($0.kind) == demo }?.spoken(unitSystem))
+                                             vital: vitals.first { Explainer($0.kind) == demo })
             }
         }
     }
@@ -389,10 +386,8 @@ struct ScoreHero: View {
     private func explain(_ s: HeroScore) {
         guard let e = Explainer(score: s.title) else { return }
         explainer = ExplainerRequest(explainer: e,
-                                     current: s.score.map { (score: Int) -> String in
-                                         let asOf = s.asOf.map { (time: String) -> String in " · as of " + time } ?? ""
-                                         return "\(heading): \(score) out of 100 · \(s.band)" + asOf
-                                     })
+                                     current: s.score.map { "\(heading): \($0) out of 100 · \(s.band)" },
+                                     asOf: s.asOf)
     }
 
     /// Yesterday, 7-day average, and 30-day average for the long-press menu on a score ring.
@@ -1230,9 +1225,6 @@ struct StageTotalView: View {
 
 /// The five vitals as rows against the person's 14-day average. Tapping a row opens that vital's explainer card.
 struct VitalsCard: View {
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
-
     let page: DayPage
     var isToday = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
@@ -1259,7 +1251,7 @@ struct VitalsCard: View {
                         // Tapping a row opens that vital's explainer card. Stress is not in the strip, so on Today this
                         // row is the way to its card.
                         Button {
-                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), current: vital.spoken(unitSystem))
+                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), vital: vital)
                         } label: {
                             VitalRow(vital: vital, isToday: isToday)
                                 .contentShape(Rectangle())
@@ -1273,7 +1265,7 @@ struct VitalsCard: View {
             }
         }
         .sheet(item: $explainer) { r in
-            ExplainerCard(explainer: r.explainer, current: r.current)
+            ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
     }
 }
@@ -1289,10 +1281,9 @@ struct VitalsCard: View {
 struct VitalRow: View {
     let vital: VitalBlock
     var isToday = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
     @Environment(\.dynamicTypeSize) var typeSize
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     private var displayValue: Double? {
         guard let v = vital.value else { return nil }
@@ -1439,9 +1430,7 @@ struct VitalRow: View {
 struct VitalStrip: View {
     let vitals: [VitalBlock]
     var onTap: (VitalKind) -> Void = { _ in }
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
-
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
+    @Environment(\.units) private var unitSystem
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1553,7 +1542,7 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1593,7 +1582,7 @@ struct ActivityCard: View {
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
-                                                        system: UnitSystem.from(raw: unitSystemRaw),
+                                                        system: unitSystem,
                                                         hideCalories: hideCalories))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1747,10 +1736,9 @@ struct ThroughTheDayCard: View {
     /// Called while the crosshair moves, so the day swipe can ignore that drag.
     var onScrub: () -> Void = {}
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
     @State var scrub: Date? = nil
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     private var tempPoints: [ChartPoint] {
         guard unitSystem == .imperial else { return page.temp }

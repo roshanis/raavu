@@ -75,15 +75,9 @@ actor HealthExportRunner {
     static let keptFileName = "health-kept.json"
     private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
 
-    /// Delete all my data, before it deletes the ledger: notes the kinds that stay in Health, up to today, so a later
-    /// export leaves those entries alone. False when that could not be noted.
-    static func noteWhatStaysInHealth(now: Date = Date()) -> Bool {
-        let ledger = RingFolder.path.appendingPathComponent(ledgerFileName, isDirectory: false).path
-        switch FilePresence.of(ledger) {
-        case .absent: return true
-        case .unknown: return false
-        case .present: break
-        }
+    /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes up to which day each
+    /// kind stays in Health, so a later export leaves those days alone. False when that is not certain to be noted.
+    static func noteWhatStaysInHealth(ledger: String?, now: Date = Date()) -> Bool {
         guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
@@ -118,7 +112,7 @@ actor HealthExportRunner {
         } catch {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
-        guard let ledger = try? openLedger(), let kept = try? HealthKept.read(Self.keptURL) else {
+        guard let ledger = try? openLedger(), let kept = try? HealthKept.load(Self.keptURL, today: window.upperBound) else {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
         let rules = PhoneZoneRules(zone: zone)
@@ -137,11 +131,8 @@ actor HealthExportRunner {
         guard let window = Self.window(now: now, zone: TimeZone.current), let ledger = try? openLedger() else {
             return HealthRemoval(removed: 0, failed: true)
         }
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window)
-        if var kept = try? HealthKept.read(Self.keptURL), !kept.isEmpty {
-            for kind in result.gone { kept.forget(kind) }
-            try? kept.write(Self.keptURL)
-        }
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window,
+                                                    note: Self.keptURL)
         return HealthRemoval(removed: result.removed, failed: result.failed,
                              refusedSleep: result.refused.contains(.sleep), refusedSteps: result.refused.contains(.steps),
                              olderMayRemain: !result.byIDOnly.isEmpty)

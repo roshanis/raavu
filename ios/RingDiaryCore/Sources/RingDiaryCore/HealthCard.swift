@@ -65,6 +65,9 @@ public struct HealthRemoval: Equatable, Sendable {
     /// Only the entries Raavu has a record of could be removed.
     public var olderMayRemain: Bool
 
+    /// Nothing Raavu sent is left in Health, as far as it can tell.
+    public var nothingLeft: Bool { !failed && !refusedSleep && !refusedSteps && !olderMayRemain }
+
     public init(removed: Int, failed: Bool, refusedSleep: Bool = false, refusedSteps: Bool = false,
                 olderMayRemain: Bool = false) {
         self.removed = removed
@@ -162,6 +165,7 @@ public struct HealthCard: Equatable, Sendable {
         } else if work != .remove, let removal {
             lines.append(removal.failed ? HealthCardLine(HealthWording.removeFailed, .problem)
                                         : HealthCardLine(HealthWording.removed(removal.removed), .done))
+            if removal.olderMayRemain { lines.append(HealthCardLine(HealthWording.olderMayRemain, .problem)) }
         }
         // Remove cannot delete a kind Health refuses (design 3.9). With the switch on and neither kind
         // allowed, `notAllowed` already points to the same page in Health.
