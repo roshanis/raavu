@@ -161,8 +161,8 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var wakeMinute: Int
     /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic.
     @Published private(set) var ownSleepNeed: Int?
-    /// The person chose "Set up with my ring" on the first screen: the app opens on the tabs (the Ring
-    /// tab's Choose my ring) without a Mac backups folder. Their phone, their ring, nobody else's data.
+    /// The person finished the first setup or put it off ("Do this later"): the app opens on its tabs, also
+    /// without a ring or a Mac backups folder.
     @Published private(set) var startedWithRing: Bool
     /// The screen of the first setup the person is on (`FirstSetup`); nil before it and once it is done.
     @Published private(set) var setupStep: FirstSetup.Step?
@@ -1022,16 +1022,19 @@ final class RingSyncModel: ObservableObject {
         syncProblem = problem
         // The logging settings the ring reported (after any writes the sync made).
         if !result.settings.isEmpty {
-            let isOn = desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty
-            loggingSummary = Self.loggingWords(result.settings)
+            let isOn = desiredLoggingProfile.isConfirmed(by: result.settings, before: loggingIsOn == true)
+            // Cut short, a read says nothing new about the settings it didn't get to: their words stay as well.
+            if !isOn || desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty {
+                loggingSummary = Self.loggingWords(result.settings)
+                defaults.set(loggingSummary, forKey: Key.loggingSummary)
+            }
             loggingIsOn = isOn
-            defaults.set(loggingSummary, forKey: Key.loggingSummary)
             defaults.set(isOn, forKey: Key.loggingIsOn)
         }
         if loggingAsked {
             if result.settings.isEmpty {
                 message = RingWording.settingsNotRead(after: problem)
-            } else if loggingIsOn == true {
+            } else if desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty {
                 message = loggingPrefs.appliedMessage
             } else {
                 message = "The ring didn't confirm every setting. Keep the ring close to the phone and try again."

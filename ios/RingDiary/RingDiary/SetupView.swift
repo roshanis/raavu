@@ -169,7 +169,7 @@ private struct SetupFirstSync: View {
                         .foregroundStyle(Ink.secondary)
                 }
                 .tint(Ink.primary)
-                SetupNote(whileRunning)
+                SetupNote(sync.isDone ? FirstSetup.laterSyncRunning : whileRunning)
             }
             ForEach(sync.result, id: \.self) { SetupText($0) }
             if !sync.isRunning {

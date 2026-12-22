@@ -155,4 +155,12 @@ public struct SettingsProfile: Hashable, Sendable {
     public func unconfirmed(by readings: [RingSetting]) -> [RingSetting] {
         settings.filter { !readings.contains($0) }
     }
+
+    /// Whether the ring counts as having this profile after a sync that read `readings` (some, not none). `before`:
+    /// it did already. Then a setting that wasn't read, because the sync was cut short, takes nothing back; one that
+    /// was read with another value does.
+    public func isConfirmed(by readings: [RingSetting], before: Bool) -> Bool {
+        let open = unconfirmed(by: readings)
+        return open.isEmpty || before && open.allSatisfy { setting in !readings.contains { $0.kind == setting.kind } }
+    }
 }
