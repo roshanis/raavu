@@ -15,12 +15,26 @@ final class HealthExporterTests: XCTestCase {
     private var ledger: HealthLedger!
     private var writer: FakeHealthWriter!
     private var high: MemoryHighWater!
+    /// Where a removal and a deletion note what stays in Health.
+    private var folder: URL!
+    private var note: URL!
 
     override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("health-kept-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        note = folder.appendingPathComponent("health-kept.json")
         ledger = try HealthLedger.inMemory()
         writer = FakeHealthWriter()
         high = MemoryHighWater(writer: writer)
     }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func removeAll() async -> HealthRemovalReport {
+        await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
+    }
+
+    private func noted() throws -> HealthKept { try HealthKept.load(note, today: E.d19) }
 
     private func run(_ rows: HealthSourceRows = E.base, now: Int64 = E.now,
                      zone: any ZoneRules = E.zone) async -> HealthExportReport {
@@ -45,6 +59,13 @@ final class HealthExporterTests: XCTestCase {
         try ledger.connection.executeScript("""
             CREATE TRIGGER test_fail_delete BEFORE DELETE ON health_samples BEGIN SELECT RAISE(ABORT, 'test'); END;
             """)
+    }
+
+    /// The night of the 18th cut differently, and another count under the first steps identifier.
+    private var changed: HealthSourceRows {
+        var steps = E.steps
+        steps[0] = SeriesPoint(ts: steps[0].ts, value: steps[0].value + 7)
+        return E.rows(steps: steps, nights: [E.d18: E.night18Reread, E.d19: E.night19])
     }
 
     private var reread: HealthSourceRows { E.rows(nights: [E.d18: E.night18Reread, E.d19: E.night19]) }
@@ -120,7 +141,7 @@ final class HealthExporterTests: XCTestCase {
             XCTFail("Remove cannot send samples")
         } catch is ForegroundOnlyWriter.NotInForeground {}
         XCTAssertEqual(destination.calls.count, before)
-        let removal = await HealthExporter.removeAll(ledger: ledger, writer: gated.forRemoval, window: E.window)
+        let removal = await HealthExporter.removeAll(ledger: ledger, writer: gated.forRemoval, window: E.window, note: note)
         XCTAssertFalse(removal.failed)
         XCTAssertEqual(removal.removed, 11)
         XCTAssertTrue(destination.stored.isEmpty)
@@ -302,7 +323,7 @@ final class HealthExporterTests: XCTestCase {
         _ = await run()
         let callsBefore = writer.calls.count
         let known = try ledger.allSyncIDs()
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertEqual(result.removed, 11)
         XCTAssertFalse(result.failed)
         XCTAssertTrue(writer.stored.isEmpty)
@@ -428,7 +449,7 @@ final class HealthExporterTests: XCTestCase {
         _ = await run()
         let stepsRows = try ledger.rows(kinds: [.steps], window: E.everything)
         failCall(1)
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertTrue(result.failed)
         XCTAssertEqual(result.removed, 8)
         // Steps failed: their rows and samples stay. Sleep went on: removed from Health and the ledger.
@@ -436,7 +457,7 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertTrue(try ledger.holdsOnlyMarks())
         XCTAssertEqual(writer.samples.map(\.kind), [.steps, .steps, .steps])
         // Trying again removes the rest.
-        let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertEqual(again.removed, 3)
         XCTAssertFalse(again.failed)
         XCTAssertTrue(try ledger.isEmpty())
@@ -447,7 +468,7 @@ final class HealthExporterTests: XCTestCase {
         _ = await run()
         writer.revoke(.sleep)
         let callsBefore = writer.calls.count
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertEqual(result.removed, 3)
         XCTAssertFalse(result.failed)
         // Sleep cannot be deleted by this app any more: it stays in Health, the ledger still knows it, and the
@@ -460,18 +481,36 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertTrue(try ledger.allSyncIDs(kind: .steps).isEmpty)
         // Allowed again: the same removal finishes.
         writer.statuses[.sleep] = .allowed
-        let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertEqual(again.refused, [])
         XCTAssertTrue(writer.stored.isEmpty)
         XCTAssertTrue(try ledger.isEmpty())
     }
 
-    func testRemoveAllOfAKindNeverSentIsNotCalledRefused() async throws {
+    /// This ledger knows nothing of sleep, but an earlier install may have sent some: Health's refusal is said, until a
+    /// removal has taken everything.
+    func testRemoveAllSaysThatAKindItCannotReachMayBeThere() async throws {
         writer.revoke(.sleep)
         _ = await run()
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
-        XCTAssertEqual(result.refused, [])
+        let result = await removeAll()
+        XCTAssertEqual(result.refused, [.sleep])
+        XCTAssertEqual(result.gone, [.steps])
         XCTAssertFalse(result.failed)
+        writer.statuses[.sleep] = .allowed
+        let whole = await removeAll()
+        XCTAssertEqual(whole.gone, E.both)
+        writer.revoke(.sleep)
+        let known = await removeAll()
+        XCTAssertEqual(known.refused, [])
+        // Sent again, that is over.
+        writer.statuses[.sleep] = .allowed
+        let kept = try HealthKept.loadForSending(note, kinds: [.sleep], today: E.d19)
+        XCTAssertFalse(kept.isRemoved(.sleep))
+        XCTAssertTrue(kept.isRemoved(.steps))
+        XCTAssertEqual(try noted(), kept)
+        writer.revoke(.sleep)
+        let again = await removeAll()
+        XCTAssertEqual(again.refused, [.sleep])
     }
 
     // MARK: entries left in Health by Delete all my data (D8)
@@ -498,7 +537,7 @@ final class HealthExporterTests: XCTestCase {
         let zero = E.rows(steps: E.steps.map { SeriesPoint(ts: $0.ts, value: 0) }, nights: [:])
         let kept = try forgetLedger()
         let callsBefore = writer.calls.count
-        for rows in [empty, reread, empty, zero, reread, reread, zero, empty] {
+        for rows in [empty, changed, empty, zero, changed, changed, zero, empty] {
             let report = await run(rows, kept: kept)
             XCTAssertFalse(report.failed)
             XCTAssertEqual(writer.stored, before)
@@ -546,148 +585,284 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertFalse(writer.samples.filter { $0.kind == .steps }.isEmpty)
     }
 
-    private func noteFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("health-kept-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        return folder
+    private var ledgerPath: String { folder.appendingPathComponent("ledger.db").path }
+
+    private func add(_ id: String, _ kind: String, _ day: String, value: Int) throws {
+        let db = try HealthLedger(path: ledgerPath)
+        try db.connection.execute("INSERT INTO health_samples VALUES (?, ?, ?, 1, 2, ?, 4)",
+                                  [.text(id), .text(kind), .text(day), .integer(Int64(value))])
+    }
+
+    private func remember(ledger: Bool, today: RingDay = E.d18) throws {
+        try HealthKept.remember(ledgerPath: ledger ? ledgerPath : nil, note: note, today: today)
     }
 
     func test_D8_theNoteIsTheLastDaySentAndMergesWithAnEarlierOne() throws {
-        let folder = try noteFolder()
-        let note = folder.appendingPathComponent("note"), path = folder.appendingPathComponent("ledger.db").path
-        func kept() throws -> HealthKept { try HealthKept.load(note, today: E.d18) }
-        XCTAssertTrue(try kept().isEmpty)
-        // An empty ledger, or none, leaves nothing to remember.
-        try HealthKept.remember(ledgerPath: path, note: note, today: E.d18)
-        try HealthKept.remember(ledgerPath: nil, note: note, today: E.d18)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
-        // The last day of each kind, not today: a day sent before travelling back counts, and one weeks ago doesn't
-        // hold back what was never sent. A mark counts too.
-        func add(_ id: String, _ kind: String, _ day: String, value: Int) throws {
-            let db = try HealthLedger(path: path)
-            try db.connection.execute("INSERT INTO health_samples VALUES (?, ?, ?, 1, 2, ?, 4)",
-                                      [.text(id), .text(kind), .text(day), .integer(Int64(value))])
-        }
+        XCTAssertTrue(try noted().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "looking writes nothing")
+        // The last day of each kind, not today: a day sent before travelling back counts. A mark counts too.
         try add("a", "steps", "2026-11-01", value: 3)
         try add("b", "steps", "2026-11-19", value: HealthLedger.markValue)
         try add("c", "sleep", "2026-10-20", value: 3)
-        try HealthKept.remember(ledgerPath: path, note: note, today: E.d18)
-        XCTAssertEqual(try kept().through(.steps), E.d19)
-        XCTAssertEqual(try kept().through(.sleep)?.iso, "2026-10-20")
-        // Again after the ledger is gone (a deletion that was cut short), and with a new ledger that ends earlier.
-        try FileManager.default.removeItem(atPath: path)
-        try HealthKept.remember(ledgerPath: nil, note: note, today: E.d18)
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: ledgerPath))
+        try remember(ledger: true)
+        XCTAssertEqual(try noted().through(.steps), E.d19)
+        XCTAssertEqual(try noted().through(.sleep)?.iso, "2026-10-20")
+        XCTAssertEqual(HealthKept.peek(note), try noted())
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: ledgerPath)), bytes)
+        // Again after the ledger is gone (the second pass, or one that was cut short), and with a new ledger that ends
+        // earlier.
+        try FileManager.default.removeItem(atPath: ledgerPath)
+        try remember(ledger: false)
         try add("d", "steps", "2026-11-02", value: 3)
-        try HealthKept.remember(ledgerPath: path, note: note, today: E.d18)
-        XCTAssertEqual(try kept().through(.steps), E.d19)
-        XCTAssertEqual(try kept().through(.sleep)?.iso, "2026-10-20")
-        // A ledger that can't be read: both kinds, two days past today.
-        try Data("not a database, and long enough to be read as one".utf8).write(to: URL(fileURLWithPath: path))
-        try HealthKept.remember(ledgerPath: path, note: note, today: E.d19)
-        for kind in HealthKind.allCases { XCTAssertEqual(try kept().through(kind)?.iso, "2026-11-21") }
-        // Nothing left in Health: the file goes.
-        var last = try kept()
-        last.forget(.steps)
-        last.forget(.sleep)
-        try last.write(note)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["ledger.db"])
-        try last.write(note)
+        try remember(ledger: true)
+        XCTAssertEqual(try noted().through(.steps), E.d19)
+        XCTAssertEqual(try noted().through(.sleep)?.iso, "2026-10-20")
     }
 
-    /// What this app never writes says nothing about the days, so everything is left alone, and that is written down:
-    /// sending goes on after those days. A note that can't be read or written at all stops everything.
+    /// No row says nothing: an earlier install may have sent some, and older versions forgot what Health refused to
+    /// delete. The same for a ledger that is damaged, empty, without its table, a folder or a link. None is changed.
+    func test_D8_withoutARecordEverythingIsLeftAlone() throws {
+        let fm = FileManager.default, url = URL(fileURLWithPath: ledgerPath)
+        let elsewhere = folder.appendingPathComponent("elsewhere.db")
+        try add("a", "steps", "2026-11-01", value: 3)
+        try fm.moveItem(at: url, to: elsewhere)
+        let sibling = try Data(contentsOf: elsewhere)
+        let damage: [(String, () throws -> Void)] = [
+            ("none", {}),
+            ("no rows", { _ = try HealthLedger(path: self.ledgerPath) }),
+            ("not a database", { try Data("not a database, and long enough to be read as one".utf8).write(to: url) }),
+            ("no bytes", { try Data().write(to: url) }),
+            ("no table", { try SQLiteConnection(path: self.ledgerPath).executeScript("CREATE TABLE other (a);") }),
+            ("bad day", { try self.add("a", "steps", "soon", value: 3) }),
+            ("folder", { try fm.createDirectory(at: url.appendingPathComponent("in-it"), withIntermediateDirectories: true) }),
+            ("link", { try fm.createSymbolicLink(at: url, withDestinationURL: elsewhere) }),
+        ]
+        for (name, make) in damage {
+            try? fm.removeItem(at: url)
+            try? fm.removeItem(at: note)
+            try make()
+            let before = try? Data(contentsOf: url)
+            try remember(ledger: name != "none", today: E.d19)
+            for kind in HealthKind.allCases { XCTAssertEqual(try noted().through(kind)?.iso, "2026-11-21", name) }
+            XCTAssertEqual(try? Data(contentsOf: url), before, name)
+            // The next pass, days later and without a ledger, moves nothing.
+            try remember(ledger: false, today: E.d19.adding(days: 5)!)
+            XCTAssertEqual(try noted().through(.steps)?.iso, "2026-11-21", name)
+        }
+        XCTAssertEqual(try Data(contentsOf: elsewhere), sibling)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)), ["ledger.db", "elsewhere.db", "health-kept.json"])
+    }
+
+    /// Entries of an install before this one, no record of them, and sleep not allowed: deleted on the phone only, then
+    /// sending with an empty history.
+    func test_D8_entriesWithoutARecordSurviveTheFirstExportAfterADeletion() async throws {
+        _ = await run()
+        let before = writer.stored
+        ledger = try HealthLedger.inMemory()
+        writer.revoke(.sleep)
+        try remember(ledger: false, today: E.d19)
+        writer.statuses[.sleep] = .allowed
+        let kept = try HealthKept.loadForSending(note, kinds: E.both, today: E.d19)
+        let report = await run(E.rows(steps: [], nights: [:]), kept: kept)
+        XCTAssertFalse(report.failed)
+        XCTAssertEqual(writer.stored, before)
+    }
+
+    /// Everything was removed first: the deletion that follows holds nothing back, in none of its passes.
+    func test_D8_afterAWholeRemovalNothingIsHeldBack() async throws {
+        _ = await run()
+        let result = await removeAll()
+        XCTAssertEqual(result.gone, E.both)
+        for _ in 0..<2 { try remember(ledger: false) }
+        for kind in HealthKind.allCases {
+            XCTAssertNil(try noted().through(kind))
+            XCTAssertTrue(try noted().isRemoved(kind))
+        }
+        // Unless the record can't be read: then nobody knows what was sent since.
+        try Data().write(to: URL(fileURLWithPath: ledgerPath))
+        try remember(ledger: true, today: E.d19)
+        XCTAssertEqual(try noted().through(.sleep)?.iso, "2026-11-21")
+    }
+
+    /// What this app never writes is replaced by a note that leaves everything alone, up to the later of two days from
+    /// now and the days that can still be made out.
     func test_D8_aNoteThatMakesNoSenseLeavesEverythingAlone() throws {
-        let folder = try noteFolder(), note = folder.appendingPathComponent("note")
+        let long = "{\"version\":1,\"steps\":\"2026-11-18\"}" + String(repeating: " ", count: 5000)
         for text in ["", "{}", "[]", "{\"version\":1}", "{\"version\":2,\"steps\":\"2026-11-18\"}", "{\"steps\":\"2026-11-18\"}",
-                     "{\"version\":1,\"steps\":\"soon\",\"sleep\":\"2026-11-18\"}"] {
+                     "{\"version\":1,\"steps\":\"soon\",\"sleep\":\"2026-11-18\"}", "{\"version\":1,\"steps\":\"2026-11-18\",\"sleeep\":\"2026-11-18\"}",
+                     "{\"version\":1,\"older\":[\"naps\"]}", "{\"version\":1,\"removed\":[\"steps\"],\"steps\":\"2026-11-18\"}", long] {
             try Data(text.utf8).write(to: note)
+            XCTAssertNil(HealthKept.peek(note), text)
             for _ in 0..<2 {
-                let kept = try HealthKept.load(note, today: E.d19)
+                let kept = try noted()
                 for kind in HealthKind.allCases { XCTAssertEqual(kept.through(kind)?.iso, "2026-11-21", text) }
             }
             // Written once: the days don't move on with every look.
             XCTAssertEqual(try HealthKept.load(note, today: E.d19.adding(days: 9)!).through(.steps)?.iso, "2026-11-21")
             // Also when a deletion finds it with no ledger left.
             try Data(text.utf8).write(to: note)
-            try HealthKept.remember(ledgerPath: nil, note: note, today: E.d19)
-            XCTAssertEqual(try HealthKept.load(note, today: E.d19).through(.sleep)?.iso, "2026-11-21", text)
+            try remember(ledger: false, today: E.d19)
+            XCTAssertEqual(try noted().through(.sleep)?.iso, "2026-11-21", text)
         }
-        // A folder has the note's name.
-        try FileManager.default.removeItem(at: note)
-        try FileManager.default.createDirectory(at: note.appendingPathComponent("in-it"), withIntermediateDirectories: true)
-        XCTAssertThrowsError(try HealthKept.load(note, today: E.d19))
-        XCTAssertThrowsError(try HealthKept.remember(ledgerPath: nil, note: note, today: E.d19))
+        // A later day it can make out stays: the clock may have been set back since.
+        try Data("{\"version\":1,\"steps\":\"2027-03-01\",\"sleeep\":\"2026-11-18\"}".utf8).write(to: note)
+        XCTAssertEqual(try noted().through(.steps)?.iso, "2027-03-01")
+        XCTAssertEqual(try noted().through(.sleep)?.iso, "2026-11-21")
+    }
+
+    /// A folder or a link has the note's name, or its staging file's: no pass gets stuck, and nothing outside changes.
+    func test_D8_aFolderInPlaceOfTheNoteIsReplaced() throws {
+        let fm = FileManager.default, new = note.appendingPathExtension("new")
+        let other = folder.appendingPathComponent("other.json")
+        try Data("{}".utf8).write(to: other)
+        for link in [false, true] {
+            for places in [[note!], [new], [note!, new]] {
+                for place in places {
+                    try? fm.removeItem(at: place)
+                    if link {
+                        try fm.createSymbolicLink(at: place, withDestinationURL: other)
+                    } else {
+                        try fm.createDirectory(at: place.appendingPathComponent("in-it"), withIntermediateDirectories: true)
+                    }
+                }
+                if places == [new] { try? fm.removeItem(at: note) }
+                for _ in 0..<3 { try remember(ledger: false, today: E.d19) }
+                for kind in HealthKind.allCases { XCTAssertEqual(try noted().through(kind)?.iso, "2026-11-21") }
+                XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)), ["health-kept.json", "other.json"])
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: other), Data("{}".utf8))
+        // Cut short between the two names: the staging file is the note.
+        let kept = try noted()
+        try fm.moveItem(at: note, to: new)
+        XCTAssertEqual(try HealthKept.load(note, today: E.d19.adding(days: 30)!), kept)
+        XCTAssertFalse(fm.fileExists(atPath: new.path))
+    }
+
+    /// A note that may not be on the disk is a failure, at each of the times it waits for the disk.
+    func test_D8_aNoteThatMayNotBeOnTheDiskIsAFailure() throws {
+        var kept = HealthKept()
+        kept.keep(.steps, through: E.d18)
+        for failing in 1...2 {
+            var calls = 0
+            XCTAssertThrowsError(try kept.write(note, flush: { _ in calls += 1; return calls != failing }))
+            XCTAssertEqual(calls, failing)
+        }
+        try kept.write(note)
+        XCTAssertThrowsError(try HealthKept().write(note, flush: { _ in false }))
+        // A full flush that failed is not made good by a plain one, unless the disk has no full one.
+        for (code, works) in [(EIO, false), (ENOSPC, false), (ENOTSUP, true)] {
+            var plain = 0
+            let done = DiskFlush.flush(0, full: { _ in errno = code; return -1 }, plain: { _ in plain += 1; return 0 })
+            XCTAssertEqual(done, works)
+            XCTAssertEqual(plain, works ? 1 : 0)
+        }
+        XCTAssertFalse(DiskFlush.flush(0, full: { _ in errno = ENOTSUP; return -1 }, plain: { _ in -1 }))
     }
 
     /// Sleep was left in Health by an earlier deletion and Health no longer allows it. The new ledger knows nothing of
     /// it, the note does: the next deletion is told.
     func test_D8_whatAnEarlierDeletionLeftCountsAsRefused() async throws {
-        let note = try noteFolder().appendingPathComponent("note")
         _ = await run()
-        let kept = try forgetLedger()
-        try kept.write(note)
+        try forgetLedger().write(note)
         writer.revoke(.sleep)
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
+        let result = await removeAll()
         XCTAssertEqual(result.refused, [.sleep])
         XCTAssertEqual(result.gone, [.steps])
         XCTAssertFalse(result.failed)
-        let left = try HealthKept.load(note, today: E.d19)
-        XCTAssertNil(left.through(.steps))
-        XCTAssertEqual(left.through(.sleep), E.d19)
+        XCTAssertNil(try noted().through(.steps))
+        XCTAssertEqual(try noted().through(.sleep), E.d19)
         writer.statuses[.sleep] = .allowed
-        let again = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
+        let again = await removeAll()
         XCTAssertEqual(again.gone, E.both)
         XCTAssertTrue(writer.stored.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
+        XCTAssertNil(try noted().through(.sleep))
     }
 
-    /// The entries are gone but the note can't be removed: said as a failure, since it would hold exports back.
-    func test_D8_aNoteThatCannotBeUpdatedIsAFailure() async throws {
-        let note = try noteFolder().appendingPathComponent("note")
-        try FileManager.default.createDirectory(at: note.appendingPathComponent("in-it"), withIntermediateDirectories: true)
-        writer.revoke(.sleep)
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
-        XCTAssertTrue(result.failed)
-        XCTAssertEqual(result.refused, [.sleep], "a note that can't be read counts as naming both")
-    }
-
-    /// Only the known identifiers could be deleted. That stays known over a restart and a refusal, until a delete by
-    /// source has worked, and what is still wanted is sent again afterwards.
-    func test_D8_aRemovalByIdentifiersStaysUnresolvedUntilItIsWhole() async throws {
+    /// Without a note nothing would know what a removal left, so none starts.
+    func test_D8_aNoteThatCannotBeWrittenStopsTheRemoval() async throws {
         _ = await run()
-        let old = HealthSample(syncID: "roshiring.steps.2026-08-01T08:00", kind: .steps, day: RingDay(iso: "2026-08-01")!,
-                               start: 1, end: 901, steps: 10, version: 1)
-        writer.seed([old])
-        writer.byIDOnly = true
-        for _ in 0..<2 {
-            let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
-            XCTAssertFalse(result.failed)
-            XCTAssertEqual(result.byIDOnly, E.both)
-            XCTAssertEqual(result.gone, [])
-            XCTAssertEqual(writer.samples, [old])
+        let before = writer.stored, calls = writer.calls.count
+        note = folder.appendingPathComponent("not-there/health-kept.json")
+        let result = await removeAll()
+        XCTAssertTrue(result.failed)
+        XCTAssertEqual(result.gone, [])
+        XCTAssertEqual(writer.stored, before)
+        XCTAssertEqual(writer.calls.count, calls)
+    }
+
+    private var old: HealthSample {
+        HealthSample(syncID: "roshiring.steps.2026-08-01T08:00", kind: .steps, day: RingDay(iso: "2026-08-01")!,
+                     start: 1, end: 901, steps: 10, version: 1)
+    }
+
+    /// Only the known identifiers could be deleted. That stays known over a restart, a new ledger and a refusal, until a
+    /// delete by source has worked. Without a row in the ledger too: the entries can be an earlier install's.
+    func test_D8_aRemovalByIdentifiersStaysUnresolvedUntilItIsWhole() async throws {
+        for way in [FakeHealthWriter.BySource.findsNothing, .fails] {
+            for knowsThem in [true, false] {
+                try? FileManager.default.removeItem(at: note)
+                ledger = try HealthLedger.inMemory()
+                writer = FakeHealthWriter()
+                high = MemoryHighWater(writer: writer)
+                _ = await run()
+                if !knowsThem { ledger = try HealthLedger.inMemory() }
+                writer.seed([old])
+                writer.bySource = way
+                for _ in 0..<3 {
+                    let result = await removeAll()
+                    XCTAssertFalse(result.failed)
+                    XCTAssertEqual(result.byIDOnly, E.both)
+                    XCTAssertEqual(result.gone, [])
+                    XCTAssertEqual(writer.samples, [old])
+                    ledger = try HealthLedger.inMemory()   // also with its marks gone
+                }
+                writer.revoke(.steps)
+                let refused = await removeAll()
+                XCTAssertEqual(refused.refused, [.steps])
+                XCTAssertEqual(refused.byIDOnly, [.sleep])
+                writer.statuses[.steps] = .allowed
+                // Deleted on the phone only: still known afterwards.
+                try remember(ledger: false)
+                XCTAssertTrue(try noted().mayHoldOlder(.steps) && noted().mayHoldOlder(.sleep))
+                writer.bySource = .works
+                let whole = await removeAll()
+                XCTAssertEqual(whole.gone, [.steps])
+                XCTAssertTrue(writer.stored.isEmpty)
+                XCTAssertTrue(try noted().isRemoved(.steps))
+            }
         }
+    }
+
+    /// Sending turned on again after such a removal: everything still wanted is back.
+    func test_D8_afterARemovalByIdentifiersSendingWritesEverythingAgain() async throws {
+        _ = await run()
+        writer.bySource = .findsNothing
+        let result = await removeAll()
+        XCTAssertEqual(result.byIDOnly, E.both)
         XCTAssertTrue(try ledger.holdsOnlyMarks())
         XCTAssertFalse(try ledger.isEmpty())
-        writer.revoke(.steps)
-        let refused = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
-        XCTAssertEqual(refused.refused, [.steps])
-        writer.statuses[.steps] = .allowed
-        writer.byIDOnly = false
-        // Sending turned on again instead: everything still wanted is back.
         _ = await run()
-        XCTAssertEqual(E.content(writer.samples.filter { $0 != old }), E.content(E.wanted(E.base).samples))
-        let whole = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
-        XCTAssertEqual(whole.gone, E.both)
-        XCTAssertTrue(writer.stored.isEmpty)
-        XCTAssertTrue(try ledger.isEmpty())
+        XCTAssertEqual(E.content(writer.samples), E.content(E.wanted(E.base).samples))
+    }
+
+    /// A failure says nothing new about a kind this app has no trace of: the next try that finds nothing ends it.
+    func test_D8_aFailureOfAKindWithoutATraceLeavesNoDoubt() async throws {
+        failCall(1)
+        let failed = await removeAll()
+        XCTAssertTrue(failed.failed)
+        XCTAssertFalse(try noted().mayHoldOlder(.steps))
+        let next = await removeAll()
+        XCTAssertEqual(next.gone, E.both)
+        XCTAssertEqual(next.byIDOnly, [])
     }
 
     /// A stop after Health deleted and before the ledger knows: the next export writes again what it still wants.
     func testARemovalCutShortLeavesNothingTheLedgerWronglyCallsSent() async throws {
         _ = await run()
         failCall(1, applying: true)
-        let cut = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let cut = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertTrue(cut.failed)
         writer.failOnCall = nil
         _ = await run()
@@ -1018,7 +1193,7 @@ final class HealthExporterTests: XCTestCase {
         _ = await run()
         let sent = try ledger.allSyncIDs()
         try failLedgerDeletes()
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window)
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer, window: E.window, note: note)
         XCTAssertTrue(result.failed)
         XCTAssertEqual(result.removed, 11)
         XCTAssertTrue(writer.stored.isEmpty)
