@@ -318,32 +318,31 @@ final class PromiseDisplayTests: XCTestCase {
     }
 
     /// The app was stopped after hiding the entry and before asking for the widget to be drawn, so the old
-    /// scores are still on screen while the entry already matches. The next launch asks once.
-    func test_P2_anEntryHiddenBeforeAStopIsDrawnAtTheNextOpening() {
-        for clockChanged in [false, true] {
-            var refresh = WidgetRefresh()
-            XCTAssertFalse(refresh.published(.unchanged, hidden: true))   // a background launch asks for nothing
-            let opened = refresh.update(foreground: true, hidden: true, clockReload: clockChanged)
-            XCTAssertTrue(opened.publish)
-            XCTAssertFalse(opened.reload)
-            XCTAssertTrue(refresh.published(.unchanged, hidden: true))
-            XCTAssertFalse(refresh.published(.unchanged, hidden: true))   // the summary's own publish
-            XCTAssertFalse(refresh.update(foreground: true, hidden: true, clockReload: false).publish)
+    /// scores are still on screen while the entry already matches. The next launch asks once, as soon as it finds the
+    /// entry hidden, also in the background and when nobody opens the app.
+    func test_P2_anEntryHiddenBeforeAStopIsDrawnAtTheNextLaunch() {
+        let safe: [WidgetWrite.Outcome] = [.unchanged, .written, .removed]
+        for (first, failures, clockChanged) in safe.flatMap({ o in (0...2).flatMap { n in [false, true].map { (o, n, $0) } } }) {
+            for opensAfter in 0...4 {   // publishes in the background before the app is opened
+                var refresh = WidgetRefresh(), requests = 0
+                func publish(_ outcome: WidgetWrite.Outcome) { if refresh.published(outcome, hidden: true) { requests += 1 } }
+                let outcomes = Array(repeating: WidgetWrite.Outcome.failed, count: failures) + [first, .unchanged, .unchanged]
+                for (n, outcome) in outcomes.enumerated() {
+                    if n == opensAfter {
+                        let opened = refresh.update(foreground: true, hidden: true, clockReload: clockChanged)
+                        XCTAssertTrue(opened.publish)
+                        XCTAssertFalse(opened.reload)
+                    }
+                    publish(outcome)
+                    XCTAssertEqual(requests, n < failures ? 0 : 1, "\(first) \(failures) \(opensAfter) \(n)")
+                    XCTAssertFalse(refresh.update(foreground: false, hidden: true, clockReload: clockChanged).reload)
+                }
+            }
         }
-        // Written or removed at the opening: that one request is enough.
-        for outcome in [WidgetWrite.Outcome.written, .removed] {
-            var refresh = WidgetRefresh()
-            _ = refresh.update(foreground: true, hidden: true, clockReload: false)
-            XCTAssertTrue(refresh.published(outcome, hidden: true))
-            XCTAssertFalse(refresh.published(.unchanged, hidden: true))
-        }
-        // Not hidden and not removed: nothing until the entry is confirmed hidden, then once.
+        // The scores were shown first in this launch: hiding them asks once, by its own write.
         var refresh = WidgetRefresh()
-        _ = refresh.update(foreground: true, hidden: true, clockReload: false)
-        XCTAssertFalse(refresh.published(.failed, hidden: true))
-        XCTAssertTrue(refresh.update(foreground: true, hidden: true, clockReload: false).publish)
-        XCTAssertFalse(refresh.published(.failed, hidden: true))
-        XCTAssertTrue(refresh.published(.unchanged, hidden: true))
+        XCTAssertFalse(refresh.published(.unchanged, hidden: false))
+        XCTAssertTrue(refresh.published(.written, hidden: true))
         XCTAssertFalse(refresh.published(.unchanged, hidden: true))
     }
 
