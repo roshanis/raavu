@@ -1,3 +1,4 @@
+import RingDiaryCore
 import SwiftUI
 
 /// Raavu (docs/IPHONE.md). Step 1: shows the scores and morning note that the Mac worked out,
@@ -11,8 +12,13 @@ struct RingDiaryApp: App {
     /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// The person's pick of units; nil until they pick.
+    @AppStorage(UnitSystem.storageKey) private var pickedUnits: String?
+    /// The phone's own units, looked at again on coming back: they count while nothing is picked.
+    @State private var phoneUnits = UnitSystem.phoneDefault
 
     init() {
+        ClockText.followPhone()
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
         // early so iOS can hand back a pending connect (state restoration).
         RingSyncModel.shared.start()
@@ -21,11 +27,14 @@ struct RingDiaryApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .environment(\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))
                 .environmentObject(model)
                 .environmentObject(ring)
                 .environmentObject(health)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        ClockText.followPhone()   // the 24-Hour Time switch may have changed
+                        if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
                         model.reload()
                         ring.appBecameActive()
                     }
@@ -34,6 +43,19 @@ struct RingDiaryApp: App {
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
             await RingSyncModel.shared.backgroundRefresh()
         }
+    }
+}
+
+private struct UnitsKey: EnvironmentKey {
+    static let defaultValue = UnitSystem.metric
+}
+
+extension EnvironmentValues {
+    /// The units on screen, worked out in one place (RingDiaryApp) and handed to every screen and sheet, so a
+    /// change of the phone's units reaches them all without making a screen again.
+    var units: UnitSystem {
+        get { self[UnitsKey.self] }
+        set { self[UnitsKey.self] = newValue }
     }
 }
 

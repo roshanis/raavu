@@ -11,7 +11,7 @@ struct ScorePointsRequest: Identifiable {
     let color: Color
     /// "Your usual is 79, the middle of your last 28 scored days.", when there is a usual.
     let usual: UsualComparison?
-    /// The score's one-line reason, as its card has it.
+    /// The score's one-line reason, with its times as stored: the sheet shows them on the phone's clock.
     let insight: String
 }
 
@@ -64,7 +64,7 @@ struct ScorePointsSheet: View {
                 .accessibilityElement(children: .combine)
                 VStack(alignment: .leading, spacing: Space.s) {
                     Text(points.summary)
-                    if !request.insight.isEmpty { Text(request.insight) }
+                    if !request.insight.isEmpty { Text(ClockText.inText(request.insight)) }
                 }
                 .font(DashFont.body)
                 .foregroundStyle(Ink.secondary)

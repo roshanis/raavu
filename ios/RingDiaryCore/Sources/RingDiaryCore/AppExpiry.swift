@@ -67,7 +67,7 @@ public enum AppExpiry {
     public static func when(_ date: Date, calendar: Calendar, locale: Locale) -> String {
         formatterCache.lock.lock()
         defer { formatterCache.lock.unlock() }
-        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(calendar.timeZone.secondsFromGMT(for: date))|\(locale.identifier)"
+        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(calendar.timeZone.secondsFromGMT(for: date))|\(locale.identifier)|\(ClockText.style)"
         let f: DateFormatter
         if let made = formatterCache.whenFormatters[key] {
             f = made
@@ -76,8 +76,8 @@ public enum AppExpiry {
             f.calendar = calendar
             f.timeZone = calendar.timeZone
             f.locale = locale
-            // HH: always the 24-hour clock, as every other time in the app ("synced 07:42").
-            f.setLocalizedDateFormatFromTemplate("EEE d MMM HH:mm")
+            // The clock every other time in the app uses ("synced 07:42").
+            f.setLocalizedDateFormatFromTemplate(ClockText.style == .hours12 ? "EEE d MMM h:mm a" : "EEE d MMM HH:mm")
             formatterCache.whenFormatters[key] = f
         }
         return f.string(from: date)
@@ -112,10 +112,10 @@ public enum AppExpiry {
                 f.calendar = calendar
                 f.timeZone = calendar.timeZone
                 f.locale = Locale(identifier: "en_US_POSIX")
-                f.dateFormat = "HH:mm"   // the 24-hour clock, as every other time in the app
+                f.dateFormat = "HH:mm"   // `ClockText` turns it into the phone's clock
                 formatterCache.hourMinuteFormatters[key] = f
             }
-            return f.string(from: exp)
+            return ClockText.shown(f.string(from: exp))
         }()
         let expDay = calendar.startOfDay(for: exp)
         var out: [Warning] = []

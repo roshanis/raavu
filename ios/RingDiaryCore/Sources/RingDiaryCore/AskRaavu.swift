@@ -197,7 +197,7 @@ public enum AskRaavu {
     }
 
     static func clock(_ minute: Int) -> String {
-        String(format: "%02d:%02d", minute / 60, minute % 60)
+        ClockText.minute(minute)
     }
 
     static func average(_ values: [Int]) -> Int {

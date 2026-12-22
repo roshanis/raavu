@@ -13,11 +13,10 @@ struct TrendsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @Environment(\.units) private var unitSystem
     @State var range = 7
     @State var scrolled = false
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
     /// starts only then). A struct, because a mixed array literal would not be Equatable.
@@ -485,7 +484,8 @@ struct WeekendSleepCard: View {
 struct DataCoverageCard: View {
     let trends: [TrendDay]
     let throughISO: String
-    @State private var selectedCell: CoverageCell? = nil
+    @Environment(\.units) private var unitSystem
+    @State private var selectedID: CoverageCell.ID? = nil
 
     private var grid: CoverageGrid {
         let inputs = trends.map { d in
@@ -499,7 +499,8 @@ struct DataCoverageCard: View {
                 temperature: d.temp
             )
         }
-        return DataCoverageCalendar.build(days: inputs, throughISO: throughISO, windowDays: 7)
+        return DataCoverageCalendar.build(days: inputs, throughISO: throughISO, windowDays: 7,
+                                          units: unitSystem)
     }
 
     private func dotColor(_ state: CoverageState) -> Color {
@@ -535,13 +536,13 @@ struct DataCoverageCard: View {
                                 .gridColumnAlignment(.leading)
                             ForEach(row.cells) { cell in
                                 Button {
-                                    selectedCell = (selectedCell?.id == cell.id) ? nil : cell
+                                    selectedID = selectedID == cell.id ? nil : cell.id
                                 } label: {
                                     Circle()
                                         .fill(dotColor(cell.state))
                                         .frame(width: 14, height: 14)
                                         .overlay {
-                                            if selectedCell?.id == cell.id {
+                                            if selectedID == cell.id {
                                                 Circle().stroke(Ink.primary, lineWidth: 1.5)
                                             }
                                         }
@@ -553,7 +554,7 @@ struct DataCoverageCard: View {
                         }
                     }
                 }
-                if let cell = selectedCell {
+                if let cell = g.cell(id: selectedID) {
                     Text(cell.explanation)
                         .font(DashFont.caption)
                         .foregroundStyle(Ink.primary)

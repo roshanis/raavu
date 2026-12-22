@@ -307,7 +307,7 @@ final class RingSyncModel: ObservableObject {
         if !isSyncing, let store { databaseOK = await store.integrityOK() }
         let facts = SetupCheck.Facts(ringChosen: hasRing, problem: syncProblem, log: log, databaseOK: databaseOK,
                                      databaseOpened: store != nil, backupFolderChosen: backups.hasFolder,
-                                     lastBackupAt: backups.lastBackupAt)
+                                     lastBackupAt: backups.lastBackupAt, loggingIsOn: loggingIsOn)
         return SetupCheck.lines(facts, now: now)
     }
 
@@ -916,6 +916,7 @@ final class RingSyncModel: ObservableObject {
     /// range is never connected again and again).
     func planAutomaticSync() {
         guard !isDemo else { return }
+        ClockText.followPhone()   // a background run may write notifications before the app is next opened
         planReminders()
         planWeekReminders()
         planExpiryWarnings()

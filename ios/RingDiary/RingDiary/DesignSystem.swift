@@ -688,7 +688,7 @@ func clockLabels(_ values: [Date]) -> some AxisContent {
 func clockAxis(every hours: Int, domain: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText) -> some AxisContent {
     let lines = NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)
     let labels = thinnedLabels(lines, positions: lines.map { AxisThinning.position($0, in: domain) },
-                               names: ["00:00"], chartWidth: chartWidth, text: text)
+                               names: lines.map(DashboardDates.clock), chartWidth: chartWidth, text: text)
     AxisMarks(values: lines) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
@@ -708,7 +708,7 @@ func nightClockAxis(every hours: Int, domain: ClosedRange<Date>, labelRoom: Doub
                     text: AxisText) -> some AxisContent {
     let room = NightAxis.labels(every: hours, domain: domain, calendar: DashboardDates.calendar, labelRoom: labelRoom)
     let labels = thinnedLabels(room, positions: room.map { AxisThinning.position($0, in: domain) },
-                               names: ["00:00"], chartWidth: chartWidth, text: text)
+                               names: room.map(DashboardDates.clock), chartWidth: chartWidth, text: text)
     AxisMarks(values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)) { _ in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             .foregroundStyle(Surface.hairline)
@@ -814,5 +814,5 @@ func compactCount(_ v: Double) -> String {
 /// A clock time "14:20" for a chart position on the ring's clock (see DashboardDates).
 func ringClockMinute(_ date: Date) -> String {
     let c = DashboardDates.calendar.dateComponents([.hour, .minute], from: date)
-    return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    return ClockText.minute((c.hour ?? 0) * 60 + (c.minute ?? 0))
 }

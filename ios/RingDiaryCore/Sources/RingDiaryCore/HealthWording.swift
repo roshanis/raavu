@@ -2,7 +2,7 @@ import Foundation
 
 /// Every text for sending the ring's sleep and steps to Apple Health: the card on the Ring tab, the
 /// note about steps, the Remove confirmation, the two usage texts and the About sentence. Wellness
-/// wording only. Times are on the 24-hour clock (`AutoSyncPolicy.clock`); a day is written as the
+/// wording only. Times are as `ClockText` shows them; a day is written as the
 /// Nights list writes it (`DashboardWording.longDay`).
 public enum HealthWording {
     // MARK: the card

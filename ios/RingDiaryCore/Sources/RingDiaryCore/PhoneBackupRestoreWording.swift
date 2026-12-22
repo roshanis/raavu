@@ -1,5 +1,5 @@
 // RingDiaryCore: wording for Ring tab > Your backups > Restore from a backup.
-// Wellness wording only, no em-dashes, 24-hour times.
+// Wellness wording only, no em-dashes.
 import Foundation
 
 public enum PhoneBackupRestoreWording {

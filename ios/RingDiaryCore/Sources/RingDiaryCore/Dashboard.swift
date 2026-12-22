@@ -176,7 +176,13 @@ public enum DashboardWording {
         return hour < dayEndHour
     }
 
-    /// The Activity card's line under today's steps: "As of 07:42" (24-hour, as every time in the app).
+    /// The "Yours" line of a score's explainer: "Today: 82 out of 100 · Good", and for today's Activity when its
+    /// steps were read, " · as of 7:42 AM". The card words it while it draws, so it follows the phone's clock.
+    public static func yours(_ score: String, asOf read: Date?, timeZone: TimeZone = .current) -> String {
+        score + (read.map { " · as of " + RingWording.hourMinute($0, timeZone: timeZone) } ?? "")
+    }
+
+    /// The Activity card's line under today's steps: "As of 07:42".
     public static func stepsAsOf(_ time: String) -> String {
         "As of " + time
     }
@@ -314,13 +320,13 @@ public enum DashboardWording {
 
     /// "23:10 → 07:02"
     public static func sleepWindow(start: String, end: String) -> String? {
-        guard let a = WallClock.clock(start), let b = WallClock.clock(end) else { return nil }
+        guard let a = WallClock.shown(start), let b = WallClock.shown(end) else { return nil }
         return "\(a) → \(b)"
     }
 
     /// "Lowest 52 bpm at 03:10"
     public static func lowestHeartRate(_ bpm: Double, at iso: String) -> String {
-        "Lowest \(number(bpm, decimals: 0))\u{00A0}bpm" + (WallClock.clock(iso).map { " at \($0)" } ?? "")
+        "Lowest \(number(bpm, decimals: 0))\u{00A0}bpm" + (WallClock.shown(iso).map { " at \($0)" } ?? "")
     }
 
     // MARK: activity
@@ -341,14 +347,14 @@ public enum DashboardWording {
     public static func busiestHour(_ hourly: [Int]) -> String {
         guard let top = hourly.max(), top > 0, let h = hourly.firstIndex(of: top) else { return "No steps recorded" }
         let total = hourly.reduce(0, +)
-        return "\(Wording.steps(total) ?? "0") steps. Most in the hour from \(String(format: "%02d:00", h)): \(Wording.steps(top) ?? "0")"
+        return "\(Wording.steps(total) ?? "0") steps. Most in the hour from \(ClockText.hour(h)): \(Wording.steps(top) ?? "0")"
     }
 
     /// The steps-per-hour chart's title value: "busiest 10:00 · 962", from the same hours as
     /// `busiestHour`. Nil when no steps were recorded.
     public static func busiestTitle(_ hourly: [Int]) -> String? {
         guard let top = hourly.max(), top > 0, let h = hourly.firstIndex(of: top) else { return nil }
-        return "busiest \(String(format: "%02d:00", h)) · \(Wording.steps(top) ?? "0")"
+        return "busiest \(ClockText.hour(h)) · \(Wording.steps(top) ?? "0")"
     }
 
     // MARK: numbers
@@ -560,11 +566,16 @@ public struct VitalComparison: Equatable, Sendable {
     /// What VoiceOver reads for one column of the vitals strip, one sentence: "Resting heart rate 52 bpm,
     /// 3 bpm below your 14-day average 55.", "Heart rate variability 42 ms, still learning your 14-day
     /// average." or "Blood oxygen, no reading yet."
-    public static func spoken(_ kind: VitalKind, value: Double?, mean: Double?, sd: Double?) -> String {
+    /// The skin temperature, its average and the difference are in `units`, as the screen shows them.
+    public static func spoken(_ kind: VitalKind, value: Double?, mean: Double?, sd: Double?,
+                              units: UnitSystem = .metric) -> String {
         guard let v = value else { return "\(kind.spokenName), no reading yet." }
-        let reading = "\(kind.spokenName) \(DashboardWording.number(v, decimals: kind.decimals))\(kind.unitSuffix)"
+        let inFahrenheit = kind == .temperature && units == .imperial
+        let reading = "\(kind.spokenName) " + (inFahrenheit ? UnitFormatting.temperature(celsius: v, system: units)
+            : "\(DashboardWording.number(v, decimals: kind.decimals))\(kind.unitSuffix)")
         guard mean != nil else { return reading + ", still learning your 14-day average." }
-        let text = compare(kind, value: v, mean: mean, sd: sd).text
+        let text = inFahrenheit ? UnitFormatting.temperatureComparisonLine(valueC: v, meanC: mean, system: units)
+            : compare(kind, value: v, mean: mean, sd: sd).text
         let lowered: String = text.prefix(1).lowercased() + String(text.dropFirst())
         return "\(reading), \(lowered)."
     }

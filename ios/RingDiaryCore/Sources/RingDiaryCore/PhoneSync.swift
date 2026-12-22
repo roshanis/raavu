@@ -353,9 +353,9 @@ public struct AutoSyncPolicy: Sendable {
         return AutoSyncPolicy(wakeMinute: wake, reminderMinute: wake + 60, calendar: calendar)
     }
 
-    /// "06:30": a minute of the day on the 24-hour clock, like every other time in the app.
+    /// "06:30": a minute of the day as shown (`ClockText`), like every other time in the app.
     public static func clock(_ minute: Int) -> String {
-        String(format: "%02d:%02d", minute / 60, minute % 60)
+        ClockText.minute(minute)
     }
 
     // MARK: times of day
@@ -677,12 +677,12 @@ public enum RingWording {
         "From your ring · " + hourMinute(syncedAt, timeZone: timeZone)
     }
 
-    /// "07:42" in `timeZone`, 24-hour, as the Mac writes times.
+    /// "07:42" in `timeZone`, as shown (`ClockText`).
     public static func hourMinute(_ date: Date, timeZone: TimeZone = .current) -> String {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = timeZone
         let parts = c.dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        return ClockText.minute((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
     }
 
     /// "Last synced 07:42 · ring 76%", "Last synced yesterday 21:10", and an older day in the phone's own

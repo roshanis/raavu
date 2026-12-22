@@ -21,7 +21,8 @@ struct RingScreen: View {
     /// The open picker is for one backup file to restore from, not for a folder.
     @State var pickerIsForRestore = false
     @State var scrolled = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @Environment(\.units) private var unitSystem
+    @AppStorage(UnitSystem.storageKey) private var pickedUnits: String?
     @AppStorage(DisplayPreferences.compactDashboardKey) private var compactDashboard = false
     @AppStorage(CardFolding.enabledKey) private var foldCards = true
     @AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false
@@ -104,7 +105,9 @@ struct RingScreen: View {
                     SetupCheckSection()
 
                     Section {
-                        Picker("Units", selection: $unitSystemRaw) {
+                        // The units in use, so one row is always picked; written only when the person picks.
+                        Picker("Units", selection: Binding(get: { unitSystem.rawValue },
+                                                           set: { pickedUnits = $0 })) {
                             ForEach(UnitSystem.allCases, id: \.rawValue) { unit in
                                 Text(unit.label).tag(unit.rawValue)
                             }
@@ -163,6 +166,9 @@ struct RingScreen: View {
                 // The same 16pt sides and 20pt between cards as Today and Trends, so the card edges don't
                 // jump between tabs.
                 .contentMargins(.horizontal, Space.l, for: .scrollContent)
+                // The same room under the last card as on Today and Trends, so the floating tab bar never
+                // sits on its last lines.
+                .contentMargins(.bottom, Space.xxl + Space.xl, for: .scrollContent)
                 .listSectionSpacing(Space.xl)
                 .scrollContentBackground(.hidden)
                 .background(Surface.page)
@@ -252,7 +258,7 @@ struct RingStatusHeader: View {
 
     /// "at 05:00" today, "at 15 Nov 05:00" on another day.
     func whenLine(_ iso: String) -> String? {
-        guard let clock = WallClock.clock(iso) else { return nil }
+        guard let clock = WallClock.shown(iso) else { return nil }
         let day = String(iso.prefix(10))
         if day == String(WallClock.isoMinute(Date()).prefix(10)) { return "at " + clock }
         return "at \(DashboardWording.shortDate(day)) \(clock)"

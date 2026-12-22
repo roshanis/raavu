@@ -37,9 +37,12 @@ public enum SetupCheck {
         /// A folder for Your backups was chosen, and when the last copy was saved in it.
         public var backupFolderChosen: Bool
         public var lastBackupAt: Date?
+        /// The ring confirmed every logging setting chosen in the app: nil before a sync has read them.
+        /// False is not "off". It also covers a setting just changed here, and one the ring didn't answer for.
+        public var loggingIsOn: Bool?
 
         public init(ringChosen: Bool, problem: SyncProblem?, log: PhoneSyncLog, databaseOK: Bool?,
-                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?) {
+                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?, loggingIsOn: Bool?) {
             self.ringChosen = ringChosen
             self.problem = problem
             self.log = log
@@ -47,6 +50,7 @@ public enum SetupCheck {
             self.databaseOpened = databaseOpened
             self.backupFolderChosen = backupFolderChosen
             self.lastBackupAt = lastBackupAt
+            self.loggingIsOn = loggingIsOn
         }
     }
 
@@ -57,18 +61,69 @@ public enum SetupCheck {
     public static let backupLate: TimeInterval = 7 * 24 * 3600
 
     public static func lines(_ facts: Facts, now: Date) -> [Line] {
-        [ring(facts), link(facts, now: now), database(facts), backups(facts, now: now)]
+        [ring(facts), link(facts, now: now), logging(facts), database(facts), backups(facts, now: now)]
     }
 
-    /// The lines as text, with a closing count, as `doctor.py` prints them.
-    public static func report(_ lines: [Line]) -> String {
-        var out = ["Raavu setup check, iPhone (no readings, names or ids)"]
+    /// The app and the phone the check ran on. The model is the kind of iPhone ("iPhone16,2", the same for
+    /// everyone who has one), never the phone's name or an identifier of this one.
+    public struct Versions: Equatable, Sendable {
+        public var app, build, system, model: String
+
+        public init(app: String, build: String, system: String, model: String) {
+            self.app = app
+            self.build = build
+            self.system = system
+            self.model = model
+        }
+
+        /// From the app's Info.plist, the iOS version, and `utsname.machine`.
+        public init(info: [String: Any]?, system: String, machine: String) {
+            self.init(app: info?["CFBundleShortVersionString"] as? String ?? "?",
+                      build: info?["CFBundleVersion"] as? String ?? "?", system: system, model: machine)
+        }
+
+        public var line: String { "Raavu \(app) (\(build)), iOS \(system), \(model)" }
+    }
+
+    /// The whole text that Copy and Share send: what it ran on, the lines, and a closing count, as
+    /// `doctor.py` prints them. The app shows this same text before it is sent.
+    public static func report(_ lines: [Line], versions: Versions) -> String {
+        var out = ["Raavu setup check (no readings, names or ids)", versions.line]
         out += lines.map { $0.status.rawValue.padding(toLength: 8, withPad: " ", startingAt: 0) + " \($0.name): \($0.detail)" }
         let problems = lines.filter { $0.status == .problem }.count
         let checks = lines.filter { $0.status == .check }.count
         out.append(problems == 0 && checks == 0 ? "All good."
                    : "\(problems) problem\(problems == 1 ? "" : "s"), \(checks) to check.")
         return out.joined(separator: "\n")
+    }
+
+    /// What the Setup check section shows. A new check takes the last result away at once, so it can't be
+    /// copied or shared while the next one is worked out, and "Copied" always means the text on screen.
+    public struct Panel: Equatable, Sendable {
+        public private(set) var lines: [Line]?
+        public private(set) var checking = false
+        public private(set) var copied = false
+
+        public init() {}
+
+        public mutating func begin() {
+            lines = nil
+            checking = true
+            copied = false
+        }
+
+        public mutating func finish(_ lines: [Line]) {
+            self.lines = lines
+            checking = false
+            copied = false
+        }
+
+        /// The person tapped Copy. Returns the text for the clipboard: nil when no result is shown.
+        public mutating func copy(versions: Versions) -> String? {
+            guard let lines else { return nil }
+            copied = true
+            return SetupCheck.report(lines, versions: versions)
+        }
     }
 
     /// "12 minutes ago", "5 hours ago", "3 days ago": rough on purpose, as `doctor.ago`.
@@ -113,6 +168,18 @@ public enum SetupCheck {
             if status == .ok { status = .check }
         }
         return Line(status, "Last sync", detail)
+    }
+
+    static func logging(_ f: Facts) -> Line {
+        // No sync can run while the stored file is from a newer version, so none is suggested.
+        let blocked = f.problem == .dataFromNewerVersion
+        switch f.loggingIsOn {
+        case true?: return Line(.ok, "Overnight logging", "on")
+        case false?: return Line(.check, "Overnight logging", "the ring hasn't confirmed the settings chosen in Raavu; "
+                                 + (blocked ? "update Raavu first" : "a full sync checks them again"))
+        case nil: return Line(.check, "Overnight logging", "not known; "
+                              + (blocked ? "update Raavu first" : "a full sync reads the ring's settings"))
+        }
     }
 
     static func database(_ f: Facts) -> Line {

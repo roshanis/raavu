@@ -538,7 +538,7 @@ struct TodayView: View {
                               HeroScore(title: "Activity", score: page.activity.score, color: Metric.activity,
                                         band: activityLabel.muted ? activityLabel.text : Self.heroBand(page.activity.score),
                                         inProgress: activityLabel.muted,
-                                        asOf: stepsAsOf.map { RingWording.hourMinute($0) },
+                                        asOf: stepsAsOf,
                                         stepsSoFar: activityLabel.muted ? page.steps : nil),
                           ],
                           note: isToday && ring.phoneSummary?.note?.day == page.iso ? ring.phoneSummary?.note : nil,
@@ -700,7 +700,7 @@ struct TodayView: View {
     @ViewBuilder func macContent(_ s: TodaySummary, proxy: ScrollViewProxy) -> some View {
         let title = macTitle(s)
         PageHeader(title: title,
-                   subtitle: "From your Mac" + (WallClock.clock(s.generatedAt).map { " · \($0)" } ?? ""),
+                   subtitle: "From your Mac" + (WallClock.shown(s.generatedAt).map { " · \($0)" } ?? ""),
                    updating: model.state == .loading)
         banners
         if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
@@ -719,7 +719,7 @@ struct TodayView: View {
                 .foregroundStyle(Ink.secondary)
                 .padding(.horizontal, 4)
         }
-        footer(lastSync: s.lastSync.map { "Last ring sync \($0)" + (s.battery.percent.map { " · ring \($0)%" } ?? "") })
+        footer(lastSync: s.lastSync.map { "Last ring sync \(Wording.stampForScreen($0))" + (s.battery.percent.map { " · ring \($0)%" } ?? "") })
             .id("end")
     }
 
@@ -762,7 +762,7 @@ struct TodayView: View {
 
     func sleepLine(_ d: TodaySummary.Day) -> String? {
         guard let w = d.sleepWindow, w.count == 2,
-              let a = WallClock.clock(w[0]), let b = WallClock.clock(w[1]) else { return nil }
+              let a = WallClock.shown(w[0]), let b = WallClock.shown(w[1]) else { return nil }
         return "In bed \(a) to \(b)"
     }
 
@@ -952,7 +952,7 @@ struct ScoreCard: View {
         VStack(alignment: .leading, spacing: Space.m) {
             ScoreHeader(title: title, score: score, ink: ink, label: label)
             if let r = reason {
-                Text(Wording.spacedDurations(r))   // arrives worded ("7h 05m"): the phone's own gap
+                Text(Wording.forScreen(r))   // arrives worded ("7h 05m"): the phone's own gap
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -974,7 +974,7 @@ struct NoteCard: View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text("Morning note").font(DashFont.cardTitle).foregroundStyle(Ink.primary)
                 .accessibilityAddTraits(.isHeader)
-            Text(Wording.spacedDurations(note.text)).font(DashFont.body).foregroundStyle(Ink.primary)
+            Text(Wording.forScreen(note.text)).font(DashFont.body).foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(Wording.noteAuthor(note))
                 .font(DashFont.caption)
@@ -1120,7 +1120,7 @@ private struct ScoreRevisionSheet: View {
                         }
                     }
                     .dashCard()
-                    ChartCaption("Recorded at \(revision.previous.recordedAt), updated at \(revision.updatedAt). Stored only on this iPhone.")
+                    ChartCaption("Recorded at \(ClockText.shown(revision.previous.recordedAt)), updated at \(ClockText.shown(revision.updatedAt)). Stored only on this iPhone.")
                 }
                 .padding(Space.l)
             }
@@ -1250,7 +1250,7 @@ private struct DailyTimelineCard: View {
                         AxisMarks(values: [0, 6, 12, 18, 24]) { val in
                             AxisValueLabel {
                                 if let h = val.as(Int.self) {
-                                    Text(String(format: "%02d:00", h == 24 ? 0 : h))
+                                    Text(ClockText.hour(h == 24 ? 0 : h))
                                         .font(DashFont.axis)
                                         .foregroundStyle(Ink.secondary)
                                 }
@@ -1284,7 +1284,8 @@ private struct DailyTimelineCard: View {
                                     Text(ev.timeLabel)
                                         .font(DashFont.caption.monospacedDigit())
                                         .foregroundStyle(Ink.secondary)
-                                        .frame(width: 44, alignment: .leading)
+                                        .fixedSize()
+                                        .frame(minWidth: ClockText.style == .hours12 ? 62 : 44, alignment: .leading)
                                     Image(systemName: ev.kind.symbol)
                                         .font(DashFont.caption)
                                         .foregroundStyle(Ink.secondary)

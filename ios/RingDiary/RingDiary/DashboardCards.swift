@@ -158,8 +158,8 @@ struct HeroScore: Identifiable {
     /// Today's Activity until its steps were read at or after 21:00: "In progress", faded ring, never a
     /// band colour.
     var inProgress = false
-    /// Today's Activity: when its steps were read ("07:42"), added to the explainer's "Yours" line.
-    var asOf: String? = nil
+    /// Today's Activity: when its steps were read, added to the explainer's "Yours" line.
+    var asOf: Date? = nil
     /// Today's Activity while in progress: the day's steps so far, shown at the top of Today in place of
     /// a score that is low only because the day has just begun. The score stays in the Activity card.
     var stepsSoFar: Int? = nil
@@ -329,14 +329,14 @@ struct ScoreHero: View {
                 Hairline()
                 VitalStrip(vitals: vitals) { kind in
                     explainer = ExplainerRequest(explainer: Explainer(kind),
-                                                 current: vitals.first { $0.kind == kind }?.spoken)
+                                                 vital: vitals.first { $0.kind == kind })
                 }
             }
             if let note {
                 Hairline()
                 noteView(note)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Wording.spacedDurations(note.text))
+                    .accessibilityLabel(Wording.forScreen(note.text))
             }
             if let calibratingNights {
                 // Its own VoiceOver element: the full calibrating sentence.
@@ -358,7 +358,7 @@ struct ScoreHero: View {
             .strokeBorder(Surface.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .sheet(item: $explainer) { r in
-            ExplainerCard(explainer: r.explainer, current: r.current)
+            ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
         .sheet(item: $pointsRequest) { r in
             ScorePointsSheet(request: r)
@@ -377,7 +377,7 @@ struct ScoreHero: View {
                 explain(s)
             } else {
                 explainer = ExplainerRequest(explainer: demo,
-                                             current: vitals.first { Explainer($0.kind) == demo }?.spoken)
+                                             vital: vitals.first { Explainer($0.kind) == demo })
             }
         }
     }
@@ -386,10 +386,8 @@ struct ScoreHero: View {
     private func explain(_ s: HeroScore) {
         guard let e = Explainer(score: s.title) else { return }
         explainer = ExplainerRequest(explainer: e,
-                                     current: s.score.map { (score: Int) -> String in
-                                         let asOf = s.asOf.map { (time: String) -> String in " · as of " + time } ?? ""
-                                         return "\(heading): \(score) out of 100 · \(s.band)" + asOf
-                                     })
+                                     current: s.score.map { "\(heading): \($0) out of 100 · \(s.band)" },
+                                     asOf: s.asOf)
     }
 
     /// Yesterday, 7-day average, and 30-day average for the long-press menu on a score ring.
@@ -588,7 +586,7 @@ struct ScoreHero: View {
 
     @ViewBuilder private func noteView(_ note: TodaySummary.Note) -> some View {
         // The note arrives worded ("7h 54m"): shown with the phone's own gap ("7 h 54 m").
-        let text = Wording.spacedDurations(note.text)
+        let text = Wording.forScreen(note.text)
         let parts = DashboardWording.firstSentence(text)
         VStack(alignment: .leading, spacing: Space.s) {
             if noteExpanded || parts.rest.isEmpty {
@@ -698,7 +696,7 @@ struct ScoreDetailCard: View {
                         .foregroundStyle(Ink.secondary)
                 }
             }
-            Text(block.insight)
+            Text(ClockText.inText(block.insight))
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1253,7 +1251,7 @@ struct VitalsCard: View {
                         // Tapping a row opens that vital's explainer card. Stress is not in the strip, so on Today this
                         // row is the way to its card.
                         Button {
-                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), current: vital.spoken)
+                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), vital: vital)
                         } label: {
                             VitalRow(vital: vital, isToday: isToday)
                                 .contentShape(Rectangle())
@@ -1267,7 +1265,7 @@ struct VitalsCard: View {
             }
         }
         .sheet(item: $explainer) { r in
-            ExplainerCard(explainer: r.explainer, current: r.current)
+            ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
     }
 }
@@ -1283,10 +1281,9 @@ struct VitalsCard: View {
 struct VitalRow: View {
     let vital: VitalBlock
     var isToday = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @Environment(\.units) private var unitSystem
     @Environment(\.dynamicTypeSize) var typeSize
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     private var displayValue: Double? {
         guard let v = vital.value else { return nil }
@@ -1433,9 +1430,7 @@ struct VitalRow: View {
 struct VitalStrip: View {
     let vitals: [VitalBlock]
     var onTap: (VitalKind) -> Void = { _ in }
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
-
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
+    @Environment(\.units) private var unitSystem
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1517,7 +1512,7 @@ struct VitalStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(vital.spoken)
+        .accessibilityLabel(vital.spoken(unitSystem))
         .accessibilityHint("Opens a card that explains it.")
     }
 
@@ -1547,7 +1542,7 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1555,7 +1550,7 @@ struct ActivityCard: View {
     /// `stepsReadAt`, on today's card only.
     private var asOf: Date? { isToday ? stepsReadAt : nil }
 
-    /// "As of 07:42", 24-hour like every other time in the app: the steps are what the ring had counted then.
+    /// "As of 07:42": the steps are what the ring had counted then.
     private func asOfLine(_ read: Date) -> some View {
         Text(DashboardWording.stepsAsOf(RingWording.hourMinute(read)))
             .font(.footnote).foregroundStyle(Ink.secondary)
@@ -1587,7 +1582,7 @@ struct ActivityCard: View {
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
-                                                        system: UnitSystem.from(raw: unitSystemRaw),
+                                                        system: unitSystem,
                                                         hideCalories: hideCalories))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1712,10 +1707,10 @@ struct ActivityCard: View {
                         .foregroundStyle(Surface.hairline)
                 }
                 AxisMarks(values: thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],
-                                                names: ["00:00"], chartWidth: chartWidth, text: axisText)) { value in
+                                                names: [0, 6, 12, 18].map { ClockText.hour($0) }, chartWidth: chartWidth, text: axisText)) { value in
                     AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled) {
                         if let h = value.as(Double.self) {
-                            Text(String(format: "%02d:00", Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
+                            Text(ClockText.hour(Int(h))).font(DashFont.axis).foregroundStyle(Ink.secondary)
                                 .fixedSize()
                         }
                     }
@@ -1741,10 +1736,9 @@ struct ThroughTheDayCard: View {
     /// Called while the crosshair moves, so the day swipe can ignore that drag.
     var onScrub: () -> Void = {}
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.metric.rawValue
+    @Environment(\.units) private var unitSystem
     @State var scrub: Date? = nil
 
-    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
 
     private var tempPoints: [ChartPoint] {
         guard unitSystem == .imperial else { return page.temp }
@@ -2519,8 +2513,8 @@ struct BatteryNightRow: View {
         .padding(.vertical, Space.s)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(BatteryWording.nightSpoken(day: BatteryWording.nightTitle(night.id),
-                                                       start: WallClock.clock(night.start),
-                                                       end: WallClock.clock(night.end),
+                                                       start: WallClock.shown(night.start),
+                                                       end: WallClock.shown(night.end),
                                                        startPercent: night.startPercent, endPercent: night.endPercent,
                                                        rate: night.rate, reason: night.reason))
     }

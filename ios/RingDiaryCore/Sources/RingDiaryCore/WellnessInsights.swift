@@ -4,7 +4,7 @@ import Foundation
 // records on-device:
 // 1. DataCoverageCalendar: 7-day measurement quality matrix (Sleep, HR, HRV, Steps, Temp) with tap details.
 // 2. StepPaceComparison: time-of-day step pace vs. usual weekday/weekend pace + end-of-day estimate.
-// 3. WeekendSleepComparison: weekday vs. weekend bedtime, wake time (24-hour), and sleep length.
+// 3. WeekendSleepComparison: weekday vs. weekend bedtime, wake time, and sleep length.
 // Pure wellness arithmetic; no network, no Bluetooth, no score changes, no medical claims.
 
 // MARK: - 1. Data coverage calendar
@@ -107,6 +107,12 @@ public struct CoverageGrid: Equatable, Sendable {
     public let coveragePercent: Int
     public let summaryLine: String
 
+    /// The cell the person tapped, looked up again in this grid, so its words follow the units and new data.
+    /// Nil once its day has left the grid.
+    public func cell(id: CoverageCell.ID?) -> CoverageCell? {
+        id.flatMap { id in rows.lazy.flatMap(\.cells).first { $0.id == id } }
+    }
+
     public static func == (lhs: CoverageGrid, rhs: CoverageGrid) -> Bool {
         lhs.rows == rhs.rows
             && lhs.recordedCount == rhs.recordedCount
@@ -127,7 +133,8 @@ public enum DataCoverageCalendar {
     }
 
     /// Builds a coverage matrix for the `windowDays` calendar days ending on `throughISO` (oldest first).
-    public static func build(days: [CoverageDayInput], throughISO: String, windowDays: Int = 7) -> CoverageGrid {
+    public static func build(days: [CoverageDayInput], throughISO: String, windowDays: Int = 7,
+                             units: UnitSystem = .metric) -> CoverageGrid {
         let count = max(1, min(30, windowDays))
         var byDay: [String: CoverageDayInput] = [:]
         for d in days { byDay[d.iso] = d }
@@ -146,7 +153,7 @@ public enum DataCoverageCalendar {
         let rows: [CoverageRow] = CoverageMetric.allCases.map { metric in
             let cells: [CoverageCell] = targetDays.map { iso in
                 let input = byDay[iso]
-                let (state, explanation) = evaluate(metric: metric, iso: iso, input: input)
+                let (state, explanation) = evaluate(metric: metric, iso: iso, input: input, units: units)
                 total += 1
                 if state == .recorded { recorded += 1 }
                 return CoverageCell(
@@ -172,7 +179,8 @@ public enum DataCoverageCalendar {
         )
     }
 
-    private static func evaluate(metric: CoverageMetric, iso: String, input: CoverageDayInput?) -> (CoverageState, String) {
+    private static func evaluate(metric: CoverageMetric, iso: String, input: CoverageDayInput?,
+                                 units: UnitSystem) -> (CoverageState, String) {
         let dayLabel = DashboardWording.shortDate(iso)
         guard let input else {
             return (.missing, "\(metric.fullLabel) on \(dayLabel): no data recorded. Wear the ring and sync to fill this day.")
@@ -213,8 +221,8 @@ public enum DataCoverageCalendar {
 
         case .temperature:
             if let temp = input.temperature, temp > 0 {
-                let text = DashboardWording.number(temp, decimals: 1)
-                return (.recorded, "Skin temperature on \(dayLabel): \(text) °C recorded.")
+                let text = UnitFormatting.temperature(celsius: temp, system: units)
+                return (.recorded, "Skin temperature on \(dayLabel): \(text) recorded.")
             }
             return (.missing, "Skin temperature on \(dayLabel): no overnight temperature reading recorded.")
         }
@@ -434,7 +442,7 @@ public enum WeekendSleepComparison {
 
     private static func clock(_ minuteOfDay: Int) -> String {
         let m = ((minuteOfDay % 1440) + 1440) % 1440
-        return String(format: "%02d:%02d", m / 60, m % 60)
+        return ClockText.minute(m)
     }
 
     private static func buildSummary(durShift: Int, wakeShift: Int, bedShift: Int) -> String {
