@@ -334,3 +334,20 @@ public enum WidgetWrite {
         "The widget could not be updated, so it may still show your earlier scores. "
         + "The app will try again when you next open it. You can also remove the widget from the Home Screen."
 }
+
+/// The clock (12- or 24-hour) the widget was last asked to draw with. The entry holds times, not their words, so it is
+/// the same after a change, and `WidgetWrite.publish` asks for nothing.
+public struct WidgetClock: Sendable {
+    private var style: ClockText.Style
+
+    public init(_ style: ClockText.Style) { self.style = style }
+
+    /// `reload`: ask for the widget to be drawn again. Never in Privacy mode (P2): the widget shows no time then, and an
+    /// old entry that could neither be hidden nor removed must not be drawn anew. Turning Privacy mode off writes the
+    /// entry again, and that draws it with the clock of that moment.
+    public mutating func now(_ now: ClockText.Style, hidden: Bool) -> (changed: Bool, reload: Bool) {
+        let changed = now != style
+        style = now
+        return (changed, changed && !hidden)
+    }
+}

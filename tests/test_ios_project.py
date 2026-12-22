@@ -720,8 +720,12 @@ def test_the_widget_reloads_once_after_a_launch():
     active = _body(model, "func appBecameActive()")
     assert active.index("start()") < active.index("WidgetPublisher.reloadOnceAfterLaunch()") < active.index("Task {")
     # When the 24-Hour Time switch changed: the entry holds times, so its bytes are the same and nothing is written.
-    assert active.count("WidgetPublisher.reloadIfClockChanged()") == 1
-    assert "guard clock != ClockText.style else { return }" in _body(publisher, "static func reloadIfClockChanged()")
+    # Hiding comes first, and in Privacy mode a changed clock asks for nothing (P2; the rule is WidgetClock's).
+    assert active.index("if WidgetPublisher.hiddenWritePending { publishWidget() }") < active.index("followPhoneClock()")
+    follow = _body(model, "func followPhoneClock()")
+    assert follow.index("ClockText.followPhone()") < follow.index("privacyModeKey") < follow.index("reloadIfClockChanged(hidden: hidden)")
+    assert model.count("WidgetPublisher.reloadIfClockChanged(") == 1
+    assert "if change.reload { WidgetCenter" in _body(publisher, "static func reloadIfClockChanged(hidden: Bool)")
     # Plus once after a write, once after a Privacy mode removal (P2), and once after Delete all my data.
     assert publisher.count("reloadTimelines(") == 5
 

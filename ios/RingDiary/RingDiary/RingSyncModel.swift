@@ -429,9 +429,9 @@ final class RingSyncModel: ObservableObject {
         recheckNotifications()
         // A widget left on the placeholder after a restart reads its entry again now that the phone is unlocked.
         WidgetPublisher.reloadOnceAfterLaunch()
-        WidgetPublisher.reloadIfClockChanged()
         // A Privacy mode entry that was not confirmed in place is tried again (P2).
         if WidgetPublisher.hiddenWritePending { publishWidget() }
+        followPhoneClock()
         Task {
             await refreshPhoneSummary()
             refreshPairing()
@@ -441,6 +441,13 @@ final class RingSyncModel: ObservableObject {
             // sync's end is a trigger of its own.
             HealthExportModel.shared.trigger(.appActive)
         }
+    }
+
+    /// The phone's 24-Hour Time switch may have changed: on coming back, and when the phone says so later.
+    func followPhoneClock() {
+        ClockText.followPhone()
+        let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
+        if WidgetPublisher.reloadIfClockChanged(hidden: hidden) { objectWillChange.send() }
     }
 
     /// Opening the app's decision (`SmartWakeSync.openSync`): a whole sync, a steps read, or only the

@@ -270,4 +270,22 @@ final class PromiseDisplayTests: XCTestCase {
         XCTAssertEqual(plain, .keptOld)
         XCTAssertFalse(WidgetWrite.retryOnForeground(plain))
     }
+
+    /// The hidden entry can be neither written nor its old one removed, and the phone's clock changes: the old scores
+    /// are never asked to be drawn again, however often that goes on. With privacy off, one request a change.
+    func test_P2_aClockChangeNeverDrawsAnEntryThatCouldNotBeHidden() {
+        var clock = WidgetClock(.hours12), reloads = 0
+        func comesBack(_ style: ClockText.Style, hidden: Bool) {
+            if clock.now(style, hidden: hidden).reload { reloads += 1 }
+        }
+        for style in [ClockText.Style.hours24, .hours12, .hours24, .hours24] { comesBack(style, hidden: true) }
+        XCTAssertEqual(reloads, 0)
+        // Turned off with the same clock: the entry is written again, which draws it, so nothing is asked here.
+        comesBack(.hours24, hidden: false)
+        XCTAssertEqual(reloads, 0)
+        for (style, total) in [(ClockText.Style.hours12, 1), (.hours12, 1), (.hours24, 2), (.hours12, 3), (.hours12, 3)] {
+            comesBack(style, hidden: false)
+            XCTAssertEqual(reloads, total)
+        }
+    }
 }

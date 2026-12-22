@@ -76,15 +76,14 @@ enum WidgetPublisher {
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
     }
 
-    /// The clock (12- or 24-hour) the app last came to the front with.
-    private static var clock = ClockText.style
+    private static var clock = WidgetClock(ClockText.style)
 
-    /// Draws the widget again when the phone's 24-Hour Time switch changed since the app was last in front: the
-    /// entry holds times, not their words, so it is the same and `publish` would not.
-    static func reloadIfClockChanged() {
-        guard clock != ClockText.style else { return }
-        clock = ClockText.style
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
+    /// Asks WidgetKit to draw the widget again when the phone's 24-Hour Time switch changed (`WidgetClock`). True when
+    /// it changed.
+    static func reloadIfClockChanged(hidden: Bool) -> Bool {
+        let change = clock.now(ClockText.style, hidden: hidden)
+        if change.reload { WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind) }
+        return change.changed
     }
 
     /// Replaces the entry's bytes, or adds the entry when there is none, with its protection set this once.

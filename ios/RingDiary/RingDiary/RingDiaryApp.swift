@@ -11,8 +11,8 @@ struct RingDiaryApp: App {
     @StateObject private var deletion = DeleteAllRun.shared
 
     init() {
-        RingSyncModel.requireOwnBundleID()
         ClockText.followPhone()
+        RingSyncModel.requireOwnBundleID()
         guard !DeleteAllRun.shared.blocksWork else { return }
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
         // early so iOS can hand back a pending connect (state restoration).
@@ -67,9 +67,12 @@ struct AppWithData: View {
                     ring.appBecameActive()
                 }
             }
-            // The phone can tell of a new measurement system after the app is on screen, or while it stays there.
+            // The phone can tell of a new measurement system or clock after the app is on screen, or while it stays there.
             .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
-                .receive(on: RunLoop.main)) { _ in followPhoneUnits() }
+                .receive(on: RunLoop.main)) { _ in
+                    ring.followPhoneClock()
+                    followPhoneUnits()
+                }
     }
 
     private func followPhoneUnits() {

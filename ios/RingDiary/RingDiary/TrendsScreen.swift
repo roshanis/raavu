@@ -392,7 +392,7 @@ struct PersonalExperimentsCard: View {
             contents = ExperimentStore.read()
             tagLog = DayTagStore.read().shownLog ?? DayTagLog()
         } else {
-            contents = .none
+            contents = ExperimentFile.Contents.none   // not `.none`, which is nil here: the card would stay empty
             tagLog = DayTagLog()
         }
     }
