@@ -53,7 +53,7 @@ def test_today_trends_and_ring_polish_controls_are_wired():
     trends = (APP / "TrendsScreen.swift").read_text(encoding="utf-8")
     assert "DisplayPreferences.privacyModeKey" in trends
     assert "DisplayPreferences.hideStressKey" in trends
-    assert "UnitSystem.storageKey" in trends
+    assert "@Environment(\\.units)" in trends
     assert "ring.syncStageLabel" in trends
 
     ring = (APP / "RingScreen.swift").read_text(encoding="utf-8")
