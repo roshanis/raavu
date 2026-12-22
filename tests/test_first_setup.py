@@ -51,6 +51,9 @@ def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
     # A steps-only read is not the first sync, and a problem that points to the Ring tab says the way there.
     assert "syncIsStepsOnly = stepsOnly" in MODEL and "stepsOnly: syncIsStepsOnly" in MODEL
     assert "FirstSetup.problemText(ring.syncProblem" in SETUP and "syncProblemText" not in SETUP
+    # A later settings read that is cut short takes no confirmation back (RingKit: SettingsProfile.isConfirmed).
+    assert "desiredLoggingProfile.isConfirmed(by: result.settings, before: loggingIsOn == true)" in MODEL
+    assert "sync.isDone ? FirstSetup.laterSyncRunning : whileRunning" in SETUP
     assert "clockPolicy().lastSetDay != nil" in MODEL and "defaults.object(forKey: Key.loggingIsOn)" in MODEL
 
 

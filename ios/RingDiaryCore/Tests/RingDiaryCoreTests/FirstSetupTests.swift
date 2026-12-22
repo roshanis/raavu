@@ -36,11 +36,16 @@ final class FirstSetupTests: XCTestCase {
                     XCTAssertEqual(still.offersSync, !allDone, "\(still)")
                     // A steps-only read can't finish what is missing, so it changes nothing here.
                     XCTAssertEqual(sync(running: true, stepsOnly: true, whole: whole, logging: logging, time: time), still)
-                    // A whole sync shows as running only while something is missing.
+                    // A whole sync shows as running, also one tried again later, and what is done stays said.
                     let running = sync(running: true, whole: whole, logging: logging, time: time)
-                    XCTAssertEqual(running.isRunning, !allDone, "\(running)")
+                    XCTAssertTrue(running.isRunning, "\(running)")
+                    XCTAssertEqual(running.isDone, allDone)
                     XCTAssertFalse(running.offersSync)
-                    XCTAssertTrue(Set(running.result).isSubset(of: still.result), "nothing done already is taken back")
+                    var done: [String] = []
+                    if logging == true { done.append("The ring confirmed its settings. It records overnight.") }
+                    if time { done.append("Raavu sent the time to your ring.") }
+                    XCTAssertEqual(running.result, done)
+                    XCTAssertTrue(Set(done).isSubset(of: still.result))
                     XCTAssertEqual(running.tonight, still.tonight)
                 }
             }
@@ -61,7 +66,7 @@ final class FirstSetupTests: XCTestCase {
             let stopped = sync(whole: log.lastFullSync != nil, logging: true, time: true)
             XCTAssertTrue(stopped.offersSync, "\(outcome)")
             XCTAssertEqual(stopped.result, ["The ring confirmed its settings. It records overnight.", "Raavu sent the time to your ring.",
-                                            "Raavu hasn't read everything the ring has stored yet."])
+                                            "Raavu hasn't finished a full sync yet."])
             // A steps-only read in between finishes nothing; the retry does.
             let opened = try relaunched(log.recording(.complete, full: false, startedAt: start + 1900, heldBySystem: false,
                                                       stepsRead: true, stepsOnly: true))
@@ -112,9 +117,12 @@ final class FirstSetupTests: XCTestCase {
         for problem in [SyncProblem.anotherRingPaired, .ringNotRecognised] {
             let usual = try XCTUnwrap(RingWording.text(for: problem))
             XCTAssertEqual(FirstSetup.problemText(problem, step: .ring),
-                           usual + " The Ring tab opens after setup: tap Continue, then Start using Raavu.")
-            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " The Ring tab opens after setup: tap Start using Raavu.")
+                           usual + " To get there from here, tap Continue, then Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
+            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " To get there from here, tap Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
         }
+        // An answer is missing, but not necessarily one with history.
+        let partial = try XCTUnwrap(FirstSetup.problemText(.partial, step: .next))
+        for word in ["gap", "data didn't come"] { XCTAssertFalse(partial.contains(word), word) }
         for problem in [nil, .notFound, .interrupted, .bluetoothOff] as [SyncProblem?] {
             XCTAssertEqual(FirstSetup.problemText(problem, step: .next), RingWording.text(for: problem))
         }
@@ -134,7 +142,7 @@ final class FirstSetupTests: XCTestCase {
 
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
-                     FirstSetup.syncRunning, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote]
+                     FirstSetup.syncRunning, FirstSetup.laterSyncRunning, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard)
         for logging in [Bool?.none, false, true] {

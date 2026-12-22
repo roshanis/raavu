@@ -206,6 +206,28 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertNil(retried.failure)
     }
 
+    /// The settings were confirmed. A later sync reads one of them and then the connection drops: they stay confirmed. A
+    /// later sync that reads another value takes that back, also when it is cut short after it.
+    func testALaterSettingsReadCutShortTakesNoConfirmationBack() async throws {
+        for changed in [false, true] {
+            let h = try SyncHarness(build: .owner, marker: .owner)
+            let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true)])
+            let first = await h.run(SyncOptions(settingsProfile: profile))
+            XCTAssertEqual(first.outcome, .complete)
+            var confirmed = profile.isConfirmed(by: first.settings, before: false)
+            XCTAssertTrue(confirmed)
+            if changed { h.fake.settings = h.fake.settings.map { $0.kind == .heartRate ? .heartRate(enabled: false, intervalMinutes: 30) : $0 } }
+            h.fake.script(.settingsRead(.spo2), [.disconnect("gone")])
+            // The app asks for no writes once the settings are confirmed.
+            let later = await h.run(SyncOptions())
+            XCTAssertNotNil(later.failure)
+            XCTAssertEqual(later.settings.map(\.kind), [.heartRate])
+            XCTAssertFalse(profile.isConfirmed(by: later.settings, before: false), "not enough for a first confirmation")
+            confirmed = profile.isConfirmed(by: later.settings, before: confirmed)
+            XCTAssertEqual(confirmed, !changed)
+        }
+    }
+
     /// The connection drops, or the ring answers with an error, right after the time was sent: the ring may have
     /// it, and the result doesn't say that it was set.
     func testATimeThatWentOutWithoutAGoodEndIsNotReportedAsSet() async throws {

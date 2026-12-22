@@ -58,9 +58,11 @@ public enum FirstSetup {
     /// The three facts are kept on the phone, each on its own, so they read the same after Continue and after
     /// the app was closed. Work that runs later never takes one back.
     public struct FirstSync: Equatable, Sendable {
-        /// A sync runs that can still finish what is missing. A steps-only read (opening the app) can't.
+        /// A sync runs that can finish what is missing, or one tried again later. A steps-only read (opening the app)
+        /// can't.
         public let isRunning: Bool
-        /// A sync read all the ring has stored, to its end (`PhoneSyncLog.lastFullSync`).
+        /// A full sync got to its end (`PhoneSyncLog.lastFullSync`). Without one, history can be missing, or only
+        /// the last request failed after all of it had arrived.
         public let readInWhole: Bool
         /// Whether the ring confirmed every setting asked for; nil when no answer was saved.
         public let loggingIsOn: Bool?
@@ -69,7 +71,7 @@ public enum FirstSetup {
         public let timeSent: Bool
 
         public init(running: Bool, stepsOnly: Bool = false, readInWhole: Bool, loggingIsOn: Bool?, timeSent: Bool) {
-            isRunning = running && !stepsOnly && !(readInWhole && loggingIsOn == true && timeSent)
+            isRunning = running && !stepsOnly
             self.readInWhole = readInWhole
             self.loggingIsOn = loggingIsOn
             self.timeSent = timeSent
@@ -96,7 +98,7 @@ public enum FirstSetup {
             } else if !isRunning {
                 lines.append("The clock update is still pending. Raavu sends the time once it has read all the ring has stored.")
             }
-            if !readInWhole && !isRunning { lines.append("Raavu hasn't read everything the ring has stored yet.") }
+            if !readInWhole && !isRunning { lines.append("Raavu hasn't finished a full sync yet.") }
             return lines
         }
 
@@ -111,9 +113,14 @@ public enum FirstSetup {
     }
 
     public static func ringSaved(_ name: String?) -> String { "Ring saved: \(RingWording.candidateName(name))" }
+    /// Instead of the line above, once the first sync is done and another one runs.
+    public static let laterSyncRunning = "Raavu is syncing with your ring."
     public static let syncRunning = "The first sync is still running. Keep Raavu open and the ring close to the phone."
     public static let canContinue = "You can continue. The sync goes on while Raavu is open."
     public static let syncAgain = "Sync again"
+
+    /// A sync that ended with an answer missing: which one, and whether it was history, isn't known here.
+    public static let partial = "The sync didn't finish: an answer from the ring is missing. What arrived is saved."
 
     /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring
     /// tab: setup says how to get there.
@@ -121,8 +128,10 @@ public enum FirstSetup {
         guard let text = RingWording.text(for: problem) else { return nil }
         switch problem {
         case .anotherRingPaired?, .ringNotRecognised?:
-            let way = step == .ring ? "tap \(RingAction.goOn.title), then \(done)" : "tap \(done)"
-            return text + " The Ring tab opens after setup: \(way)."
+            let way = step == .ring ? "\(RingAction.goOn.title), then \(done)" : done
+            return text + " To get there from here, tap \(way). Then open the Ring tab and tap Choose my ring again."
+        case .partial?:
+            return partial
         default:
             return text
         }
