@@ -82,17 +82,16 @@ actor HealthExportRunner {
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
 
-    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks. Before the first export it is
-    /// the day that export will note (`HealthKept.forExport`).
-    static func leftAloneThrough() -> String? {
-        if let kept = HealthKept.peek(keptURL) { return kept.through?.iso }
-        let sent = RingFolder.path.appendingPathComponent(ledgerFileName, isDirectory: false)
-        return FileManager.default.fileExists(atPath: sent.path) ? nil : (installed() ?? today())?.iso
+    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks.
+    static func leftAloneThrough() -> String? { HealthKept.peek(keptURL)?.through?.iso }
+
+    /// Before the first `ring.db` of an install is made. When this can't be noted now, `HealthKept.decide` does it later.
+    static func noteInstall(now: Date = Date()) {
+        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return }
+        try? HealthKept.noteInstall(keptURL, today: today)
     }
 
-    private static func today() -> RingDay? { WallMinute(instant: Date(), timeZone: .current)?.ringDay }
-
-    /// The day this install made its database, at its first start.
+    /// The day this install made its database, as the time zone of now tells it.
     private static func installed() -> RingDay? {
         let database = RingFolder.path.appendingPathComponent("ring.db", isDirectory: false)
         guard let made = try? database.resourceValues(forKeys: [.creationDateKey]).creationDate else { return nil }
@@ -111,10 +110,10 @@ actor HealthExportRunner {
         WallMinute(instant: now, timeZone: zone).map { HealthMapping.window(today: $0.ringDay) }
     }
 
-    /// The days this run leaves alone. Sample mode has a ledger of its own, and no earlier install.
+    /// The days that sending leaves alone. Sample mode has a ledger of its own, and no earlier install.
     private func kept(_ ledger: HealthLedger, today: RingDay) throws -> HealthKept {
         guard ledgerURL.lastPathComponent == Self.ledgerFileName else { return HealthKept() }
-        return try HealthKept.forExport(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)
+        return try HealthKept.decide(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)
     }
 
     /// One export run over the last 30 days, read from `store`. Nil when a run or a removal is in progress.
@@ -157,6 +156,8 @@ actor HealthExportRunner {
             return HealthRemoval(removed: 0, failed: true)
         }
         let ledger = try? openLedger()
+        // Before the rows that tell of what was sent are gone.
+        if let ledger { _ = try? kept(ledger, today: window.upperBound) }
         let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window)
         return HealthRemoval(removed: result.removed, failed: result.failed,
                              refusedSleep: result.refused.contains(.sleep), refusedSteps: result.refused.contains(.steps),
