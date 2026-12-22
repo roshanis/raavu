@@ -92,11 +92,9 @@ public actor SyncEngine {
     }
 
     /// How far the ring's clock is ahead of the phone's at `now`, in seconds (0 when unknown).
-    func ringDifference(_ now: PhoneTime) -> Int { difference(now, ringOffset: runRingOffset) }
-
-    private nonisolated func difference(_ now: PhoneTime, ringOffset: Int?) -> Int {
+    func ringDifference(_ now: PhoneTime) -> Int {
         guard ringClock != nil else { return 0 }
-        return RingClockZone.differenceSeconds(ring: ringOffset, phone: now.offsetSeconds)
+        return RingClockZone.differenceSeconds(ring: runRingOffset, phone: now.offsetSeconds)
     }
 
     /// The ring's wall clock at `now`: the phone's, moved by `ringDifference`. Counted in seconds, so a
@@ -260,7 +258,9 @@ public actor SyncEngine {
             if case .hrLog = planned {
                 let now = phoneNow()
                 let day = historyDay(now, state)
-                if let next = state.dates.nextHeartDay(today: day, phone: now.wall.minute.ringDay,
+                // Keep the phone week anchored as on main. Only dated
+                // evidence should displace its oldest day during a pull.
+                if let next = state.dates.nextHeartDay(today: day, phone: today,
                                                        full: options.scope == .full) {
                     command = .hrLog(day: next)
                     state.dates.asked.insert(next)
@@ -282,19 +282,16 @@ public actor SyncEngine {
                 state.planned -= 1
                 continue
             }
-            var step = try await exchange(command, state: state, session: session, extra: extra)
+            let step = try await historyRequest(command, state: state, session: session, extra: extra)
             if case .activity = command, !options.scope.isStepsOnly {
                 try await checkChange(command, state: state, session: session)
-            }
-            if step.status == .corruptFrameRetried {
-                step = try await exchange(command, state: state, session: session, retry: true, extra: extra)
             }
             // Every reply that was asked for, an extra's too, must be in whole before the clock is set.
             if step.status != .complete { historyComplete = false }
             if extra && step.unanswered { extraUnanswered = true }
         }
-        // When the offset was contradicted, the last relative reply also
-        // needs a dated observation after it. Never recurse on a failed read.
+        // Even an apparently consistent offset may be stale. Check any
+        // waiting tail before deciding what can be published or re-read.
         try await confirmTail(state, session: session)
         try flush(state, session: session)
         if !state.dates.reread.isEmpty {
@@ -305,14 +302,21 @@ public actor SyncEngine {
             state.dates.reread.removeAll()
             for command in commands {
                 state.planned += 1
-                _ = try await exchange(command, state: state, session: session, extra: extras.contains(command))
+                let step = try await historyRequest(command, state: state, session: session, extra: extras.contains(command))
+                if step.status != .complete { historyComplete = false }
             }
             try await confirmTail(state, session: session)
             try flush(state, session: session)
         }
         let end = phoneNow()
         let finalDay = historyDay(end, state)
-        let expected = options.scope == .full ? PullDates.week(finalDay) : [finalDay]
+        var expected = options.scope == .full ? PullDates.week(finalDay) : [finalDay]
+        // A short pull on a ring already ahead of the phone still owes
+        // the earlier phone day that the original plan would have read.
+        if options.scope != .full, state.dates.observed == finalDay, today < finalDay,
+           PullDates.week(finalDay).contains(today) {
+            expected.append(today)
+        }
         // A late correction can leave one edge outside both candidate weeks
         // (two dates apart), or the sole HR slot in a today-and-yesterday read
         // may have gone out before yesterday supplied the first usable date.
@@ -484,14 +488,14 @@ public actor SyncEngine {
     /// throws. Throws only what ends the whole sync. `extra` marks a request the sync does not need
     /// (`SyncPlan.extraCommands`): its step is reported as one, and its silence never ends the sync.
     private func exchange(_ command: RingCommand, state: RunState, session: RingSyncSession,
-                          retry: Bool = false, extra: Bool = false) async throws -> Step {
+                          retry: Bool = false, extra: Bool = false, dateCheck: Bool = false) async throws -> Step {
         try checkCancelled()
         // The clock set is checked against the phone's clock it writes; a heart-rate day against the ring's.
         let now = phoneNow()
         let hostNow: WallSecond
         switch command {
         case .hrLog where state.dates.observed != nil:
-            hostNow = now.projected(in: historyOffset(now, state))
+            hostNow = now.labelTime(for: historyDay(now, state), hint: runRingOffset) ?? now.wall
         default: hostNow = now.wall
         }
         let context = GuardContext(buildMode: buildMode, markerMode: markerMode(), hostNow: hostNow,
@@ -622,7 +626,7 @@ public actor SyncEngine {
 
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
         let rows = try store(command, packets: wait.packets, sent: stamp.value ?? now, times: times,
-                             state: state, session: session)
+                             state: state, session: session, acceptDate: !dateCheck || status == .complete)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
         if let ending { throw ending }
 
@@ -649,18 +653,35 @@ public actor SyncEngine {
         return first == last ? first : nil
     }
 
+    /// A saved offset is a hint. Either clock can put these bytes within
+    /// the drift margin of midnight, even inside the same quarter hour.
+    private func possibleMidnight(from: PhoneTime, to: PhoneTime) -> Bool {
+        let margin = RingClockZone.driftSeconds
+        return ringDay(from: from, to: to, ringOffset: runRingOffset, drift: margin) == nil ||
+            ringDay(from: from, to: to, ringOffset: to.offsetSeconds, drift: margin) == nil
+    }
+
     /// Keep the clock used to detect a midnight separate from the day used
     /// to label a reply. A contradicted hint is never replaced by a guessed zone.
     private func historyDay(_ now: PhoneTime, _ state: RunState) -> RingDay {
-        if state.dates.dateOnly, let day = state.dates.observed { return day }
-        return ringWall(now).minute.ringDay
+        // A slow ring may still be on the previous day after the
+        // projected midnight. Use the last demonstrated week for HR.
+        state.dates.observed ?? ringWall(now).minute.ringDay
     }
 
-    private func historyOffset(_ now: PhoneTime, _ state: RunState) -> Int? {
+    private func historyTime(_ now: PhoneTime, _ state: RunState) -> WallSecond? {
         if state.dates.dateOnly, let day = state.dates.observed {
-            return now.labelOffset(for: day, hint: nil)
+            return now.labelTime(for: day, hint: nil)
         }
-        return runRingOffset
+        return ringWall(now)
+    }
+
+    /// Rollover recovery has the same one-retry limit for a bad V2 frame as the original read.
+    private func historyRequest(_ command: RingCommand, state: RunState, session: RingSyncSession,
+                                extra: Bool) async throws -> Step {
+        let first = try await exchange(command, state: state, session: session, extra: extra)
+        guard first.status == .corruptFrameRetried else { return first }
+        return try await exchange(command, state: state, session: session, retry: true, extra: extra)
     }
 
     /// A request can receive its predecessor's packets. A single new date is
@@ -672,7 +693,7 @@ public actor SyncEngine {
         // evidence of midnight. Only hold data whose day really is in doubt.
         let possible = state.dates.couldAdvance(to: candidate, at: phoneNow(), hint: runRingOffset)
         state.planned += 1
-        let check = try await exchange(command, state: state, session: session)
+        let check = try await exchange(command, state: state, session: session, dateCheck: true)
         if state.dates.candidate != nil || check.status != .complete {
             state.ringDateChanged = true
             state.dates.conflict = possible && state.dates.candidate != nil
@@ -682,46 +703,62 @@ public actor SyncEngine {
     }
 
     private func confirmTail(_ state: RunState, session: RingSyncSession) async throws {
-        guard state.dates.dateOnly, !state.dates.pending.isEmpty, let ago = state.dates.evidenceAgo else { return }
+        guard !state.dates.pending.isEmpty, let ago = state.dates.evidenceAgo else { return }
         // Prefer a day which actually supplied a date. If today just became
         // empty after midnight, yesterday can still show that the day changed.
         for check in (ago == 0 ? [0, 1] : [ago]) {
             state.planned += 1
             let command = RingCommand.activity(daysAgo: check)
-            let step = try await exchange(command, state: state, session: session)
+            let step = try await exchange(command, state: state, session: session, dateCheck: true)
+            guard step.status == .complete else { break }
             try await checkChange(command, state: state, session: session)
-            if step.status != .complete || state.dates.pending.isEmpty { break }
+            if state.dates.pending.isEmpty { return }
         }
+        // A complete but empty 43 is no confirmation either. This makes
+        // historyPulled false even when every step technically completed.
+        // flush decides independently which individual replies remain safe.
+        state.ringDateChanged = true
     }
 
     /// Commit bytes first, including for activity. A half-finished pull can be
     /// replayed safely: only labels released by resolve() produce samples.
     private func store(_ command: RingCommand, packets: [[UInt8]], sent: PhoneTime, times: [PhoneTime],
-                       state: RunState, session: RingSyncSession) throws -> [String: Int] {
+                       state: RunState, session: RingSyncSession, acceptDate: Bool) throws -> [String: Int] {
         guard let receipt = times.first else { return [:] }
         let reply = TimedReply(command: command, sent: sent, packets: packets, times: times,
                                step: state.steps.count)
         switch command {
         case .activity(let ago):
-            // A phone-time cutoff here could discard the only usable slot
-            // across the date line. Persist before decoding, then apply the
-            // cutoff once in the same clock frame that replay will use.
-            try session.record(command, packets: packets, requestedAt: sent.wall.minute,
-                               receivedAt: receipt.wall.minute, hold: true)
+            // Steps carry their own dates. record stores raw before decoding,
+            // so one batch suffices unless the cutoff or date is in doubt.
+            // Even with no hint a date-line crossing can exceed 24 hours.
+            let farAhead = ago == 0 && receipt.offsetSeconds.map {
+                RingClockZone.offsets.upperBound - $0 >= 24 * 3600
+            } == true
+            let hold = farAhead || ringDifference(receipt) != 0 || state.dates.dateOnly ||
+                state.dates.conflict || !state.dates.pending.isEmpty
+            let recorded = try session.record(command, packets: packets, requestedAt: sent.wall.minute,
+                                              receivedAt: receipt.wall.minute, hold: hold)
             let decoded = history.ingestor.decoder.steps(packets)
             let days = PullDates.activityDays(decoded, ago: ago, receipt: receipt, hint: runRingOffset)
-            try observe(days, ago: ago, reply: reply, state: state, session: session)
-            let offset = days.count == 1 ? historyOffset(receipt, state) : nil
-            return try resolve(reply, offset: offset, state: state, session: session)
+            if acceptDate { try observe(days, ago: ago, reply: reply, state: state, session: session) }
+            guard hold else { return recorded?.rows ?? [:] }
+            let at = days.count == 1 ? historyTime(receipt, state) : receipt.wall
+            return try resolve(reply, at: at, state: state, session: session)
         case .hrLog:
-            let minutes = state.dates.observed == nil ? 0 : difference(receipt, ringOffset: historyOffset(receipt, state)) / 60
+            let minutes = state.dates.observed == nil ? 0 :
+                historyTime(receipt, state)?.minute.minutes(since: receipt.wall.minute) ?? 0
             return try session.record(command, packets: packets, requestedAt: sent.wall.minute,
                                       receivedAt: receipt.wall.minute, ringMinutes: minutes)?.rows ?? [:]
         case .hrv, .stress, .v2:
             // Framing and timestamps suffice to decide whether to wait. A
             // held batch is immutable. Append a dated copy only once resolved.
+            let last = reply.lastData
             let waiting = state.dates.dateOnly || state.dates.conflict ||
-                (ringClock != nil && state.dates.lastEvidence?.quarter != reply.lastData.quarter)
+                (ringClock != nil && (state.dates.lastEvidence.map {
+                    $0.quarter != last.quarter || possibleMidnight(from: $0, to: last) ||
+                        state.dates.couldAdvance(to: last.wall.minute.ringDay, at: last, hint: runRingOffset)
+                } ?? true))
             if waiting || reply.safeCount(offset: runRingOffset) < packets.count {
                 try session.record(command, packets: packets, requestedAt: sent.wall.minute,
                                    receivedAt: receipt.wall.minute, hold: true)
@@ -730,7 +767,7 @@ public actor SyncEngine {
                     return [:]
                 }
             }
-            return try resolve(reply, offset: runRingOffset, state: state, session: session)
+            return try resolve(reply, at: ringWall(receipt), state: state, session: session)
         default: return [:]
         }
     }
@@ -789,7 +826,8 @@ public actor SyncEngine {
         }
         state.dates.observed = day
         state.dates.evidenceAgo = ago
-        state.dates.lastEvidence = now
+        // A reply generated before midnight can arrive after it.
+        state.dates.lastEvidence = reply.sent
         try flush(state, session: session, confirmed: true)
     }
 
@@ -802,6 +840,13 @@ public actor SyncEngine {
             return
         }
         for reply in pending {
+            // A quarter-hour boundary prompts a check, but is not by
+            // itself a reason to lose data if that check fails.
+            if !confirmed, let evidence = state.dates.lastEvidence,
+               possibleMidnight(from: evidence, to: reply.lastData) {
+                state.ringDateChanged = true
+                continue
+            }
             // Neither the phone nor a stored offset proves which side of
             // midnight an undated ring is on. Leave only disputed replies raw.
             if state.dates.observed == nil,
@@ -809,26 +854,29 @@ public actor SyncEngine {
                 state.ringDateChanged = true
                 continue
             }
-            let rows = try resolve(reply, offset: historyOffset(reply.receipt, state), state: state, session: session)
+            let rows = try resolve(reply, at: historyTime(reply.receipt, state), state: state, session: session)
             let step = state.steps[reply.step]
             state.steps[reply.step] = SyncStepReport(command: step.command, status: step.status,
                                                      packets: step.packets, rows: rows, extra: step.extra)
         }
     }
 
-    private func resolve(_ reply: TimedReply, offset: Int?, state: RunState,
+    private func resolve(_ reply: TimedReply, at: WallSecond?, state: RunState,
                          session: RingSyncSession) throws -> [String: Int] {
+        guard let at else {
+            state.ringDateChanged = true
+            return [:]
+        }
         let count: Int
         if case .activity = reply.command { count = reply.packets.count }
         else if state.dates.dateOnly { count = reply.packets.count }
-        else { count = reply.safeCount(offset: offset) }
+        else { count = reply.safeCount(offset: runRingOffset) }
         if count < reply.packets.count { state.ringDateChanged = true }
         guard count > 0 else { return [:] }
-        let date = state.dates.dateOnly ? reply.receipt : reply.sent
+        let date = state.dates.dateOnly ? at : ringWall(reply.sent)
         return try session.record(reply.command, packets: Array(reply.packets.prefix(count)),
-                                  requestedAt: date.projected(in: offset).minute,
-                                  receivedAt: reply.receipt.wall.minute,
-                                  ringMinutes: difference(reply.receipt, ringOffset: offset) / 60)?.rows ?? [:]
+                                  requestedAt: date.minute, receivedAt: reply.receipt.wall.minute,
+                                  ringMinutes: at.minute.minutes(since: reply.receipt.wall.minute))?.rows ?? [:]
     }
 
     /// After a timeout or a stall, or a temperature reply that ended on its quiet gap: for

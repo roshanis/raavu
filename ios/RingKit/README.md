@@ -454,18 +454,27 @@ re-exports nothing; import `RingKit` too).
   late evidence leaves one hole, a single guarded `15` after history asks for that missing day.
   An incomplete week, a rollover or an unresolved date blocks the set. The clock has a final
   two-minute midnight margin after the link is ready.
-- For a contradicted offset, use the demonstrated day separately at each receipt. Never
-  advance an inferred offset as a clock. Hold relative replies until another dated activity
-  reply confirms the day. The last group can need another `43` for the day that supplied
-  evidence. If today has become empty, try yesterday. A surprising change of day gets one
-  repeat of its `43` and must fit a possible midnight. A mixed-date reply supplies no date.
-  If a rollover leaves some replies ambiguous, keep the originals raw and ask once more for
-  the affected HRV, stress or V2 data, checking the date again as needed. The pull stays
-  partial. An ordinary full pull keeps its 25 history commands. Steps-only pulls add none.
-- The first activity batch is stored under `held:` before deriving the day or applying the
-  future cutoff. As with pending relative data, the independently replayable copy adds raw
-  storage. If the app is killed between the two commits the original survives without a
-  decodable copy.
+- A full pull with consistent dates and no timing uncertainty still has 25 history
+  requests. A short pull can also read the earlier phone day’s heart rate with a
+  guarded `15` if the ring has moved ahead. Steps-only pulls add no requests.
+- A quarter-hour change since the last dated request or a possible midnight with
+  two minutes of drift can add a final `43`. Use a day that supplied a date and try
+  yesterday if today just became empty. A surprising change gets one repeat and
+  must fit a possible midnight. A stale offset cannot veto the phone’s midnight.
+  A repeated date can also catch up to the phone’s day in another civil zone.
+  A mixed reply supplies no date. If the final check fails or shows no date,
+  keep the sync partial and block the clock. A quarter hour alone leaves the
+  readings safe. Check each waiting reply against both clocks before holding it.
+- After a contradiction, use the demonstrated day separately at each receipt
+  until another activity reply confirms it. Never advance an inferred offset
+  as a clock. At UTC+14 or UTC-12, drift can require one more quarter in the
+  replay label, still within its 26-hour limit. An uncertain rollover can repeat
+  the affected HRV, stress or V2 request once, followed by another date check.
+  A corrupt V2 frame gets one retry on either pass. The sync stays partial.
+- Ordinary activity uses one raw batch, stored before decoding. When the date
+  or future cutoff is in doubt, store a `held:` batch first. The independently
+  replayable copy adds raw storage. If the app stops between the two commits
+  the original survives without a decodable copy.
 - A readiness wait precedes the actual send. The last data packet ends the dating interval.
   A trailing `FF` has no values. For a reply that spans midnight the original batch stays raw
   and the prefix on the send day is replayed separately. The decoder reads complete V2 frames

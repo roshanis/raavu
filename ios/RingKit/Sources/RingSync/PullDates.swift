@@ -12,13 +12,27 @@ extension PhoneTime {
     /// Encode a demonstrated day at this single instant for the receipt-time
     /// cutoff, replay label or heart-rate guard. Never advance this value to
     /// another instant. A date does not establish a time of day.
-    func labelOffset(for day: RingDay, hint: Int?) -> Int? {
+    func labelTime(for day: RingDay, hint: Int?) -> WallSecond? {
+        if let hint, RingClockZone.valid(hint), projected(in: hint).minute.ringDay == day {
+            return projected(in: hint)
+        }
+        if wall.minute.ringDay == day { return wall }
         guard let phone = offsetSeconds, RingClockZone.valid(phone) else { return nil }
-        if let hint, RingClockZone.valid(hint), projected(in: hint).minute.ringDay == day { return hint }
-        if wall.minute.ringDay == day { return phone }
-        return stride(from: RingClockZone.offsets.lowerBound, through: RingClockZone.offsets.upperBound, by: 900)
-            .filter { projected(in: $0).minute.ringDay == day }
-            .min { abs($0 - phone) < abs($1 - phone) }
+        let zones = RingClockZone.offsets
+        let direction = day > wall.minute.ringDay ? 1 : -1
+        let edge = direction > 0 ? zones.upperBound : zones.lowerBound
+        for offset in stride(from: phone, through: edge, by: direction * 900) {
+            let time = projected(in: offset)
+            if time.minute.ringDay == day { return time }
+        }
+        // A fast UTC+14 or slow UTC-12 ring can be on a day no civil
+        // zone has reached. Only if drift explains it, encode one more
+        // quarter in the receipt label. Never save that as a clock zone.
+        let limit = projected(in: edge).secondsSince1970
+        let margin = Int64(direction) * RingClockZone.driftSeconds
+        guard WallSecond(secondsSince1970: limit + margin)?.minute.ringDay == day,
+              abs(edge + direction * 900 - phone) <= RingLabel.maxRingMinutes * 60 else { return nil }
+        return WallSecond(secondsSince1970: limit + Int64(direction * 900))
     }
 
     /// The only boundaries where another civil zone could have rolled over since
@@ -81,8 +95,10 @@ struct PullDates {
     var asked: Set<RingDay> = []
 
     /// A previous activity response can arrive in the next request's slot.
-    /// Time can only move forward. With a clock hint, its own midnight must
-    /// be reachable. Without one, check every civil offset, allowing drift.
+    /// Only a repeated one-day advance that fits a real midnight can win.
+    /// Prefer the saved zone and phone. A ring set by another device can
+    /// also catch up to the phone's date in a third zone. Do not use that
+    /// exception to move beyond both clocks on a duplicated late reply.
     func couldAdvance(to day: RingDay, at now: PhoneTime, hint: Int?) -> Bool {
         guard let previous = observed, day == previous.adding(days: 1), let lastEvidence else { return false }
         let margin = RingClockZone.driftSeconds
@@ -91,7 +107,10 @@ struct PullDates {
             let last = now.projected(in: offset).secondsSince1970 + margin
             return first < day.timegm && day.timegm <= last
         }
-        if !dateOnly { return spans(hint) }
+        if !dateOnly {
+            if spans(hint) || spans(now.offsetSeconds) { return true }
+            guard day == now.wall.minute.ringDay else { return false }
+        }
         return stride(from: RingClockZone.offsets.lowerBound, through: RingClockZone.offsets.upperBound,
                       by: 900).contains { spans($0) }
     }
@@ -101,9 +120,7 @@ struct PullDates {
     static func activityDays(_ rows: [StepRow], ago: Int, receipt: PhoneTime, hint: Int?) -> Set<RingDay> {
         Set(RingIngestor.plausibleSteps(rows).compactMap { slot in
             guard let day = slot.start.ringDay.adding(days: ago) else { return nil }
-            let zone = receipt.labelOffset(for: day, hint: hint)
-            let at = receipt.projected(in: zone).minute
-            guard at.ringDay == day,
+            guard let at = receipt.labelTime(for: day, hint: hint)?.minute,
                   !RingIngestor.notFuture([slot], at: at, when: { $0.start }).isEmpty else { return nil }
             return day
         })

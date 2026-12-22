@@ -136,6 +136,17 @@ activity for the wrong request, mix dates in one reply, and supply a lone step s
 no steps yet today, a write throwing after the final check, and an acknowledgment
 followed by a failed, cancelled or intentionally omitted battery read.
 
+`MidnightTests` checks the last HRV day, a stale offset, a ring in a third zone,
+drift at the date line, a request in flight at midnight and heart-rate coverage
+on short and full pulls. It tries silent, empty and stalled date checks at
+midday and near midnight, including a group with both safe and uncertain
+readings. It counts raw activity packets and corrupts a recovery temperature
+frame. Seed 206 runs 48 more full pulls. For each original HRV request the
+test labels the fake's daily values by phone date as a comparison. It checks
+that all correct phone rows survive, that any wrong row already had that
+value under the phone rule, and that all rows are right when the phone or
+saved zone matches the ring. It checks the live database and replay.
+
 `RingClockMemoryTests` checks an older app's two clock keys through a rejected morning write
 and an afternoon retry. The interrupted closing read test checks the noon slot through the
 Health clock map. `PhoneSyncTests` checks that a due clock still leaves a missing night on the

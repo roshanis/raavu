@@ -382,8 +382,9 @@ final class ChaosLoopTests: XCTestCase {
         let step = try XCTUnwrap(result.steps.first { $0.command == .v2(.temperature) })
         XCTAssertEqual(step.status, .timedOut, "the frame came after the wait, in the settle wait")
         let rows = try world.history.database.connection.query(
-            "SELECT DISTINCT synced_at, label FROM raw_packets WHERE label LIKE '%big:temp%'")
-        XCTAssertEqual(rows, [[.text("2026-11-10T23:59"), .text("big:temp")]], "receipt time: the arrival")
+            "SELECT DISTINCT synced_at, label FROM raw_packets WHERE label LIKE '%big:temp%' ORDER BY label")
+        XCTAssertEqual(rows, [[.text("2026-11-10T23:59"), .text("big:temp")],
+                              [.text("2026-11-10T23:59"), .text("held:big:temp")]], "receipt time: the arrival")
         let today = SyncFixture.day(0).iso
         let want = try await ChaosWorld.referenceState().samples.filter { $0.kind == "temp" && $0.ts.hasPrefix(today) }
         XCTAssertFalse(want.isEmpty)
