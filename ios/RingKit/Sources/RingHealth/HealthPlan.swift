@@ -102,9 +102,10 @@ public enum HealthPlan {
     /// zone).
     /// Each ledger row of the group whose identifier is not wanted is deleted.
     ///
-    /// With `sweep`, every group of `kinds` with a day in `window` is planned, also one with no wanted sample
-    /// and no ledger row, and its deletes also hold every identifier of `HealthIDs.possible(group)` that is not
-    /// wanted and not in `wanted.keepIDs`.
+    /// With `sweep` the ledger can't say what an earlier install sent. A night with a wanted sample then also deletes
+    /// every other identifier it can have (`HealthIDs.possible`), except those in `wanted.keepIDs`: parts of the old
+    /// version would lie over the new one. Nothing else is deleted unseen. A day with no wanted sample is left alone, and
+    /// so is a steps slot without one: a slot has one identifier, so an old entry is never counted beside a new one.
     ///
     /// Days that `kept` covers hold entries the person left in Health with Delete all my data. They get no plan at all:
     /// nothing of them is written, replaced or deleted.
@@ -129,14 +130,7 @@ public enum HealthPlan {
         for row in ledger where inScope(row.kind, row.day) {
             ledgerBy[row.group, default: [:]][row.syncID] = row
         }
-        var groups = Set(wantedBy.keys).union(ledgerBy.keys)
-        if sweep {
-            for day in days(window) {
-                for kind in HealthKind.allCases where kinds.contains(kind) {
-                    groups.insert(HealthGroup(kind: kind, day: day))
-                }
-            }
-        }
+        let groups = Set(wantedBy.keys).union(ledgerBy.keys)
         var out: [HealthGroupPlan] = []
         for group in groups.sorted() where !wanted.skippedGroups.contains(group) && !kept.covers(group.day) {
             let rows = ledgerBy[group] ?? [:]
@@ -170,7 +164,7 @@ public enum HealthPlan {
                 plan.unchanged = same.count
             }
             var deletes = Set(rows.keys.filter { !wantedIDs.contains($0) && !wanted.keepIDs.contains($0) })
-            if sweep {
+            if sweep && group.kind == .sleep && !wantedIDs.isEmpty {
                 for id in HealthIDs.possible(group) where !wantedIDs.contains(id) && !wanted.keepIDs.contains(id) {
                     deletes.insert(id)
                 }

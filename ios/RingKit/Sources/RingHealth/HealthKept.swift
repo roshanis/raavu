@@ -92,8 +92,12 @@ public struct HealthKept: Equatable, Sendable {
     func write(_ url: URL, flush: (Int32) -> Bool = DiskFlush.flush) throws {
         guard let through else { return }
         let new = Self.staging(url)
-        // The staged file can be the only copy: it gets its name before it is written anew.
-        if try Self.find(new).isNote, try !Self.find(url).isNote { try Self.putInPlace(url, flush: flush) }
+        // The staged file can be the only copy: it gets its name before it is written anew. Not when a damaged note still
+        // tells a later day: that one is then the copy to keep until the new text has its name.
+        let main = try Self.find(url)
+        if case .note(let staged) = try Self.find(new), !main.isNote, main.day.map(staged.covers) ?? true {
+            try Self.putInPlace(url, flush: flush)
+        }
         if try FileType.of(new.path) != nil { try FileManager.default.removeItem(at: new) }
         try JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
                                    options: .sortedKeys).write(to: new)
@@ -121,11 +125,15 @@ public struct HealthKept: Equatable, Sendable {
 
     /// Before the ledger is deleted: everything in Health is left alone up to two days after `today`, or up to the last
     /// day in the ledger or the day already noted when one is later (the phone's clock may have been set back since).
-    /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger; looking
-    /// changes nothing there. Throws when the note is not certain to be on the disk: then the ledger must stay.
+    /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger. Throws when a
+    /// ledger that may be whole can't be read, or the note is not certain to be on the disk: then the ledger must stay.
     public static func remember(ledgerPath: String?, note: URL, today: RingDay) throws {
+        try remember(ledgerPath: ledgerPath, note: note, today: today, lastDay: HealthLedger.lastDay)
+    }
+
+    static func remember(ledgerPath: String?, note: URL, today: RingDay, lastDay: (String) throws -> RingDay?) throws {
         let noted = try load(note, today: today).through
-        let sent = ledgerPath.flatMap { try? HealthLedger.lastDay(inFile: $0) }
+        let sent = try ledgerPath.flatMap(lastDay)
         try HealthKept(through: [noted, sent, last(today)].compactMap { $0 }.max()).write(note)
     }
 }
