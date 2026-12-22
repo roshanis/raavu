@@ -107,6 +107,12 @@ public struct CoverageGrid: Equatable, Sendable {
     public let coveragePercent: Int
     public let summaryLine: String
 
+    /// The cell the person tapped, looked up again in this grid, so its words follow the units and new data.
+    /// Nil once its day has left the grid.
+    public func cell(id: CoverageCell.ID?) -> CoverageCell? {
+        id.flatMap { id in rows.lazy.flatMap(\.cells).first { $0.id == id } }
+    }
+
     public static func == (lhs: CoverageGrid, rhs: CoverageGrid) -> Bool {
         lhs.rows == rhs.rows
             && lhs.recordedCount == rhs.recordedCount

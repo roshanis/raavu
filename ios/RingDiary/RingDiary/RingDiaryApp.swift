@@ -1,3 +1,4 @@
+import RingDiaryCore
 import SwiftUI
 
 /// Raavu (docs/IPHONE.md). Step 1: shows the scores and morning note that the Mac worked out,
@@ -11,6 +12,9 @@ struct RingDiaryApp: App {
     /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// The phone's own units. When they change while the app is suspended, the screens are made again, because each
+    /// keeps the default it was first made with. Only for someone who never picked units would it show.
+    @State private var phoneUnits = UnitSystem.phoneDefault
 
     init() {
         // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
@@ -21,11 +25,13 @@ struct RingDiaryApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .id(phoneUnits)
                 .environmentObject(model)
                 .environmentObject(ring)
                 .environmentObject(health)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
                         model.reload()
                         ring.appBecameActive()
                     }

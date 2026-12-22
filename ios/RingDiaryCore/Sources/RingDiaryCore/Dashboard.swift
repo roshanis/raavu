@@ -560,11 +560,16 @@ public struct VitalComparison: Equatable, Sendable {
     /// What VoiceOver reads for one column of the vitals strip, one sentence: "Resting heart rate 52 bpm,
     /// 3 bpm below your 14-day average 55.", "Heart rate variability 42 ms, still learning your 14-day
     /// average." or "Blood oxygen, no reading yet."
-    public static func spoken(_ kind: VitalKind, value: Double?, mean: Double?, sd: Double?) -> String {
+    /// The skin temperature, its average and the difference are in `units`, as the screen shows them.
+    public static func spoken(_ kind: VitalKind, value: Double?, mean: Double?, sd: Double?,
+                              units: UnitSystem = .metric) -> String {
         guard let v = value else { return "\(kind.spokenName), no reading yet." }
-        let reading = "\(kind.spokenName) \(DashboardWording.number(v, decimals: kind.decimals))\(kind.unitSuffix)"
+        let inFahrenheit = kind == .temperature && units == .imperial
+        let reading = "\(kind.spokenName) " + (inFahrenheit ? UnitFormatting.temperature(celsius: v, system: units)
+            : "\(DashboardWording.number(v, decimals: kind.decimals))\(kind.unitSuffix)")
         guard mean != nil else { return reading + ", still learning your 14-day average." }
-        let text = compare(kind, value: v, mean: mean, sd: sd).text
+        let text = inFahrenheit ? UnitFormatting.temperatureComparisonLine(valueC: v, meanC: mean, system: units)
+            : compare(kind, value: v, mean: mean, sd: sd).text
         let lowered: String = text.prefix(1).lowercased() + String(text.dropFirst())
         return "\(reading), \(lowered)."
     }

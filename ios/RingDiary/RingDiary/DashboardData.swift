@@ -91,8 +91,6 @@ struct VitalBlock: Identifiable, Sendable, Equatable {
     /// The strip's tiny line: "↓3", "↑2", "same" (as the 14-day average), or nil (no value, or still
     /// calibrating).
     let short: String?
-    /// The strip's one VoiceOver sentence for this vital.
-    let spoken: String
 
     init(kind: VitalKind, value: Double?, mean: Double?, sd: Double?) {
         self.kind = kind
@@ -101,7 +99,12 @@ struct VitalBlock: Identifiable, Sendable, Equatable {
         self.sd = sd
         comparison = VitalComparison.compare(kind, value: value, mean: mean, sd: sd)
         short = VitalComparison.short(kind, value: value, mean: mean)
-        spoken = VitalComparison.spoken(kind, value: value, mean: mean, sd: sd)
+    }
+
+    /// The one VoiceOver sentence for this vital, also "Yours" on its explainer card. Worded when shown, in the
+    /// units on screen, because the units can change while the day stays loaded.
+    func spoken(_ units: UnitSystem) -> String {
+        VitalComparison.spoken(kind, value: value, mean: mean, sd: sd, units: units)
     }
 }
 
