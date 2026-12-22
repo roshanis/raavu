@@ -76,7 +76,7 @@ final class HealthExportModel: ObservableObject {
         guard let writer else { return }
         sleepShare = Self.share(writer.status(.sleep))
         stepsShare = Self.share(writer.status(.steps))
-        leftAlone = HealthExportRunner.leftAloneThrough()
+        leftAlone = RingSyncModel.demoFile == nil ? HealthExportRunner.leftAloneThrough() : nil
     }
 
     private static func share(_ status: HealthShareStatus) -> HealthShare {
