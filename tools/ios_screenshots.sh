@@ -10,7 +10,6 @@
 set -euo pipefail
 OUT="${1:-screenshots}"
 mkdir -p "$OUT"
-BUNDLE=local.example.ringdiary.pretend   # a Debug build's Simulator bundle id, from ios/RingDiary/Config/Shared.xcconfig
 WORK_TMP=""
 if [ -n "${RUNNER_TEMP:-}" ]; then
   WORK="$RUNNER_TEMP/ring-diary-shots"
@@ -53,6 +52,7 @@ echo "simulator: $UDID"
 xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Debug \
   -destination "id=$UDID" -derivedDataPath "$WORK/dd" CODE_SIGNING_ALLOWED=NO -quiet build
 APP="$WORK/dd/Build/Products/Debug-iphonesimulator/RingDiary.app"
+BUNDLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"   # as this Mac's settings make it
 # The embedded widget first, then the app that holds it, so no nested code is left unsigned.
 codesign --force --sign - "$APP/PlugIns/RingWidget.appex"
 codesign --force --sign - "$APP"
