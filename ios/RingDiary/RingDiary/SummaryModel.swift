@@ -14,7 +14,7 @@ final class SummaryModel: ObservableObject {
 
     @Published private(set) var summary: TodaySummary?
     @Published private(set) var state: State = .idle
-    @Published private(set) var hasFolder: Bool
+    @Published private(set) var hasFolder = false
     @Published private(set) var folderName: String?
 
     /// The picked folder's bookmark. The Ring settings read it too, to import the Mac's backups.
