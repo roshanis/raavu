@@ -62,7 +62,7 @@ final class HealthKitWriter: HealthWriting, @unchecked Sendable {
     }
 
     /// One delete. Apple does not say what a delete that matches nothing returns; if it is Health's "no
-    /// data" error (`HKError.Code.errorNoData`), it counts as nothing deleted, not as a failure, so a sweep
+    /// data" error (`HKError.Code.errorNoData`), it counts as nothing deleted, not as a failure, so a delete
     /// of identifiers that are not in Health cannot stop every run (check M4).
     private func deleteMatching(_ kind: HealthKind, _ predicate: NSPredicate) async throws -> Int {
         do {

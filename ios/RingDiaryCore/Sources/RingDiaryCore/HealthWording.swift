@@ -11,7 +11,7 @@ public enum HealthWording {
     public static let toggle = "Send to Apple Health"
     public static let footerOff =
         "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until you turn this on, and nothing is read from Health."
-    /// `after`: the last day that is left alone since Delete all my data, while that is one of the last 30.
+    /// `after`: the last day that is left alone (since Delete all my data or a new install), while that is one of the last 30.
     public static func footerOn(after day: String? = nil, locale: Locale = .current) -> String {
         let days = day.map { "for the days after \(DashboardWording.longDay($0, locale: locale))" } ?? "for the last 30 days and from now on"
         return "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this iPhone, \(days). It sends while Raavu is open, so Health shows new data after you open the app. Health may keep a copy in your iCloud, as your Health settings say."
@@ -62,9 +62,9 @@ public enum HealthWording {
         }
     }
 
-    /// Since Delete all my data, up to and including `day`.
+    /// Since Delete all my data or a new install, up to and including `day`.
     public static func leftAloneLine(through day: String, locale: Locale = .current) -> String {
-        "Since you deleted your data in Raavu, it leaves everything in Health up to \(DashboardWording.longDay(day, locale: locale)) as it is. Only later days are sent."
+        "Raavu leaves everything in Health up to \(DashboardWording.longDay(day, locale: locale)) as it is, because it can be from before you installed the app or deleted your data. Only later days are sent."
     }
 
     /// The line when `n` step counts or nights were left out around a clock change; nil when none.
