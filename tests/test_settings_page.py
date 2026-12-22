@@ -76,3 +76,12 @@ def test_the_phones_own_settings_are_called_iphone_settings():
         for line in _code(path).splitlines():
             for text in re.findall(r'"((?:[^"\\]|\\.)*)"', line):
                 assert not re.search(r"(?<!iPhone )(?<!tab > )\bSettings > ", text), f"{path.name}: {text}"
+
+
+def test_the_rows_symbol_column_grows_with_the_text_size():
+    """At a fixed 28pt the widest symbol ran into "Choose my ring again" at the largest text size."""
+    code = _code(APP / "DesignSystem.swift")
+    row = code[code.index("struct RowIconLabel<"):]
+    row = row[:row.index("\n}")]
+    assert re.search(r"@ScaledMetric\(relativeTo: \.body\) private var widest", row)
+    assert "icon.frame(width: max(28, widest)" in row
