@@ -286,7 +286,7 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(E.content(try ledgerRows()), E.content(writer.samples))
     }
 
-    func testReinstallReplacesAndSweeps() async throws {
+    func testReinstallReplacesTheDaysItSendsAndDeletesNoOther() async throws {
         // An earlier install wrote the window with older values and versions, plus places that are not wanted
         // now and a day before the window. The ledger and the high-water mark are gone.
         let old = E.now - 10 * 86_400
@@ -311,11 +311,13 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertTrue(writer.calls.isEmpty)
         let report = await run()
         XCTAssertFalse(report.failed)
-        // After one run Health holds the wanted set; the day before the window stays as it was.
-        XCTAssertEqual(E.content(writer.samples.filter { $0.syncID != beforeWindow.syncID }), E.content(wanted.samples))
-        XCTAssertEqual(writer.stored[beforeWindow.syncID], beforeWindow)
+        // After one run Health holds the wanted set, without the parts of a night it no longer has. A slot this app has no
+        // steps for stays as it was, and so does the day before the window.
+        let left = [leftovers[2], beforeWindow]
+        XCTAssertEqual(E.content(writer.samples.filter { !left.map(\.syncID).contains($0.syncID) }), E.content(wanted.samples))
+        for sample in left { XCTAssertEqual(writer.stored[sample.syncID], sample) }
         XCTAssertEqual(report.written, 11)
-        XCTAssertEqual(report.deleted, 3)
+        XCTAssertEqual(report.deleted, 2)
         XCTAssertEqual(E.content(try ledgerRows()), E.content(wanted.samples))
     }
 
@@ -389,13 +391,13 @@ final class HealthExporterTests: XCTestCase {
     }
 
     func testSweepOnlyWhileTheLedgerHoldsNoRecordedRow() async throws {
-        // First run on an empty ledger: every group in the window is swept, days with no data too.
+        // First run on an empty ledger: both nights it writes delete the other parts they can have.
         _ = await run()
         let deletes = writer.calls.compactMap { call -> [String]? in
             if case .delete(let ids, _) = call { return ids } else { return nil }
         }
-        XCTAssertEqual(deletes.count, 60)
-        XCTAssertEqual(deletes.flatMap { $0 }.count, 30 * (96 + 126) - 11)
+        XCTAssertEqual(deletes.count, 2)
+        XCTAssertEqual(deletes.flatMap { $0 }.count, 2 * 126 - 8)
         // Later runs find recorded rows and do not sweep: a sample in Health the ledger does not know stays.
         let stray = HealthSample(syncID: "roshiring.steps.2026-11-18T10:00", kind: .steps, day: E.d18, start: 1, end: 901,
                                  steps: 9, version: 1)
@@ -607,11 +609,20 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(writer.stored, before)
     }
 
-    func test_D8_withoutTheNoteTheFirstExportWouldDeleteThem() async throws {
+    /// The note is gone too: the app was deleted from the phone and installed again. An empty history deletes nothing, and
+    /// one that the ring still had replaces the days it holds, never another.
+    func test_D8_anAppInstalledAgainDeletesNothingItDoesNotReplace() async throws {
         _ = await run()
+        let before = writer.stored
         _ = try forgetLedger()
-        _ = await run(E.rows(steps: [], nights: [:]), kept: HealthKept())
-        XCTAssertTrue(writer.stored.isEmpty, "the sweep the note is there for")
+        let empty = await run(E.rows(steps: [], nights: [:]), kept: try noted())
+        XCTAssertFalse(empty.failed)
+        XCTAssertEqual(writer.stored, before)
+        let night = await run(E.rows(steps: [], nights: [E.d19: E.night19]), kept: try noted())
+        XCTAssertFalse(night.failed)
+        XCTAssertEqual(Set(writer.stored.keys), Set(before.keys))
+        XCTAssertEqual(writer.stored.filter { $0.value.day != E.d19 || $0.value.kind == .steps },
+                       before.filter { $0.value.day != E.d19 || $0.value.kind == .steps })
     }
 
     func test_D8_daysAfterTheNoteAreSentAsAlways() async throws {
@@ -685,6 +696,53 @@ final class HealthExporterTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: elsewhere), sibling)
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)), ["ledger.db", "elsewhere.db", "health-kept.json"])
+    }
+
+    /// A write to the ledger was cut short: a reader can't open it as it is, and its last day still counts.
+    func test_D8_aLedgerStoppedInTheMiddleOfAWriteStillCounts() throws {
+        try add("a", "steps", "2026-12-05", value: 3)
+        let writing = try HealthLedger(path: ledgerPath).connection
+        try writing.executeScript("PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN IMMEDIATE;")
+        try writing.execute("DELETE FROM health_samples WHERE sync_id = 'a'")
+        // Large rows, so that part of the write is in the file before it is finished, on Apple's SQLite too.
+        let filler = String(repeating: "x", count: 200)
+        for i in 0..<500 {
+            try writing.execute("INSERT INTO health_samples VALUES (?, 'steps', '2026-11-01', 1, 2, 3, 4)", [.text("b\(i)\(filler)")])
+        }
+        let stopped = folder.appendingPathComponent("stopped.db").path
+        for end in ["", "-journal"] { try FileManager.default.copyItem(atPath: ledgerPath + end, toPath: stopped + end) }
+        XCTAssertThrowsError(try SQLiteConnection.openConcurrentReader(path: stopped).query("SELECT day FROM health_samples"))
+        try HealthKept.remember(ledgerPath: stopped, note: note, today: E.d19)
+        XCTAssertEqual(try noted().through?.iso, "2026-12-05")
+    }
+
+    /// The ledger can't be read now, but may be whole: no date is noted, so the deletion keeps it and says so.
+    func test_D8_aLedgerThatCantBeReadNowStaysAndNothingIsNoted() throws {
+        try add("a", "steps", "2026-12-05", value: 3)
+        // SQLite's codes for busy, no memory, an unreadable disk and a file that can't be opened.
+        for code: Int32 in [5, 7, 10, 266, 14] {
+            let error = SQLiteError(code: code, message: "")
+            XCTAssertFalse(error.saysNoLaterTryHelps)
+            XCTAssertThrowsError(try HealthKept.remember(ledgerPath: ledgerPath, note: note, today: E.d19) { _ in throw error })
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
+        try remember(ledger: true)
+        XCTAssertEqual(try noted().through?.iso, "2026-12-05")
+    }
+
+    /// A damaged note that still tells a later day than the staged one, and a stop at each wait: the later day stays.
+    func test_D8_aStopNeverShortensADateThatCanStillBeMadeOut() throws {
+        let new = note.appendingPathExtension("new")
+        for failing in 1...6 {
+            for url in [note!, new] { try? FileManager.default.removeItem(at: url) }
+            try HealthKept(through: E.d18).write(note)
+            try FileManager.default.moveItem(at: note, to: new)
+            try Data(#"{"extra":1,"through":"2026-12-05","version":1}"#.utf8).write(to: note)
+            let kept = HealthKept(through: H.day("2026-12-05"))
+            var calls = 0
+            _ = try? kept.write(note, flush: { _ in calls += 1; return calls != failing })
+            XCTAssertEqual(try HealthKept.load(note, today: E.d19), kept, "\(failing)")
+        }
     }
 
     /// A removal opens the ledger to change it: not through a link, neither the file nor its folder.
@@ -1116,9 +1174,7 @@ final class HealthExporterTests: XCTestCase {
                          sleep: kind == .sleep ? .core : nil, version: 1)
         }
         writer.seed([stray("roshiring.steps.2026-11-18T10:00", .steps), stray("roshiring.sleep.2026-11-18.s004", .sleep)])
-        // Every group of the days before the 17th has deletes only, so it leaves no row in the ledger.
-        let daysBefore = try XCTUnwrap(HealthPlan.days(E.window).firstIndex(of: E.d17))
-        failCall(2 * daysBefore + 1, applying: applying)
+        failCall(1, applying: applying)
         let stopped = await run()
         XCTAssertTrue(stopped.failed)
         let slots17 = ["roshiring.steps.2026-11-17T08:00", "roshiring.steps.2026-11-17T08:15"]
@@ -1126,16 +1182,17 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(writer.calls.dropLast().filter { if case .delete = $0 { return false } else { return true } }, [])
         XCTAssertEqual(try ledgerRows().map(\.syncID), slots17)
         XCTAssertEqual(try marked(), slots17)
-        // The ledger holds only marks, so the next run sweeps too: the strays go, and Health and the ledger hold
-        // the wanted samples.
+        // The ledger holds only marks, so the next run sweeps too: the stray part of the night goes. The slot this app
+        // has no steps for stays.
         writer.failOnCall = nil
         let report = await run()
         XCTAssertFalse(report.failed)
         XCTAssertEqual(report.written, 11 - 2)
         XCTAssertEqual(report.replaced, 2)
-        XCTAssertEqual(report.deleted, 2)
+        XCTAssertEqual(report.deleted, 1)
         let wanted = E.wanted(E.base).samples
-        XCTAssertEqual(E.content(writer.samples), E.content(wanted))
+        XCTAssertNotNil(writer.stored["roshiring.steps.2026-11-18T10:00"])
+        XCTAssertEqual(E.content(writer.samples.filter { $0.syncID != "roshiring.steps.2026-11-18T10:00" }), E.content(wanted))
         XCTAssertEqual(E.content(try ledgerRows()), E.content(wanted))
         XCTAssertEqual(writer.ignored, 0)
     }
