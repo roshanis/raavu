@@ -453,8 +453,14 @@ final class RingSyncModel: ObservableObject {
         if !isDemo { defaults.set(step?.rawValue, forKey: Key.setupStep) }
     }
 
-    /// Whether a sync has set the chosen ring's clock (choosing another ring forgets it).
-    var clockIsSet: Bool { isDemo || PhoneRingStore.clockPolicy().lastSetDay != nil }
+    /// How far the first sync got (`FirstSetup.firstSync`), for the setup's last two screens.
+    var firstSync: FirstSetup.FirstSync {
+        FirstSetup.firstSync(running: isSyncing, loggingIsOn: loggingIsOn, timeSent: timeSent)
+    }
+
+    /// Whether a sync has sent the chosen ring its time (choosing another ring forgets it). The ring doesn't
+    /// have to answer that, so it is never called confirmed.
+    var timeSent: Bool { isDemo ? loggingIsOn == true : PhoneRingStore.clockPolicy().lastSetDay != nil }
 
     /// The person picked a wake time in Settings: the night hold, the morning sync and the reminder
     /// move with it at once.
@@ -1997,7 +2003,7 @@ final class RingSyncModel: ObservableObject {
     /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
     private func loadDemoSetup(_ screen: String) {
         let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
-        setupStep = screen == "next" ? .next : .ring
+        setupStep = screen.hasPrefix("next") ? .next : .ring
         switch screen {
         case "ring":
             searched = true
@@ -2008,7 +2014,14 @@ final class RingSyncModel: ObservableObject {
         case "failed":
             searched = true
             candidates = [sample]
-            message = RingWording.couldNotConnect(to: sample.name, keeping: nil)
+            choiceMessage = RingWording.couldNotConnect(to: sample.name, keeping: nil)
+        case "lookalikes":
+            searched = true
+            candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: sample.name, rssi: -60),
+                          RingCandidate(peripheralID: UUID(), address: nil, name: nil, rssi: -70)]
+        case "unfinished", "next-unfinished":
+            ringName = sample.name
+            syncProblem = .interrupted
         case "syncing":
             ringName = sample.name
             syncFraction = 0.36

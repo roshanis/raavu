@@ -1059,6 +1059,47 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(result.outcome, .complete)
     }
 
+    /// The first sync with a ring that records already, set differently: each differing setting is changed, as
+    /// the text before the tap says, and read back.
+    func testARingThatRecordsAlreadyGetsTheAppsSettings() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.settings = [.heartRate(enabled: true, intervalMinutes: 5), .spo2(enabled: true), .stress(enabled: false),
+                           .hrv(enabled: true), .temperature(enabled: true)]
+        let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true),
+                                           .stress(enabled: true), .hrv(enabled: true), .temperature(enabled: true)])
+        let result = await h.run(SyncOptions(settingsProfile: profile, setClock: true))
+        let writes = h.fake.commands.compactMap { command -> RingSetting? in
+            if case .settingsWrite(let setting) = command { return setting }
+            return nil
+        }
+        XCTAssertEqual(writes, [.heartRate(enabled: true, intervalMinutes: 30), .stress(enabled: true)])
+        XCTAssertEqual(profile.unconfirmed(by: result.settings), [])
+        // The time goes out last, after the history; this ring gives no answer to it.
+        let commands = h.fake.commands
+        let time = try XCTUnwrap(commands.firstIndex { if case .setTime = $0 { return true }; return false })
+        XCTAssertGreaterThan(time, try XCTUnwrap(commands.lastIndex(where: isHistory)))
+        XCTAssertNotNil(result.clockSetTo)
+    }
+
+    /// The ring reads back another setting than the one it was sent: no sync error, and not confirmed.
+    func testAMismatchedReadBackIsNotASyncError() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        let wanted = RingSetting.heartRate(enabled: true, intervalMinutes: 5)
+        h.fake.script(.settingsWrite(wanted), [])
+        let profile = try SettingsProfile([wanted])
+        let result = await h.run(SyncOptions(settingsProfile: profile))
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(profile.unconfirmed(by: result.settings), [wanted])
+    }
+
+    func testTheTimeIsNotSentWhenAPartOfTheHistoryIsMissing() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.script(.hrLog(day: SyncFixture.day(3)), [])
+        let result = await h.run(SyncOptions(setClock: true))
+        XCTAssertNil(result.clockSetTo)
+        XCTAssertNil(h.fake.clockSetTo)
+    }
+
     /// The phone's setup: owner mode with settings writes off. The clock is set after the history, and
     /// no settings write is sent even when a profile is passed.
     func testOwnerModeWithSettingsWritesOffSetsOnlyTheClock() async throws {

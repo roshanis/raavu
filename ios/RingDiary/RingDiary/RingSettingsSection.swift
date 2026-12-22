@@ -15,7 +15,7 @@ struct RingCandidateLabel: View {
             if candidate.pairedToThisPhone {
                 note(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore : RingWording.pairedToThisPhone)
             }
-            if FirstSetup.isOtherModel(candidate.name) { note(FirstSetup.otherModel) }
+            if let line = FirstSetup.modelNote(candidate.name) { note(line) }
         }
     }
 
@@ -95,6 +95,11 @@ struct RingSettingsSection: View {
                 Text(RingWording.tapYourRing(ring.loggingPrefs))
                     .font(.footnote)
                     .foregroundStyle(Ink.secondary)
+                if FirstSetup.sameNames(ring.candidates.map(\.name)) {
+                    Text(FirstSetup.sameNamesNote)
+                        .font(.footnote)
+                        .foregroundStyle(Ink.primary)
+                }
             }
             ForEach(ring.candidates) { candidate in
                 Button {

@@ -70,6 +70,8 @@ private struct SetupWelcome: View {
             .buttonStyle(.borderedProminent)
             .tint(Surface.prominent)
             .controlSize(.large)
+            // Before the Bluetooth question: someone who restores a backup first needs no ring yet.
+            Button(FirstSetup.later) { ring.finishSetup() }
         }
     }
 }
@@ -82,16 +84,11 @@ private struct SetupRing: View {
         let action = FirstSetup.action(ringSaved: saved, searched: ring.searched)
         SetupPage {
             SetupTitle(FirstSetup.ringTitle)
-            if saved { savedRing } else { chooser }
-            if let problem = ring.message ?? ring.syncProblemText {
-                Label {
-                    Text(problem).foregroundStyle(Status.fairInk).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Status.fair)
-                }
-                if saved, !ring.isSyncing {
-                    Button("Sync again") { ring.syncNow() }
-                }
+            if saved {
+                SetupFirstSync(whileRunning: FirstSetup.canContinue)
+            } else {
+                chooser
+                if let problem = ring.choiceMessage { SetupProblem(problem) }
             }
         } buttons: {
             Button {
@@ -105,7 +102,7 @@ private struct SetupRing: View {
             .disabled(ring.isFinding)
             if !saved {
                 Button(FirstSetup.later) { ring.finishSetup() }
-                    .disabled(ring.isFinding)
+                    .disabled(ring.connectingTo != nil)
             }
         }
     }
@@ -114,7 +111,7 @@ private struct SetupRing: View {
     @ViewBuilder private var chooser: some View {
         VStack(alignment: .leading, spacing: Space.l) {
             SetupText(FirstSetup.changesTitle)
-            ForEach(Array(FirstSetup.changes.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+            ForEach(Array(RingWording.firstSyncChanges(ring.loggingPrefs).enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
             SetupNote(FirstSetup.pairing)
         }
         .dashCard()
@@ -133,6 +130,7 @@ private struct SetupRing: View {
         }
         if ring.connectingTo == nil, !ring.candidates.isEmpty {
             VStack(alignment: .leading, spacing: Space.l) {
+                if FirstSetup.sameNames(ring.candidates.map(\.name)) { SetupText(FirstSetup.sameNamesNote) }
                 ForEach(ring.candidates) { candidate in
                     Button {
                         ring.choose(candidate)
@@ -148,28 +146,52 @@ private struct SetupRing: View {
             .dashCard()
         }
     }
+}
 
-    /// The ring is saved: its first sync, then what it did.
-    private var savedRing: some View {
+/// The saved ring and how far its first sync got, on both screens that follow the tap: leaving the first one, or
+/// opening the app again, hides nothing that is still to be done.
+private struct SetupFirstSync: View {
+    @EnvironmentObject var ring: RingSyncModel
+    let whileRunning: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
             Label {
-                Text("Connected to \(RingWording.candidateName(ring.ringName))").foregroundStyle(Ink.primary)
+                Text(FirstSetup.ringSaved(ring.ringName)).foregroundStyle(Ink.primary)
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Status.good)
             }
-            if ring.isSyncing {
+            if ring.firstSync == .running {
                 ProgressView(value: ring.syncFraction ?? 0) {
                     Text(ring.syncStageLabel ?? "Reading your ring…")
                         .font(.footnote)
                         .foregroundStyle(Ink.secondary)
                 }
                 .tint(Ink.primary)
-                SetupNote("You can continue. The sync goes on while Raavu is open.")
+                SetupNote(whileRunning)
             } else {
-                SetupText(FirstSetup.result(loggingIsOn: ring.loggingIsOn, clockSet: ring.clockIsSet))
+                ForEach(FirstSetup.result(loggingIsOn: ring.loggingIsOn, timeSent: ring.timeSent), id: \.self) { SetupText($0) }
+                let problem = ring.message ?? ring.syncProblemText
+                if let problem { SetupProblem(problem) }
+                if ring.firstSync.offersSync || problem != nil {
+                    Button(FirstSetup.syncAgain) { ring.syncNow() }
+                }
             }
         }
         .dashCard()
+    }
+}
+
+private struct SetupProblem: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(Status.fairInk).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Status.fair)
+        }
     }
 }
 
@@ -179,8 +201,9 @@ private struct SetupNext: View {
     var body: some View {
         SetupPage {
             SetupTitle(FirstSetup.nextTitle)
+            SetupFirstSync(whileRunning: FirstSetup.syncRunning)
             VStack(alignment: .leading, spacing: Space.xl) {
-                ForEach(FirstSetup.nextLines) { line in
+                ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
                         SetupText(line.detail)

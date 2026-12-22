@@ -191,12 +191,12 @@ DEMO="" shot 01-setup
 # Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
-  for page in ring connecting failed syncing synced next; do
+  for page in ring lookalikes connecting failed syncing unfinished synced next-unfinished next; do
     DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
   done
 done
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for page in ring synced next; do
+for page in ring unfinished synced next-unfinished next; do
   DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
 done
 DEMO="" shot 01b-setup-largest

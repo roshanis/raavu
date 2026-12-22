@@ -22,8 +22,8 @@ def test_each_step_has_its_screen_and_the_app_asks_the_rule():
 
 
 def test_the_changes_on_the_ring_stand_above_the_list():
-    chooser = SETUP[SETUP.index("var chooser"):SETUP.index("var savedRing")]
-    assert chooser.index("FirstSetup.changes.enumerated()") < chooser.index("ring.choose(candidate)")
+    chooser = SETUP[SETUP.index("var chooser"):SETUP.index("struct SetupFirstSync")]
+    assert chooser.index("RingWording.firstSyncChanges(ring.loggingPrefs)") < chooser.index("ring.choose(candidate)")
     # No second tap for them: the owner chose "change it automatically, but say so" (2026-12-21).
     assert "turnOnLogging" not in SETUP and "confirmationDialog" not in SETUP
 
@@ -32,14 +32,27 @@ def test_a_setup_is_done_only_at_its_end_or_when_put_off():
     assert "startedWithRing" not in _func("func startWithRing()")
     assert "startedWithRing = true" in _func("func finishSetup()")
     assert MODEL.count("setSetupStep(nil)") == 1
-    assert SETUP.count("ring.finishSetup()") == 2   # the last screen, and "Do this later"
+    # The last screen, and "Do this later" on the two before it: on the first one, ahead of the Bluetooth question.
+    assert SETUP.count("ring.finishSetup()") == 3
+    welcome = SETUP[SETUP.index("struct SetupWelcome"):SETUP.index("struct SetupRing")]
+    assert "Button(FirstSetup.later) { ring.finishSetup() }" in welcome
     assert re.search(r"if !saved \{\s+Button\(FirstSetup\.later\)", SETUP)
     assert "setupStep = defaults.string(forKey: Key.setupStep)" in MODEL
 
 
+def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
+    # The states and words are FirstSetupTests'. The last screen can still be left at any time.
+    last = SETUP[SETUP.index("struct SetupNext"):SETUP.index("// MARK: pieces")]
+    assert SETUP.count("SetupFirstSync(whileRunning:") == 2 and "SetupFirstSync(whileRunning:" in last
+    assert "FirstSetup.nextLines(ring.firstSync)" in last and ".disabled(" not in last
+    assert "Connected to" not in SETUP
+    # Kept on the phone, so they are the same after a relaunch.
+    assert "clockPolicy().lastSetDay != nil" in MODEL and "defaults.object(forKey: Key.loggingIsOn)" in MODEL
+
+
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
-    assert "for page in ring connecting failed syncing synced next; do" in shots
+    assert "for page in ring lookalikes connecting failed syncing unfinished synced next-unfinished next; do" in shots
     assert 'env["RING_DIARY_DEMO_SETUP"]' in MODEL
 
 
