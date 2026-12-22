@@ -11,8 +11,8 @@ import WidgetKit
 /// first unlock since it restarted, so a sync can write it while the phone is locked, and only on this phone:
 /// it never goes to iCloud Keychain or to another phone. The widget itself gets no time to run while the phone
 /// is locked (its Data Protection is Complete). An update the keychain refuses leaves the old entry, except in
-/// Privacy mode (P2): then the old entry, which may hold scores, is deleted and the write is tried again at the
-/// next foreground (`WidgetWrite`). An entry left by an earlier install of the app (keychain items can outlive deleting the
+/// Privacy mode (P2). Then the app tries to remove the old entry, warns if that fails too, and retries
+/// the write at the next foreground (`WidgetWrite`). An entry left by an earlier install of the app (keychain items can outlive deleting the
 /// app) is not read back: the first write replaces it, and only then does `current()` trust it. On the main
 /// actor, as its callers are.
 @MainActor
@@ -25,27 +25,31 @@ enum WidgetPublisher {
         return try? WidgetSnapshot.decode(data)
     }
 
-    /// Whether a Privacy mode entry is not confirmed in place (`WidgetWrite.retryOnForeground`): the app
-    /// publishes again the next time it comes to the front.
-    private(set) static var hiddenWritePending = false
+    private static var refresh = WidgetRefresh()
 
-    /// Stores `snapshot` when it differs from the entry, then reloads the widget's timelines. A Privacy mode
-    /// entry the keychain refuses removes the old entry instead, so its scores never stay on the widget (P2).
+    /// Retry a failed hide before any request to read the entry.
+    static func update(foreground: Bool, hidden: Bool, clockReload: Bool, publish: () -> Void) {
+        let action = refresh.update(foreground: foreground, hidden: hidden, clockReload: clockReload)
+        if action.publish { publish() }
+        if action.reload { WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind) }
+    }
+
+    /// If both a hidden write and removal fail, leave the warning and retry on the next foreground.
     @discardableResult
     static func publish(_ snapshot: WidgetSnapshot) -> WidgetWrite.Outcome {
         // Sample mode writes `WidgetSnapshot.example`, for the widget's pictures.
         guard !RingSyncModel.pretendsRings || RingSyncModel.demoFile != nil else { return .unchanged }
         let outcome = WidgetWrite.publish(snapshot, previous: current(), write: { store($0) }, remove: { removeEntry() })
-        hiddenWritePending = WidgetWrite.retryOnForeground(outcome)
         switch outcome {
         case .written:
             UserDefaults.standard.set(true, forKey: WidgetShare.writtenKey)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
         case .removed:
             UserDefaults.standard.set(false, forKey: WidgetShare.writtenKey)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
         case .unchanged, .keptOld, .failed:
             break
+        }
+        if refresh.published(outcome, hidden: snapshot.readingsHidden == true) {
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
         }
         return outcome
     }
@@ -62,28 +66,6 @@ enum WidgetPublisher {
         let gone = removeEntry()
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
         return gone
-    }
-
-    /// Whether this launch has already asked WidgetKit to read the entry again (`reloadOnceAfterLaunch`).
-    private static var reloadedThisLaunch = false
-
-    /// The first time the app comes to the front after a launch, asks WidgetKit once to read the entry again,
-    /// so a widget left on the placeholder (its read was refused before the phone's first unlock) catches up
-    /// without waiting for its own retry. Later calls do nothing.
-    static func reloadOnceAfterLaunch() {
-        guard !reloadedThisLaunch else { return }
-        reloadedThisLaunch = true
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
-    }
-
-    private static var clock = WidgetClock(ClockText.style)
-
-    /// Asks WidgetKit to draw the widget again when the phone's 24-Hour Time switch changed (`WidgetClock`). True when
-    /// it changed.
-    static func reloadIfClockChanged(hidden: Bool) -> Bool {
-        let change = clock.now(ClockText.style, hidden: hidden)
-        if change.reload { WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind) }
-        return change.changed
     }
 
     /// Replaces the entry's bytes, or adds the entry when there is none, with its protection set this once.

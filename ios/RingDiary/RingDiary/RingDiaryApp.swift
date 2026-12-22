@@ -70,7 +70,9 @@ struct AppWithData: View {
             // The phone can tell of a new measurement system or clock after the app is on screen, or while it stays there.
             .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
                 .receive(on: RunLoop.main)) { _ in
-                    ring.followPhoneClock()
+                    guard !DeleteAllRun.shared.blocksWork else { return }
+                    ClockText.followPhone()
+                    ring.refreshWidgetClock(foreground: false)
                     followPhoneUnits()
                 }
     }

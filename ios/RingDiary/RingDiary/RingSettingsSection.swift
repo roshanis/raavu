@@ -210,7 +210,7 @@ struct RingSettingsSection: View {
         } header: {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
-            Text("This phone reads the ring at each sync. If the ring's logging settings are not as you chose, it sets them again at that sync or the next one, changing no other setting. After reading your data it sends the ring this phone's time when needed: once a day, and again when travel or daylight saving moved the phone's clock. The ring pairs with this iPhone, and Raavu syncs through that link.")
+            Text("Raavu syncs with the ring paired to this iPhone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time once a day and again if travel or daylight saving changes it.")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

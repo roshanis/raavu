@@ -88,8 +88,8 @@ extension WidgetWording {
 
 extension WidgetSnapshot {
     /// Whether the app writes this snapshot over `old` (the entry this install last wrote, nil when there is
-    /// none or it does not decode): only when something but `writtenAt` changed, so a read that changed
-    /// nothing costs no write and no reload of the widget.
+    /// none or it does not decode): only when something but `writtenAt` changed. A clock change or
+    /// recovery from a failed hide can still require a reload without writing.
     public func differs(from old: WidgetSnapshot?) -> Bool {
         guard let old else { return true }
         return !sameContent(as: old)
@@ -335,16 +335,45 @@ public enum WidgetWrite {
         + "The app will try again when you next open it. You can also remove the widget from the Home Screen."
 }
 
-/// The clock (12- or 24-hour) the widget was last asked to draw with. The entry holds times, not their words, so it is
-/// the same after a change, and `WidgetWrite.publish` asks for nothing.
+/// Which widget requests are safe at the first foreground and after a failed Privacy mode write (P2).
+/// The preference survives a relaunch even though the pending write flag does not.
+public struct WidgetRefresh: Sendable {
+    private var firstForeground = true
+    private var retry = false
+
+    public init() {}
+
+    /// Check a hidden entry on the first foreground even if there was no publish in this process.
+    /// Only a visible widget needs the one-off reload after unlocking the phone.
+    public mutating func update(foreground: Bool, hidden: Bool, clockReload: Bool) -> (publish: Bool, reload: Bool) {
+        // A locale notification can arrive before the first unlock request. Let that request cover both.
+        guard foreground || !firstForeground else { return (false, false) }
+        let first = firstForeground
+        firstForeground = false
+        let publish = foreground && (retry || (first && hidden))
+        // A publish handles its own reload. Combine the first unlock and a clock change into one request.
+        return (publish, !publish && !hidden && (first || clockReload))
+    }
+
+    /// After a failed hide the old entry can still match the visible scores. In that case turning
+    /// privacy off needs a reload too, since the phone's clock may have changed while hidden.
+    public mutating func published(_ outcome: WidgetWrite.Outcome, hidden: Bool) -> Bool {
+        let showingAgain = retry && !hidden && outcome == .unchanged
+        retry = WidgetWrite.retryOnForeground(outcome)
+        return outcome == .written || outcome == .removed || showingAgain
+    }
+}
+
+/// The last phone clock observed by the app. The widget entry holds times, so the same entry
+/// can need a new timeline when the phone changes between 12 and 24 hours.
 public struct WidgetClock: Sendable {
     private var style: ClockText.Style
 
     public init(_ style: ClockText.Style) { self.style = style }
 
     /// `reload`: ask for the widget to be drawn again. Never in Privacy mode (P2): the widget shows no time then, and an
-    /// old entry that could neither be hidden nor removed must not be drawn anew. Turning Privacy mode off writes the
-    /// entry again, and that draws it with the clock of that moment.
+    /// old entry that could neither be hidden nor removed must not be drawn anew. When privacy is turned off,
+    /// `WidgetRefresh.published` handles both a new entry and one left behind by a failed hide.
     public mutating func now(_ now: ClockText.Style, hidden: Bool) -> (changed: Bool, reload: Bool) {
         let changed = now != style
         style = now

@@ -63,7 +63,8 @@ def test_what_stays_open_follows_a_change_of_the_clock():
     assert "Text(ClockText.inText(request.insight))" in (app / "ScorePointsSheet.swift").read_text(encoding="utf-8")
     ask = (app / "AskSheet.swift").read_text(encoding="utf-8")
     front = ask[ask.index(".onChange(of: scenePhase)"):]
-    assert front.index("ClockText.followPhone()") < front.index("answer?.facts = facts(for: query")
+    assert (front.index("ClockText.followPhone()") < front.index(".onChange(of: ClockText.style)")
+            < front.index("answer?.facts = facts(for: query"))
     model = (app / "RingSyncModel.swift").read_text(encoding="utf-8")
     plan = model[model.index("func planAutomaticSync()"):]
     assert plan.index("ClockText.followPhone()") < plan.index("planReminders()")
@@ -82,7 +83,7 @@ def test_the_app_and_the_widget_follow_the_phone_before_they_draw():
     app = (IOS / "RingDiary" / "RingDiary" / "RingDiaryApp.swift").read_text(encoding="utf-8")
     assert "    init() {\n        ClockText.followPhone()\n" in app
     active = app[app.index("if phase == .active {"):]
-    assert active.index("ClockText.followPhone()") < active.index("model.reload()")
+    assert active.index("ClockText.followPhone()") < active.index("model.reload()") < active.index("ring.appBecameActive()")
     widget = (IOS / "RingDiary" / "RingWidget" / "ScoresProvider.swift").read_text(encoding="utf-8")
     for name in ("getSnapshot", "getTimeline"):
         body = widget[widget.index(f"func {name}("):]

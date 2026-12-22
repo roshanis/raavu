@@ -498,7 +498,7 @@ def test_the_app_publishes_the_widget_after_each_read():
     # Only these four, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
     # the Simulator's debug file publish.
     assert model.count("publishWidget()") == 7
-    assert "if WidgetPublisher.hiddenWritePending { publishWidget() }" in model
+    assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in model
     assert "func privacyModeChanged() { publishWidget() }" in model
     publisher = _code(APP / "WidgetPublisher.swift")
     # The entry is updated in place and added only when there is none; its protection (readable after the first
@@ -707,27 +707,36 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
 
 
 def test_the_widget_reloads_once_after_a_launch():
-    # A widget left on the placeholder (its read refused before the first unlock after a restart) catches up the
-    # first time the app comes to the front after a launch, once.
+    # The first unlock and a clock change share a request. A failed hide must be retried before
+    # any request, even on a background launch. PromiseDisplayTests exercises both event orders.
     publisher = _code(APP / "WidgetPublisher.swift")
-    once = _body(publisher, "static func reloadOnceAfterLaunch()")
-    lines = [ln.strip() for ln in once.strip("{}").splitlines() if ln.strip()]
-    assert lines == ["guard !reloadedThisLaunch else { return }", "reloadedThisLaunch = true",
-                     "WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)"]
-    assert "private static var reloadedThisLaunch = false" in publisher
+    assert "private static var refresh = WidgetRefresh()" in publisher
+    update = _body(publisher, "static func update(foreground: Bool")
+    lines = [ln.strip() for ln in update.strip("{}").splitlines() if ln.strip()]
+    assert lines == [
+        "let action = refresh.update(foreground: foreground, hidden: hidden, clockReload: clockReload)",
+        "if action.publish { publish() }",
+        "if action.reload { WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind) }",
+    ]
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("WidgetPublisher.reloadOnceAfterLaunch()") == 1
     active = _body(model, "func appBecameActive()")
-    assert active.index("start()") < active.index("WidgetPublisher.reloadOnceAfterLaunch()") < active.index("Task {")
-    # When the 24-Hour Time switch changed: the entry holds times, so its bytes are the same and nothing is written.
-    # Hiding comes first, and in Privacy mode a changed clock asks for nothing (P2; the rule is WidgetClock's).
-    assert active.index("if WidgetPublisher.hiddenWritePending { publishWidget() }") < active.index("followPhoneClock()")
-    follow = _body(model, "func followPhoneClock()")
-    assert follow.index("ClockText.followPhone()") < follow.index("privacyModeKey") < follow.index("reloadIfClockChanged(hidden: hidden)")
-    assert model.count("WidgetPublisher.reloadIfClockChanged(") == 1
-    assert "if change.reload { WidgetCenter" in _body(publisher, "static func reloadIfClockChanged(hidden: Bool)")
-    # Plus once after a write, once after a Privacy mode removal (P2), and once after Delete all my data.
-    assert publisher.count("reloadTimelines(") == 5
+    assert model.count("refreshWidgetClock(foreground: true)") == 1
+    assert active.index("start()") < active.index("refreshWidgetClock(foreground: true)") < active.index("Task {")
+    assert "private var widgetClock = WidgetClock(ClockText.style)" in model
+    follow = _body(model, "func refreshWidgetClock(foreground: Bool)")
+    assert (follow.index("guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }")
+            < follow.index("UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)")
+            < follow.index("let change = widgetClock.now(ClockText.style, hidden: hidden)")
+            < follow.index("WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }")
+            < follow.index("if change.changed { objectWillChange.send() }"))
+    assert model.count("WidgetPublisher.update(") == 1
+    publish = _body(publisher, "static func publish(_ snapshot: WidgetSnapshot)")
+    assert (publish.index("UserDefaults.standard.set(false, forKey: WidgetShare.writtenKey)")
+            < publish.index("if refresh.published(outcome, hidden: snapshot.readingsHidden == true) {")
+            < publish.index("WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)"))
+    # Only update, publish and Delete all my data can request a timeline.
+    assert publisher.count("reloadTimelines(") == 3
+    assert "WidgetCenter.shared.reloadTimelines(" in _body(publisher, "static func removeForDeletion()")
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():
