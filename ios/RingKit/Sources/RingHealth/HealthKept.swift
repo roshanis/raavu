@@ -113,7 +113,7 @@ public struct HealthKept: Equatable, Sendable {
     /// Writes the note and has it on the disk before it returns: what comes next may be the deletion of the ledger. A
     /// stop at any moment leaves the old note or the new one, never neither.
     func write(_ url: URL, flush: (Int32) -> Bool = DiskFlush.flush,
-               stage: (Data, URL) throws -> Void = { try $0.write(to: $1) }) throws {
+               stage: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) throws {
         guard let through else { return }
         let new = Self.staging(url)
         // The staged file can be the only one that tells a day, or the later one, damaged or not: it gets its name before
@@ -124,8 +124,16 @@ public struct HealthKept: Equatable, Sendable {
             try Self.putInPlace(url, flush: flush)
         }
         if try FileType.of(new.path) != nil { try FileManager.default.removeItem(at: new) }
-        try stage(JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
-                                         options: .sortedKeys), new)
+        // A lone .new is read on restart. Publish it atomically so a stop cannot turn an upgrade into a
+        // damaged note that holds back pending corrections. Any earlier date we need is already at url.
+        let data = try JSONSerialization.data(withJSONObject: ["version": Self.version, "through": through.iso] as [String: Any],
+                                              options: .sortedKeys)
+        do {
+            try stage(data, new)
+        } catch {
+            try? FileManager.default.removeItem(at: new)
+            throw error
+        }
         try Self.putInPlace(url, flush: flush)
     }
 
