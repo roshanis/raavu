@@ -37,7 +37,8 @@ public enum SetupCheck {
         /// A folder for Your backups was chosen, and when the last copy was saved in it.
         public var backupFolderChosen: Bool
         public var lastBackupAt: Date?
-        /// Overnight logging, as the last sync found them: nil before one has read the setting.
+        /// The ring confirmed every logging setting chosen in the app: nil before a sync has read them.
+        /// False is not "off". It also covers a setting just changed here, and one the ring didn't answer for.
         public var loggingIsOn: Bool?
 
         public init(ringChosen: Bool, problem: SyncProblem?, log: PhoneSyncLog, databaseOK: Bool?,
@@ -75,6 +76,12 @@ public enum SetupCheck {
             self.model = model
         }
 
+        /// From the app's Info.plist, the iOS version, and `utsname.machine`.
+        public init(info: [String: Any]?, system: String, machine: String) {
+            self.init(app: info?["CFBundleShortVersionString"] as? String ?? "?",
+                      build: info?["CFBundleVersion"] as? String ?? "?", system: system, model: machine)
+        }
+
         public var line: String { "Raavu \(app) (\(build)), iOS \(system), \(model)" }
     }
 
@@ -88,6 +95,35 @@ public enum SetupCheck {
         out.append(problems == 0 && checks == 0 ? "All good."
                    : "\(problems) problem\(problems == 1 ? "" : "s"), \(checks) to check.")
         return out.joined(separator: "\n")
+    }
+
+    /// What the Setup check section shows. A new check takes the last result away at once, so it can't be
+    /// copied or shared while the next one is worked out, and "Copied" always means the text on screen.
+    public struct Panel: Equatable, Sendable {
+        public private(set) var lines: [Line]?
+        public private(set) var checking = false
+        public private(set) var copied = false
+
+        public init() {}
+
+        public mutating func begin() {
+            lines = nil
+            checking = true
+            copied = false
+        }
+
+        public mutating func finish(_ lines: [Line]) {
+            self.lines = lines
+            checking = false
+            copied = false
+        }
+
+        /// The person tapped Copy. Returns the text for the clipboard: nil when no result is shown.
+        public mutating func copy(versions: Versions) -> String? {
+            guard let lines else { return nil }
+            copied = true
+            return SetupCheck.report(lines, versions: versions)
+        }
     }
 
     /// "12 minutes ago", "5 hours ago", "3 days ago": rough on purpose, as `doctor.ago`.
@@ -107,7 +143,7 @@ public enum SetupCheck {
         case .bluetoothOff?:
             return Line(.problem, "Ring link", "Bluetooth is off")
         case .bluetoothNotAllowed?:
-            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (Settings, Raavu)")
+            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (iPhone Settings > Raavu > Bluetooth)")
         case .anotherRingPaired?:
             return Line(.check, "Ring link", "another ring is paired to this iPhone")
         case .ringNotRecognised?:
@@ -135,10 +171,14 @@ public enum SetupCheck {
     }
 
     static func logging(_ f: Facts) -> Line {
+        // No sync can run while the stored file is from a newer version, so none is suggested.
+        let blocked = f.problem == .dataFromNewerVersion
         switch f.loggingIsOn {
         case true?: return Line(.ok, "Overnight logging", "on")
-        case false?: return Line(.check, "Overnight logging", "off, so nights stay empty; turn it on in the Ring tab")
-        case nil: return Line(.check, "Overnight logging", "not known until a sync has read the ring's setting")
+        case false?: return Line(.check, "Overnight logging", "the ring hasn't confirmed the settings chosen in Raavu; "
+                                 + (blocked ? "update Raavu first" : "a full sync sends them"))
+        case nil: return Line(.check, "Overnight logging", "not known; "
+                              + (blocked ? "update Raavu first" : "a full sync reads the ring's settings"))
         }
     }
 
@@ -157,7 +197,7 @@ public enum SetupCheck {
     }
 
     static func backups(_ f: Facts, now: Date) -> Line {
-        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab, Settings, Your backups)") }
+        guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab > Settings > Your backups)") }
         guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
         return Line(now.timeIntervalSince(last) <= backupLate ? .ok : .check, "Backups",
                     "last copy saved \(ago(last, now: now))")

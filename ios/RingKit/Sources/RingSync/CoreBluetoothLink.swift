@@ -57,6 +57,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
 
     // State below is touched only on `queue`.
     private var peripheral: CBPeripheral?
+    /// The identifier of `peripheral`, and what a finished connection to it means (`LinkTarget`).
+    private var target = LinkTarget()
     private var restoredPeripherals: [CBPeripheral] = []
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
     private var events: [RingLinkEvent] = []
@@ -314,6 +316,9 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 shot.resume(.failure(self.stateError()))
                 return
             }
+            // A ring left from before (another one was tapped while a pending connect waited) goes first: its
+            // late connection must not end this search as if the pinned ring had answered.
+            if self.target.startSearch(for: pin) { self.letGoOfTheLastRing() }
             if let current = self.peripheral, current.identifier == pin.peripheralID, current.state == .connected {
                 // Connected already, through a pending connect: the sync takes the connection over.
                 self.reachedPinnedRing = true
@@ -645,7 +650,19 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
             }
         }
         self.peripheral = peripheral
+        target.adopt(peripheral.identifier)
         peripheral.delegate = self
+    }
+
+    /// Lets go of the peripheral a search is not for, and forgets it: its callbacks no longer count.
+    private func letGoOfTheLastRing() {
+        guard let old = peripheral else { return }
+        old.delegate = nil
+        if old.state != .disconnected {
+            if old.state == .connected { ownLinkEndedAt = ContinuousClock.now }
+            cancelOrDefer(old)
+        }
+        peripheral = nil
     }
 
     /// The only place this link asks the system to connect: no options, so no pairing is asked for.
@@ -805,24 +822,21 @@ extension CoreBluetoothLink: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard peripheral == self.peripheral else {
-            // Not the pinned ring: never keep it.
-            central.cancelPeripheralConnection(peripheral)
-            return
-        }
-        if waits.isWaiting(.connect) {
+        switch target.connected(peripheral.identifier, searching: waits.isWaiting(.connect), pending: wantsPendingConnect) {
+        case .reached:
             // Reached (by the scan, or by the connect by identifier that ran alongside it): stop looking.
             if central.isScanning { central.stopScan() }
             scanningForPin = nil
             reachedPinnedRing = true
             resume(.connect, .success(()))
-        } else if wantsPendingConnect {
+        case .cameIntoRange:
             // The pending connect completed: the ring came into range. The app syncs or lets go.
             wantsPendingConnect = false
             connectedByItself = true
             ringConnectedHandler?()
-        } else {
-            // Nobody asked for this connection any more (also a connect that a sync gave up on).
+        case .notWanted:
+            // Not the ring this link is for, or nobody asked for this connection any more (also a connect
+            // that a sync gave up on): never keep it.
             central.cancelPeripheralConnection(peripheral)
         }
     }

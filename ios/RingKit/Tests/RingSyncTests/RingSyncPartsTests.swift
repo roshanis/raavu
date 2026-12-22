@@ -580,6 +580,7 @@ final class AsyncSyncSessionTests: XCTestCase {
             (SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual), .manual, "today"),
             (SyncOptions.stepsOnly(yesterday: true, trigger: .appOpen), .appOpen, "steps_and_yesterday"),
             (SyncOptions(scope: .full, readSettings: false, setClock: false, trigger: .background), .background, "full"),
+            (SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .automatic), .automatic, "today"),
         ]
         for (options, expectedTrigger, expectedScope) in cases {
             let h = try SyncHarness(build: .readOnly)
@@ -640,6 +641,19 @@ final class AsyncSyncSessionTests: XCTestCase {
         XCTAssertEqual(telemetry.scope, "today")
         XCTAssertGreaterThan(telemetry.packets, 0)
         XCTAssertGreaterThanOrEqual(telemetry.durationMs, 0)
+    }
+
+    /// A reply that came but could not be stored counts in the log all the same.
+    func testTheLogCountsTheReplyThatCouldNotBeStored() async throws {
+        let options = SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual)
+        let h = try SyncHarness(build: .readOnly)
+        try h.history.database.connection.execute("""
+            CREATE TRIGGER full BEFORE INSERT ON raw_packets BEGIN SELECT RAISE(ABORT, 'disk full'); END
+            """)
+        let result = await h.run(options)
+        XCTAssertEqual(result.outcome, .failed)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: try h.runs()[0].notes))
+        XCTAssertGreaterThan(telemetry.packets, result.steps.reduce(0) { $0 + $1.packets })
     }
 
     func testNestedNoDeletesCallsKeepTheOuterGuard() async throws {

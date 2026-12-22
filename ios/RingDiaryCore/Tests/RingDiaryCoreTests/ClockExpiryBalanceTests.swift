@@ -21,6 +21,14 @@ final class RingClockPolicyTests: XCTestCase {
         XCTAssertFalse(p.shouldSet(full: false, today: "2027-03-14", offset: -18_000))
     }
 
+    func testAnotherRingGetsItsOwnClockSetOnTheSameDay() {
+        for other in [false, true] {
+            let p = RingClockPolicy(lastSetDay: "2026-11-18", lastSetOffset: -21_600, anotherRing: other)
+            XCTAssertEqual(p.shouldSet(full: true, today: "2026-11-18", offset: -21_600), other)
+            XCTAssertFalse(p.shouldSet(full: false, today: "2026-11-18", offset: -21_600))
+        }
+    }
+
     func testDayTextUsesTheGivenZone() {
         let instant = ISO8601DateFormatter().date(from: "2026-11-18T03:30:00Z")!
         XCTAssertEqual(RingClockPolicy.dayText(instant, timeZone: TimeZone(identifier: "America/Chicago")!), "2026-11-17")

@@ -15,8 +15,9 @@ def _func(head: str) -> str:
 
 def test_tapping_a_ring_saves_nothing_before_it_has_answered():
     choose = _func("func choose(_ candidate: RingCandidate")
-    assert "RingTryout.run(nextPin, link: link, pins: trialPins)" in choose
-    assert re.search(r"if end == \.reached \{\s+keep\(candidate, as: nextPin\)\s+\} else \{", choose)
+    # Whether it is kept is RingKit's decision (RingTryout.choose, run by RingTryoutTests).
+    assert re.search(r"RingTryout\.choose\(nextPin, link: link, pins: trialPins\) \{[^}]*keep\(candidate, as: nextPin\)\s+\}", choose)
+    assert MODEL.count("keep(candidate, as:") == 1 and "RingTryout.run(" not in MODEL
     for word in ("pinStore.save", "defaults.", "ringName =", "resetDeviceSyncState", "saveLog", "trialPins.keep"):
         assert word not in choose, word
     # One place keeps a tried ring, and the link reads its ring only through the store that can hold a try.
@@ -34,12 +35,12 @@ def test_the_first_sync_starts_from_nothing_known_about_the_ring_before():
     assert "PhoneRingStore.forgetClockSet()" in _func("private func resetDeviceSyncState()")
     forget = (APP / "PhoneRingStore.swift").read_text(encoding="utf-8")
     forget = forget[forget.index("static func forgetClockSet()"):][:300]
-    assert "forKey: clockDayKey" in forget and "forKey: clockOffsetKey" in forget
+    assert "clockOtherRingKey" in forget and "removeObject" not in forget.split("static func clockPolicy")[0]
 
 
 def test_nothing_else_uses_the_link_while_a_ring_is_tried():
     choose = _func("func choose(_ candidate: RingCandidate")
-    assert choose.index("isFinding = true") < choose.index("RingTryout.run(")
+    assert choose.index("isFinding = true") < choose.index("RingTryout.choose(")
     assert "guard connectingTo == nil else { return }" in _func("func ringCameIntoRange()")
     assert "connectingTo == nil else { return }" in _func("private func refreshPairing()")
     assert "!isFinding" in _func("func forgetRing()").split("else")[0]
@@ -49,4 +50,14 @@ def test_nothing_else_uses_the_link_while_a_ring_is_tried():
 
 def test_the_list_says_what_a_tap_changes_on_the_ring():
     section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
-    assert "RingWording.tapYourRing" in section and "RingWording.connecting(to:" in section
+    assert section.index("RingWording.tapYourRing(ring.loggingPrefs)") < section.index("ForEach(ring.candidates)")
+    assert "RingWording.connecting(to:" in section
+
+
+def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_ring():
+    # Every sync clears `message`; the choice has its own line, cleared only by a new search or tap.
+    assert MODEL.count("choiceMessage = nil") == 2
+    assert "\n        message = nil" in MODEL[MODEL.index("private func runSync("):]
+    assert "choiceMessage = Self.tryoutMessage(" in _func("func choose(_ candidate: RingCandidate")
+    assert "ring.choiceMessage" in (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
+    assert "if connectingTo != nil { return .unknown }" in _func("func nearbyRange()")

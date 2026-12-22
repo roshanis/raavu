@@ -1543,9 +1543,15 @@ final class TodaySourceTests: XCTestCase {
     }
 
     func testChoosingARingSaysWhatItChangesAndWhatStayed() {
-        for word in ["overnight logging", "clock", "40 seconds"] {
-            XCTAssertTrue(RingWording.tapYourRing.contains(word), word)
+        let usual = RingWording.tapYourRing(.standard)
+        for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
+                      "If the ring was set differently before, that changes.",
+                      "It reads what the ring has stored, and then sends this iPhone's time to the ring.", "40 seconds"] {
+            XCTAssertTrue(usual.contains(words), words)
         }
+        // What the person picked in Raavu, not always the usual settings.
+        let own = RingWording.tapYourRing(RingLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: false))
+        XCTAssertTrue(own.contains("heart rate every 5 minutes, daytime stress off, blood oxygen off, HRV on"), own)
         XCTAssertTrue(RingWording.connecting(to: nil).hasPrefix("Connecting to Ring without a name…"))
         let first = RingWording.couldNotConnect(to: "R09 one", keeping: nil)
         XCTAssertTrue(first.hasPrefix("Raavu couldn't connect to R09 one, so it wasn't saved. Keep the ring close"))
@@ -1557,7 +1563,7 @@ final class TodaySourceTests: XCTestCase {
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, RingWording.tapYourRing, RingWording.connecting(to: "R09 one"),
+            + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
                RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), MorningReminder.body, RingWording.pairedToThisPhone,
                RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.pairedNotChosenBefore,
                RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing, RingWording.useThisRing]
@@ -1639,7 +1645,7 @@ final class TodaySourceTests: XCTestCase {
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, RingWording.tapYourRing, RingWording.connecting(to: "R09 one"),
+            + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
                RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
                RingWording.pairedNotChosenBefore, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
                RingWording.useThisRing, RingWording.candidateName(nil)]

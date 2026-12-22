@@ -15,9 +15,10 @@ public struct RingClockPolicy: Equatable, Sendable {
     /// The phone's UTC offset in seconds at the last clock set.
     public var lastSetOffset: Int?
 
-    public init(lastSetDay: String?, lastSetOffset: Int?) {
-        self.lastSetDay = lastSetDay
-        self.lastSetOffset = lastSetOffset
+    /// `anotherRing`: a different ring was chosen since that clock set, so it says nothing about this one.
+    public init(lastSetDay: String?, lastSetOffset: Int?, anotherRing: Bool = false) {
+        self.lastSetDay = anotherRing ? nil : lastSetDay
+        self.lastSetOffset = anotherRing ? nil : lastSetOffset
     }
 
     /// Whether this sync should set the clock. `full` is false for a steps-only sync.

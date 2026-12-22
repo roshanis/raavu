@@ -22,7 +22,9 @@ public final class TrialPinStore: RingPinStore, @unchecked Sendable {
 
     public func save(_ pin: RingPin?) {
         lock.withLock {
-            if trial != nil { trial = pin } else { kept.save(pin) }
+            // A try ends only with `keep` or `drop`: an empty pin saved meanwhile would send the next one
+            // straight to the phone's store.
+            if trial == nil { kept.save(pin) } else if let pin { trial = pin }
         }
     }
 
@@ -59,6 +61,30 @@ public enum RingTryoutEnd: Equatable, Sendable {
 
 /// Tries the ring a person tapped: connect, then find the ring's two services. No request is written to it.
 public enum RingTryout {
+    /// Tries `pin` and calls `keep` when it answered. The app can stop the try on the main actor while its
+    /// result is on the way there (the background time ran out), so whether it was stopped is asked once more
+    /// right before `keep`, with nothing in between. A stopped try lets the ring go and leaves the ring chosen
+    /// before as it was.
+    @MainActor
+    public static func choose(_ pin: RingPin, link: any RingLink, pins: TrialPinStore,
+                              timeouts: SyncTimeouts = .standard, keep: @MainActor () -> Void) async -> RingTryoutEnd {
+        await settle(run(pin, link: link, pins: pins, timeouts: timeouts), link: link, pins: pins, keep: keep)
+    }
+
+    /// `choose`'s decision, once `run`'s result has reached the main actor.
+    @MainActor
+    static func settle(_ end: RingTryoutEnd, link: any RingLink, pins: TrialPinStore,
+                       keep: @MainActor () -> Void) async -> RingTryoutEnd {
+        guard end == .reached else { return end }
+        guard !Task.isCancelled else {
+            await link.disconnect()
+            pins.drop()
+            return .cancelled
+        }
+        keep()
+        return .reached
+    }
+
     public static func run(_ pin: RingPin, link: any RingLink, pins: TrialPinStore,
                            timeouts: SyncTimeouts = .standard) async -> RingTryoutEnd {
         pins.begin(pin)

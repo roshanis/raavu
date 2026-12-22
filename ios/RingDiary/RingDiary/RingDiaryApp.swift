@@ -23,7 +23,12 @@ struct RingDiaryApp: App {
             if deletion.state.hidesApp {
                 DeleteAllScreen(run: deletion)
             } else {
+                // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
+                // deletion would take along.
                 AppWithData()
+                    .disabled(deletion.blocksWork)
+                    .accessibilityHidden(deletion.blocksWork)
+                    .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
             }
         }
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
@@ -41,9 +46,13 @@ struct AppWithData: View {
     /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// The phone's own units. When they change while the app is suspended, the screens are made again, because each
+    /// keeps the default it was first made with. Only for someone who never picked units would it show.
+    @State private var phoneUnits = UnitSystem.phoneDefault
 
     var body: some View {
         RootView()
+            .id(phoneUnits)
             .environmentObject(model)
             .environmentObject(ring)
             .environmentObject(health)
@@ -51,6 +60,7 @@ struct AppWithData: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
                     ClockText.followPhone()   // the 24-Hour Time switch may have changed
+                    if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
                     model.reload()
                     ring.appBecameActive()
                 }

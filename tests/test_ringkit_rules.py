@@ -427,6 +427,7 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
         "        }\n"
         "        UserDefaults.standard.set(RingClockPolicy.dayText(now, timeZone: zone), forKey: clockDayKey)\n"
         "        UserDefaults.standard.set(zone.secondsFromGMT(for: now), forKey: clockOffsetKey)\n"
+        "        UserDefaults.standard.removeObject(forKey: clockOtherRingKey)\n"
         "    }\n"
     )
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text

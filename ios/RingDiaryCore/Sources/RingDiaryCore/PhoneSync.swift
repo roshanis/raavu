@@ -812,8 +812,20 @@ extension RingWording {
         "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
 
     /// Under the list of rings: what tapping one does, so the two changes on the ring are no surprise.
-    public static let tapYourRing =
-        "Tap your ring. Raavu connects to it, turns on its overnight logging, sets its clock to this iPhone's time and reads what it has stored. The first connection can take about 40 seconds."
+    /// What a tap on a ring changes on it, in the order it happens. Said before the first ring in the list.
+    public static func firstSyncChanges(_ prefs: RingLoggingPreferences) -> [String] {
+        func isOn(_ on: Bool) -> String { on ? "on" : "off" }
+        return [
+            "It sets what the ring records, also overnight: heart rate every \(prefs.hrIntervalMinutes) minutes, daytime stress \(isOn(prefs.stressEnabled)), blood oxygen \(isOn(prefs.spo2Enabled)), HRV on, skin temperature on. If the ring was set differently before, that changes.",
+            "It reads what the ring has stored, and then sends this iPhone's time to the ring.",
+        ]
+    }
+    public static let firstConnection = "The first connection can take about 40 seconds."
+
+    /// The Ring tab's text above the rings that were found.
+    public static func tapYourRing(_ prefs: RingLoggingPreferences) -> String {
+        (["When you tap your ring, Raavu connects to it."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
+    }
 
     /// While the ring that was tapped is being connected to.
     public static func connecting(to name: String?) -> String {

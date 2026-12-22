@@ -93,12 +93,7 @@ actor PhoneRingStore {
     /// sync can write while the phone is locked; SQLite makes its -wal and -shm files in that folder, as
     /// it made its journal file before.
     static func open() throws -> PhoneRingStore {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        let file = dir.appendingPathComponent("ring.db")
+        let file = try RingFolder.file("ring.db")
         let history = try RingHistory(path: file.path)
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
@@ -209,16 +204,21 @@ actor PhoneRingStore {
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
 
-    /// Another ring was chosen: its clock is not known to be set, so the next full sync sets it.
+    /// True from choosing another ring until its clock has been set.
+    static let clockOtherRingKey = "ringsync.clock-other-ring"
+
+    /// Another ring was chosen: its clock is not known to be set, so the next full sync sets it. The two keys
+    /// above stay: until the clock-set log has an entry, they are all that says which UTC offset the readings
+    /// stored so far were taken in (`ClockSetLog.recording`).
     static func forgetClockSet() {
-        UserDefaults.standard.removeObject(forKey: clockDayKey)
-        UserDefaults.standard.removeObject(forKey: clockOffsetKey)
+        UserDefaults.standard.set(true, forKey: clockOtherRingKey)
     }
 
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
         return RingClockPolicy(lastSetDay: d.string(forKey: clockDayKey),
-                               lastSetOffset: d.object(forKey: clockOffsetKey) as? Int)
+                               lastSetOffset: d.object(forKey: clockOffsetKey) as? Int,
+                               anotherRing: d.bool(forKey: clockOtherRingKey))
     }
 
     /// Whether a full sync now should set the ring's clock.
@@ -243,6 +243,7 @@ actor PhoneRingStore {
         }
         UserDefaults.standard.set(RingClockPolicy.dayText(now, timeZone: zone), forKey: clockDayKey)
         UserDefaults.standard.set(zone.secondsFromGMT(for: now), forKey: clockOffsetKey)
+        UserDefaults.standard.removeObject(forKey: clockOtherRingKey)
     }
 
     /// The phone's local wall clock, the clock the ring keeps.

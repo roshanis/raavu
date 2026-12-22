@@ -30,8 +30,13 @@ PAST_LIMIT = timedelta(days=30)
 
 def not_future(rows, at: datetime, when=lambda row: row[0]) -> list:
     """`rows` without the ones dated more than FUTURE_LIMIT after `at`."""
-    limit = at + FUTURE_LIMIT
+    limit = at.replace(second=0, microsecond=0) + FUTURE_LIMIT
     return [r for r in rows if when(r) <= limit]
+
+
+def slot_end(row) -> datetime:
+    """When an activity slot ends: it counts 15 minutes, as a night counts until it ends."""
+    return row[0] + timedelta(minutes=15)
 
 
 def partition_clock_window(
@@ -41,6 +46,7 @@ def partition_clock_window(
     rows with `past_end(row) < at - PAST_LIMIT` go to `stale` (`past_samples` / `past_sleep`),
     rows with `past_end(row) >= at - PAST_LIMIT` and `future_start(row) <= at + FUTURE_LIMIT` go to `kept`,
     and future rows are dropped."""
+    at = at.replace(second=0, microsecond=0)  # the database keeps arrival times to the minute
     low = at - PAST_LIMIT
     high = at + FUTURE_LIMIT
     kept, stale = [], []
@@ -113,7 +119,7 @@ def ingest(db, label: str, packets, at: datetime) -> dict:
     kind = label.split(":", 1)[0]
     pk = [bytes(p) for p in packets]
     if kind == "steps":
-        kept, stale = partition_clock_window(plausible_steps(P.parse_steps(pk)), at)
+        kept, stale = partition_clock_window(plausible_steps(P.parse_steps(pk)), at, past_end=slot_end)
         store.keep_past_steps(db, stale, "stale")
         return {"steps": store.upsert_steps(db, kept)}
     if kind == "hr":

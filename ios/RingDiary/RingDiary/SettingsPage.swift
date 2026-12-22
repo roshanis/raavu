@@ -42,7 +42,9 @@ struct SettingsPage: View {
                 NotificationsSection()
 
                 Section {
-                    Picker("Units", selection: $unitSystemRaw) {
+                    // The units in use, so one row is always picked; written only when the person picks.
+                    Picker("Units", selection: Binding(get: { UnitSystem.from(raw: unitSystemRaw).rawValue },
+                                                       set: { unitSystemRaw = $0 })) {
                         ForEach(UnitSystem.allCases, id: \.rawValue) { unit in
                             Text(unit.label).tag(unit.rawValue)
                         }

@@ -63,7 +63,7 @@ public struct RingIngestor {
     /// ring clock: it is not stored (the raw reply still is). As ingest.FUTURE_LIMIT.
     public static let futureLimitMinutes = WallMinute.perDay
 
-    /// A reading or night older than 30 days before the reply arrived came from a stale or corrupt ring
+    /// A reading, 15-minute activity slot or night that ended more than 30 days before the reply arrived came from a stale or corrupt ring
     /// clock (e.g. a dead-battery reset to 2000-01-01 or a corrupt 255-day offset): it is excluded from
     /// `samples` / `sleep_sessions` and quarantined in `past_samples` / `past_sleep` (`why = "stale"`),
     /// while the raw reply is kept verbatim in `raw_packets`. As ingest.PAST_LIMIT.
@@ -99,6 +99,9 @@ public struct RingIngestor {
             return staged <= maxNightMinutes && staged <= 2 * length + 60
         }
     }
+
+    /// When an activity slot ends: it counts 15 minutes, as a night counts until it ends (ingest.slot_end).
+    static func slotEnd(_ row: StepRow) -> WallMinute { row.start.adding(minutes: 15) ?? row.start }
 
     /// `rows` without the ones dated more than `futureLimitMinutes` after `at`.
     public static func notFuture<Row>(_ rows: [Row], at: WallMinute, when: (Row) -> WallMinute) -> [Row] {
@@ -152,7 +155,7 @@ public struct RingIngestor {
                        keepFrame: ([UInt8]) -> Bool = { _ in true }) throws -> [String: Int] {
         switch RingLabel.kind(of: label) {
         case "steps":
-            let split = Self.partitionClockWindow(Self.plausibleSteps(decoder.steps(packets)), at: at, pastEnd: \.start, futureStart: \.start)
+            let split = Self.partitionClockWindow(Self.plausibleSteps(decoder.steps(packets)), at: at, pastEnd: Self.slotEnd, futureStart: \.start)
             try store.keepPastSteps(split.stale, why: "stale")
             return ["steps": try store.upsertSteps(split.kept)]
         case "hr":

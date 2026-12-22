@@ -46,6 +46,11 @@ def steps_reply(*days):
     return [pkt(0x43, 0xF0, 1, 0)] + [steps_pkt(*day, 4, i, len(days), 300) for i, day in enumerate(days)]
 
 
+def zero_slot(packet):
+    """The same slot with 0 steps, 0 calories and 0 metres; a header stays as it is."""
+    return packet if packet[1] == 0xF0 else pkt(*packet[:7])
+
+
 def stored_steps(db):
     return [ts for (ts,) in db.execute("SELECT ts FROM samples WHERE kind='steps' ORDER BY ts")]
 
@@ -188,8 +193,8 @@ def _dump(db) -> dict:
 def test_the_live_sync_and_a_reparse_agree_right_on_the_past_limit(db, seconds):
     """The database keeps the arrival time to the minute; the live sync has seconds too. A slot or a night
     that ends exactly 30 days before the arrival minute is kept by both, one that ends earlier by neither."""
-    at = datetime(2025, 6, 20, 1, 0, seconds, 500)
-    packets = steps_reply((25, 5, 20), (25, 5, 21), (25, 6, 20))   # the second is at the limit: 21 May 01:00
+    at = datetime(2025, 6, 20, 1, 15, seconds, 500)
+    packets = steps_reply((25, 5, 20), (25, 5, 21), (25, 6, 20))   # the second ends at the limit: 21 May 01:15
     store.add_raw(db, at, "steps:0", packets)
     assert ingest.ingest(db, "steps:0", packets, at) == {"steps": 2}
     assert stored_steps(db) == ["2025-05-21T01:00", "2025-06-20T01:00"]
@@ -204,3 +209,47 @@ def test_the_live_sync_and_a_reparse_agree_right_on_the_past_limit(db, seconds):
     assert live["past_sleep"] == []
     ingest.reparse(db)
     assert _dump(db) == live
+
+
+@pytest.mark.parametrize("minute, kept", [(1, True), (14, True), (15, True), (16, False)])
+def test_a_slot_is_too_old_only_once_its_end_is(db, minute, kept):
+    """21 May 01:00 to 01:15, against 30 days before 20 June 01:`minute`."""
+    at = datetime(2025, 6, 20, 1, minute)
+    packets = steps_reply((25, 5, 21))
+    store.add_raw(db, at, "steps:0", packets)
+    ingest.ingest(db, "steps:0", packets, at)
+    live = _dump(db)
+    assert stored_steps(db) == (["2025-05-21T01:00"] if kept else [])
+    assert bool(live["past_samples"]) is not kept
+    ingest.reparse(db)
+    assert _dump(db) == live
+
+
+def test_a_slot_that_starts_too_far_ahead_is_dropped_by_its_start(db):
+    at = datetime(2025, 6, 19, 1, 0)
+    ingest.ingest(db, "steps:0", steps_reply((25, 6, 20)), at)
+    assert stored_steps(db) == ["2025-06-20T01:00"]
+    ingest.ingest(db, "steps:0", steps_reply((25, 6, 20)), at - timedelta(minutes=1))
+    assert db.execute("SELECT COUNT(*) FROM past_samples").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("header, kinds", [(True, ["calories", "distance", "steps"]), (False, ["distance", "steps"])])
+def test_a_stale_slot_with_no_steps_is_set_aside_too(db, header, kinds):
+    """0 steps is a reading. Calories are missing, not zero, when the reply's header did not come."""
+    packets = [zero_slot(p) for p in steps_reply((0, 1, 1))]
+    if not header:
+        packets = packets[1:]
+    store.add_raw(db, AT, "steps:0", packets)
+    assert ingest.ingest(db, "steps:0", packets, AT) == {"steps": 0}
+    expected = [(kind, "2000-01-01T01:00", 0.0, "stale") for kind in kinds]
+    assert db.execute("SELECT kind, ts, value, why FROM past_samples ORDER BY kind").fetchall() == expected
+    ingest.reparse(db)
+    assert db.execute("SELECT kind, ts, value, why FROM past_samples ORDER BY kind").fetchall() == expected
+    assert stored_steps(db) == []
+
+
+def test_the_window_helpers_count_in_minutes_too():
+    at = datetime(2025, 6, 20, 1, 0, 59)
+    edge = [(at.replace(second=0) - ingest.PAST_LIMIT, 1), (at.replace(second=0) + ingest.FUTURE_LIMIT, 2)]
+    assert ingest.in_clock_window(edge, at) == edge
+    assert ingest.not_future([(edge[1][0] + timedelta(seconds=30), 3)], at) == []
