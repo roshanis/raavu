@@ -90,6 +90,9 @@ agents who did not author it:
   prefixed with `[Antigravity review]`, `[Codex review]`, or
   `[Claude review]`, covering correctness, privacy, tests, and any
   Bluetooth or design-rule impact.
+- Every agent thinks for itself. Judge from the code, not from what
+  another agent says about it: check a finding before you act on it or
+  repeat it, and say so, with the reason, when you disagree.
 - Only Claude merges into `main`, after both peer reviews are on the
   pull request (and any blocking findings are resolved or explicitly
   waived by the repository owner).

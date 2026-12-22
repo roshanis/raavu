@@ -70,27 +70,24 @@ actor HealthExportRunner {
         return try RingFolder.url().appendingPathComponent(ledgerFileName)
     }
 
-    /// The days whose entries were left in Health by Delete all my data (`HealthKept`): next to the ring folder,
-    /// not in it, because that deletion makes it.
+    /// The day up to which sending leaves Health alone since Delete all my data (`HealthKept`): next to the ring
+    /// folder, not in it, because that deletion makes it.
     static let keptFileName = "health-kept.json"
     private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
 
-    /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes up to which day each
-    /// kind stays in Health, so a later export leaves those days alone. False when that is not certain to be noted.
+    /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes the day up to which
+    /// a later export leaves Health alone. False when that is not certain to be noted.
     static func noteWhatStaysInHealth(ledger: String?, now: Date = Date()) -> Bool {
         guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
 
-    /// The last day of each kind that sending leaves alone, as "2026-12-21", for the card. Only looks.
-    static func daysLeftAlone() -> (sleep: String?, steps: String?) {
-        let kept = HealthKept.peek(keptURL)
-        return (kept?.through(.sleep)?.iso, kept?.through(.steps)?.iso)
-    }
+    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks.
+    static func leftAloneThrough() -> String? { HealthKept.peek(keptURL)?.through?.iso }
 
     private func openLedger() throws -> HealthLedger {
         if let ledger { return ledger }
-        let opened = try HealthLedger(path: ledgerURL.path)
+        let opened = try HealthLedger.open(at: ledgerURL)
         ledger = opened
         return opened
     }
@@ -118,9 +115,8 @@ actor HealthExportRunner {
         } catch {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
-        let kinds = Set(HealthKind.allCases.filter { writer.status($0) == .allowed })
         guard let ledger = try? openLedger(),
-              let kept = try? HealthKept.loadForSending(Self.keptURL, kinds: kinds, today: window.upperBound) else {
+              let kept = try? HealthKept.load(Self.keptURL, today: window.upperBound) else {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
         let rules = PhoneZoneRules(zone: zone)
@@ -131,18 +127,20 @@ actor HealthExportRunner {
     }
 
     /// "Remove what Raavu sent to Health" (`HealthExporter.removeAll`) over the ledger and the window
-    /// of the last 30 days. Nil when a run or a removal is in progress.
+    /// of the last 30 days. A ledger that can't be opened, or is a link, is left as it is: Health also deletes by
+    /// source. Nil when a run or a removal is in progress.
     func remove(now: Date) async -> HealthRemoval? {
         guard !working else { return nil }
         working = true
         defer { working = false }
-        guard let window = Self.window(now: now, zone: TimeZone.current), let ledger = try? openLedger() else {
+        guard let window = Self.window(now: now, zone: TimeZone.current) else {
             return HealthRemoval(removed: 0, failed: true)
         }
-        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window,
-                                                    note: Self.keptURL)
+        let ledger = try? openLedger()
+        let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window)
         return HealthRemoval(removed: result.removed, failed: result.failed,
                              refusedSleep: result.refused.contains(.sleep), refusedSteps: result.refused.contains(.steps),
+                             foundNoSleep: result.foundNone.contains(.sleep), foundNoSteps: result.foundNone.contains(.steps),
                              olderMayRemain: !result.byIDOnly.isEmpty)
     }
 }

@@ -11,8 +11,11 @@ public enum HealthWording {
     public static let toggle = "Send to Apple Health"
     public static let footerOff =
         "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until you turn this on, and nothing is read from Health."
-    public static let footerOn =
-        "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this iPhone, for the last 30 days and from now on. It sends while Raavu is open, so Health shows new data after you open the app. Health may keep a copy in your iCloud, as your Health settings say."
+    /// `after`: the last day that is left alone since Delete all my data, while that is one of the last 30.
+    public static func footerOn(after day: String? = nil, locale: Locale = .current) -> String {
+        let days = day.map { "for the days after \(DashboardWording.longDay($0, locale: locale))" } ?? "for the last 30 days and from now on"
+        return "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this iPhone, \(days). It sends while Raavu is open, so Health shows new data after you open the app. Health may keep a copy in your iCloud, as your Health settings say."
+    }
     /// Instead of the switch, where Apple Health is not available.
     public static let notAvailable = "Apple Health isn't available on this device."
 
@@ -45,6 +48,8 @@ public enum HealthWording {
     }
 
     public static let notSentYet = "Not sent yet. It sends the next time you open Raavu."
+    /// While every day so far is left alone (`leftAloneLine` says up to when).
+    public static let nothingToSendYet = "Nothing to send yet."
     public static let sendingNow = "Sending to Health…"
 
     /// Which of the two kinds Health allows Raavu to write; nil when neither.
@@ -57,17 +62,9 @@ public enum HealthWording {
         }
     }
 
-    /// Since Delete all my data left entries in Health; nil when no day is held back.
-    public static func leftAloneLine(sleep: String?, steps: String?, locale: Locale = .current) -> String? {
-        func day(_ iso: String) -> String { DashboardWording.longDay(iso, locale: locale) }
-        let what: String
-        switch (sleep, steps) {
-        case (let a?, let b?): what = a == b ? "sleep and steps up to \(day(a))" : "sleep up to \(day(a)) and steps up to \(day(b))"
-        case (let a?, nil): what = "sleep up to \(day(a))"
-        case (nil, let b?): what = "steps up to \(day(b))"
-        case (nil, nil): return nil
-        }
-        return "Since you deleted your data in Raavu, it doesn't change \(what) in Health. Only later days are sent."
+    /// Since Delete all my data, up to and including `day`.
+    public static func leftAloneLine(through day: String, locale: Locale = .current) -> String {
+        "Since you deleted your data in Raavu, it leaves everything in Health up to \(DashboardWording.longDay(day, locale: locale)) as it is. Only later days are sent."
     }
 
     /// The line when `n` step counts or nights were left out around a clock change; nil when none.
@@ -102,6 +99,18 @@ public enum HealthWording {
     /// After a removal that could only delete the entries Raavu has a record of.
     public static let olderMayRemain =
         "Raavu could only remove the entries it has a record of. Older ones, from before an earlier deletion or reinstall, may still be in Health."
+
+    /// After a removal in which Health found nothing of a kind; nil when it found some of each kind it could look for.
+    public static func foundNone(_ removal: HealthRemoval) -> String? {
+        let what: String
+        switch (removal.foundNoSleep, removal.foundNoSteps) {
+        case (true, true): what = "sleep or steps"
+        case (true, false): what = "sleep"
+        case (false, true): what = "steps"
+        case (false, false): return nil
+        }
+        return "Health found no \(what) from Raavu to remove. If you still see some there, delete it in the Health app."
+    }
 
     /// While Health refuses Raavu at least one kind (added in part 3b): Remove cannot delete that kind,
     /// so the card says how to remove it (design 3.9).

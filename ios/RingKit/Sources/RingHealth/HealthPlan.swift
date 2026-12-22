@@ -138,7 +138,7 @@ public enum HealthPlan {
             }
         }
         var out: [HealthGroupPlan] = []
-        for group in groups.sorted() where !wanted.skippedGroups.contains(group) && !kept.covers(group) {
+        for group in groups.sorted() where !wanted.skippedGroups.contains(group) && !kept.covers(group.day) {
             let rows = ledgerBy[group] ?? [:]
             var plan = HealthGroupPlan(group: group)
             var wantedIDs = Set<String>()
