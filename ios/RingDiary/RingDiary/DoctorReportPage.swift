@@ -231,6 +231,10 @@ final class DoctorReportModel: ObservableObject {
     /// The two files while the share sheet is open.
     @Published private(set) var files: [URL]?
 
+    /// How many shares are being written, on any report page, also one that was closed: Delete all my data waits.
+    private static var writing = 0
+    static var isWriting: Bool { writing > 0 }
+
     private var loadTask: Task<Void, Never>?
     /// The share request whose files may still be shown (`TempExport.Ticket`); closing the page ends it.
     private var ticket = TempExport.Ticket()
@@ -272,8 +276,10 @@ final class DoctorReportModel: ObservableObject {
 
     /// Makes the two files for the report shown, with the name as typed now, then opens the share sheet.
     func makeFiles() {
-        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData else { return }
+        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
+              !DeleteAllRun.shared.blocksWork else { return }
         making = true
+        Self.writing += 1
         writeFailed = false
         let report = DoctorReport(window: shown.window, made: shown.made, name: name, days: shown.days)
         let id = ticket.start()
@@ -282,6 +288,7 @@ final class DoctorReportModel: ObservableObject {
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.write(report, into: dir) }.value
             making = false
             show(urls, id: id, dir: dir)
+            Self.writing -= 1
         }
     }
 
@@ -290,8 +297,10 @@ final class DoctorReportModel: ObservableObject {
     /// Makes the plain data files (JSON and CSV, `DataExport`) for the days shown, with no name, then opens the
     /// share sheet.
     func makeDataFiles() {
-        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData else { return }
+        guard case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
+              !DeleteAllRun.shared.blocksWork else { return }
         makingData = true
+        Self.writing += 1
         writeFailed = false
         let id = ticket.start()
         let dir = DoctorReportFiles.folder(for: id)
@@ -299,6 +308,7 @@ final class DoctorReportModel: ObservableObject {
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.writeData(shown, into: dir) }.value
             makingData = false
             show(urls, id: id, dir: dir)
+            Self.writing -= 1
         }
     }
 
