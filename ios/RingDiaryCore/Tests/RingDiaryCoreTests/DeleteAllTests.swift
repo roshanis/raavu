@@ -30,6 +30,35 @@ final class DeleteAllTests: XCTestCase {
         XCTAssertEqual(mark.presence, .absent)
     }
 
+    /// The disk says that it may not have the change, before the mark is removed or after it. Then the mark is there to
+    /// see, so nothing opens and no power cut can bring back one that nobody knows of.
+    func test_D8_aMarkWhoseRemovalMayNotBeOnTheDiskIsPutBack() {
+        for failing in 1...2 {
+            var mark = mark()
+            XCTAssertTrue(mark.set())
+            let calls = Counter()
+            mark.flushed = { _ in calls.next() != failing }
+            XCTAssertFalse(mark.clear())
+            XCTAssertEqual(mark.presence, .present, "\(failing)")
+        }
+        for failing in 1...2 {
+            var mark = mark()
+            let calls = Counter()
+            mark.flushed = { _ in calls.next() != failing }
+            XCTAssertFalse(mark.set(), "\(failing)")
+        }
+    }
+
+    /// A full flush that failed is not made good by a plain one, unless the disk has no full one.
+    func test_D8_aFailedFlushIsAFailure() {
+        for (code, works) in [(EIO, false), (ENOSPC, false), (ENOTSUP, true)] {
+            var plain = 0
+            XCTAssertEqual(DiskFlush.flush(0, full: { _ in errno = code; return -1 }, plain: { _ in plain += 1; return 0 }), works)
+            XCTAssertEqual(plain, works ? 1 : 0)
+        }
+        XCTAssertFalse(DiskFlush.flush(0, full: { _ in errno = ENOTSUP; return -1 }, plain: { _ in -1 }))
+    }
+
     /// A path through a file is an error that is not "no such file": the answer is unknown, never "not there".
     func testAMarkThatCannotBeLookedUpIsUnknown() throws {
         try write("a-file")
@@ -73,6 +102,29 @@ final class DeleteAllTests: XCTestCase {
             XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: record) { asked.append($0); return true }, [])
             XCTAssertEqual(asked, [nil])
         }
+    }
+
+    /// The record is a link or a folder: it goes, what a link leads to stays, and the note is asked about it each time.
+    func test_D8_aDamagedHealthRecordGoes() throws {
+        let ring = root.appendingPathComponent("Ring"), record = "health-export.db"
+        try write("elsewhere.db")
+        for link in [true, false] {
+            try write("Ring/ring.db")
+            if link {
+                try FileManager.default.createSymbolicLink(at: ring.appendingPathComponent(record),
+                                                           withDestinationURL: root.appendingPathComponent("elsewhere.db"))
+            } else {
+                try write("Ring/\(record)/in-it")
+            }
+            for works in [false, true] {
+                XCTAssertEqual(DeleteAllData.removeRing(ring, healthRecord: record) {
+                    XCTAssertEqual($0, ring.appendingPathComponent(record).path)
+                    return works
+                }, works ? [] : [.healthNote])
+            }
+            XCTAssertEqual(FilePresence.of(ring.path), .absent)
+        }
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("elsewhere.db")), Data("x".utf8))
     }
 
     /// A file where the ring folder should be, or a link: it goes, and no try gets stuck on it.
@@ -134,19 +186,28 @@ final class DeleteAllTests: XCTestCase {
         // Everything that is left is named at once.
         let all = DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 3, failed: true, refusedSleep: true,
                                                                      olderMayRemain: true)))
-        for part in ["didn't remove everything", "remove sleep.", "Older ones"] { XCTAssertTrue(all.contains(part), part) }
+        for part in ["didn't remove everything", "remove sleep,", "Older ones"] { XCTAssertTrue(all.contains(part), part) }
         // The note with the date is told wherever entries stay in Health, and what Keep my data can't undo before it.
         for text in [DeleteAllWording.staysInHealth, DeleteAllWording.healthNote, DeleteAllWording.healthStays] {
-            XCTAssertTrue(text.contains("one note with the date"), text)
+            XCTAssertTrue(text.contains("one note with a date"), text)
         }
         XCTAssertTrue(DeleteAllWording.healthNote.contains("First turns off sending"))
         XCTAssertTrue(DeleteAllWording.kept.contains("Sending to Apple Health is off"))
-        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))).contains("remove sleep."))
-        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true, refusedSteps: true))).contains("remove sleep and steps."))
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true))).contains("remove sleep,"))
+        XCTAssertTrue(DeleteAllWording.healthBody(.removal(HealthRemoval(removed: 0, failed: false, refusedSleep: true, refusedSteps: true))).contains("remove sleep and steps,"))
+        XCTAssertTrue(DeleteAllWording.healthAgain.contains("Health") && DeleteAllWording.healthAgain.contains("delete everything"))
         // The widget's entry outlives the app, so deleting the app is no way out.
         XCTAssertTrue(DeleteAllWording.failedBody([.widget]).contains("Deleting the app does not remove"))
         XCTAssertFalse(DeleteAllWording.failedBody([.ringData]).contains("Deleting the app"))
         XCTAssertTrue(DeleteAllWording.doneBody.contains("Home button"))
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private var count = 0
+    func next() -> Int {
+        count += 1
+        return count
     }
 }
 
@@ -162,6 +223,8 @@ final class DeleteAllFlowTests: XCTestCase {
         /// What the app noted to leave alone in Health, once its record of it is gone.
         var note: Set<String>?
         var healthAllowed = true
+        /// The stored switch: while it is on, a working app sends.
+        var sending = true
         var log: [String] = []
         init(_ folder: URL) { self.folder = folder }
 
@@ -176,6 +239,8 @@ final class DeleteAllFlowTests: XCTestCase {
         var isBusy = false
         var yes = true
         var healthFails = false
+        /// The switch can't be saved for certain.
+        var switchSticks = false
         var left: [DeleteAllData.Left] = []
         /// A save that was already on its way when the data was closed.
         var lateWrite: (() -> Void)?
@@ -201,7 +266,13 @@ final class DeleteAllFlowTests: XCTestCase {
             return yes
         }
 
+        func turnOffHealth() -> Bool {
+            if !switchSticks { phone.sending = false }
+            return !switchSticks
+        }
+
         func removeFromHealth() async -> DeleteAllState.HealthLeft? {
+            XCTAssertFalse(phone.sending, "off before Health is touched")
             phone.log.append("health")
             await at?("health")
             if healthFails { return .removal(HealthRemoval(removed: 0, failed: true)) }
@@ -459,6 +530,68 @@ final class DeleteAllFlowTests: XCTestCase {
         XCTAssertEqual(phone.data, [])
         XCTAssertEqual(phone.health, ["steps", "sleep"])
         XCTAssertFalse(phone.has(DeleteAllMark.healthName))
+    }
+
+    /// Stopped right after the Health mark, with the switch still on (or on again, because it never reached the disk).
+    /// Keep my data opens the app only once sending is off.
+    func test_D8_keepingTheDataAfterAStopNeverSendsAgain() async {
+        XCTAssertTrue(DeleteAllMark(DeleteAllMark.healthName, in: phone.folder).set())
+        phone.sending = true
+        let app = App(phone)
+        XCTAssertEqual(app.flow.state, .healthLeft(.interrupted))
+        app.switchSticks = true
+        app.flow.keepData()
+        XCTAssertEqual(app.flow.state, .healthLeft(.interrupted))
+        XCTAssertEqual(app.flow.message, DeleteAllWording.switchStaysOn)
+        XCTAssertTrue(phone.has(DeleteAllMark.healthName))
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .healthLeft(.interrupted), "and Health isn't touched either")
+        XCTAssertEqual(phone.log, [])
+        app.switchSticks = false
+        app.flow.keepData()
+        XCTAssertFalse(phone.sending)
+        XCTAssertEqual(app.flow.message, DeleteAllWording.kept)
+        assertOpen(app)
+        // At the start of a deletion the same: no mark, and nothing touched.
+        phone.sending = true
+        app.switchSticks = true
+        await app.flow.start(removeFromHealth: true)
+        XCTAssertEqual(app.flow.message, DeleteAllWording.couldNotStart)
+        XCTAssertEqual(phone.log, [])
+        assertOpen(app)
+    }
+
+    /// The erase mark is gone but the disk may not know: tried again, it is there first, and nothing opens before its
+    /// removal is certain.
+    func test_D8_aMarkRemovedWithoutTheDiskKnowingIsNotTrusted() async {
+        await App(phone).flow.start(removeFromHealth: false)
+        let app = App(phone), folder = phone.folder
+        app.flow.marks.clear = { mark in
+            if mark.presence == .present { try? FileManager.default.removeItem(at: folder.appendingPathComponent(DeleteAllMark.eraseName)) }
+            return false
+        }
+        await app.flow.retry()
+        guard case .failed([.mark]) = app.flow.state else { return XCTFail("\(app.flow.state)") }
+        app.flow.marks.set = { _ in false }
+        let erased = phone.log.count
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .failed([.mark]))
+        XCTAssertEqual(phone.log.count, erased, "nothing is deleted without a mark")
+        app.flow.marks = .init()
+        await app.flow.retry()   // `erase` looks for the mark itself
+        assertOpen(app)
+
+        // The same after a deletion that could not start: no mark to see, and no word from the disk.
+        phone.data = ["old"]
+        app.flow.marks = .init(set: { _ in false }, clear: { _ in false })
+        await app.flow.start(removeFromHealth: false)
+        XCTAssertEqual(app.flow.state, .unknown)
+        await app.flow.retry()
+        XCTAssertEqual(app.flow.state, .unknown)
+        app.flow.marks = .init()
+        await app.flow.retry()
+        assertOpen(app)
+        XCTAssertEqual(phone.data, ["old"])
     }
 
     /// The choices of the Health step do nothing at any other time.

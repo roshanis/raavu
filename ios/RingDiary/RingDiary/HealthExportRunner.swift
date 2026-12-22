@@ -82,6 +82,12 @@ actor HealthExportRunner {
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
 
+    /// The last day of each kind that sending leaves alone, as "2026-12-21", for the card. Only looks.
+    static func daysLeftAlone() -> (sleep: String?, steps: String?) {
+        let kept = HealthKept.peek(keptURL)
+        return (kept?.through(.sleep)?.iso, kept?.through(.steps)?.iso)
+    }
+
     private func openLedger() throws -> HealthLedger {
         if let ledger { return ledger }
         let opened = try HealthLedger(path: ledgerURL.path)
@@ -112,7 +118,9 @@ actor HealthExportRunner {
         } catch {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
-        guard let ledger = try? openLedger(), let kept = try? HealthKept.load(Self.keptURL, today: window.upperBound) else {
+        let kinds = Set(HealthKind.allCases.filter { writer.status($0) == .allowed })
+        guard let ledger = try? openLedger(),
+              let kept = try? HealthKept.loadForSending(Self.keptURL, kinds: kinds, today: window.upperBound) else {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
         let rules = PhoneZoneRules(zone: zone)
