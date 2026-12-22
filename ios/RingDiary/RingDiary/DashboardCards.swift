@@ -2478,7 +2478,7 @@ struct BatteryHistory: View {
 }
 
 /// One night of the battery history's Nights list: the day over the two clock times on the left, and
-/// the % per hour (or why there is none) over the two levels on the right. At accessibility sizes the
+/// the % per hour (or why there is none) over the two levels on the right. From the largest ordinary text size on the
 /// right half moves under the left, as VitalRow moves its value under its name. VoiceOver reads the
 /// row as one sentence.
 struct BatteryNightRow: View {
@@ -2529,7 +2529,7 @@ struct BatteryNightRow: View {
     /// "4.2 %/h" (or "On the charger that night") over "92% → 55%". A rate is in the primary ink and a reason in
     /// the secondary one, as a missing number is everywhere else (the battery's own ink is the same
     /// grey as the secondary ink in dark mode, so it could not tell the two apart). Beside the day it
-    /// is kept on one line; under it, at accessibility sizes, a reason may wrap between words rather
+    /// is kept on one line; under it (`stacked`) a reason may wrap between words rather
     /// than be cut short on a narrow phone (as VitalRow's "No reading").
     private func result(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {

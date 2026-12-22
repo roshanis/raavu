@@ -12,6 +12,10 @@ def test_the_units_are_worked_out_in_one_place_and_no_screen_is_made_again_for_t
     app = texts["RingDiaryApp.swift"]
     assert ".environment(\\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))" in app
     assert "if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }" in app
+    # Looked at on coming to the front and when the phone says its locale changed, whichever is last.
+    assert app.count("followPhoneUnits()") == 3 and "NSLocale.currentLocaleDidChangeNotification)" in app
+    core = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/DisplayPolish.swift").read_text(encoding="utf-8")
+    assert "phone(Locale.autoupdatingCurrent.measurementSystem)" in core and "Locale.current." not in core
     assert ".id(" not in app
     # An optional: a default kept from the first look would outlive a change on the phone.
     stored = [line.strip() for text in texts.values() for line in text.splitlines() if "AppStorage(UnitSystem.storageKey)" in line]

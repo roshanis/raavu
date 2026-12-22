@@ -23,7 +23,8 @@ public enum UnitSystem: String, CaseIterable, Codable, Sendable {
     }
 
     /// What the app shows until the person picks under Ring tab > Settings > Display, Units.
-    public static var phoneDefault: UnitSystem { phone(Locale.current.measurementSystem) }
+    /// The updating locale: it is right as soon as the phone's setting has changed, also while the app is open.
+    public static var phoneDefault: UnitSystem { phone(Locale.autoupdatingCurrent.measurementSystem) }
 
     /// The person's pick, or the phone's units when there is none (or it can't be read).
     public static func from(raw: String?, phone: UnitSystem = .phoneDefault) -> UnitSystem {

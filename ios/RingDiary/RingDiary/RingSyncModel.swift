@@ -408,6 +408,7 @@ final class RingSyncModel: ObservableObject {
         recheckNotifications()
         // A widget left on the placeholder after a restart reads its entry again now that the phone is unlocked.
         WidgetPublisher.reloadOnceAfterLaunch()
+        WidgetPublisher.reloadIfClockChanged()
         // A Privacy mode entry that was not confirmed in place is tried again (P2).
         if WidgetPublisher.hiddenWritePending { publishWidget() }
         Task {

@@ -718,8 +718,11 @@ def test_the_widget_reloads_once_after_a_launch():
     assert model.count("WidgetPublisher.reloadOnceAfterLaunch()") == 1
     active = _body(model, "func appBecameActive()")
     assert active.index("start()") < active.index("WidgetPublisher.reloadOnceAfterLaunch()") < active.index("Task {")
+    # When the 24-Hour Time switch changed: the entry holds times, so its bytes are the same and nothing is written.
+    assert active.count("WidgetPublisher.reloadIfClockChanged()") == 1
+    assert "guard clock != ClockText.style else { return }" in _body(publisher, "static func reloadIfClockChanged()")
     # Plus once after a write, once after a Privacy mode removal (P2), and once after Delete all my data.
-    assert publisher.count("reloadTimelines(") == 4
+    assert publisher.count("reloadTimelines(") == 5
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():

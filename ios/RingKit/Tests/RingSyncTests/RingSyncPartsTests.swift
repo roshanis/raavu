@@ -652,7 +652,9 @@ final class AsyncSyncSessionTests: XCTestCase {
         _ = await h.run(SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual))
         let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: try h.runs()[0].notes))
         XCTAssertEqual(telemetry.packets, 0)
-        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 5_000)
+        // Every wait is in it, not only the first: all the time that passed on the fake ring's clock.
+        XCTAssertGreaterThan(telemetry.durationMs, 5_000)
+        XCTAssertEqual(.milliseconds(telemetry.durationMs), h.fake.clock.elapsed)
     }
 
     /// A reply that came but could not be stored counts in the log all the same.

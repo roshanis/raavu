@@ -72,6 +72,8 @@ The look follows `docs/APP-DESIGN.md`: one module pattern everywhere (a title, t
 
 "This phone" is the default whenever the phone has any ring data; the app remembers that it has, so the first frame after launch (even while a sync runs) is already the phone's dashboard. "Your Mac" stays as a fallback that shows the Mac's `today.json` as before. With ring data on the phone, an older Mac summary says the phone syncs the ring now (never "after its 08:00 sync"), and from 3 days old that the Mac stopped syncing.
 
+**Known limit for pilot users: flights.** The first sync after a flight to another date can save sleep, HRV, stress, SpO2 and temperature a day off, and they stay there. The ring dates those only as "days ago", so nothing in them shows which date is right. A day of heart rate can also stay unread at that sync. Planned for after 0.6.0 (issue 191; details in [ACCURACY.md](ACCURACY.md)).
+
 #### Trying the setup in the Simulator
 
 The Simulator has no Bluetooth, so a Debug build there lists three pretend rings (`PretendRingLink`): one that works, one that can't connect, and one whose first sync stops halfway, once. Their readings are made up. That build is an app of its own in the Simulator: its bundle id ends in `.pretend` (`Config/Shared.xcconfig`), so its history, settings and ring are never those of another build, before or after it. It takes no history in (no restore, no import from the Mac) and gives none out: no backup, no report, no widget numbers, and Apple Health reads as not available. "Set up with my ring" then works as on a phone, up to the last screen and the tabs. It says nothing about real Bluetooth, and no iPhone or Release build holds this code. To start over, use Delete all my data or remove the app from the Simulator.

@@ -1546,7 +1546,7 @@ final class TodaySourceTests: XCTestCase {
         let usual = RingWording.tapYourRing(.standard)
         for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
                       "If the ring was set differently before, that changes.",
-                      "It reads what the ring has stored, and then sends this iPhone's time to the ring, unless it already did today.", "40 seconds"] {
+                      "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.", "40 seconds"] {
             XCTAssertTrue(usual.contains(words), words)
         }
         // What the person picked in Raavu, not always the usual settings.

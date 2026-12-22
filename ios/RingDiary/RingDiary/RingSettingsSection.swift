@@ -210,7 +210,7 @@ struct RingSettingsSection: View {
         } header: {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
-            Text("This phone reads the ring at each sync and, if its overnight logging is not set as you chose, sets it again, changing no other setting. Once a day, after reading your data, it sets the ring's clock to this phone's time. The ring pairs with this iPhone, and Raavu syncs through that link.")
+            Text("This phone reads the ring at each sync. At a full sync, if the ring's overnight logging is not set as you chose, it sets it again, changing no other setting. After reading your data it sets the ring's clock to this phone's time when needed: once a day, and again after a change of time zone. The ring pairs with this iPhone, and Raavu syncs through that link.")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

@@ -61,11 +61,18 @@ struct AppWithData: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
                     ClockText.followPhone()   // the 24-Hour Time switch may have changed
-                    if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
+                    followPhoneUnits()
                     model.reload()
                     ring.appBecameActive()
                 }
             }
+            // The phone can tell of a new measurement system after the app is on screen, or while it stays there.
+            .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+                .receive(on: RunLoop.main)) { _ in followPhoneUnits() }
+    }
+
+    private func followPhoneUnits() {
+        if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
     }
 }
 

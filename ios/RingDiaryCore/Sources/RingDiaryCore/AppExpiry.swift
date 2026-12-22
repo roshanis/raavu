@@ -67,7 +67,8 @@ public enum AppExpiry {
     public static func when(_ date: Date, calendar: Calendar, locale: Locale) -> String {
         formatterCache.lock.lock()
         defer { formatterCache.lock.unlock() }
-        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(calendar.timeZone.secondsFromGMT(for: date))|\(locale.identifier)|\(ClockText.style)"
+        let style = ClockText.style   // once: the key and the template must be of the same clock
+        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(calendar.timeZone.secondsFromGMT(for: date))|\(locale.identifier)|\(style)"
         let f: DateFormatter
         if let made = formatterCache.whenFormatters[key] {
             f = made
@@ -77,7 +78,7 @@ public enum AppExpiry {
             f.timeZone = calendar.timeZone
             f.locale = locale
             // The clock every other time in the app uses ("synced 07:42").
-            f.setLocalizedDateFormatFromTemplate(ClockText.style == .hours12 ? "EEE d MMM h:mm a" : "EEE d MMM HH:mm")
+            f.setLocalizedDateFormatFromTemplate(style == .hours12 ? "EEE d MMM h:mm a" : "EEE d MMM HH:mm")
             formatterCache.whenFormatters[key] = f
         }
         return f.string(from: date)

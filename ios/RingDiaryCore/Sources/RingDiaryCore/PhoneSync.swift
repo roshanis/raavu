@@ -816,7 +816,7 @@ extension RingWording {
         func isOn(_ on: Bool) -> String { on ? "on" : "off" }
         return [
             "It sets what the ring records, also overnight: heart rate every \(prefs.hrIntervalMinutes) minutes, daytime stress \(isOn(prefs.stressEnabled)), blood oxygen \(isOn(prefs.spo2Enabled)), HRV on, skin temperature on. If the ring was set differently before, that changes.",
-            "It reads what the ring has stored, and then sends this iPhone's time to the ring, unless it already did today.",
+            "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.",
         ]
     }
     public static let firstConnection = "The first connection can take about 40 seconds."
