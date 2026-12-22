@@ -94,6 +94,7 @@ actor PhoneRingStore {
     /// it made its journal file before.
     static func open() throws -> PhoneRingStore {
         let file = try RingFolder.file("ring.db")
+        if !FileManager.default.fileExists(atPath: file.path) { HealthExportRunner.noteInstall() }
         let history = try RingHistory(path: file.path)
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
