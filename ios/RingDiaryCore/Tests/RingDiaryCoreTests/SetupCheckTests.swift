@@ -110,7 +110,7 @@ final class SetupCheckTests: XCTestCase {
         }
         assertText(facts(), lines("OK       Overnight logging: on", "All good."))
         assertText(facts(logging: false), lines("CHECK    Overnight logging: the ring hasn't confirmed the settings "
-                                                + "chosen in Raavu; a full sync sends them", "0 problems, 1 to check."))
+                                                + "chosen in Raavu; a full sync checks them again", "0 problems, 1 to check."))
         assertText(facts(logging: nil), lines("CHECK    Overnight logging: not known; a full sync reads the ring's settings",
                                               "0 problems, 1 to check."))
     }
@@ -131,7 +131,7 @@ final class SetupCheckTests: XCTestCase {
         assertText(facts(problem: .partial, db: nil, opened: false, logging: false), [
             "OK       Ring: chosen on this iPhone",
             "CHECK    Ring link: some replies were missing in the last sync",
-            "CHECK    Overnight logging: the ring hasn't confirmed the settings chosen in Raavu; a full sync sends them",
+            "CHECK    Overnight logging: the ring hasn't confirmed the settings chosen in Raavu; a full sync checks them again",
             "PROBLEM  Database: the ring data on this iPhone could not be opened",
             "OK       Backups: last copy saved 24 hours ago", "1 problem, 2 to check."])
     }
