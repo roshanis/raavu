@@ -22,7 +22,7 @@ def test_tapping_a_ring_saves_nothing_before_it_has_answered():
         assert word not in choose, word
     # One place keeps a tried ring, and the link reads its ring only through the store that can hold a try.
     assert MODEL.count("trialPins.keep()") == 1
-    assert MODEL.count("CoreBluetoothLink(pinStore: trialPins)") == 1 and MODEL.count("CoreBluetoothLink(pinStore:") == 1
+    assert MODEL.count("PhoneLink(pinStore: trialPins)") == 1 and MODEL.count("Link(pinStore:") == 1
     link = (ROOT / "ios/RingKit/Sources/RingSync/CoreBluetoothLink.swift").read_text(encoding="utf-8")
     assert "func choose(" not in link and link.count("pinStore.save(") == 1
 

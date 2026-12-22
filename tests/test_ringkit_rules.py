@@ -689,7 +689,8 @@ def test_only_ring_nearbys_run_reads_the_signal():
     # The users of readSignal( among the RingSync sources and the app: the protocol, the phone's link (its one
     # signal-strength read), the fake, and the run. The app never names it.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT) if re.search(r"\breadSignal\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     # The protocol the sync engine takes has neither the signal read nor the held-link connect: they live in
     # two narrower protocols declared after it.
     link = _swift(RINGSYNC / "RingLink.swift")
@@ -719,7 +720,8 @@ def test_only_ring_nearbys_run_connects_through_the_held_link():
     # phone's link and the fake (their own definitions), and the declaration in RingLink.swift.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT, CORE_SOURCES)
                    if re.search(r"\bconnectHeldOnly\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     assert re.findall(r".*\bconnectHeldOnly\(.*", _swift(CB_LINK)) == [
         "    public func connectHeldOnly(timeout: Duration) async throws {"]
     assert re.findall(r".*\bconnectHeldOnly\(.*", _swift(RINGSYNC / "RingLink.swift")) == [
@@ -788,7 +790,8 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
     assert text.count("CBCentralManagerScanOptionAllowDuplicatesKey: false") == 2
     # Only Ring nearby's run asks for a reading; the sync engine, the tests' runs and the app never do.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT) if re.search(r"\breadSignal\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     link = _swift(RINGSYNC / "RingLink.swift")
     core = _braced(link, link.index("public protocol RingLink:"))
     assert "readSignal" not in core and "connectHeldOnly" not in core
@@ -872,7 +875,8 @@ def test_the_held_only_connect_never_scans():
     # blink's run (FindBlinkRun.swift), which does not exist on this branch.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT, CORE_SOURCES)
                    if re.search(r"\bconnectHeldOnly\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
 
 
 def test_a_drop_ends_a_signal_read_with_not_connected():

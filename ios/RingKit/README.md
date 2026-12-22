@@ -601,6 +601,8 @@ re-exports nothing; import `RingKit` too).
   its waiter in the `signal` slot and gives the dBm, or nil on a timeout or an error, and a drop ends a
   read in flight with `.notConnected`; `bluetoothIsPoweredOn` (true, false, or nil while Bluetooth is
   starting or resetting) feeds the app's "connected now" line.
+- `PretendRingLink`: three pretend rings over `FakeRing`, in real time, which the app uses in place of
+  `CoreBluetoothLink` in Debug builds for the Simulator. Not compiled for an iPhone or in Release.
 - Tests (`RingSyncTests`, Linux and the iOS Simulator, all synthetic): a full read-only sync, read-only
   refusing the clock set, owner mode setting the clock last (and not at all after an incomplete pull),
   the marker lowering an owner build, every write passing the guard, today-only, last night read again

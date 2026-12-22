@@ -873,6 +873,34 @@ def test_ask_sample_nights_switch_is_debug_only():
     check(not problems, "\n".join(problems))
 
 
+def test_the_pretend_rings_are_in_simulator_debug_builds_only():
+    """The Simulator's pretend rings (`PretendRingLink`) never reach an iPhone or a Release build: the class is
+    compiled only in Debug and never for a device, and the app names it in one place, under the same
+    condition, with the real Bluetooth link in the `#else`."""
+    link = (IOS / "RingKit" / "Sources" / "RingSync" / "PretendRingLink.swift").read_text(encoding="utf-8")
+    code = [line.strip() for line in code_only(link).splitlines() if line.strip()]
+    check(code[0] == "#if DEBUG && (targetEnvironment(simulator) || !os(iOS))" and code[-1] == "#endif",
+          "PretendRingLink.swift is not wholly inside its #if")
+    check(sum(line.startswith("#") for line in code) == 2, "PretendRingLink.swift has another directive")
+    named = {}
+    for path in app_swift_files():
+        text = path.read_text(encoding="utf-8")
+        if IOS / "RingDiary" not in path.parents:   # RingKit itself: only its own file names them
+            check(path.name == "PretendRingLink.swift" or "PretendRing" not in code_only(text),
+                  f"{path.name} names the pretend rings")
+            continue
+        check(not any("PretendRing" in line or "FakeRing" in line for _, line in lines_outside_debug(text)),
+              f"{path.name}: a pretend ring outside #if DEBUG")
+        if "PretendRing" in code_only(text) or "FakeRing" in code_only(text):
+            named[path.name] = code_only(text)
+    model = named.pop("RingSyncModel.swift", "")
+    check(not named, "a pretend ring is named outside RingSyncModel.swift")
+    check(model.count("PretendRing") == 1 and "FakeRing" not in model, "named more than once")
+    check(re.search(r"#if DEBUG && targetEnvironment\(simulator\)\n\s*\n?typealias PhoneLink = PretendRingLink\n"
+                    r"#else\ntypealias PhoneLink = CoreBluetoothLink\n#endif\n", model) is not None,
+          "PhoneLink is not the Bluetooth link outside Debug Simulator builds")
+
+
 def _ask_positions(sheet: str):
     """The lines of `sheet`, and the indexes (found in `code_only`, so a commented or quoted copy never
     counts) of the `sample` declaration, the switch, the `#if` that guards it and that `#if`'s `#endif`.

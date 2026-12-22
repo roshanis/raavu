@@ -9,6 +9,13 @@ import UserNotifications
 import BackgroundTasks
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// The Simulator has no Bluetooth: there the app talks to pretend rings with made-up readings.
+typealias PhoneLink = PretendRingLink
+#else
+typealias PhoneLink = CoreBluetoothLink
+#endif
+
 /// Identifiers shared with Info.plist (Config/Info.plist).
 enum RingBackground {
     /// The background refresh that arms the morning sync (BGTaskSchedulerPermittedIdentifiers).
@@ -187,7 +194,7 @@ final class RingSyncModel: ObservableObject {
     private var store: PhoneRingStore? {
         didSet { store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed } }
     }
-    private var link: CoreBluetoothLink?
+    private var link: PhoneLink?
     private var log: PhoneSyncLog
     /// What the phone holds of last night, as of the last look at its data: `refreshPhoneSummary` (after
     /// every sync and import and whenever the app comes to the front), and the look every whole sync
@@ -359,9 +366,9 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    private func makeLink() -> CoreBluetoothLink {
+    private func makeLink() -> PhoneLink {
         if let link { return link }
-        let made = CoreBluetoothLink(pinStore: trialPins)
+        let made = PhoneLink(pinStore: trialPins)
         made.onRingConnected = {
             Task { @MainActor in RingSyncModel.shared.ringCameIntoRange() }
         }
@@ -532,7 +539,7 @@ final class RingSyncModel: ObservableObject {
             } catch RingLinkError.bluetoothNotAllowed {
                 choiceMessage = RingWording.bluetoothNotAllowed
             } catch {
-                choiceMessage = CoreBluetoothLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+                choiceMessage = PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
             }
             isFinding = false
             refreshPairing()
@@ -625,7 +632,7 @@ final class RingSyncModel: ObservableObject {
         switch end {
         case .notReached(.bluetoothNotAllowed): return RingWording.bluetoothNotAllowed
         case .notReached(.bluetoothUnavailable):
-            return CoreBluetoothLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+            return PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
         case .reached, .notReached, .cancelled: return RingWording.couldNotConnect(to: name, keeping: current)
         }
     }
@@ -1065,7 +1072,7 @@ final class RingSyncModel: ObservableObject {
         case .connect(.bluetoothNotAllowed):
             return .bluetoothNotAllowed
         case .connect(.bluetoothUnavailable):
-            return CoreBluetoothLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
+            return PhoneLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
         case .incomplete:
@@ -1685,7 +1692,7 @@ final class RingSyncModel: ObservableObject {
     func nearbyRange() -> NearbyRange {
         // While a tapped ring is tried, the link looks for that one: nothing is known about the chosen ring.
         if connectingTo != nil { return .unknown }
-        return NearbyRange.decide(notAllowed: CoreBluetoothLink.bluetoothNotAllowed, poweredOn: link?.bluetoothIsPoweredOn,
+        return NearbyRange.decide(notAllowed: PhoneLink.bluetoothNotAllowed, poweredOn: link?.bluetoothIsPoweredOn,
                                   paired: link?.pinnedRingIsPairedToThisPhone)
     }
 
