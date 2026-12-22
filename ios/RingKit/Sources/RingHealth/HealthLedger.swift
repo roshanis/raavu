@@ -58,8 +58,7 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
     }
 
     /// Whether every row of the ledger is a mark (value `markValue`), of any kind and day; true when it holds no
-    /// row. An export run sweeps when it is (`HealthExporter.run`), so a first run that stopped before it
-    /// recorded a group with a write still sweeps the next time.
+    /// row. Then nothing is known to have been sent (`HealthKept.forExport`).
     public func holdsOnlyMarks() throws -> Bool {
         try connection.scalar("SELECT EXISTS (SELECT 1 FROM health_samples WHERE value <> ?)",
                               [.integer(Int64(Self.markValue))])?.int != 1
@@ -131,7 +130,8 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
     static func lastDay(inFile path: String) throws -> RingDay? {
         guard try FileType.of(path) == S_IFREG else { return nil }
         func read(_ file: SQLiteConnection) throws -> RingDay? {
-            try file.query("SELECT DISTINCT day FROM health_samples")
+            // Not through the index, which holds the days too: it can be damaged or behind while the rows are whole.
+            try file.query("SELECT DISTINCT day FROM health_samples NOT INDEXED")
                 .compactMap { $0.first?.string.flatMap(RingDay.init(iso:)) }.max()
         }
         do {
@@ -139,7 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
                 return try read(SQLiteConnection.openConcurrentReader(path: path))
             } catch let error as SQLiteError where error.asksForAWriter {
                 // Stopped in the middle of a write: only a connection that may write can put that right.
-                return try read(HealthLedger(path: path).connection)
+                return try read(SQLiteConnection(path: path))
             }
         } catch let error as SQLiteError where error.saysNoLaterTryHelps {
             return nil
