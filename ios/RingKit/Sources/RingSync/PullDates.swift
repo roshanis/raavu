@@ -35,6 +35,20 @@ extension PhoneTime {
         return WallSecond(secondsSince1970: limit + Int64(direction * 900))
     }
 
+    /// Is the start of this specific day reachable since the earlier send?
+    /// A different device may have set the ring to a third civil offset.
+    func spansMidnight(of day: RingDay, since start: PhoneTime, hint: Int?, otherZones: Bool) -> Bool {
+        let margin = RingClockZone.driftSeconds
+        func spans(_ offset: Int?) -> Bool {
+            let first = start.projected(in: offset).secondsSince1970 - margin
+            let last = projected(in: offset).secondsSince1970 + margin
+            return first < day.timegm && day.timegm <= last
+        }
+        if spans(hint) || spans(offsetSeconds) { return true }
+        return otherZones && stride(from: RingClockZone.offsets.lowerBound,
+                                    through: RingClockZone.offsets.upperBound, by: 900).contains { spans($0) }
+    }
+
     /// The only boundaries where another civil zone could have rolled over since
     /// the last dated slot. Used to wait for the next activity reply before publishing.
     var quarter: Int64 { (wall.secondsSince1970 - Int64(offsetSeconds ?? 0)) / 900 }
@@ -60,6 +74,47 @@ struct TimedReply {
             return times[i]
         default: return times.last ?? receipt
         }
+    }
+
+    /// Two different HRV requests can land on one phone date if the
+    /// phone crosses midnight without any dated activity from the ring.
+    /// Publishing just the earlier one can replace the right day's rows.
+    func conflictingPhoneDay(in pending: [TimedReply], hint: Int?) -> Bool {
+        guard case .hrv(let ago) = command,
+              let day = sent.wall.minute.ringDay.adding(days: -ago) else { return false }
+        return pending.contains { other in
+            guard case .hrv(let n) = other.command, n > ago,
+                  other.sent.wall.minute.ringDay.adding(days: -n) == day,
+                  other.sent.projected(in: hint).minute.ringDay != other.sent.wall.minute.ringDay else { return false }
+            let data = other.packets.filter { $0.count > 1 && $0[1] != 0xff }
+            return !data.isEmpty && data != packets.filter { $0.count > 1 && $0[1] != 0xff }
+        }
+    }
+
+    /// The documented R09 window, in wire order (2, 1, 0). Use only
+    /// complete, checksum-checked day frames. Never infer a rollover
+    /// from an empty, partial, duplicated or flat window.
+    private var temperatureDays: [[UInt8]]? {
+        guard command == .v2(.temperature) else { return nil }
+        var frames = BigDataReassembler()
+        var days: [[UInt8]] = []
+        for chunk in packets {
+            for event in frames.append(chunk) {
+                guard case .frame(let frame) = event, frame.type == .temperature,
+                      frame.payload.count == 50, Int(frame.payload[0]) == 2 - days.count else { return nil }
+                days.append(Array(frame.payload.dropFirst()))
+            }
+        }
+        guard !frames.isMidFrame, days.count == 3, Set(days).count == 3 else { return nil }
+        return days
+    }
+
+    /// The ring's two overlapping blocks must have moved back exactly
+    /// one slot, byte for byte, with distinct readings across both days.
+    func rolledForward(to later: TimedReply) -> Bool {
+        guard let before = temperatureDays, let after = later.temperatureDays,
+              before[1] == after[0], before[2] == after[1] else { return false }
+        return before.suffix(2).allSatisfy { Set($0.dropFirst().filter { $0 != 0 }).count > 1 }
     }
 
     /// A suffix whose date might differ stays raw. Ingest reassembles only complete
@@ -88,7 +143,8 @@ struct PullDates {
     /// A single 43 may belong to the previous request. Check an unexpected
     /// switch once, before choosing another heart-rate day.
     var candidate: RingDay?
-    var reread: [RingCommand] = []
+    var reread: [TimedReply] = []
+    var recovering = false
     var conflict = false
     var invalidated = false
     var pending: [TimedReply] = []
@@ -101,18 +157,8 @@ struct PullDates {
     /// exception to move beyond both clocks on a duplicated late reply.
     func couldAdvance(to day: RingDay, at now: PhoneTime, hint: Int?) -> Bool {
         guard let previous = observed, day == previous.adding(days: 1), let lastEvidence else { return false }
-        let margin = RingClockZone.driftSeconds
-        func spans(_ offset: Int?) -> Bool {
-            let first = lastEvidence.projected(in: offset).secondsSince1970 - margin
-            let last = now.projected(in: offset).secondsSince1970 + margin
-            return first < day.timegm && day.timegm <= last
-        }
-        if !dateOnly {
-            if spans(hint) || spans(now.offsetSeconds) { return true }
-            guard day == now.wall.minute.ringDay else { return false }
-        }
-        return stride(from: RingClockZone.offsets.lowerBound, through: RingClockZone.offsets.upperBound,
-                      by: 900).contains { spans($0) }
+        return now.spansMidnight(of: day, since: lastEvidence, hint: hint,
+                                 otherZones: dateOnly || day == now.wall.minute.ringDay)
     }
 
     /// Only after raw storage. Decoding, plausibility and the future check are

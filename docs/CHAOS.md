@@ -147,6 +147,13 @@ that all correct phone rows survive, that any wrong row already had that
 value under the phone rule, and that all rows are right when the phone or
 saved zone matches the ring. It checks the live database and replay.
 
+`FirstDateTests` crosses midnight before the first usable date with both a
+silent request and complete empty replies. It checks the partial result, absence
+of a clock write and the values on replay. Other cases include a failed check
+in a third zone, an HRV day claimed twice, and slow packets with a fast or slow
+clock. The R09 cases check both overlapping day blocks, invalid frame checksums,
+incomplete or repeated frames and a failed date check after the extra reads.
+
 `RingClockMemoryTests` checks an older app's two clock keys through a rejected morning write
 and an afternoon retry. The interrupted closing read test checks the noon slot through the
 Health clock map. `PhoneSyncTests` checks that a due clock still leaves a missing night on the

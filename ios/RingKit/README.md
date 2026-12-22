@@ -464,13 +464,26 @@ re-exports nothing; import `RingKit` too).
   A repeated date can also catch up to the phone’s day in another civil zone.
   A mixed reply supplies no date. If the final check fails or shows no date,
   keep the sync partial and block the clock. A quarter hour alone leaves the
-  readings safe. Check each waiting reply against both clocks before holding it.
+  readings safe. Apply the same third-zone check when deciding what to keep
+  raw after a failure. Without a dated reply, conflicting HRV requests for
+  one phone date can leave both batches raw.
+- Compare each waiting send with midnight at the start of the first observed
+  date, allowing two minutes of drift. A fast ring can show tomorrow before
+  either clock crosses midnight. A slow ring can answer HRV for the previous
+  date just after the projected midnight. Preserve the first sign of a change
+  even when the projected clock catches up during the confirming read.
 - After a contradiction, use the demonstrated day separately at each receipt
   until another activity reply confirms it. Never advance an inferred offset
   as a clock. At UTC+14 or UTC-12, drift can require one more quarter in the
   replay label, still within its 26-hour limit. An uncertain rollover can repeat
   the affected HRV, stress or V2 request once, followed by another date check.
   A corrupt V2 frame gets one retry on either pass. The sync stays partial.
+- After the date check on the recovery pass, two complete R09 temperature
+  windows can identify the original day. Require three valid, distinct
+  frames in 2, 1, 0 order in each window. The older 1 and 0 blocks must match
+  the newer 2 and 1 byte for byte apart from their day numbers, with varied
+  nonzero readings in each. Only then use the original window and preceding
+  stress or otherwise missing HRV(0) on the previous date.
 - Ordinary activity uses one raw batch, stored before decoding. When the date
   or future cutoff is in doubt, store a `held:` batch first. The independently
   replayable copy adds raw storage. If the app stops between the two commits
