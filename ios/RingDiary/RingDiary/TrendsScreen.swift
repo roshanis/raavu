@@ -486,7 +486,7 @@ struct DataCoverageCard: View {
     let trends: [TrendDay]
     let throughISO: String
     @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
-    @State private var selectedCell: CoverageCell? = nil
+    @State private var selectedID: CoverageCell.ID? = nil
 
     private var grid: CoverageGrid {
         let inputs = trends.map { d in
@@ -537,13 +537,13 @@ struct DataCoverageCard: View {
                                 .gridColumnAlignment(.leading)
                             ForEach(row.cells) { cell in
                                 Button {
-                                    selectedCell = (selectedCell?.id == cell.id) ? nil : cell
+                                    selectedID = selectedID == cell.id ? nil : cell.id
                                 } label: {
                                     Circle()
                                         .fill(dotColor(cell.state))
                                         .frame(width: 14, height: 14)
                                         .overlay {
-                                            if selectedCell?.id == cell.id {
+                                            if selectedID == cell.id {
                                                 Circle().stroke(Ink.primary, lineWidth: 1.5)
                                             }
                                         }
@@ -555,7 +555,7 @@ struct DataCoverageCard: View {
                         }
                     }
                 }
-                if let cell = selectedCell {
+                if let cell = g.cell(id: selectedID) {
                     Text(cell.explanation)
                         .font(DashFont.caption)
                         .foregroundStyle(Ink.primary)

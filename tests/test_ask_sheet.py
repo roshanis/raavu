@@ -45,7 +45,7 @@ def test_only_a_question_on_the_list_is_answered():
     # The facts are worked out only for an answer, never for a question off the list.
     answer_case = job[job.index("case .answer(let found):"):job.index("case .notOnList(let suggestion):")]
     other_case = job[job.index("case .notOnList(let suggestion):"):]
-    assert "AskRaavu.facts(" in answer_case and "AskRaavu.facts(" not in other_case
+    assert "facts(for: found" in answer_case and "facts(for:" not in other_case and sheet.count("AskRaavu.facts(") == 1
     assert "AskRaavu.understand" not in sheet and "AskRaavu.match" not in sheet
     # A suggestion is a button that asks the written question; it is never answered on its own.
     assert "questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)" in sheet

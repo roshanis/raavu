@@ -117,9 +117,9 @@ public struct ScoreRevision: Codable, Equatable, Identifiable, Sendable {
             changes.append(rem > 0 ? "+\(dur) REM" : "\u{2212}\(dur) REM")
         }
         if changes.isEmpty {
-            return "Updated at \(updatedAt) after a newer ring sync refreshed overnight readings."
+            return "Updated at \(ClockText.shown(updatedAt)) after a newer ring sync refreshed overnight readings."
         }
-        return "Updated at \(updatedAt): latest sync \(changes.joined(separator: ", "))."
+        return "Updated at \(ClockText.shown(updatedAt)): latest sync \(changes.joined(separator: ", "))."
     }
 
     /// Structured Previous vs Updated rows for the detail sheet.

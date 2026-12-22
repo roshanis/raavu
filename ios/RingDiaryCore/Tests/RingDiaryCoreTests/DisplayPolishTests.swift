@@ -17,9 +17,12 @@ final class DisplayPolishTests: XCTestCase {
     }
 
     func testDifferenceInBothUnits() {
-        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.2), "0.2 °C (0.4 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.2), "0.2 °C (0.36 °F)")
         XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.15, decimals: 2), "0.15 °C (0.27 °F)")
         XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 1.0), "1.0 °C (1.8 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.8), "0.8 °C (1.44 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 0.1), "0.1 °C (0.18 °F)")
+        XCTAssertEqual(UnitFormatting.differenceInBoth(celsius: 5), "5.0 °C (9.0 °F)")
     }
 
     func testTheCoverageCardNamesTheChosenUnit() throws {
@@ -30,6 +33,35 @@ final class DisplayPolishTests: XCTestCase {
             let cell = try XCTUnwrap(grid.rows.first { $0.metric == .temperature }?.cells.last)
             XCTAssertTrue(cell.explanation.hasSuffix(": \(text) recorded."), cell.explanation)
         }
+    }
+
+    /// A dot tapped before the units change: its line is looked up again and not kept in the old unit.
+    func testATappedDaysLineFollowsAChangeOfUnits() throws {
+        func grid(_ units: UnitSystem, through: String = "2026-11-15") -> CoverageGrid {
+            let day = CoverageDayInput(iso: "2026-11-15", sleepMinutes: nil, hasSleepScore: false, restingHR: nil,
+                                       hrv: nil, steps: nil, temperature: 36.2)
+            return DataCoverageCalendar.build(days: [day], throughISO: through, windowDays: 1, units: units)
+        }
+        let tapped = try XCTUnwrap(grid(.metric).rows.first { $0.metric == .temperature }?.cells.last).id
+        XCTAssertEqual(grid(.metric).cell(id: tapped)?.explanation.contains("36.2 °C"), true)
+        XCTAssertEqual(grid(.imperial).cell(id: tapped)?.explanation.contains("97.2 °F"), true)
+        XCTAssertNil(grid(.imperial).cell(id: nil))
+        XCTAssertNil(grid(.imperial, through: "2026-11-16").cell(id: tapped))
+    }
+
+    /// VoiceOver and the explainer's "Yours" say the unit on the screen.
+    func testTheSpokenTemperatureIsInTheUnitsShown() {
+        func said(_ units: UnitSystem, mean: Double? = 35.7) -> String {
+            VitalComparison.spoken(.temperature, value: 36.2, mean: mean, sd: 0.1, units: units)
+        }
+        XCTAssertEqual(said(.metric), "Skin temperature 36.2 °C, 0.5 °C above your 14-day average 35.7.")
+        XCTAssertEqual(said(.imperial), "Skin temperature 97.2 °F, 0.9 °F above your 14-day average 96.3.")
+        XCTAssertEqual(said(.imperial, mean: nil), "Skin temperature 97.2 °F, still learning your 14-day average.")
+        XCTAssertEqual(said(.imperial, mean: 36.2), "Skin temperature 97.2 °F, same as your 14-day average 97.2 °F.")
+        XCTAssertEqual(VitalComparison.spoken(.temperature, value: nil, mean: 36, sd: nil, units: .imperial),
+                       "Skin temperature, no reading yet.")
+        XCTAssertEqual(VitalComparison.spoken(.hrv, value: 42, mean: 40, sd: 3, units: .imperial),
+                       VitalComparison.spoken(.hrv, value: 42, mean: 40, sd: 3))
     }
 
     func testDistanceFormatting() {

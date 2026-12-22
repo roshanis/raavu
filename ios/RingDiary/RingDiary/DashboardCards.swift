@@ -184,6 +184,9 @@ struct HeroScore: Identifiable {
 /// per score that opens its card, then one sentence per vital, then the note. At accessibility text sizes
 /// the scores stack as rows with their rings, as before.
 struct ScoreHero: View {
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
+
     let heading: String
     let scores: [HeroScore]
     let note: TodaySummary.Note?
@@ -228,7 +231,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
-                                  insight: block.insight)
+                                  insight: ClockText.inText(block.insight))
     }
 
     /// What changed overnight next to the person's own usual (`OvernightChange`), from the day's row of the
@@ -329,14 +332,14 @@ struct ScoreHero: View {
                 Hairline()
                 VitalStrip(vitals: vitals) { kind in
                     explainer = ExplainerRequest(explainer: Explainer(kind),
-                                                 current: vitals.first { $0.kind == kind }?.spoken)
+                                                 current: vitals.first { $0.kind == kind }?.spoken(unitSystem))
                 }
             }
             if let note {
                 Hairline()
                 noteView(note)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Wording.spacedDurations(note.text))
+                    .accessibilityLabel(Wording.forScreen(note.text))
             }
             if let calibratingNights {
                 // Its own VoiceOver element: the full calibrating sentence.
@@ -377,7 +380,7 @@ struct ScoreHero: View {
                 explain(s)
             } else {
                 explainer = ExplainerRequest(explainer: demo,
-                                             current: vitals.first { Explainer($0.kind) == demo }?.spoken)
+                                             current: vitals.first { Explainer($0.kind) == demo }?.spoken(unitSystem))
             }
         }
     }
@@ -588,7 +591,7 @@ struct ScoreHero: View {
 
     @ViewBuilder private func noteView(_ note: TodaySummary.Note) -> some View {
         // The note arrives worded ("7h 54m"): shown with the phone's own gap ("7 h 54 m").
-        let text = Wording.spacedDurations(note.text)
+        let text = Wording.forScreen(note.text)
         let parts = DashboardWording.firstSentence(text)
         VStack(alignment: .leading, spacing: Space.s) {
             if noteExpanded || parts.rest.isEmpty {
@@ -698,7 +701,7 @@ struct ScoreDetailCard: View {
                         .foregroundStyle(Ink.secondary)
                 }
             }
-            Text(block.insight)
+            Text(ClockText.inText(block.insight))
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1227,6 +1230,9 @@ struct StageTotalView: View {
 
 /// The five vitals as rows against the person's 14-day average. Tapping a row opens that vital's explainer card.
 struct VitalsCard: View {
+    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    private var unitSystem: UnitSystem { UnitSystem.from(raw: unitSystemRaw) }
+
     let page: DayPage
     var isToday = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
@@ -1253,7 +1259,7 @@ struct VitalsCard: View {
                         // Tapping a row opens that vital's explainer card. Stress is not in the strip, so on Today this
                         // row is the way to its card.
                         Button {
-                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), current: vital.spoken)
+                            explainer = ExplainerRequest(explainer: Explainer(vital.kind), current: vital.spoken(unitSystem))
                         } label: {
                             VitalRow(vital: vital, isToday: isToday)
                                 .contentShape(Rectangle())
@@ -1517,7 +1523,7 @@ struct VitalStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(vital.spoken)
+        .accessibilityLabel(vital.spoken(unitSystem))
         .accessibilityHint("Opens a card that explains it.")
     }
 

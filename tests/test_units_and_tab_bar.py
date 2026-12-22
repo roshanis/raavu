@@ -12,7 +12,17 @@ def test_every_stored_unit_choice_starts_as_the_phones():
             if "@AppStorage(UnitSystem.storageKey)" in line:
                 found += 1
                 assert line.rstrip().endswith("= UnitSystem.phoneDefault.rawValue"), f"{path.name}: {line.strip()}"
-    assert found >= 6
+    assert found == 9
+    coverage = (APP / "TrendsScreen.swift").read_text(encoding="utf-8")
+    coverage = coverage[coverage.index("struct DataCoverageCard"):]
+    assert "units: UnitSystem.from(raw: unitSystemRaw))" in coverage and "g.cell(id: selectedID)" in coverage
+
+
+def test_every_spoken_temperature_is_given_the_units_on_screen():
+    for path in APP.rglob("*.swift"):
+        text = path.read_text(encoding="utf-8")
+        assert "vital.spoken)" not in text and "}?.spoken)" not in text, path.name
+    assert "sd: sd, units: units)" in (APP / "DashboardData.swift").read_text(encoding="utf-8")
 
 
 def test_no_explainer_is_in_celsius_only():
