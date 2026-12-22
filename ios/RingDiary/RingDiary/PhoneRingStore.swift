@@ -93,12 +93,7 @@ actor PhoneRingStore {
     /// sync can write while the phone is locked; SQLite makes its -wal and -shm files in that folder, as
     /// it made its journal file before.
     static func open() throws -> PhoneRingStore {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        let file = dir.appendingPathComponent("ring.db")
+        let file = try RingFolder.file("ring.db")
         let history = try RingHistory(path: file.path)
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {

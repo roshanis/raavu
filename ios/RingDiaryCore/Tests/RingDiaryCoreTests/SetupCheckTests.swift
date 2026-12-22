@@ -96,13 +96,84 @@ final class SetupCheckTests: XCTestCase {
         XCTAssertEqual(statuses(facts(backup: 8 * 86400))["Backups"], .check)
     }
 
-    func testTheTextHoldsOnlyStatusWordsAndAges() {
-        // Every line is one of the fixed sentences, with at most a rough age in it: no digits but the age.
-        let text = SetupCheck.report(SetupCheck.lines(facts(failedAfter: true), now: now), versions: versions)
-        for line in text.split(separator: "\n").dropFirst(2).dropLast() {
-            let digits = line.filter(\.isNumber)
-            XCTAssertLessThanOrEqual(digits.count, 2, String(line))
+    /// The whole text, word for word, so a name, a reading or a path added to any line fails here.
+    private func assertText(_ f: SetupCheck.Facts, _ lines: [String], file: StaticString = #filePath, line: UInt = #line) {
+        let head = ["Raavu setup check (no readings, names or ids)", "Raavu 0.6.0 (202612), iOS 26.1, iPhone16,2"]
+        XCTAssertEqual(SetupCheck.report(SetupCheck.lines(f, now: now), versions: versions),
+                       (head + lines).joined(separator: "\n"), file: file, line: line)
+    }
+
+    func testTheWholeTextInEachLoggingState() {
+        func lines(_ logging: String, _ end: String) -> [String] {
+            ["OK       Ring: chosen on this iPhone", "OK       Last sync: last good sync 2 hours ago", logging,
+             "OK       Database: opens, integrity check ok", "OK       Backups: last copy saved 24 hours ago", end]
         }
+        assertText(facts(), lines("OK       Overnight logging: on", "All good."))
+        assertText(facts(logging: false), lines("CHECK    Overnight logging: the ring hasn't confirmed the settings "
+                                                + "chosen in Raavu; a full sync sends them", "0 problems, 1 to check."))
+        assertText(facts(logging: nil), lines("CHECK    Overnight logging: not known; a full sync reads the ring's settings",
+                                              "0 problems, 1 to check."))
+    }
+
+    func testTheWholeTextWhenThingsWentWrong() {
+        assertText(facts(ring: false, good: nil, folder: false, backup: nil, logging: nil), [
+            "PROBLEM  Ring: no ring chosen yet (Ring tab, Choose my ring)",
+            "CHECK    Last sync: this iPhone has never synced with the ring",
+            "CHECK    Overnight logging: not known; a full sync reads the ring's settings",
+            "OK       Database: opens, integrity check ok",
+            "CHECK    Backups: no folder chosen (Ring tab > Settings > Your backups)", "1 problem, 3 to check."])
+        assertText(facts(problem: .bluetoothNotAllowed, db: false, backup: nil), [
+            "OK       Ring: chosen on this iPhone",
+            "PROBLEM  Ring link: Bluetooth is not allowed for Raavu (iPhone Settings > Raavu > Bluetooth)",
+            "OK       Overnight logging: on",
+            "PROBLEM  Database: failed its integrity check; bring back a backup",
+            "CHECK    Backups: folder chosen, no copy saved yet", "2 problems, 1 to check."])
+        assertText(facts(problem: .partial, db: nil, opened: false, logging: false), [
+            "OK       Ring: chosen on this iPhone",
+            "CHECK    Ring link: some replies were missing in the last sync",
+            "CHECK    Overnight logging: the ring hasn't confirmed the settings chosen in Raavu; a full sync sends them",
+            "PROBLEM  Database: the ring data on this iPhone could not be opened",
+            "OK       Backups: last copy saved 24 hours ago", "1 problem, 2 to check."])
+    }
+
+    /// A newer database stops every sync, so the text must not send anyone to one.
+    func testNoSyncIsSuggestedWhileANewerDatabaseBlocksIt() {
+        for (logging, start) in [(false, "the ring hasn't confirmed the settings chosen in Raavu; "), (nil, "not known; ")] as [(Bool?, String)] {
+            assertText(facts(problem: .dataFromNewerVersion, failedAfter: true, logging: logging), [
+                "OK       Ring: chosen on this iPhone",
+                "CHECK    Last sync: last good sync 2 hours ago; the try after it failed",
+                "CHECK    Overnight logging: \(start)update Raavu first",
+                "PROBLEM  Database: saved by a newer version of Raavu; update Raavu to open it",
+                "OK       Backups: last copy saved 24 hours ago", "1 problem, 2 to check."])
+        }
+    }
+
+    func testTheHeaderTakesOnlyVersionsFromTheAppsInfo() {
+        let info: [String: Any] = ["CFBundleShortVersionString": "0.6.0", "CFBundleVersion": "202612",
+                                   "CFBundleName": "Sample name", "CFBundleIdentifier": "sample.id"]
+        XCTAssertEqual(SetupCheck.Versions(info: info, system: "26.1", machine: "iPhone16,2"), versions)
+        XCTAssertEqual(SetupCheck.Versions(info: nil, system: "26.1", machine: "iPhone16,2").line,
+                       "Raavu ? (?), iOS 26.1, iPhone16,2")
+    }
+
+    func testCheckAgainTakesTheLastResultAwayAndCopiedMeansTheTextOnScreen() {
+        let first = SetupCheck.lines(facts(), now: now), second = SetupCheck.lines(facts(db: false), now: now)
+        var panel = SetupCheck.Panel()
+        XCTAssertNil(panel.copy(versions: versions))
+        XCTAssertFalse(panel.copied)
+        panel.begin()
+        panel.finish(first)
+        XCTAssertEqual(panel.copy(versions: versions), SetupCheck.report(first, versions: versions))
+        XCTAssertTrue(panel.copied)
+        panel.begin()  // the database is being checked: nothing old is left to copy
+        XCTAssertTrue(panel.checking)
+        XCTAssertNil(panel.lines)
+        XCTAssertNil(panel.copy(versions: versions))
+        XCTAssertFalse(panel.copied)
+        panel.finish(second)
+        XCTAssertFalse(panel.checking)
+        XCTAssertFalse(panel.copied)
+        XCTAssertEqual(panel.copy(versions: versions), SetupCheck.report(second, versions: versions))
     }
 
     func testAgoMatchesTheMac() {

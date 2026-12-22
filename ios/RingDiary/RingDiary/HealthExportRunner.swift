@@ -70,6 +70,24 @@ actor HealthExportRunner {
         return try RingFolder.url().appendingPathComponent(ledgerFileName)
     }
 
+    /// The days whose entries were left in Health by Delete all my data (`HealthKept`): next to the ring folder,
+    /// not in it, because that deletion makes it.
+    static let keptFileName = "health-kept.json"
+    private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
+
+    /// Delete all my data, before it deletes the ledger: notes the kinds that stay in Health, up to today, so a later
+    /// export leaves those entries alone. False when that could not be noted.
+    static func noteWhatStaysInHealth(now: Date = Date()) -> Bool {
+        let ledger = RingFolder.path.appendingPathComponent(ledgerFileName, isDirectory: false).path
+        switch FilePresence.of(ledger) {
+        case .absent: return true
+        case .unknown: return false
+        case .present: break
+        }
+        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
+        return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
+    }
+
     private func openLedger() throws -> HealthLedger {
         if let ledger { return ledger }
         let opened = try HealthLedger(path: ledgerURL.path)
@@ -100,11 +118,13 @@ actor HealthExportRunner {
         } catch {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
-        guard let ledger = try? openLedger() else { return .ran(HealthExportReport(at: seconds, failed: true)) }
+        guard let ledger = try? openLedger(), let kept = try? HealthKept.read(Self.keptURL) else {
+            return .ran(HealthExportReport(at: seconds, failed: true))
+        }
         let rules = PhoneZoneRules(zone: zone)
         let sets = ClockSetLog.parse(UserDefaults.standard.stringArray(forKey: ClockSetLog.key) ?? [])
         let report = await HealthExporter.run(rows: rows, ledger: ledger, writer: writer, highWater: DefaultsHighWater(),
-                                              map: RingClockMap(sets: sets, zone: rules), zone: rules, now: seconds)
+                                              kept: kept, map: RingClockMap(sets: sets, zone: rules), zone: rules, now: seconds)
         return .ran(report)
     }
 
@@ -118,6 +138,12 @@ actor HealthExportRunner {
             return HealthRemoval(removed: 0, failed: true)
         }
         let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window)
-        return HealthRemoval(removed: result.removed, failed: result.failed)
+        if var kept = try? HealthKept.read(Self.keptURL), !kept.isEmpty {
+            for kind in result.gone { kept.forget(kind) }
+            try? kept.write(Self.keptURL)
+        }
+        return HealthRemoval(removed: result.removed, failed: result.failed,
+                             refusedSleep: result.refused.contains(.sleep), refusedSteps: result.refused.contains(.steps),
+                             olderMayRemain: !result.byIDOnly.isEmpty)
     }
 }

@@ -12,6 +12,12 @@ final class ClockTextTests: XCTestCase {
         // The person's own "24-Hour Time" switch, as iOS writes it into the locale.
         XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_US@hours=h23")), .hours24)
         XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "en_GB@hours=h12")), .hours12)
+        // 12-hour phones whose times have a part of the day instead of AM and PM.
+        for id in ["hi_IN", "zh_Hant_TW"] {
+            XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: id)), .hours12, id)
+            XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: id + "@hours=h23")), .hours24, id)
+        }
+        XCTAssertEqual(ClockText.phoneStyle(Locale(identifier: "ja_JP@hours=h11")), .hours12)
     }
 
     func testTwelveHours() {
@@ -33,7 +39,7 @@ final class ClockTextTests: XCTestCase {
     func testAStoredTimeIsShownAndAnythingElseIsLeftAlone() {
         XCTAssertEqual(ClockText.shown("22:41", style: .hours12), "10:41\u{00A0}PM")
         XCTAssertEqual(ClockText.shown("22:41", style: .hours24), "22:41")
-        for other in ["", "24:00", "7:42", "07:60", "07:42:10", "ab:cd", "–"] {
+        for other in ["", "24:00", "7:42", "07:60", "07:42:10", "ab:cd", "–", "+1:05", "07:+5", "-1:05", "٠٧:٤٢"] {
             XCTAssertEqual(ClockText.shown(other, style: .hours12), other)
         }
     }
@@ -58,6 +64,76 @@ final class ClockTextTests: XCTestCase {
         XCTAssertEqual(WallClock.clock("2026-11-16T22:59"), "22:59")
         XCTAssertEqual(WallClock.isoMinute(Date(timeIntervalSince1970: 0), timeZone: utc), "1970-01-01T00:00")
         XCTAssertEqual(TonightBedtime.clockMinute("2026-11-16T22:59"), 22 * 60 + 59)
+    }
+
+    /// The note and the score lines arrive worded, with stored times in them.
+    func testTimesInsideAWordedText() {
+        let note = "Your ring's sleep record last night was 6h 36m, from 22:59 to 05:35. You went to sleep later than your usual 22:15."
+        XCTAssertEqual(ClockText.inText(note, style: .hours12), "Your ring's sleep record last night was 6h 36m, from "
+                       + "10:59\u{00A0}PM to 5:35\u{00A0}AM. You went to sleep later than your usual 10:15\u{00A0}PM.")
+        XCTAssertEqual(ClockText.inText("(00:10 to 01:40), so", style: .hours12), "(12:10\u{00A0}AM to 1:40\u{00A0}AM), so")
+        XCTAssertEqual(ClockText.inText(note, style: .hours24), note)
+        for other in ["sent 21:40:05", "1:22:41", "ratio 100:22:41", "24:10", "5:35", "12,345 steps", ""] {
+            XCTAssertEqual(ClockText.inText(other, style: .hours12), other)
+        }
+        ClockText.style = .hours12
+        XCTAssertEqual(Wording.forScreen("6h 36m, from 22:59"), "6\u{00A0}h\u{00A0}36\u{00A0}m, from 10:59\u{00A0}PM")
+        XCTAssertEqual(Wording.stampForScreen("2026-11-17 08:02"), "2026-11-17 8:02\u{00A0}AM")
+        XCTAssertEqual(Wording.stampForScreen("2026-11-17T18:02"), "2026-11-17 6:02\u{00A0}PM")
+        ClockText.style = .hours24
+        XCTAssertEqual(Wording.stampForScreen("2026-11-17 08:02"), "2026-11-17 08:02")
+    }
+
+    /// Stored as "22:41", said as "10:41 PM", and said the other way again after the switch, without a restart.
+    func testAScoreRevisionStoresTheOldFormAndFollowsTheClock() throws {
+        func shot(_ sleep: Int, _ at: String) -> ScoreRevisionSnapshot {
+            ScoreRevisionSnapshot(day: "2026-11-18", sleepScore: sleep, readinessScore: 81, asleepMinutes: 392,
+                                  remMinutes: 58, deepMinutes: 70, inBedMinutes: 420, recordedAt: at)
+        }
+        ClockText.style = .hours12
+        var log = ScoreRevisionLog()
+        _ = log.record(shot(76, "07:35"))
+        let made = try XCTUnwrap(log.record(shot(84, "22:41")).revision)
+        let data = try JSONEncoder().encode(made)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("\"22:41\""))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("PM"))
+        let read = try JSONDecoder().decode(ScoreRevision.self, from: data)
+        XCTAssertEqual(read, made)
+        XCTAssertEqual(read.updatedAt, "22:41")
+        XCTAssertEqual(read.id, "2026-11-18-22:41")
+        XCTAssertTrue(read.reasonLine.contains("Updated at 10:41\u{00A0}PM"), read.reasonLine)
+        ClockText.style = .hours24
+        XCTAssertTrue(read.reasonLine.contains("Updated at 22:41"), read.reasonLine)
+    }
+
+    func testAnOldMacSummaryNamesItsSyncOnThePhonesClock() {
+        XCTAssertEqual(Freshness.olderBy(days: 1).message?.contains("after its 08:00 sync"), true)
+        ClockText.style = .hours12
+        XCTAssertEqual(Freshness.olderBy(days: 1).message?.contains("after its 8:00\u{00A0}AM sync"), true)
+    }
+
+    func testTheExpiryDateFollowsAChangeOfTheClock() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func when() -> String {
+            AppExpiry.when(Date(timeIntervalSince1970: 1_795_000_000), calendar: calendar, locale: Locale(identifier: "en_US"))
+        }
+        XCTAssertFalse(when().contains("AM"), when())
+        ClockText.style = .hours12
+        XCTAssertTrue(when().contains("AM"), when())
+        ClockText.style = .hours24
+        XCTAssertFalse(when().contains("AM"), when())
+    }
+
+    func testTheRibbonNamesAsManyHoursAsFit() {
+        func hours(_ label: Double, _ width: Double) -> [Int] {
+            TodayMoment.ribbonLabelHours(labelWidth: label, gap: 6, plotWidth: width)
+        }
+        XCTAssertEqual(hours(32, 340), [6, 10, 14, 18, 22])
+        XCTAssertEqual(hours(80, 340), [6, 14, 22])
+        XCTAssertEqual(hours(130, 340), [6, 22])
+        XCTAssertEqual(hours(200, 340), [6])
+        XCTAssertEqual(hours(80, 0), [6, 10, 14, 18, 22])   // before the first layout
     }
 
     func testTheExpiryLineFollowsAChangeOfTheClock() {

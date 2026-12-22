@@ -142,6 +142,22 @@ public enum TodayMoment {
     /// axis runs 06 to 22.
     public static let ribbonHours = 6...21
 
+    /// The hours named under the ribbon on a plot `plotWidth` points wide, for labels at most `labelWidth` wide:
+    /// every fourth, or fewer when they would run together. The first starts at the left edge, the last ends at
+    /// the right one, and the others sit centred under their hour.
+    public static func ribbonLabelHours(labelWidth: Double, gap: Double, plotWidth: Double) -> [Int] {
+        let first = ribbonHours.lowerBound, last = ribbonHours.upperBound + 1
+        let all = [first, 10, 14, 18, last]
+        guard plotWidth.isFinite, plotWidth > 0, labelWidth.isFinite else { return all }
+        func start(_ h: Int) -> Double {
+            let x = Double(h - first) / Double(last - first) * plotWidth
+            return h == first ? 0 : h == last ? plotWidth - labelWidth : x - labelWidth / 2
+        }
+        for hours in [all, [first, 14, last], [first, last]]
+        where zip(hours, hours.dropFirst()).allSatisfy({ start($1) - start($0) >= labelWidth + gap }) { return hours }
+        return [first]
+    }
+
     /// The afternoon card's day ribbon (after Minard's band whose width is the army): a band from 06:00 to 22:00
     /// whose thickness is the steps in each hour. Today above the middle line, up to the last whole hour read;
     /// the person's usual day below it, all day. Only ever the person against their own days.

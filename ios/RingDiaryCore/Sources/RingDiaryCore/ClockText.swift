@@ -20,10 +20,14 @@ public enum ClockText {
     }
 
     /// The phone's own clock: the region's, or the person's "24-Hour Time" switch, which iOS puts into
-    /// `Locale.current`. "j" is the hour as the locale writes it, with an "a" (AM/PM) on a 12-hour clock.
+    /// `Locale.current`. Read from the locale's hour cycle, not from its pattern: Hindi and Traditional
+    /// Chinese use the 12-hour clock with a part of the day ("B") where English has AM and PM ("a").
     public static func phoneStyle(_ locale: Locale = .current) -> Style {
-        let hour = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? ""
-        return hour.contains("a") ? .hours12 : .hours24
+        switch locale.hourCycle {
+        case .oneToTwelve, .zeroToEleven: return .hours12
+        case .zeroToTwentyThree, .oneToTwentyFour: return .hours24
+        @unknown default: return .hours24
+        }
     }
 
     /// Called when the app starts or comes back to the front, and by the widget before it draws.
@@ -49,9 +53,22 @@ public enum ClockText {
     /// A stored "22:41" as shown. Anything that is not a time of day comes back unchanged.
     public static func shown(_ stored: String, style: Style = ClockText.style) -> String {
         let parts = stored.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts.allSatisfy({ $0.count == 2 }),
+        guard parts.count == 2, parts.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
               let h = Int(parts[0]), let m = Int(parts[1]), (0...23).contains(h), (0...59).contains(m) else { return stored }
         return minute(h * 60 + m, style: style)
+    }
+
+    /// A text that arrives with stored times in it ("from 22:59 to 05:35"), with each one as shown. A longer
+    /// time ("21:40:05") or a number with a colon in it ("1:22:41") is not one and stays.
+    public static func inText(_ text: String, style: Style = ClockText.style) -> String {
+        guard style == .hours12,
+              let times = try? NSRegularExpression(pattern: #"(?<![\d:.])([01]\d|2[0-3]):[0-5]\d(?![\d:])"#) else { return text }
+        var out = text
+        for match in times.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: out) else { continue }
+            out.replaceSubrange(range, with: shown(String(out[range]), style: style))
+        }
+        return out
     }
 
     private static func twelve(_ hour: Int) -> (Int, String) {

@@ -263,22 +263,27 @@ final class HealthExportModel: ObservableObject {
     /// "Remove" in the confirmation: the switch goes off at once, then everything this app sent is deleted
     /// from Health, as soon as no run is in progress.
     func remove() {
-        guard available else { return }
+        guard available, !DeleteAllRun.shared.blocksWork else { return }
         healthSwitch.removed()
         saveSwitch()
         removal = nil
         if queue.removeRequested() { startRemove() }
     }
 
-    /// Delete all my data with "Also remove from Apple Health": the same removal, awaited. True when all of
-    /// it worked. False, with nothing removed, when another job is in progress.
-    func removeForDeletion() async -> Bool {
-        guard available, queue.current == nil else { return false }
+    /// Delete all my data with "Also remove from Apple Health": the same removal, awaited. Nil when nothing Raavu sent
+    /// is left there as far as it can tell. Nothing is removed when another job is in progress.
+    func removeForDeletion() async -> DeleteAllState.HealthLeft? {
+        guard available, queue.current == nil else { return .failed }
         healthSwitch.removed()
         saveSwitch()
         removal = nil
-        guard queue.removeRequested() else { return false }
-        return await removeNow()
+        guard queue.removeRequested() else { return .failed }
+        let result = await removeNow()
+        if result.failed { return .failed }
+        if result.refusedSleep || result.refusedSteps {
+            return .notAllowed(sleep: result.refusedSleep, steps: result.refusedSteps)
+        }
+        return result.olderMayRemain ? .olderMayRemain : nil
     }
 
     private func startRemove() {
@@ -286,7 +291,7 @@ final class HealthExportModel: ObservableObject {
     }
 
     @discardableResult
-    private func removeNow() async -> Bool {
+    private func removeNow() async -> HealthRemoval {
         let result = await makeRunner()?.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
         // After a removal without a failure nothing sent is left, so neither is the last run's time.
         if !result.failed {
@@ -296,6 +301,6 @@ final class HealthExportModel: ObservableObject {
         removal = result
         refreshStatuses()
         workEnded()
-        return !result.failed
+        return result
     }
 }
