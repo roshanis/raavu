@@ -12,7 +12,7 @@ final class RingClockMemoryTests: XCTestCase {
     /// the keys are still the old ones, and stays whatever the second one says.
     func testTheOlderKeysSeedIsTakenAtTheFirstWriteAndKept() throws {
         let legacy = RingClockMemory(log: [], day: "2026-11-09", offsetSeconds: west)
-        let seed = try XCTUnwrap(ClockSetLog.seed(lastSetDay: "2026-11-09", lastSetOffset: west)).text
+        let seed = "2026-11-09T00:00:00|-21600"   // the time of that set was not kept: from the start of its day
         let entry = try XCTUnwrap(ClockSet(wall: wall, secondsFromGMT: east)).text
 
         let unsure = entry + "?"
@@ -35,13 +35,16 @@ final class RingClockMemoryTests: XCTestCase {
                        [seed, unsure, retry])
     }
 
-    /// A seed whose moment is not before the write's is left out (as `ClockSetLog.recording`); a log that
-    /// already has entries gets no seed.
+    /// The seed never comes after the write, not even one before the start of its day; a log that already has entries
+    /// gets no seed.
     func testNoSeedAfterTheWriteOrIntoALog() throws {
         let morning = WallSecond(iso: "2026-11-09T09:00:00")!
         let same = RingClockMemory(log: [], day: "2026-11-09", offsetSeconds: west)
             .applying(wall: morning, offset: west, kept: (nil, west, true, false, false))
-        XCTAssertEqual(same.log, [])
+        XCTAssertEqual(same.log, ["2026-11-09T00:00:00|-21600"])
+        let before = RingClockMemory(log: [], day: "2026-11-09", offsetSeconds: west)
+            .applying(wall: WallSecond(iso: "2026-11-08T09:00:00")!, offset: west, kept: (nil, west, true, false, false))
+        XCTAssertEqual(before.log, ["2026-11-08T08:59:59|-21600"])
         let earlier = try XCTUnwrap(ClockSet(wall: WallSecond(iso: "2026-11-01T08:00:00")!, secondsFromGMT: west)).text
         let logged = RingClockMemory(log: [earlier], day: "2026-11-09", offsetSeconds: west)
             .applying(wall: wall, offset: east, kept: (nil, west, true, false, false))
@@ -84,14 +87,41 @@ final class RingClockMemoryTests: XCTestCase {
                        Array(full.dropFirst()) + [entry])
     }
 
-    /// Codex on PR 192 (round 6): the old zone also places that morning's readings before the write: 08:00 at UTC-6 is 14:00 UTC.
-    func testAReadingBeforeAMorningWriteIsPlacedInTheOldZone() throws {
-        let write = WallSecond(iso: "2026-11-10T10:00:00")!
-        let memory = RingClockMemory(log: [], day: "2026-11-10", offsetSeconds: west)
-            .applying(wall: write, offset: -5 * 3600, kept: ("2026-11-10", -5 * 3600, true, true, false))
-        let map = RingClockMap(sets: ClockSetLog.parse(memory.log), unknownDays: memory.unknownDays(today: RingDay(iso: "2026-11-10")!),
-                               zone: FixedRulesZone(identifier: "new", steps: [(fromUnix: 0, offset: -5 * 3600)]))
-        XCTAssertEqual(map.placeSlot(start: WallMinute(iso: "2026-11-10T08:00")!, minutes: 15), .placed(offset: west))
+    /// Codex on PR 192 (rounds 6 and 7): the old zone also places the readings of the day the older app set the clock, before the write,
+    /// in the morning and in the afternoon: 08:00 at UTC-6 is 14:00 UTC.
+    func testAReadingBeforeAWriteOnTheSeedsDayIsPlacedInTheOldZone() throws {
+        for hour in [10, 14] {
+            let write = WallSecond(iso: "2026-11-10T\(hour):00:00")!
+            let memory = RingClockMemory(log: [], day: "2026-11-10", offsetSeconds: west)
+                .applying(wall: write, offset: -5 * 3600, kept: ("2026-11-10", -5 * 3600, true, true, false))
+            let map = RingClockMap(sets: ClockSetLog.parse(memory.log), unknownDays: memory.unknownDays,
+                                   zone: FixedRulesZone(identifier: "new", steps: [(fromUnix: 0, offset: -5 * 3600)]))
+            XCTAssertEqual(map.placeSlot(start: WallMinute(iso: "2026-11-10T08:00")!, minutes: 15), .placed(offset: west), "\(hour)")
+        }
+    }
+
+    /// Codex on PR 192 (round 7): the first set ever is not answered, and the ring may have stayed at UTC-6 under a phone at UTC+11. Until
+    /// one is taken nothing is placed, not even the days after it; then only the days after that one are, and a
+    /// reading of a first sync that was cut off stays out however long ago it was.
+    func testNothingIsPlacedUntilAFirstSetIsTaken() throws {
+        let zone = FixedRulesZone(identifier: "new", steps: [(fromUnix: 0, offset: east)])
+        func place(_ memory: RingClockMemory, _ iso: String) -> Placement {
+            RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log), unknownDays: memory.unknownDays, zone: zone)
+                .placeSlot(start: WallMinute(iso: iso)!, minutes: 15)
+        }
+        let open = RingClockMemory().applying(wall: wall, offset: east, kept: (nil, east, false, false, true), ringDay: RingDay(iso: "2026-11-10")!)
+        for day in ["2026-10-20", "2026-11-04", "2026-11-10", "2026-11-11", "2026-11-13"] {
+            XCTAssertEqual(place(open, day + "T08:00"), .ambiguous, day)
+        }
+        let taken = open.applying(wall: WallSecond(iso: "2026-11-13T09:00:00")!, offset: east, kept: ("2026-11-13", east, true, true, false),
+                                  ringDay: RingDay(iso: "2026-11-12")!)
+        for day in ["2026-10-20", "2026-11-04", "2026-11-11", "2026-11-12"] { XCTAssertEqual(place(taken, day + "T08:00"), .ambiguous, day) }
+        XCTAssertEqual(place(taken, "2026-11-14T08:00"), .placed(offset: east))
+        // A later set nobody answers takes nothing back that was sure before it.
+        let later = taken.applying(wall: WallSecond(iso: "2026-11-20T09:00:00")!, offset: west, kept: (nil, west, false, false, true))
+        XCTAssertEqual(place(later, "2026-11-14T08:00"), .placed(offset: east))
+        // The zone turns out wrong (`forgetClockSet`): nothing is placed until the next set.
+        XCTAssertEqual(place(RingClockMemory(log: taken.log), "2026-11-14T08:00"), .ambiguous)
     }
 
     /// Two writes in a row with no answer, then a rejection of the second: a full log loses nothing.
@@ -115,25 +145,25 @@ final class RingClockMemoryTests: XCTestCase {
         let zone = FixedRulesZone(identifier: "new", steps: [(fromUnix: 0, offset: east)])
         func map(_ memory: RingClockMemory) -> RingClockMap {
             RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log),
-                         unknownDays: memory.unknownDays(today: today), zone: zone)
+                         unknownDays: memory.unknownDays, zone: zone)
         }
         func night(_ m: RingClockMap) -> Placement { m.placeNight(start: WallMinute(iso: "2026-11-09T23:00")!, end: WallMinute(iso: "2026-11-10T07:00")!) }
         let none = RingClockMemory()
         XCTAssertEqual(night(map(none)), .ambiguous, "nothing kept at all")
         for kept in [("2026-11-11", east, true, true, false), (nil, east, false, false, true)] as [(day: String?, offsetSeconds: Int?, confirmed: Bool, log: Bool, maybe: Bool)] {
-            let memory = none.applying(wall: wall, offset: east, kept: kept, ringDay: today, zoneLost: true)
+            let memory = none.applying(wall: wall, offset: east, kept: kept, ringDay: today)
             XCTAssertEqual(memory.log.count, 2)
             XCTAssertEqual(night(map(memory)), .ambiguous)
             XCTAssertEqual(map(memory).placeSlot(start: WallMinute(iso: "2026-11-10T08:00")!, minutes: 15), .ambiguous)
-            XCTAssertNotEqual(map(memory).placeSlot(start: WallMinute(iso: "2026-11-12T08:00")!, minutes: 15), .ambiguous)
+            XCTAssertEqual(map(memory).placeSlot(start: WallMinute(iso: "2026-11-12T08:00")!, minutes: 15), kept.log ? .placed(offset: east) : .ambiguous)
         }
         // A rejected write leaves nothing known.
-        XCTAssertEqual(night(map(none.applying(wall: wall, offset: east, kept: (nil, nil, false, false, false), ringDay: today, zoneLost: true))), .ambiguous)
+        XCTAssertEqual(night(map(none.applying(wall: wall, offset: east, kept: (nil, nil, false, false, false), ringDay: today))), .ambiguous)
         // The first write was never answered, so the next one's readings before it are not known either.
-        let unanswered = none.applying(wall: wall, offset: east, kept: (nil, east, false, false, true), ringDay: today, zoneLost: true)
+        let unanswered = none.applying(wall: wall, offset: east, kept: (nil, east, false, false, true), ringDay: today)
         let again = unanswered.applying(wall: WallSecond(iso: "2026-11-13T09:00:00")!, offset: east, kept: ("2026-11-13", east, true, true, false),
                                         ringDay: RingDay(iso: "2026-11-13")!)
-        XCTAssertEqual(ClockSetLog.parseUnknown(again.log).map(\.upperBound.iso), ["2026-11-10", "2026-11-13"])
+        XCTAssertEqual(ClockSetLog.parseUnknown(again.log).map(\.iso), ["2026-11-10", "2026-11-13"])
         XCTAssertEqual(ClockSetLog.parse(again.log).count, 1, "a mark is no clock set")
         XCTAssertEqual(ClockSetLog.parseUnknown(["<", "<2026-13-40", "2026-11-10"]).count, 0)
     }

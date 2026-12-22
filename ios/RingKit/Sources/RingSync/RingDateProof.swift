@@ -37,6 +37,9 @@ struct RingDateProof {
         return !moved
     }
 
+    /// One reply's saved slots carried several dates: they show none, and nothing more is dated in this sync.
+    mutating func conflict() { moved = true }
+
     /// The ring's date from `from` to `to`, by the last activity reply alone.
     func day(from: PhoneTime, to: PhoneTime) -> RingDay? {
         guard !moved, let last, Self.noMidnight(between: last.from, and: to), Self.noMidnight(between: last.from, and: from) else { return nil }
@@ -56,14 +59,17 @@ struct RingDateProof {
     /// off). Nil when no zone (UTC-12 to UTC+14) shows that date at `now`: the ring's clock is not one a phone set.
     static func ringMinutes(at now: PhoneTime, on day: RingDay, assumed: Int) -> Int? {
         let wall = now.wall.minute
-        if wall.adding(minutes: assumed)?.ringDay == day { return assumed }
+        func real(_ minutes: Int) -> Bool {
+            guard let phone = now.offsetSeconds else { return true }
+            return realOffsets.contains(phone) && zones.contains(phone + minutes * 60)
+        }
+        if real(assumed), wall.adding(minutes: assumed)?.ringDay == day { return assumed }
         let start = (day.daysSince1970 - wall.ringDay.daysSince1970) * 1440 - wall.minuteOfDay
         // The day runs from `start` to `end` minutes from now.
         let end = start + 1439
         let minutes = start > 0 ? (start + 14) / 15 * 15 : end < 0 ? -((-end + 14) / 15 * 15) : 0
         guard abs(minutes) <= RingClockZone.maxDifferenceSeconds / 60 else { return nil }
-        guard let phone = now.offsetSeconds else { return minutes }
-        return realOffsets.contains(phone) && zones.contains(phone + minutes * 60) ? minutes : nil
+        return real(minutes) ? minutes : nil
     }
 
     /// How far the ring's clock can be ahead of the phone's, in minutes: a ring at UTC+14.

@@ -414,7 +414,8 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert re.search(r"^import RingHealth$", text, re.M)
     # The sync passes on each clock set as it is written and as the ring's answer settles it, with the
     # phone's UTC offset read with that wall second (issue 191); the app keeps it at once.
-    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) })" in text
+    assert "onClockWrite: { PhoneRingStore.recordClockWrite($0) }," in text
+    assert "onZoneLost: { PhoneRingStore.forgetClockSet() })" in text
     assert "result.clockWrite" not in text
     # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
     # and the next sync, in RingSyncTests), read from and saved to the four keys whole.
@@ -423,7 +424,7 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert write == (
         "    static func recordClockWrite(_ write: ClockWrite) {\n"
         "        saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,\n"
-        "                                               ringDay: write.ringDay, zoneLost: write.zoneLost))\n"
+        "                                               ringDay: write.ringDay))\n"
         "    }\n"
     )
     load = text[text.index("    static func clockMemory() -> RingClockMemory {\n"):]
@@ -449,7 +450,7 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     runner = _swift(HEALTH_RUNNER)
     assert "let memory = PhoneRingStore.clockMemory()\n" in runner
     assert "RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log)," in runner
-    assert "unknownDays: memory.unknownDays(today: PhoneRingStore.wallNow().minute.ringDay)" in runner
+    assert "unknownDays: memory.unknownDays, zone: rules)" in runner
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
     assert 'static let clockConfirmedKey = "ringsync.clock-set-confirmed"' in text

@@ -332,7 +332,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     public func passMidnight() { moveDate(days: 1) }
 
     /// The ring's clock is set `days` dates on (back when negative; readings dated after its new today are then
-    /// not given).
+    /// not given, nor any older than its week before).
     public func moveDate(days: Int) { locked { midnights += days } }
 
     /// The phone does not get to run for `length`: the clock moves on, and what the ring sends meanwhile reaches
@@ -774,19 +774,19 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         case .battery:
             return [.uart(SyntheticRing.battery(_battery))]
         case .activity(let daysAgo):
-            let day = _emptyActivityDays.contains(daysAgo) || daysAgo < midnights ? nil
+            let day = _emptyActivityDays.contains(daysAgo) || !(0...6).contains(daysAgo - midnights) ? nil
                 : newestDay.adding(days: midnights - daysAgo)
             return SyntheticRing.activity(day: day).map { .uart($0) }
         case .hrLog(let day):
             // Only the ring's own last seven days are kept: a day after its today, or before that week, has
             // nothing (a phone whose date differs from the ring's asks for one: chaos loop round 4).
-            if day > newestDay || day > (newestDay.adding(days: midnights) ?? newestDay) || newestDay.adding(days: midnights - 6).map({ day < $0 }) == true {
+            if day > newestDay || day > (newestDay.adding(days: midnights) ?? newestDay) || newestDay.adding(days: max(midnights, 0) - 6).map({ day < $0 }) == true {
                 return SyntheticRing.heartRateLogNoData().map { .uart($0) }
             }
             return SyntheticRing.heartRateLog(day: day).map { .uart($0) }
         case .hrv(let daysAgo):
             // Each day its own values, so a reading saved on the wrong day shows (issue 191).
-            guard daysAgo >= midnights else { return [.uart(SyntheticRing.packet(RingCommandID.hrv, [0xFF]))] }
+            guard (0...6).contains(daysAgo - midnights) else { return [.uart(SyntheticRing.packet(RingCommandID.hrv, [0xFF]))] }
             return SyntheticRing.halfHourSeries(RingCommandID.hrv, base: 30 + 5 * min(daysAgo - midnights, 30)).map { .uart($0) }
         case .stress:
             guard midnights == 0 else { return [.uart(SyntheticRing.packet(RingCommandID.stress, [0xFF]))] }

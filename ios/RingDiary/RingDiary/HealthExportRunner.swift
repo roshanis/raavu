@@ -104,7 +104,7 @@ actor HealthExportRunner {
         let rules = PhoneZoneRules(zone: zone)
         let memory = PhoneRingStore.clockMemory()
         let map = RingClockMap(sets: ClockSetLog.parse(memory.log), unsure: ClockSetLog.parseUnsure(memory.log),
-                               unknownDays: memory.unknownDays(today: PhoneRingStore.wallNow().minute.ringDay), zone: rules)
+                               unknownDays: memory.unknownDays, zone: rules)
         let report = await HealthExporter.run(rows: rows, ledger: ledger, writer: writer, highWater: DefaultsHighWater(),
                                               map: map, zone: rules, now: seconds)
         return .ran(report)

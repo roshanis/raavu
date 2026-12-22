@@ -89,19 +89,13 @@ public enum ClockSetLog {
         texts.compactMap { $0.hasSuffix("?") ? ClockSet(text: String($0.dropLast())) : nil }
     }
 
-    /// How far back a ring's readings can go: its seven days, and one for a date off the phone's.
-    public static let ringHoldsDays = 8
-
     /// A mark for a ring whose zone was not known until a clock set: "<" and the latest date it can have shown
     /// before that, as "<YYYY-MM-DD". An older app drops it, as `parse` does.
     public static func unknownText(through day: RingDay) -> String { "<" + day.iso }
 
-    /// The days each mark covers: that date and the `ringHoldsDays` before it.
-    public static func parseUnknown(_ texts: [String]) -> [ClosedRange<RingDay>] {
-        texts.compactMap { text in
-            guard text.hasPrefix("<"), let last = RingDay(iso: String(text.dropFirst())) else { return nil }
-            return (last.adding(days: -ringHoldsDays) ?? last)...last
-        }
+    /// The last date of each mark.
+    public static func parseUnknown(_ texts: [String]) -> [RingDay] {
+        texts.compactMap { $0.hasPrefix("<") ? RingDay(iso: String($0.dropFirst())) : nil }
     }
 
     /// The one entry made from the two keys the app kept before this log existed (the day of the last

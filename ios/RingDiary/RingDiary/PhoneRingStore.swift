@@ -159,7 +159,8 @@ actor PhoneRingStore {
                                 wallNow: { PhoneRingStore.wallNow() },
                                 ringClock: PhoneRingStore.ringClockZone(),
                                 onProgress: progress,
-                                onClockWrite: { PhoneRingStore.recordClockWrite($0) })
+                                onClockWrite: { PhoneRingStore.recordClockWrite($0) },
+                                onZoneLost: { PhoneRingStore.forgetClockSet() })
         running.set(engine)
         defer { running.set(nil) }
         let options: SyncOptions
@@ -261,10 +262,10 @@ actor PhoneRingStore {
     /// older keys is taken in at the first write, before they change.
     static func recordClockWrite(_ write: ClockWrite) {
         saveClockMemory(clockMemory().applying(wall: write.wall, offset: write.offsetSeconds, kept: write.kept,
-                                               ringDay: write.ringDay, zoneLost: write.zoneLost))
+                                               ringDay: write.ringDay))
     }
 
-    /// Forgets the ring's clock set (the day and zone); the clock-set log, which dates past readings, stays.
+    /// Forgets the ring's clock set (the day and zone), for another ring or when the ring's date shows the zone is wrong; the clock-set log, which dates past readings, stays.
     static func forgetClockSet() {
         UserDefaults.standard.removeObject(forKey: clockDayKey)
         UserDefaults.standard.removeObject(forKey: clockOffsetKey)

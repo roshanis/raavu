@@ -27,31 +27,25 @@ public struct RingClockMemory: Equatable, Sendable {
     /// After a clock write the sync passed on: `wall` and `offset` are what it wrote, `kept` what to keep
     /// (`ClockWrite.kept`). The log's seed from the day and offset kept before the log existed
     /// (`ClockSetLog.seed`) is taken in at the first write, while they are still the old ones, so a write that
-    /// changes them first (or is rejected) cannot lose it. When noon of that day is not before the write, the old
-    /// zone goes in from the start of the day instead (or from the second before the write). The write goes in
-    /// the log as one the ring may have taken when it is passed on unanswered, and its answer replaces that
-    /// entry (the ring took it) or takes it out (rejected). Entries still unanswered take no older ones out of a full log.
-    /// `ringDay` and `zoneLost` (`ClockWrite`): with no zone to go by, the days up to `ringDay` are marked as
-    /// ones that cannot be placed (`ClockSetLog.unknownText`), also when the zone before was only a write's that
-    /// came after such a mark and was never answered.
+    /// changes them first (or is rejected) cannot lose it. It goes in from the start of that day (or from the second
+    /// before the write), because the time of that set was not kept. The write goes in the log as one the ring may
+    /// have taken when it is passed on unanswered, and its answer replaces that entry (the ring took it) or takes
+    /// it out (rejected). Entries still unanswered take no older ones out of a full log.
+    /// `ringDay` (`ClockWrite.ringDay`, nil when the zone before was known): when nothing in this memory places the
+    /// ring's times, the days up to it are marked (`ClockSetLog.unknownText`).
     public func applying(wall: WallSecond, offset: Int?,
                          kept: (day: String?, offsetSeconds: Int?, confirmed: Bool, log: Bool, maybe: Bool),
-                         ringDay: RingDay? = nil, zoneLost: Bool = false) -> RingClockMemory {
+                         ringDay: RingDay? = nil) -> RingClockMemory {
         var log = self.log
         if log.isEmpty, let seed = ClockSetLog.seed(lastSetDay: day, lastSetOffset: offsetSeconds) {
             let written = offset.flatMap { ClockSet(wall: wall, secondsFromGMT: $0) }
-            if let written, seed.moment >= written.moment {
-                let midnight = seed.wall.secondsSince1970 - 12 * 3600
-                let second = min(midnight, written.moment - 1 + Int64(seed.secondsFromGMT))
-                if written.secondsFromGMT != seed.secondsFromGMT, let start = WallSecond(secondsSince1970: second),
-                   let old = ClockSet(wall: start, secondsFromGMT: seed.secondsFromGMT) {
-                    log = ClockSetLog.appending(old, to: [])
-                }
-            } else {
-                log = ClockSetLog.appending(seed, to: [])
+            let midnight = seed.wall.secondsSince1970 - 12 * 3600
+            let second = min(midnight, written.map { $0.moment - 1 + Int64(seed.secondsFromGMT) } ?? midnight)
+            if let start = WallSecond(secondsSince1970: second), let old = ClockSet(wall: start, secondsFromGMT: seed.secondsFromGMT) {
+                log = ClockSetLog.appending(old, to: [])
             }
         }
-        if let ringDay, zoneLost || log.last(where: { !$0.hasSuffix("?") }).map({ !ClockSetLog.parseUnknown([$0]).isEmpty }) == true {
+        if let ringDay, offsetSeconds == nil || !Self.places(log) {
             let mark = ClockSetLog.unknownText(through: ringDay)
             if !log.contains(mark) { log.append(mark) }
         }
@@ -65,13 +59,18 @@ public struct RingClockMemory: Equatable, Sendable {
                                offsetSeconds: kept.offsetSeconds, confirmed: kept.confirmed)
     }
 
-    /// The days on the ring's clock whose readings cannot be placed in real time, for `RingClockMap`: the log's
-    /// marks, and with no zone kept at all, everything the ring still held at `today` and later.
-    public func unknownDays(today: RingDay) -> [ClosedRange<RingDay>] {
-        var days = ClockSetLog.parseUnknown(log)
-        if offsetSeconds == nil, let end = RingDay(iso: "9999-12-31") {
-            days.append((today.adding(days: -ClockSetLog.ringHoldsDays) ?? today)...end)
-        }
-        return days
+    /// The days on the ring's clock whose readings cannot be placed in real time, for `RingClockMap`: up to each
+    /// mark's date, and every day while no zone is known (none kept, or only one the ring never took since). What was
+    /// sent to Apple Health before stays there.
+    public var unknownDays: [ClosedRange<RingDay>] {
+        guard let first = RingDay(iso: "1970-01-01"), let end = RingDay(iso: "9999-12-31") else { return [] }
+        let seeded = log.isEmpty && ClockSetLog.seed(lastSetDay: day, lastSetOffset: offsetSeconds) != nil
+        if offsetSeconds == nil || !(seeded || Self.places(log)) { return [first...end] }
+        return ClockSetLog.parseUnknown(log).filter { $0 >= first }.map { first...$0 }
+    }
+
+    /// Whether the log's last entry, those never answered left out, is a set the ring took.
+    private static func places(_ log: [String]) -> Bool {
+        log.last { !$0.hasSuffix("?") }.map { ClockSetLog.parseUnknown([$0]).isEmpty } ?? false
     }
 }

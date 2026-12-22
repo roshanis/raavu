@@ -429,6 +429,25 @@ public enum SyncPlan {
         return commands
     }
 
+    /// The same requests in the order for a ring whose date the zone does not give (`RingDateProof`): the first and
+    /// the last activity request stand around everything dated as "days ago", and the heart-rate days, asked
+    /// for by date, come after all the activity they can. No two requests of one kind follow each other: a
+    /// reply the ring sends twice would pass for the next one's.
+    static func historyCommandsByRingDate(scope: SyncScope, today: RingDay, rereadNight: Bool = false) -> [RingCommand] {
+        let usual = historyCommands(scope: scope, today: today, rereadNight: rereadNight)
+        guard scope == .full else {
+            // One heart-rate day: last.
+            func isHeartRate(_ command: RingCommand) -> Bool { if case .hrLog = command { return true } else { return false } }
+            return usual.filter { !isHeartRate($0) } + usual.filter(isHeartRate)
+        }
+        func heartRate(_ n: Int) -> [RingCommand] { today.adding(days: -n).map { [.hrLog(day: $0)] } ?? [] }
+        var commands: [RingCommand] = [.activity(daysAgo: 0), .stress, .activity(daysAgo: 1), .v2(.sleep), .activity(daysAgo: 2), .v2(.spo2),
+                                       .activity(daysAgo: 3), .v2(.temperature), .activity(daysAgo: 4), .hrv(daysAgo: 0),
+                                       .activity(daysAgo: 5), .hrv(daysAgo: 1)]
+        for n in 0...4 { commands += heartRate(n) + [.hrv(daysAgo: n + 2)] }
+        return commands + heartRate(5) + [.activity(daysAgo: 6)] + heartRate(6)
+    }
+
     /// How many of a full pull's history requests (`historyCommands`) make up today's block: today's
     /// activity, heart-rate log and HRV, stress, and the V2 sleep, SpO2 and temperature frames. Once they
     /// are stored the engine reports `SyncProgress.todayStored`. Nil for every other scope, whose history
@@ -500,19 +519,15 @@ public struct ClockWrite: Sendable, Equatable {
     public var previousConfirmed: Bool
     /// When that was not known: the latest date the ring can have shown before this write.
     public var ringDay: RingDay?
-    /// No zone was kept for the ring, or its date showed that the kept one was wrong: what it recorded before this
-    /// write cannot be placed in real time.
-    public var zoneLost: Bool
     public var outcome: Outcome
 
     public init(wall: WallSecond, offsetSeconds: Int?, previousOffsetSeconds: Int? = nil, previousConfirmed: Bool = false,
-                ringDay: RingDay? = nil, zoneLost: Bool = false, outcome: Outcome) {
+                ringDay: RingDay? = nil, outcome: Outcome) {
         self.wall = wall
         self.offsetSeconds = offsetSeconds
         self.previousOffsetSeconds = previousOffsetSeconds
         self.previousConfirmed = previousConfirmed
         self.ringDay = ringDay
-        self.zoneLost = zoneLost
         self.outcome = outcome
     }
 

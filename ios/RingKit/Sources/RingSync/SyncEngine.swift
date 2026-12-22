@@ -38,6 +38,7 @@ public actor SyncEngine {
     private let clock: any SyncClock
     private let onProgress: (@Sendable (SyncProgress) -> Void)?
     private let onClockWrite: (@Sendable (ClockWrite) -> Void)?
+    private let onZoneLost: (@Sendable () -> Void)?
     /// The offset the ring's clock is taken to keep for this run: the remembered one, or with none, the
     /// phone's at the start of the run (the ring's clock is taken as the phone's then, so a zone change
     /// during the run is still followed).
@@ -64,6 +65,8 @@ public actor SyncEngine {
     ///     (`RingDateProof`), or held raw. Nil: `wallNow` is the ring's clock.
     ///   - clock: the monotonic clock for timeouts; `FakeRing` passes its virtual clock.
     ///   - onProgress: called on this actor at each stage; hop to the main actor to show it.
+    ///   - onZoneLost: the ring showed a date the zone kept for it does not give, so that zone is wrong. Called at
+    ///     once, so the next sync does not use it even if this one is cut off; this sync sets no clock.
     ///   - settingsWrites: false turns settings writes off even in owner mode (see `settingsWrites`).
     public init(link: any RingLink, history: RingHistory, buildMode: GuardMode = .readOnly,
                 settingsWrites: Bool = true,
@@ -71,7 +74,8 @@ public actor SyncEngine {
                 ringClock: RingClockZone? = nil,
                 clock: any SyncClock = SystemSyncClock(), timeouts: SyncTimeouts = .standard,
                 onProgress: (@Sendable (SyncProgress) -> Void)? = nil,
-                onClockWrite: (@Sendable (ClockWrite) -> Void)? = nil) {
+                onClockWrite: (@Sendable (ClockWrite) -> Void)? = nil,
+                onZoneLost: (@Sendable () -> Void)? = nil) {
         self.link = link
         self.history = history
         self.buildMode = buildMode
@@ -83,6 +87,7 @@ public actor SyncEngine {
         self.timeouts = timeouts
         self.onProgress = onProgress
         self.onClockWrite = onClockWrite
+        self.onZoneLost = onZoneLost
         self.runRingOffset = ringClock?.ringOffsetSeconds
         self.rememberedOffset = ringClock?.ringOffsetSeconds
         self.rememberedConfirmed = ringClock.map { $0.confirmed && $0.ringOffsetSeconds != nil } ?? true
@@ -276,38 +281,36 @@ public actor SyncEngine {
         // each such wait is time the requests the sync needs may not have (in the background iOS allows
         // a sync only a limited time).
         var extraUnanswered = false
+        let byRingDate = !state.zoneKnown
+        let plan = byRingDate
+            ? SyncPlan.historyCommandsByRingDate(scope: options.scope, today: today, rereadNight: options.rereadNight)
+            : SyncPlan.historyCommands(scope: options.scope, today: today, rereadNight: options.rereadNight)
         var todayBlock = SyncPlan.todayBlockCount(scope: options.scope, today: today)
-        var plan = SyncPlan.historyCommands(scope: options.scope, today: today, rereadNight: options.rereadNight)
-        if !state.zoneKnown {
-            // The heart-rate log is asked for by date: last, once the activity replies had their chance to show
-            // the ring's date.
-            func isHeartRate(_ command: RingCommand) -> Bool { if case .hrLog = command { return true } else { return false } }
-            let heartRate = plan.filter(isHeartRate)
-            plan.removeAll(where: isHeartRate)
-            // The last activity request after everything dated as "days ago", so the first and the last of them
-            // show the ring's date around all of it.
-            func isActivity(_ command: RingCommand) -> Bool { if case .activity = command { return true } else { return false } }
-            if plan.filter(isActivity).count > 1, let last = plan.lastIndex(where: isActivity) { plan.append(plan.remove(at: last)) }
-            plan += heartRate
-            todayBlock = todayBlock.map { $0 - 1 }
-        }
-        let reordered = !state.zoneKnown
+        // The dates the heart-rate days were counted back from.
+        var heartRateFrom = Set<RingDay>()
         let pullStart = phoneNow()
         state.pullStart = pullStart
+        state.activityLeft = plan.filter(Self.isActivity).count
         for (index, planned) in plan.enumerated() {
-            // The ring may send a reply twice. The usual order never asks the same thing twice in a row, so the next
-            // request ignores the copy; in this one it would pass for the reply about the next day.
-            if reordered, index > 0, let id = planned.uartID, id == plan[index - 1].uartID {
-                try await dropLatePackets(state)
-            }
-            // Counted back from the ring's date once an activity reply showed it.
             var command = planned
-            if case .hrLog(let day) = planned, let shown = shownDay(state) {
-                command = .hrLog(day: shown.adding(days: day.daysSince1970 - today.daysSince1970) ?? day)
+            if case .hrLog(let day) = planned {
+                if state.zoneContradicted {
+                    // The days left were counted from the wrong date; the next full pull asks for them all.
+                    state.planned -= 1
+                    continue
+                }
+                // Counted back from the ring's date once an activity reply showed it.
+                let from = shownDay(state) ?? today
+                heartRateFrom.insert(from)
+                command = .hrLog(day: from.adding(days: day.daysSince1970 - today.daysSince1970) ?? day)
             }
-            // A full pull: today's block is stored (each reply is committed as it ends), so the screens
-            // may read it before the older days come in.
-            if let todayBlock, index == todayBlock { report(.request(command), state, todayStored: true) }
+            // A full pull: today's block is stored and dated (each reply is committed as it ends), so the screens
+            // may read it before the older days come in. Not when the zone does not give the ring's date.
+            if state.zoneKnown, state.held.isEmpty, let block = todayBlock, index >= block {
+                report(.request(command), state, todayStored: true)
+                todayBlock = nil
+            }
+            if Self.isActivity(command) { state.activityLeft -= 1 }
             let extra = extras.contains(command)
             if extra && extraUnanswered {
                 state.planned -= 1
@@ -320,13 +323,21 @@ public actor SyncEngine {
             // Every reply that was asked for, an extra's too, must be in whole before the clock is set.
             if step.status != .complete { historyComplete = false }
             if extra && step.unanswered { extraUnanswered = true }
+            // No activity reply showed the ring's date: a zone known for sure dates what waited for one.
+            if state.zoneKnown, state.activityLeft == 0 { try releaseHeld(state, session: session) }
         }
         // The ring's date moved on during the pull (its midnight passed): the days asked for were the old
         // date's, so the newest day may be unread or two replies dated the same day. The pull does not
         // count as whole: the sync ends partial (`SyncFailure.ringDateChanged`), the clock is not set, and
         // the next full pull reads the days again.
         if state.zoneKnown ? ringDay(from: pullStart, to: phoneNow()) != today : state.proof.moved { state.ringDateChanged = true }
-        if state.ringDateChanged { historyComplete = false }
+        if byRingDate, !state.ringDateChanged {
+            // Heart-rate days counted from another date than the ring's, or a full pull during which some zone's midnight
+            // could have passed: a day may be unread, whether the clock is to be set or not.
+            if let shown = shownDay(state), !heartRateFrom.isSubset(of: [shown]) { state.ringDateUnknown = true }
+            if options.scope == .full, !RingDateProof.noMidnight(between: pullStart, and: phoneNow()) { state.ringDateUnknown = true }
+        }
+        if state.ringDateChanged || state.ringDateUnknown { historyComplete = false }
         // Only the full pull (all seven days and the night) counts as the history pull the clock set waits
         // for: a today-only one leaves older days as last read, perhaps by a sync that crossed the ring's
         // midnight, so the clock is set only once every day the ring keeps was read again on its old clock.
@@ -530,7 +541,6 @@ public actor SyncEngine {
                                        previousOffsetSeconds: ringClock == nil ? nil : rememberedOffset,
                                        previousConfirmed: ringClock != nil && state.zoneConfirmed,
                                        ringDay: ringClock == nil || state.zoneConfirmed ? nil : latestRingDay(state, at: before),
-                                       zoneLost: ringClock != nil && !state.zoneConfirmed && (rememberedOffset == nil || state.zoneContradicted),
                                        outcome: .sending)
                 state.clockWrite = write
                 onClockWrite?(write)
@@ -610,15 +620,9 @@ public actor SyncEngine {
         }
 
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
-        let shown = try activityDay(command, packets: wait.packets, before: before, arrival: arrival,
-                                    lastArrival: lastArrival, state: state)
         let rows = try store(command, packets: wait.packets, before: before, arrival: arrival,
-                             lastArrival: lastArrival, shown: shown, state: state, session: session)
+                             lastArrival: lastArrival, state: state, session: session)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
-        // Only then does an activity reply say anything about the ring's date.
-        if let shown, let lastArrival {
-            try learnRingDate(shown, before: before, lastArrival: lastArrival, state: state, session: session)
-        }
         if let ending { throw ending }
 
         let step = Step(status: status, packets: wait.packets, written: true)
@@ -674,55 +678,94 @@ public actor SyncEngine {
         shownDay(state) ?? now.wall.minute.adding(minutes: RingDateProof.mostRingMinutes(at: now))?.ringDay ?? now.wall.minute.ringDay
     }
 
-    /// The ring's today by this activity reply (`ringToday`), when the sync needs it: its zone is not known for
-    /// sure, or is and the reply's date is not one the known zone gives.
-    private func activityDay(_ command: RingCommand, packets: [[UInt8]], before: PhoneTime, arrival: PhoneTime?,
-                             lastArrival: PhoneTime?, state: RunState) throws -> RingDay? {
-        guard ringClock != nil, case .activity(let daysAgo) = command, let arrival, let lastArrival else { return nil }
-        if state.zoneKnown {
-            guard let known = ringDay(from: before, to: lastArrival) else { return nil }
-            let days = Set(packets.compactMap(Self.slotDay).compactMap { $0.adding(days: daysAgo) })
-            guard days.contains(where: { $0 != known }) else { return nil }
-            let shown = try Self.ringToday(packets, daysAgo: daysAgo, received: arrival, assumed: ringDifference(arrival) / 60)
-            return shown == known ? nil : shown
+    /// Stores one activity reply, and takes in the date it shows. When its slots do not simply carry the date
+    /// the known zone gives, the reply is first kept raw as it came ("held:" label): only then is its date looked
+    /// at, and the reply stored under the label for it, which decodes it.
+    private func storeActivity(_ command: RingCommand, daysAgo: Int, packets: [[UInt8]], before: PhoneTime, received: PhoneTime,
+                               last: PhoneTime, state: RunState, session: RingSyncSession) throws -> [String: Int] {
+        func record(ringMinutes minutes: Int, hold: Bool = false) throws -> [String: Int] {
+            try session.record(command, packets: packets, requestedAt: ringWall(before).minute,
+                               receivedAt: received.wall.minute, ringMinutes: minutes, hold: hold)?.rows ?? [:]
         }
-        return try Self.ringToday(packets, daysAgo: daysAgo, received: arrival, assumed: ringDifference(arrival) / 60)
+        let assumed = ringDifference(received) / 60
+        let dates = Set(packets.compactMap(Self.slotDay).compactMap { $0.adding(days: daysAgo) })
+        let known = state.zoneKnown ? ringDay(from: before, to: last) : nil
+        if ringClock == nil || dates.isEmpty || (state.zoneKnown && (known == nil || dates == [known])) {
+            let minutes = shownDay(state).flatMap { ringMinutes(at: received, on: $0) } ?? assumed
+            let rows = try record(ringMinutes: minutes)
+            if known != nil, !dates.isEmpty, rows["steps", default: 0] > 0 {
+                state.zoneShown = true
+                try releaseHeld(state, session: session)
+            }
+            return rows
+        }
+        _ = try record(ringMinutes: assumed, hold: true)
+        let shown = try Self.ringDates(packets, daysAgo: daysAgo, received: received, assumed: assumed)
+        if state.zoneKnown {
+            guard shown.count == 1, let day = shown.first, day != known else {
+                let rows = try record(ringMinutes: assumed)
+                if shown == [known] {
+                    state.zoneShown = true
+                    try releaseHeld(state, session: session)
+                }
+                return rows
+            }
+            loseZone(state)
+        }
+        guard shown.count == 1, let day = shown.first else {
+            if shown.count > 1 { state.proof.conflict() }
+            return try record(ringMinutes: shownDay(state).flatMap { ringMinutes(at: received, on: $0) } ?? assumed)
+        }
+        let rows = try record(ringMinutes: ringMinutes(at: received, on: day) ?? assumed)
+        try learnRingDate(day, before: before, lastArrival: last, state: state, session: session)
+        return rows
     }
 
-    /// Takes in the ring's date an activity reply showed, once it is stored. With a zone not known for sure, the
-    /// held replies it dates are stored once more under their dated labels, which decodes them. A known zone
-    /// that gives another date is wrong (the ring's clock was set by something else, or the phone's by hand): from here
-    /// on the sync goes by the ring's date.
+    /// A zone known for sure gives another date than the ring shows: it is wrong (something else set the ring's
+    /// clock, or the phone's was set by hand). It is forgotten at once, for the next sync too. This sync goes by the
+    /// ring's date from here on and ends partial, so the next full pull reads everything by it.
+    private func loseZone(_ state: RunState) {
+        state.zoneKnown = false
+        state.zoneConfirmed = false
+        state.zoneContradicted = true
+        state.ringDateChanged = true
+        rememberedOffset = nil
+        rememberedConfirmed = false
+        onZoneLost?()
+    }
+
+    /// Takes in the ring's date an activity reply showed, once it is stored, when no zone gives it: the held replies
+    /// it dates are stored once more under their dated labels, which decodes them.
     private func learnRingDate(_ day: RingDay, before: PhoneTime, lastArrival: PhoneTime, state: RunState,
                                session: RingSyncSession) throws {
-        if state.zoneKnown {
-            state.zoneKnown = false
-            state.zoneConfirmed = false
-            state.zoneContradicted = true
-            // What was read before it was dated, or asked for, by the wrong zone: the next full pull reads it again.
-            if state.steps.contains(where: { step in
-                if case .hrLog = step.command { return true }
-                return Self.isRelative(step.command)
-            }) { state.ringDateChanged = true }
+        let same = state.proof.add(RingDateProof.Evidence(day: day, from: before, to: lastArrival))
+        try dateHeld(state, session: session) { reply in
+            same || (!state.proof.moved && RingDateProof.noMidnight(between: reply.before, and: lastArrival)) ? day : nil
         }
-        do {
-            let same = state.proof.add(RingDateProof.Evidence(day: day, from: before, to: lastArrival))
-            for reply in state.held {
-                guard same || (!state.proof.moved && RingDateProof.noMidnight(between: reply.before, and: lastArrival)),
-                      let rows = try recordDated(reply, on: day, session: session) else {
-                    state.undated.append(reply)
-                    continue
-                }
-                if let i = state.steps.lastIndex(where: { $0.command == reply.command }) {
-                    let step = state.steps[i]
-                    state.steps[i] = SyncStepReport(command: step.command, status: step.status, packets: step.packets,
-                                                    rows: rows, extra: step.extra)
-                }
+    }
+
+    /// The replies that waited for an activity reply, dated by the known zone.
+    private func releaseHeld(_ state: RunState, session: RingSyncSession) throws {
+        try dateHeld(state, session: session) { reply in
+            let day = ringDay(from: reply.before, to: reply.last)
+            if day == nil { state.ringDateChanged = true }
+            return day
+        }
+    }
+
+    private func dateHeld(_ state: RunState, session: RingSyncSession, day: (HeldReply) -> RingDay?) throws {
+        for reply in state.held {
+            guard let day = day(reply), let rows = try recordDated(reply, on: day, session: session) else {
+                state.undated.append(reply)
+                continue
             }
-            state.held = []
-        } catch {
-            throw SyncFailure.storage("\(error)")
+            if let i = state.steps.lastIndex(where: { $0.command == reply.command }) {
+                let step = state.steps[i]
+                state.steps[i] = SyncStepReport(command: step.command, status: step.status, packets: step.packets,
+                                                rows: rows, extra: step.extra)
+            }
         }
+        state.held = []
     }
 
     /// Stores a reply dated only as "days ago" with the ring's today known: under the label for that date, whose
@@ -740,23 +783,22 @@ public actor SyncEngine {
         return RingDay(bcdYear: packet.byte(1), month: packet.byte(2), day: packet.byte(3))
     }
 
-    /// The ring's today by an activity reply for `daysAgo`: the one date of the slots ingest saves (it leaves out
-    /// impossible steps and the future's, here by a ring at UTC+14), moved on. A date no zone shows at
-    /// `received` is left out; nil when none is left, or several are.
-    static func ringToday(_ packets: [[UInt8]], daysAgo: Int, received: PhoneTime, assumed: Int = 0) throws -> RingDay? {
+    /// What an activity reply for `daysAgo` says the ring's today is: the dates of the slots ingest saves (it
+    /// leaves out impossible steps and the future's, here by a ring at UTC+14), moved on. A date no zone shows at
+    /// `received` is left out. One date is the ring's; several show none.
+    static func ringDates(_ packets: [[UInt8]], daysAgo: Int, received: PhoneTime, assumed: Int = 0) throws -> Set<RingDay> {
         guard packets.contains(where: { slotDay($0) != nil }),
               let label = RingLabel.text(RingLabel.steps(daysAgo: daysAgo).text,
-                                         ringMinutes: RingDateProof.mostRingMinutes(at: received)) else { return nil }
-        do {
-            let scratch = try RingHistory.inMemory()
-            _ = try scratch.record(label: label, packets: packets, at: received.wall.minute)
-            let days = try scratch.database.connection.query("SELECT DISTINCT substr(ts, 1, 10) FROM samples WHERE kind = 'steps'")
-                .compactMap { $0.first?.string.flatMap(RingDay.init(iso:))?.adding(days: daysAgo) }
-                .filter { RingDateProof.ringMinutes(at: received, on: $0, assumed: assumed) != nil }
-            return days.count == 1 ? days.first : nil
-        } catch {
-            throw SyncFailure.storage("\(error)")
-        }
+                                         ringMinutes: RingDateProof.mostRingMinutes(at: received)) else { return [] }
+        let scratch = try RingHistory.inMemory()
+        _ = try scratch.record(label: label, packets: packets, at: received.wall.minute)
+        return Set(try scratch.database.connection.query("SELECT DISTINCT substr(ts, 1, 10) FROM samples WHERE kind = 'steps'")
+            .compactMap { $0.first?.string.flatMap(RingDay.init(iso:))?.adding(days: daysAgo) }
+            .filter { RingDateProof.ringMinutes(at: received, on: $0, assumed: assumed) != nil })
+    }
+
+    private static func isActivity(_ command: RingCommand) -> Bool {
+        if case .activity = command { return true } else { return false }
     }
 
     /// Whether the ring dates this reply only as "days ago" from its own date.
@@ -771,9 +813,11 @@ public actor SyncEngine {
     /// A reply dated only as "days ago" (HRV, stress, V2) is held raw (`RingSyncSession.record(hold:)`), not
     /// decoded, when the date it counts from is not certain: the ring's midnight passed somewhere between
     /// the moment before its request went out and its last packet, or, with a zone not known for sure, no
-    /// activity reply has shown the ring's date for it yet (a later one may: `learnRingDate`).
+    /// activity reply has shown the ring's date for it yet (a later one may: `learnRingDate`). With a zone known
+    /// for sure it waits too, while no activity reply has shown that the ring's date is the one the zone gives
+    /// and another is still to be asked for (`releaseHeld`).
     private func store(_ command: RingCommand, packets: [[UInt8]], before: PhoneTime, arrival: PhoneTime?,
-                       lastArrival: PhoneTime?, shown: RingDay?, state: RunState,
+                       lastArrival: PhoneTime?, state: RunState,
                        session: RingSyncSession) throws -> [String: Int] {
         guard !packets.isEmpty else { return [:] }
         // One reading of the phone's clock, so the receipt time and the ring's difference agree.
@@ -781,9 +825,13 @@ public actor SyncEngine {
         let last = lastArrival ?? received
         let relative = Self.isRelative(command)
         do {
-            if relative, !state.zoneKnown {
-                let reply = HeldReply(command: command, packets: packets, before: before, received: received)
-                if let day = state.proof.day(from: before, to: last),
+            if case .activity(let daysAgo) = command {
+                return try storeActivity(command, daysAgo: daysAgo, packets: packets, before: before, received: received,
+                                         last: last, state: state, session: session)
+            }
+            if relative, !state.zoneKnown || (ringClock != nil && !state.zoneShown && state.activityLeft > 0) {
+                let reply = HeldReply(command: command, packets: packets, before: before, received: received, last: last)
+                if !state.zoneKnown, let day = state.proof.day(from: before, to: last),
                    let rows = try recordDated(reply, on: day, session: session) { return rows }
                 _ = try session.record(command, packets: packets, requestedAt: ringWall(before).minute,
                                        receivedAt: received.wall.minute, ringMinutes: ringDifference(received) / 60, hold: true)
@@ -795,7 +843,7 @@ public actor SyncEngine {
             if crossed { state.ringDateChanged = true }
             // On the date the ring showed when it is not the assumed one, so its newest readings are not
             // taken for the future's.
-            let minutes = (shown ?? shownDay(state)).flatMap { ringMinutes(at: received, on: $0) } ?? ringDifference(received) / 60
+            let minutes = shownDay(state).flatMap { ringMinutes(at: received, on: $0) } ?? ringDifference(received) / 60
             return try session.record(command, packets: packets, requestedAt: requested,
                                       receivedAt: received.wall.minute, ringMinutes: minutes,
                                       hold: crossed)?.rows ?? [:]
@@ -846,34 +894,6 @@ public actor SyncEngine {
             }
         }
         throw SyncFailure.cancelled
-    }
-
-    /// For `timeouts.settle`, drops what the ring still sends for the request before (a copy of its reply).
-    private func dropLatePackets(_ state: RunState) async throws {
-        let until = clock.elapsed + timeouts.settle
-        while true {
-            try checkCancelled()
-            let now = clock.elapsed
-            guard now < until else { return }
-            let arrived: RingArrival?
-            do {
-                arrived = try await link.nextArrival(timeout: until - now)
-            } catch {
-                if isCancelled || error is CancellationError { throw SyncFailure.cancelled }
-                throw SyncFailure.disconnected("\(error)")
-            }
-            switch arrived?.event {
-            case nil: return
-            case .disconnected(let why): throw SyncFailure.disconnected(why)
-            case .uart(let bytes):
-                if let packet = try? RingPacket(validating: bytes) {
-                    if packet.isUnsolicited { state.unsolicitedPackets += 1 }
-                } else {
-                    state.badPackets += 1
-                }
-            case .bigData: break
-            }
-        }
     }
 
     // MARK: - Helpers
@@ -943,6 +963,10 @@ final class RunState {
     var zoneConfirmed = true
     /// An activity reply showed a date the known zone does not give.
     var zoneContradicted = false
+    /// An activity reply showed the date the known zone gives.
+    var zoneShown = false
+    /// The activity requests still to come.
+    var activityLeft = 0
     /// With a zone not known: the dates the ring's activity replies showed.
     var proof = RingDateProof()
     /// The replies held raw since the last activity reply; the next one may date them.
@@ -973,9 +997,10 @@ final class RunState {
 struct HeldReply {
     let command: RingCommand
     let packets: [[UInt8]]
-    /// The phone's clock before its request went out, and at its first packet.
+    /// The phone's clock before its request went out, at its first packet and at its last.
     let before: PhoneTime
     let received: PhoneTime
+    let last: PhoneTime
 
     /// Whether it decodes to any reading, whatever date it is given (a reply that can't be checked counts as one).
     var hasReadings: Bool {

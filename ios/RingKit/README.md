@@ -402,7 +402,7 @@ re-exports nothing; import `RingKit` too).
   of the ring's signal strength in dBm, or nil when none came; no command is sent to the ring). They are
   separate protocols, so the sync engine, which takes any `RingLink`, can reach neither. `FakeRing` and
   `CoreBluetoothLink` conform.
-- **`SyncEngine`** (actor): `init(link:history:buildMode:settingsWrites:markerMode:wallNow:ringClock:clock:timeouts:onProgress:onClockWrite:)`,
+- **`SyncEngine`** (actor): `init(link:history:buildMode:settingsWrites:markerMode:wallNow:ringClock:clock:timeouts:onProgress:onClockWrite:onZoneLost:)`,
   `run(_ options: SyncOptions) async -> SyncResult` (never throws), `nonisolated cancel()`, `effectiveMode`.
   `ringClock` (`RingClockZone`: the UTC offset the ring's clock keeps, and the phone's clock read with its
   offset, `PhoneTime`) dates the history by the ring's own wall clock after a zone change (issue 191):
@@ -411,10 +411,13 @@ re-exports nothing; import `RingKit` too).
   `confirmed` (from a clock set the ring never answered), HRV, stress and V2 replies are dated by the ring's own
   date, which activity replies carry (`RingDateProof`: between two that show the same date, or with no
   quarter hour between the reply and one), and heart-rate days count back from it. A reply not dated yet is
-  held raw and stored again under its dated label once it is. The history then goes in another order: the
-  last activity request after the HRV, stress and V2 ones, then the heart-rate days, with `settle` between two requests of one kind, dropping what still comes. A run that starts within
+  held raw and stored again under its dated label once it is. A full pull then goes in another order
+  (`SyncPlan.historyCommandsByRingDate`): activity first and last around everything dated as "days ago", never two
+  requests of one kind in a row (a today-only one moves only its heart-rate day to the end). A run that starts within
   two minutes of the ring's midnight (`RingDateProof.driftSeconds`, how far its clock may be off) does the
-  same, and so does the rest of one whose activity shows another date than the known offset gives. A run that still holds readings, or could not set the clock because the ring's midnight
+  same. With a known offset the usual order stays, also when an activity reply contradicts it later; such replies wait,
+  held, until an activity reply shows the date the offset gives. One that shows another ends the known offset at once
+  (`onZoneLost`): the run dates by the ring's date, asks for no more heart-rate days, sets no clock and ends `.partial`. A run that still holds readings, or could not set the clock because the ring's midnight
   may have passed, ends `.partial` (`ringDateUnknown`). Each clock write's `ClockWrite.kept` replaces the
   offset, so a second run dates by what the first left.
   Give it its own `RingHistory` (for example opened on the same file); it uses it only inside the actor.
@@ -468,7 +471,8 @@ re-exports nothing; import `RingKit` too).
   that timed out, so they are stored with it and the next request cannot take them (the step keeps its
   `.timedOut` / `.stalled` status); after `maxFailuresInARow` silent requests in a row it ends the sync
   (`.ringStoppedAnswering`). A silent extra neither adds to that row nor breaks it.
-- Raw first: each reply (the accepted UART packets, or every V2 chunk) is stored through
+- Raw first: each reply (the accepted UART packets, or every V2 chunk; an activity reply whose date is still to be
+  worked out first under a "held:…" label, then once more under its dated one) is stored through
   `RingHistory.syncSessionAsync` / `RingSyncSession.record` as soon as it ends, before the next request,
   also when it is partial (timeout, stall, error reply, disconnect, cancel). An error reply (`id | 0x80`)
   is stored raw with the request's reply (the decoders skip it) and reported as `.errorReply(id)`. The
@@ -486,7 +490,7 @@ re-exports nothing; import `RingKit` too).
   the link (`RingLink.nextArrival`, `RingArrival`), however late the engine gets to it. An HRV, stress or V2 reply for which the ring's date differs between the moment before
   its request went out and its last packet is held raw (`RingSyncSession.record(hold:)`, label "held:…"),
   never decoded. The clock set is checked against the ring's date again right before its bytes go out (with no zone known
-  for sure, that no quarter hour passed since the last activity reply). If the
+  for sure, that no quarter hour passed since the pull began). If the
   ring's date changes during the history pull at all, the sync ends `.partial`
   (`SyncFailure.ringDateChanged`) and the clock is not set, so the next full pull reads the days again.
 - The run is logged in `sync_runs`: "ok" when every request the sync needs got what it needed (extras
