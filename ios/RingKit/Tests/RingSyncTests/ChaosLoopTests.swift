@@ -1013,6 +1013,24 @@ final class ChaosLoopTests: XCTestCase {
         }
     }
 
+    /// A known zone and no steps on the ring all week: no activity reply shows a date, so the zone dates what waited for one, live
+    /// and on a replay, and the sync is whole.
+    func test_aKnownZoneDatesARingWithoutSteps() async throws {
+        let world = try ChaosWorld(round: 9611)
+        defer { world.removeFiles() }
+        world.fake.emptyActivityDays = Set(0...6)
+        world.phoneShift.seconds = 300
+        let result = await world.engine().run(SyncOptions(setClock: true))
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(result.clockWrite?.outcome, .sent)
+        XCTAssertEqual(result.steps.first { $0.command == .stress }?.rows["stress"], 48)
+        var want = try await ChaosWorld.referenceState()
+        want.samples = want.samples.filter { !["steps", "calories", "distance"].contains($0.kind) }
+        Self.checkSame(try ChaosState.read(world.history.database), want, "no steps")
+        XCTAssertEqual(try world.history.reparse().errors, [])
+        Self.checkSame(try ChaosState.read(world.history.database), want, "no steps: the replay")
+    }
+
     /// Codex on PR 192 (round 7): the wrong zone is forgotten when the first contradicting reply is stored, also when the sync is then
     /// cut off, and a second run of the same engine does not go back to it.
     func test_aWrongZoneIsForgottenEvenWhenTheSyncIsCutOff() async throws {
