@@ -50,8 +50,8 @@ def test_the_pass_covers_files_copies_settings_widget_and_notifications():
     worker = _code(APP / "DeleteAllRun.swift")
     run = _function(worker, "func erase() async")
     # The gate first, then the note of what stays in Health before the ledger goes, and the settings last.
-    steps = ["DataGate.shared.set(shut: true)", "HealthExportRunner.noteWhatStaysInHealth()",
-             "DeleteAllData.removeFolder(RingFolder.path)", "FileManager.default.temporaryDirectory",
+    steps = ["DataGate.shared.set(shut: true)", "DeleteAllData.removeRing(RingFolder.path, healthRecord: HealthExportRunner.ledgerFileName)",
+             "HealthExportRunner.noteWhatStaysInHealth(ledger: $0)", "FileManager.default.temporaryDirectory",
              "WidgetPublisher.removeForDeletion()", "Self.removeNotifications()",
              "DeleteAllData.removeSettings(domain: domain)", "CFPreferencesAppSynchronize("]
     at = [run.index(step) for step in steps]
@@ -93,10 +93,29 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     for opener in ("func start()", "private func openStoreIfNeeded()", "func appBecameActive()",
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
                    "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac()",
+                   "func chooseBackupFolder(", "func backUpNow()", "func weekSettled(", "func markWeekSeen(",
                    "func restorePhoneBackup(", "func startNearby() async", "func runGestureTest() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
     assert "DeleteAllRun.shared.blocksWork" in _function(health, "func trigger(_ trigger: HealthTrigger)")
+    # An answer that comes late: Apple's sheet, the folder check, iCloud's word about the last copy.
+    asked = _function(health, "private func askThenRun()")
+    assert asked.index("blocksWork") < asked.index("Task {")
+    late = asked[asked.index("} catch {"):]
+    assert late.index("blocksWork") < late.index("saveSwitch()")
+    backups = _code(APP / "PhoneBackupModel.swift")
+    assert "private var deleting: Bool { DeleteAllRun.shared.blocksWork }" in backups
+    for opener in ("func keep(", "func refresh(_ fresh", "func backUpNow("):
+        assert "!deleting" in _function(backups, "private " + opener if "private " + opener in backups else opener), opener
+    chosen = _function(backups, "func chooseFolder(")
+    assert chosen.count("!deleting") == 2 and chosen.rindex("!deleting") < chosen.index("defaults.set(")
+    # Health is asked again after a cold start without making the ring model, which reads and tidies the settings.
+    assert "RingSyncModel.shared" not in _function(health, "private func makeRunner()")
+    removal = _function(health, "func removeForDeletion() async") + _function(health, "private func removeNow() async")
+    assert "RingSyncModel" not in removal
+    assert "if result.nothingLeft {" in removal
+    work = _function(_code(APP / "DeleteAllRun.swift"), "func removeFromHealth() async")
+    assert work.index("setSwitch(false)") < work.index("await ")
     assert "aTestIsRunning" in ring[ring.index("var busyForDeletion"):][:200]
     summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
     for code, opener in ((summary, "func reload("), (summary, "private func apply("), (summary, "func usePickedFolder("),

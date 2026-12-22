@@ -1587,7 +1587,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertFalse(notFound.contains("Mac"))
         XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
         // App permission lives under the app's own page in Settings, not under Bluetooth.
-        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Raavu > Bluetooth"))
+        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Privacy & Security > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
     }
 

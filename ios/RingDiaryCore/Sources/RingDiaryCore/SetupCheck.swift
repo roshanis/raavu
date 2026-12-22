@@ -143,7 +143,7 @@ public enum SetupCheck {
         case .bluetoothOff?:
             return Line(.problem, "Ring link", "Bluetooth is off")
         case .bluetoothNotAllowed?:
-            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (iPhone Settings > Raavu > Bluetooth)")
+            return Line(.problem, "Ring link", "Bluetooth is not allowed for Raavu (turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth)")
         case .anotherRingPaired?:
             return Line(.check, "Ring link", "another ring is paired to this iPhone")
         case .ringNotRecognised?:
@@ -176,7 +176,7 @@ public enum SetupCheck {
         switch f.loggingIsOn {
         case true?: return Line(.ok, "Overnight logging", "on")
         case false?: return Line(.check, "Overnight logging", "the ring hasn't confirmed the settings chosen in Raavu; "
-                                 + (blocked ? "update Raavu first" : "a full sync sends them"))
+                                 + (blocked ? "update Raavu first" : "a full sync checks them again"))
         case nil: return Line(.check, "Overnight logging", "not known; "
                               + (blocked ? "update Raavu first" : "a full sync reads the ring's settings"))
         }

@@ -4,6 +4,7 @@
 // for tests.
 // Source of truth: `HealthMapping`, `HealthPlan`, `HealthLedger`, and Health's sync-version rule as
 // `FakeHealthWriter` models it.
+import Foundation
 import RingStore
 import RingTime
 
@@ -21,8 +22,8 @@ public protocol HealthWriting: Sendable {
     /// Deletes this app's samples of `kind` with these sync identifiers; returns how many were deleted.
     func delete(syncIDs: [String], kind: HealthKind) async throws -> Int
     /// Deletes every sample of `kind` this app wrote; `knownIDs` are the identifiers to delete by where
-    /// samples cannot be chosen by their source. Returns how many were deleted. Throws `HealthRemovedByIDOnly` when
-    /// only `knownIDs` could be deleted.
+    /// samples cannot be chosen by their source. Returns how many were deleted; nothing of `kind` is left then. Throws
+    /// `HealthRemovedByIDOnly` when only `knownIDs` could be deleted.
     func deleteAllFromThisApp(_ kind: HealthKind, knownIDs: [String]) async throws -> Int
 }
 
@@ -74,7 +75,7 @@ public struct HealthExportReport: Sendable, Codable, Equatable {
     }
 }
 
-/// Health refused to delete by source, so only the entries with known identifiers were deleted: entries from before
+/// Health did not delete by source, so only the entries with known identifiers were deleted: entries from before
 /// an earlier Delete all my data or reinstall, older than 30 days, may still be there.
 public struct HealthRemovedByIDOnly: Error {
     public var removed: Int
@@ -87,7 +88,8 @@ public struct HealthRemovalReport: Equatable, Sendable {
     public var removed = 0
     /// A ledger read, a delete or a ledger removal failed.
     public var failed = false
-    /// Kinds with entries in the ledger that Health no longer lets this app delete: they are still in Health.
+    /// Kinds with entries in the ledger, or left in Health by an earlier Delete all my data (`HealthKept`), that Health
+    /// no longer lets this app delete: they are still in Health.
     public var refused: Set<HealthKind> = []
     /// Kinds where only known identifiers could be deleted (`HealthRemovedByIDOnly`).
     public var byIDOnly: Set<HealthKind> = []
@@ -172,36 +174,51 @@ public enum HealthExporter {
         return report
     }
 
-    /// Removes what this app sent, kind by kind (steps, then sleep). For a kind whose status is `.allowed`:
-    /// `deleteAllFromThisApp` with the kind's ledger identifiers and every `HealthIDs.possible` identifier of
-    /// the kind's groups in `window`, then the kind's ledger rows are removed. A kind that is not allowed is not
-    /// deleted from Health, and its ledger rows stay, because its entries do: with rows it counts as `refused`.
-    /// When a kind's ledger read or delete fails, its ledger rows stay and the other kind still goes on.
-    public static func removeAll(ledger: HealthLedger, writer: any HealthWriting,
-                                 window: ClosedRange<RingDay>) async -> HealthRemovalReport {
+    /// Removes what this app sent, kind by kind (steps, then sleep). For a kind whose status is `.allowed`: its
+    /// ledger rows are marked, then `deleteAllFromThisApp` with the kind's ledger identifiers and every
+    /// `HealthIDs.possible` identifier of the kind's groups in `window`. Only when that has left nothing of the kind
+    /// are its ledger rows removed. After a failure, or a delete by identifiers only, the marks stay: they are what a
+    /// later try, also after a restart, knows it by. A kind that is not allowed is not deleted from Health, and what
+    /// is known of it stays: with ledger rows or a day in `kept` it counts as `refused`. The other kind still goes on.
+    public static func removeAll(ledger: HealthLedger, writer: any HealthWriting, window: ClosedRange<RingDay>,
+                                 kept: HealthKept = HealthKept()) async -> HealthRemovalReport {
         var report = HealthRemovalReport()
         for kind in HealthKind.allCases {
             do {
                 let sent = try ledger.allSyncIDs(kind: kind)
                 guard writer.status(kind) == .allowed else {
-                    if !sent.isEmpty { report.refused.insert(kind) }
+                    if !sent.isEmpty || kept.through(kind) != nil { report.refused.insert(kind) }
                     continue
                 }
                 var ids = Set(sent)
                 for day in HealthPlan.days(window) {
                     ids.formUnion(HealthIDs.possible(HealthGroup(kind: kind, day: day)))
                 }
-                do {
-                    report.removed += try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
-                } catch let partly as HealthRemovedByIDOnly {
-                    report.removed += partly.removed
-                    report.byIDOnly.insert(kind)
-                }
+                try ledger.markAll(of: kind)
+                report.removed += try await writer.deleteAllFromThisApp(kind, knownIDs: ids.sorted())
                 try ledger.removeAll(of: kind)
                 report.gone.insert(kind)
+            } catch let partly as HealthRemovedByIDOnly {
+                report.removed += partly.removed
+                report.byIDOnly.insert(kind)
             } catch {
                 report.failed = true
             }
+        }
+        return report
+    }
+
+    /// `removeAll` with the note at `note` (`HealthKept`): a kind it names counts as sent, and is forgotten once it is
+    /// gone from Health. A note that can't be read counts as naming both kinds; one that can't be written is a failure,
+    /// because what it still says would keep holding exports back.
+    public static func removeAll(ledger: HealthLedger, writer: any HealthWriting, window: ClosedRange<RingDay>,
+                                 note: URL) async -> HealthRemovalReport {
+        let read = try? HealthKept.load(note, today: window.upperBound)
+        var kept = read ?? HealthKept.everything(window.upperBound)
+        var report = await removeAll(ledger: ledger, writer: writer, window: window, kept: kept)
+        for kind in report.gone { kept.forget(kind) }
+        if kept != read {
+            do { try kept.write(note) } catch { report.failed = true }
         }
         return report
     }
@@ -233,7 +250,7 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
     /// Saved samples ignored because the kept one's version was equal or greater.
     public private(set) var ignored = 0
     public var statuses: [HealthKind: HealthShareStatus]
-    /// When true, a delete-all says that Health let it delete only by identifier.
+    /// When true, a delete-all deletes only the known identifiers and says so, as when Health can't delete by source.
     public var byIDOnly = false
     /// The number (from 1, counting saves, deletes and delete-alls together) of the call that fails, or nil.
     public var failOnCall: Int?
@@ -284,11 +301,11 @@ public final class FakeHealthWriter: HealthWriting, @unchecked Sendable {
         return count
     }
 
-    /// Deletes every kept sample of `kind`, whatever `knownIDs` holds.
+    /// Deletes every kept sample of `kind`, whatever `knownIDs` holds, unless `byIDOnly`.
     public func deleteAllFromThisApp(_ kind: HealthKind, knownIDs: [String]) async throws -> Int {
         let failing = try begin(.deleteAll(kind: kind, knownIDs: knownIDs))
         guard status(kind) == .allowed else { throw Failure.notAllowed(kind) }
-        let ids = stored.values.filter { $0.kind == kind }.map(\.syncID)
+        let ids = stored.values.filter { $0.kind == kind && (!byIDOnly || knownIDs.contains($0.syncID)) }.map(\.syncID)
         for id in ids { stored[id] = nil }
         if let failing { throw failing }
         if byIDOnly { throw HealthRemovedByIDOnly(removed: ids.count) }
