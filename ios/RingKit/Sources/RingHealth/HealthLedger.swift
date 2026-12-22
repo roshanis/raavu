@@ -124,12 +124,19 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
 
     struct BadDay: Error {}
 
-    /// The latest day of `kind`'s rows, marks included; nil without rows. Throws for a row whose day makes no sense.
-    public func lastDay(of kind: HealthKind) throws -> RingDay? {
-        let found = try connection.query("SELECT MAX(day) FROM health_samples WHERE kind = ?", [.text(kind.rawValue)])
-        guard let value = found.first?.first, case .text(let iso) = value else { return nil }
-        guard let day = RingDay(iso: iso) else { throw BadDay() }
-        return day
+    /// The latest day of each kind's rows in the ledger file at `path`, marks included; a kind without rows is left
+    /// out. Only reads: the file is neither made nor changed. Throws for a file that is no whole ledger (an empty one
+    /// has no table) and for a row whose day makes no sense.
+    static func lastDays(inFile path: String) throws -> [HealthKind: RingDay] {
+        let file = try SQLiteConnection.openConcurrentReader(path: path)
+        var out: [HealthKind: RingDay] = [:]
+        for kind in HealthKind.allCases {
+            let found = try file.query("SELECT MAX(day) FROM health_samples WHERE kind = ?", [.text(kind.rawValue)])
+            guard let value = found.first?.first, value != .null else { continue }
+            guard let day = value.string.flatMap(RingDay.init(iso:)) else { throw BadDay() }
+            out[kind] = day
+        }
+        return out
     }
 
     /// Marks every row of `kind`, before its entries are deleted from Health: whatever becomes of that delete, the
