@@ -59,7 +59,7 @@ public struct HealthRemoval: Equatable, Sendable {
     public var removed: Int
     /// A delete or a ledger change failed.
     public var failed: Bool
-    /// Sent, and still in Health, because Health no longer lets Raavu remove them.
+    /// Health doesn't let Raavu remove them, so what it sent of them is still there.
     public var refusedSleep: Bool
     public var refusedSteps: Bool
     /// Only the entries Raavu has a record of could be removed.
@@ -75,6 +75,17 @@ public struct HealthRemoval: Equatable, Sendable {
         self.refusedSleep = refusedSleep
         self.refusedSteps = refusedSteps
         self.olderMayRemain = olderMayRemain
+    }
+}
+
+/// For each kind, the last day ("2026-12-21") whose entries sending leaves alone since Delete all my data, or nil.
+public struct HealthLeftAlone: Equatable, Sendable {
+    public var sleep: String?
+    public var steps: String?
+
+    public init(sleep: String? = nil, steps: String? = nil) {
+        self.sleep = sleep
+        self.steps = steps
     }
 }
 
@@ -125,18 +136,19 @@ public struct HealthCard: Equatable, Sendable {
     /// - `work`: the run or removal in progress (`HealthWorkQueue.current`), or nil.
     /// - `removal`: how the last removal ended, while it is still to be shown (the app forgets it when the
     ///   switch is turned on again).
+    /// - `leftAlone`: said while sending is on, for as long as it holds back a day of the last 30.
     /// - `now`, `calendar`, `locale`: for the time of the last run (`HealthWording.sentLine`).
     ///
     /// With the switch on, the lines are, in order: "Sending to Health…" while a run is in progress;
     /// otherwise the line that Health allows neither kind; otherwise the failure line when the last run
     /// failed, or when it was sent (or "Not sent yet"). Then, when at least one kind is allowed, which kinds
-    /// are sent, and the clock-change line when the last run left any time out. With the switch off: how
+    /// are sent, up to which day Health is left as it is, and the clock-change line when the last run left any time out. With the switch off: how
     /// the last removal ended, if it is still to be shown and no removal is in progress. Last, on or off,
     /// `HealthWording.removeLimit` while Health refuses at least one kind (not one never asked), unless a
     /// removal is in progress or the switch is on and neither kind is allowed (added in part 3b).
     public static func make(available: Bool, healthSwitch: HealthSwitch, sleep: HealthShare, steps: HealthShare,
                             lastRun: HealthLastRun?, work: HealthWorkQueue.Work?, removal: HealthRemoval?,
-                            now: Date, calendar: Calendar, locale: Locale = .current) -> HealthCard {
+                            leftAlone: HealthLeftAlone = HealthLeftAlone(), now: Date, calendar: Calendar, locale: Locale = .current) -> HealthCard {
         guard available else {
             return HealthCard(showsSwitch: false, switchOn: false, switchEnabled: false, footer: nil,
                               lines: [HealthCardLine(HealthWording.notAvailable, .quiet)], showsAboutSteps: false,
@@ -158,6 +170,12 @@ public struct HealthCard: Equatable, Sendable {
             }
             if let kinds = HealthWording.sendingLine(sleep: sleep == .allowed, steps: steps == .allowed) {
                 lines.append(HealthCardLine(kinds, .quiet))
+            }
+            let first = String(WallClock.isoMinute(now.addingTimeInterval(-29 * 86_400), timeZone: calendar.timeZone).prefix(10))
+            if let days = HealthWording.leftAloneLine(sleep: sleep == .allowed ? leftAlone.sleep.flatMap { $0 >= first ? $0 : nil } : nil,
+                                                      steps: steps == .allowed ? leftAlone.steps.flatMap { $0 >= first ? $0 : nil } : nil,
+                                                      locale: locale) {
+                lines.append(HealthCardLine(days, .quiet))
             }
             if anyAllowed, let skipped = HealthWording.clockSkipLine(lastRun?.clockSkips ?? 0) {
                 lines.append(HealthCardLine(skipped, .quiet))

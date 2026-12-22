@@ -33,7 +33,7 @@ struct DeleteAllPage: View {
             .listRowBackground(Surface.card)
             Section {
                 ForEach(DeleteAllWording.stays, id: \.self) { Text($0) }
-                if health.available && !offersHealth { Text(DeleteAllWording.staysInHealth) }
+                if !offersHealth { Text(DeleteAllWording.staysInHealth) }
             } header: {
                 Text(DeleteAllWording.staysHeader).foregroundStyle(Ink.secondary)
             }
@@ -112,13 +112,13 @@ struct DeleteAllScreen: View {
                 case .unknown:
                     heading(DeleteAllWording.unknownTitle)
                     Text(DeleteAllWording.unknownBody)
-                    tryAgain
+                    tryAgain(DeleteAllWording.tryAgain)
                 case .healthLeft(let left):
                     let couldNotGoOn = left == .couldNotGoOn
                     heading(couldNotGoOn ? DeleteAllWording.couldNotGoOnTitle : DeleteAllWording.healthTitle)
                     Text(DeleteAllWording.healthBody(left))
                     if !couldNotGoOn { Text(DeleteAllWording.healthByHand) }
-                    tryAgain
+                    tryAgain(couldNotGoOn ? DeleteAllWording.tryAgain : DeleteAllWording.healthAgain)
                     Button(DeleteAllWording.keepData) { run.keepData() }
                         .buttonStyle(.bordered)
                     if !couldNotGoOn {
@@ -126,13 +126,14 @@ struct DeleteAllScreen: View {
                             .buttonStyle(.bordered)
                         Text(DeleteAllWording.healthStays).font(DashFont.caption).foregroundStyle(Ink.secondary)
                     }
+                    if let message = run.message { Text(message).foregroundStyle(Status.fairInk) }
                 case .closeRaavu:
                     heading(DeleteAllWording.doneTitle)
                     Text(DeleteAllWording.doneBody)
                 case .failed(let left):
                     heading(DeleteAllWording.failedTitle)
                     Text(DeleteAllWording.failedBody(left))
-                    tryAgain
+                    tryAgain(DeleteAllWording.tryAgain)
                 }
             }
             .font(DashFont.body)
@@ -147,8 +148,8 @@ struct DeleteAllScreen: View {
         }
     }
 
-    private var tryAgain: some View {
-        Button(DeleteAllWording.tryAgain) { Task { await run.retry() } }
+    private func tryAgain(_ title: String) -> some View {
+        Button(title) { Task { await run.retry() } }
             .buttonStyle(.bordered)
     }
 

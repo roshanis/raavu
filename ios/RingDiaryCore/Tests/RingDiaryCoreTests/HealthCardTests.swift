@@ -17,9 +17,10 @@ final class HealthCardTests: XCTestCase {
 
     private func card(available: Bool = true, on: Bool = true, noteSeen: Bool = true,
                       sleep: HealthShare = .allowed, steps: HealthShare = .allowed, lastRun: HealthLastRun? = nil,
-                      work: HealthWorkQueue.Work? = nil, removal: HealthRemoval? = nil) -> HealthCard {
+                      work: HealthWorkQueue.Work? = nil, removal: HealthRemoval? = nil,
+                      leftAlone: HealthLeftAlone = HealthLeftAlone()) -> HealthCard {
         HealthCard.make(available: available, healthSwitch: HealthSwitch(on: on, stepsNoteSeen: noteSeen),
-                        sleep: sleep, steps: steps, lastRun: lastRun, work: work, removal: removal, now: now,
+                        sleep: sleep, steps: steps, lastRun: lastRun, work: work, removal: removal, leftAlone: leftAlone, now: now,
                         calendar: chicago, locale: gb)
     }
 
@@ -122,6 +123,22 @@ final class HealthCardTests: XCTestCase {
         XCTAssertFalse(c.removeEnabled)
         XCTAssertFalse(c.switchEnabled)
         XCTAssertEqual(c.lines, [])
+    }
+
+    /// Days that Delete all my data left in Health are said while they hold back sending, for the kinds that are sent.
+    func testDaysLeftAlone() {
+        func line(_ sleep: String?, _ steps: String?, on: Bool = true, share: HealthShare = .allowed) -> String? {
+            texts(card(on: on, steps: share, leftAlone: HealthLeftAlone(sleep: sleep, steps: steps)))
+                .first { $0.contains("deleted your data") }
+        }
+        let today = String(WallClock.isoMinute(now, timeZone: chicago.timeZone).prefix(10)), day = DashboardWording.longDay(today, locale: gb)
+        XCTAssertEqual(line(today, today), "Since you deleted your data in Raavu, it doesn't change sleep and steps up to \(day) in Health. Only later days are sent.")
+        XCTAssertTrue(line(today, "2099-01-01")?.contains("sleep up to \(day) and steps up to ") ?? false)
+        XCTAssertTrue(line(nil, today)?.contains("change steps up to \(day) in") ?? false)
+        XCTAssertTrue(line(today, today, share: .refused)?.contains("change sleep up to \(day) in") ?? false)
+        XCTAssertNil(line("2026-01-01", nil), "older than what is sent anyway")
+        XCTAssertNil(line(nil, nil))
+        XCTAssertNil(line(today, today, on: false))
     }
 
     func testAfterRemoving() {

@@ -43,10 +43,13 @@ final class DeleteAllRun: ObservableObject {
 /// open their backups.
 @MainActor
 final class DeleteAllWorker: DeleteAllWork {
-    var isBusy: Bool { RingSyncModel.shared.busyForDeletion || HealthExportModel.shared.queue.current != nil }
+    var isBusy: Bool {
+        RingSyncModel.shared.busyForDeletion || HealthExportModel.shared.queue.current != nil || DoctorReportModel.isWriting
+    }
+
+    func turnOffHealth() -> Bool { HealthExportModel.shared.turnOffForDeletion() }
 
     func removeFromHealth() async -> DeleteAllState.HealthLeft? {
-        HealthExportModel.shared.setSwitch(false)   // at once, so that keeping the data finds it off after any stop
         await Self.waitUntilActive()   // Health is only written while the app is on screen
         return await HealthExportModel.shared.removeForDeletion()
     }

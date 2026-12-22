@@ -41,6 +41,8 @@ final class HealthExportModel: ObservableObject {
     @Published private(set) var queue = HealthWorkQueue()
     /// How the last removal ended, shown until the switch is turned on again.
     @Published private(set) var removal: HealthRemoval? = nil
+    /// Up to which day entries stay as they are since Delete all my data.
+    @Published private(set) var leftAlone = HealthLeftAlone()
     /// The note about steps, before Apple's sheet until Continue was tapped once. Afterwards the card keeps
     /// the same text behind "About steps in Health".
     @Published var showingStepsNote = false
@@ -64,7 +66,8 @@ final class HealthExportModel: ObservableObject {
     /// What the card shows now.
     func card(now: Date = Date()) -> HealthCard {
         HealthCard.make(available: available, healthSwitch: healthSwitch, sleep: sleepShare, steps: stepsShare,
-                        lastRun: lastRun, work: queue.current, removal: removal, now: now, calendar: .current)
+                        lastRun: lastRun, work: queue.current, removal: removal, leftAlone: leftAlone, now: now,
+                        calendar: .current)
     }
 
     /// Reads again whether Health allows each kind (the person can change it in the Health app at any time).
@@ -72,6 +75,8 @@ final class HealthExportModel: ObservableObject {
         guard let writer else { return }
         sleepShare = Self.share(writer.status(.sleep))
         stepsShare = Self.share(writer.status(.steps))
+        let days = HealthExportRunner.daysLeftAlone()
+        leftAlone = HealthLeftAlone(sleep: days.sleep, steps: days.steps)
     }
 
     private static func share(_ status: HealthShareStatus) -> HealthShare {
@@ -147,6 +152,14 @@ final class HealthExportModel: ObservableObject {
         showingStepsNote = false
         healthSwitch.stepsNoteCancelled()
         saveSwitch()
+    }
+
+    /// Delete all my data, before it touches Health and before it lets the person keep the data: sending is off, and
+    /// that is on the disk when this returns true. Also where Health isn't available now.
+    func turnOffForDeletion() -> Bool {
+        healthSwitch.turnedOff()
+        saveSwitch()
+        return CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     }
 
     private func saveSwitch() {
@@ -280,7 +293,7 @@ final class HealthExportModel: ObservableObject {
         saveSwitch()
         removal = nil
         guard queue.removeRequested() else { return .removal(notStarted) }
-        let result = await removeNow()
+        let result = await removeNow(keepingLastRun: true)
         return result.nothingLeft ? nil : .removal(result)
     }
 
@@ -288,11 +301,12 @@ final class HealthExportModel: ObservableObject {
         Task { await removeNow() }
     }
 
+    /// `keepingLastRun`: a deletion can still end with Keep my data, and then nothing seen in Raavu may be gone.
     @discardableResult
-    private func removeNow() async -> HealthRemoval {
+    private func removeNow(keepingLastRun: Bool = false) async -> HealthRemoval {
         let result = await makeRunner()?.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
-        // Once nothing sent is left, neither is the last run's time.
-        if result.nothingLeft {
+        // After a removal, the last run's time says nothing any more.
+        if !result.failed && !result.olderMayRemain && !keepingLastRun {
             defaults.removeObject(forKey: Key.lastReport)
             lastRun = nil
         }
