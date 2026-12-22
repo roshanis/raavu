@@ -317,6 +317,36 @@ final class PromiseDisplayTests: XCTestCase {
         }
     }
 
+    /// The app was stopped after hiding the entry and before asking for the widget to be drawn, so the old
+    /// scores are still on screen while the entry already matches. The next launch asks once.
+    func test_P2_anEntryHiddenBeforeAStopIsDrawnAtTheNextOpening() {
+        for clockChanged in [false, true] {
+            var refresh = WidgetRefresh()
+            XCTAssertFalse(refresh.published(.unchanged, hidden: true))   // a background launch asks for nothing
+            let opened = refresh.update(foreground: true, hidden: true, clockReload: clockChanged)
+            XCTAssertTrue(opened.publish)
+            XCTAssertFalse(opened.reload)
+            XCTAssertTrue(refresh.published(.unchanged, hidden: true))
+            XCTAssertFalse(refresh.published(.unchanged, hidden: true))   // the summary's own publish
+            XCTAssertFalse(refresh.update(foreground: true, hidden: true, clockReload: false).publish)
+        }
+        // Written or removed at the opening: that one request is enough.
+        for outcome in [WidgetWrite.Outcome.written, .removed] {
+            var refresh = WidgetRefresh()
+            _ = refresh.update(foreground: true, hidden: true, clockReload: false)
+            XCTAssertTrue(refresh.published(outcome, hidden: true))
+            XCTAssertFalse(refresh.published(.unchanged, hidden: true))
+        }
+        // Not hidden and not removed: nothing until the entry is confirmed hidden, then once.
+        var refresh = WidgetRefresh()
+        _ = refresh.update(foreground: true, hidden: true, clockReload: false)
+        XCTAssertFalse(refresh.published(.failed, hidden: true))
+        XCTAssertTrue(refresh.update(foreground: true, hidden: true, clockReload: false).publish)
+        XCTAssertFalse(refresh.published(.failed, hidden: true))
+        XCTAssertTrue(refresh.published(.unchanged, hidden: true))
+        XCTAssertFalse(refresh.published(.unchanged, hidden: true))
+    }
+
     func test_P2_widgetRequestsAfterUnlockAndSuccessfulRecovery() {
         var refresh = WidgetRefresh()
         var clock = WidgetClock(.hours12)

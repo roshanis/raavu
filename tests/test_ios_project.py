@@ -736,7 +736,10 @@ def test_the_widget_reloads_once_after_a_launch():
             < publish.index("WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)"))
     # Only update, publish and Delete all my data can request a timeline.
     assert publisher.count("reloadTimelines(") == 3
-    assert "WidgetCenter.shared.reloadTimelines(" in _body(publisher, "static func removeForDeletion()")
+    # A deletion that couldn't remove the entry must not have the widget draw it anew.
+    gone = [ln.strip() for ln in _body(publisher, "static func removeForDeletion()").strip("{}").splitlines() if ln.strip()]
+    assert gone == ["guard removeEntry() else { return false }",
+                    "WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)", "return true"]
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():

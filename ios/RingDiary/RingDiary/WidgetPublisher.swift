@@ -60,12 +60,12 @@ enum WidgetPublisher {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    /// Delete all my data: removes the entry whatever install wrote it, and draws the widget again without
-    /// numbers. True when the entry is gone.
+    /// Delete all my data: removes the entry whatever install wrote it, and only when it is gone draws the
+    /// widget again, without numbers. True when it is gone; if not, the deletion is tried again.
     static func removeForDeletion() -> Bool {
-        let gone = removeEntry()
+        guard removeEntry() else { return false }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)
-        return gone
+        return true
     }
 
     /// Replaces the entry's bytes, or adds the entry when there is none, with its protection set this once.

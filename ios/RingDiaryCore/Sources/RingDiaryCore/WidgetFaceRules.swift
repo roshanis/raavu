@@ -340,6 +340,9 @@ public enum WidgetWrite {
 public struct WidgetRefresh: Sendable {
     private var firstForeground = true
     private var retry = false
+    /// From the first foreground in Privacy mode until the hidden entry is confirmed. The app may have been
+    /// stopped after hiding the entry and before asking for the widget to be drawn, so it asks once more.
+    private var hiddenRedraw = false
 
     public init() {}
 
@@ -350,6 +353,7 @@ public struct WidgetRefresh: Sendable {
         guard foreground || !firstForeground else { return (false, false) }
         let first = firstForeground
         firstForeground = false
+        if first && hidden { hiddenRedraw = true }
         let publish = foreground && (retry || (first && hidden))
         // A publish handles its own reload. Combine the first unlock and a clock change into one request.
         return (publish, !publish && !hidden && (first || clockReload))
@@ -359,8 +363,11 @@ public struct WidgetRefresh: Sendable {
     /// privacy off needs a reload too, since the phone's clock may have changed while hidden.
     public mutating func published(_ outcome: WidgetWrite.Outcome, hidden: Bool) -> Bool {
         let showingAgain = retry && !hidden && outcome == .unchanged
+        let hiddenBefore = hiddenRedraw && hidden && outcome == .unchanged
+        // After a failed hide the request still waits: no reload may read the old scores.
+        if outcome != .failed { hiddenRedraw = false }
         retry = WidgetWrite.retryOnForeground(outcome)
-        return outcome == .written || outcome == .removed || showingAgain
+        return outcome == .written || outcome == .removed || showingAgain || hiddenBefore
     }
 }
 
