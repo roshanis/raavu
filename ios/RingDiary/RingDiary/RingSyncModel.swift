@@ -118,6 +118,9 @@ final class RingSyncModel: ObservableObject {
     /// When the running sync started (nil once it ended), for the early look at today (`show`).
     private var syncStartedAt: Date?
     @Published private(set) var message: String? = nil
+    /// How the last search for rings, or the last tap on one, ended when it needs saying. Apart from `message`,
+    /// which every sync clears: it stays until the next search or tap.
+    @Published private(set) var choiceMessage: String? = nil
     /// What Settings > Notifications says when a notification was turned on and iOS doesn't allow it.
     @Published private(set) var notificationProblem: String? = nil
     @Published private(set) var importSummary: ImportSummary? = nil
@@ -468,6 +471,7 @@ final class RingSyncModel: ObservableObject {
         candidates = []
         searched = false
         message = nil
+        choiceMessage = nil
         Task {
             do {
                 let found = try await link.scanForCandidates(duration: .seconds(8))
@@ -475,12 +479,12 @@ final class RingSyncModel: ObservableObject {
                 searched = true
                 // Two or more listed rings that could be the chosen one: name them, never guess.
                 if let pin = link.pinnedRing, case .several(let rings) = pin.match(in: found) {
-                    message = RingWording.severalRingsMatch(rings.map(\.name))
+                    choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
                 }
             } catch RingLinkError.bluetoothNotAllowed {
-                message = RingWording.bluetoothNotAllowed
+                choiceMessage = RingWording.bluetoothNotAllowed
             } catch {
-                message = CoreBluetoothLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+                choiceMessage = CoreBluetoothLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
             }
             isFinding = false
             refreshPairing()
@@ -512,6 +516,7 @@ final class RingSyncModel: ObservableObject {
         }
         confirming = nil
         message = nil
+        choiceMessage = nil
         armTimer?.cancel()
         link.cancelPendingConnect()
         isFinding = true
@@ -521,19 +526,24 @@ final class RingSyncModel: ObservableObject {
             MainActor.assumeIsolated { RingSyncModel.shared.tryoutTimeRanOut() }
         }
         tryoutTask = Task {
-            let end = await RingTryout.run(nextPin, link: link, pins: trialPins)
-            tryoutTask = nil
-            isFinding = false
-            connectingTo = nil
-            if end == .reached {
+            let end = await RingTryout.choose(nextPin, link: link, pins: trialPins) {
+                tryoutEnded()
                 keep(candidate, as: nextPin)
-            } else {
-                message = Self.tryoutMessage(end, name: candidate.name, keeping: ringName)
+            }
+            if end != .reached {
+                tryoutEnded()
+                choiceMessage = Self.tryoutMessage(end, name: candidate.name, keeping: ringName)
                 refreshPairing()
                 planAutomaticSync()
             }
             endTryoutTime()   // the first sync has asked for its own by now
         }
+    }
+
+    private func tryoutEnded() {
+        tryoutTask = nil
+        isFinding = false
+        connectingTo = nil
     }
 
     /// The tapped ring answered: it is now the chosen ring, and its first sync takes the open connection over.
@@ -1624,8 +1634,10 @@ final class RingSyncModel: ObservableObject {
     /// says "not known" (or "not allowed"), because making the link just to ask could bring up iOS's
     /// Bluetooth question, which the app asks only when the person chooses a ring.
     func nearbyRange() -> NearbyRange {
-        NearbyRange.decide(notAllowed: CoreBluetoothLink.bluetoothNotAllowed, poweredOn: link?.bluetoothIsPoweredOn,
-                           paired: link?.pinnedRingIsPairedToThisPhone)
+        // While a tapped ring is tried, the link looks for that one: nothing is known about the chosen ring.
+        if connectingTo != nil { return .unknown }
+        return NearbyRange.decide(notAllowed: CoreBluetoothLink.bluetoothNotAllowed, poweredOn: link?.bluetoothIsPoweredOn,
+                                  paired: link?.pinnedRingIsPairedToThisPhone)
     }
 
     /// A page's run has let the ring go: the link is free again. The only place that sets

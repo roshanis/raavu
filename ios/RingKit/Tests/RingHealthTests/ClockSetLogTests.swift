@@ -227,6 +227,14 @@ final class ClockSetLogTests: XCTestCase {
         XCTAssertEqual(set("2026-11-18T07:42:05", -21600).moment, set("2026-11-18T13:42:05", 0).moment)
     }
 
+    /// Upgraded from a version without the log, then flew and chose another ring before the first new clock
+    /// set: the readings from before the flight still get the offset they were taken in.
+    func testChoosingAnotherRingKeepsTheOffsetOfTheReadingsBefore() {
+        let abroad = set("2026-11-20T09:00:00", 3600)
+        let log = ClockSetLog.recording(abroad, to: [], lastSetDay: "2026-11-18", lastSetOffset: -21600)
+        XCTAssertEqual(ClockSetLog.parse(log).map(\.secondsFromGMT), [-21600, 3600])
+    }
+
     func testRecordingSeedsOnlyBeforeTheEntry() {
         let day = "2026-11-18", cst = -21600
         let seed = "2026-11-18T12:00:00|-21600"   // 18:00 UTC

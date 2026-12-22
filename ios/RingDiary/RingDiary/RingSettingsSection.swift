@@ -69,6 +69,12 @@ struct RingSettingsSection: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            // Above the first ring, so it is read before one can be tapped, by eye and with VoiceOver.
+            if !ring.candidates.isEmpty && ring.connectingTo == nil {
+                Text(RingWording.tapYourRing(ring.loggingPrefs))
+                    .font(.footnote)
+                    .foregroundStyle(Ink.secondary)
+            }
             ForEach(ring.candidates) { candidate in
                 Button {
                     ring.choose(candidate)
@@ -86,10 +92,12 @@ struct RingSettingsSection: View {
                 }
                 .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
             }
-            if !ring.candidates.isEmpty && ring.connectingTo == nil {
-                Text(RingWording.tapYourRing)
-                    .font(.footnote)
-                    .foregroundStyle(Ink.secondary)
+            if let message = ring.choiceMessage {
+                Label {
+                    Text(message).foregroundStyle(Status.fairInk)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Status.fair)
+                }
             }
             if ring.searched && ring.candidates.isEmpty {
                 Text(RingWording.nothingFound)

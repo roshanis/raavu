@@ -541,8 +541,12 @@ re-exports nothing; import `RingKit` too).
   `scanForCandidates(duration:)` gives the "choose your ring" list (`RingCandidate`): first the rings iOS
   holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…` or `R1…`, or the pinned
   ring; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
-  (`RingCandidate.merged`). `choose(_:confirmed:)` keeps the `RingPin` in the app's UserDefaults
-  (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
+  (`RingCandidate.merged`). The link saves no choice itself. `RingTryout.choose` puts the
+  tapped ring in a `TrialPinStore`, which the link reads, connects and finds the two services, asks once more
+  whether the try was stopped, and only then calls the app's `keep`, which saves the ring and starts the first
+  sync over the open connection. Any other ending lets the ring go and leaves the saved one. A connection that
+  finishes late for the ring chosen before never counts as the tapped ring's (`LinkTarget`). The `RingPin` is
+  kept in the app's UserDefaults (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
   `peripheralID` only; pins saved earlier, with an address, still decode. `RingPin.choice(_:current:)`
   gives `.pin`, `.cannotPin`, or `.confirm` for a paired ring that is not the pinned ring while the pin
   has an address: it may be someone else's ring, so the app marks it "not the ring you chose before" and

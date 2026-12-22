@@ -1,4 +1,5 @@
 import RingGuard
+import RingKit
 import XCTest
 @testable import RingSync
 
@@ -73,17 +74,98 @@ final class RingTryoutTests: XCTestCase {
         XCTAssertNil(kept.load())
     }
 
-    func test_theFirstSyncTakesTheRingOverAndNothingIsWrittenBefore() async throws {
-        let h = try SyncHarness(build: .owner, marker: .owner)
-        let pins = TrialPinStore(MemoryPinStore())
-        let end = await RingTryout.run(RingPin(address: FakeRing.pinnedRingAddress, peripheralID: FakeRing.pinnedRingID),
-                                       link: h.fake, pins: pins, timeouts: SyncFixture.timeouts)
-        XCTAssertEqual(end, .reached)
-        XCTAssertTrue(h.fake.writes.isEmpty)
-        XCTAssertEqual(h.fake.disconnectCount, 0)
-        let result = await h.engine.run()
-        XCTAssertNil(result.failure)
-        XCTAssertEqual(h.fake.disconnectCount, 1)
+    /// The whole handoff with a ring that behaves as a real one: it is found through the pin the link reads,
+    /// stops advertising once connected, and can't be connected to a second time.
+    @MainActor
+    func test_theFirstSyncTakesTheOpenConnectionOver() async throws {
+        for old in [nil, pin(1)] {
+            let kept = MemoryPinStore(old), pins = TrialPinStore(kept)
+            let next = RingPin(address: FakeRing.pinnedRingAddress, peripheralID: FakeRing.pinnedRingID)
+            let fake = FakeRing(today: SyncFixture.today)
+            let link = OneConnectionLink(fake, pins: pins)
+            var keeps = 0
+            let end = await RingTryout.choose(next, link: link, pins: pins, timeouts: SyncFixture.timeouts) {
+                XCTAssertEqual(kept.load(), old)
+                XCTAssertTrue(fake.writes.isEmpty, "nothing is sent before the ring is kept")
+                keeps += 1
+                pins.keep()
+            }
+            XCTAssertEqual(end, .reached)
+            XCTAssertEqual(keeps, 1)
+            XCTAssertEqual(kept.load(), next)
+            let clock = fake.clock
+            let engine = SyncEngine(link: link, history: try RingHistory.inMemory(), buildMode: .owner, settingsWrites: true,
+                                    markerMode: { .owner }, wallNow: { SyncFixture.wall(after: clock.elapsed) },
+                                    clock: clock, timeouts: SyncFixture.timeouts, onProgress: { _ in })
+            let result = await engine.run()
+            XCTAssertNil(result.failure)
+            XCTAssertEqual(link.connections, 1)
+            XCTAssertEqual(fake.disconnectCount, 1)
+        }
+    }
+
+    /// The app stops the try while its good result is on the way to the main actor.
+    @MainActor
+    func test_aTryStoppedAfterTheRingAnsweredKeepsNothing() async {
+        for old in [nil, pin(1)] {
+            let kept = MemoryPinStore(old), pins = TrialPinStore(kept), next = pin(2)
+            let link = TryoutLink(pins: pins)
+            var keeps = 0
+            let end = await Task {
+                let tried = await RingTryout.run(next, link: link, pins: pins)
+                XCTAssertEqual(tried, .reached)
+                withUnsafeCurrentTask { $0?.cancel() }   // the background time ran out just now
+                return await RingTryout.settle(tried, link: link, pins: pins) { keeps += 1 }
+            }.value
+            XCTAssertEqual(end, .cancelled)
+            XCTAssertEqual(keeps, 0, "no sync and no saved change")
+            XCTAssertEqual(link.calls, ["connect", "discover", "disconnect"])
+            XCTAssertEqual(kept.load(), old)
+            XCTAssertEqual(pins.load(), old)
+        }
+    }
+
+    @MainActor
+    func test_theAppKeepsNothingAfterAFailedTry() async {
+        let kept = MemoryPinStore(pin(1)), pins = TrialPinStore(kept)
+        let link = TryoutLink(pins: pins, failing: "discover", with: .discoveryFailed("x"))
+        let end = await RingTryout.choose(pin(2), link: link, pins: pins) { XCTFail("kept") }
+        XCTAssertEqual(end, .notReached(.discoveryFailed("x")))
+        XCTAssertEqual(kept.load(), pin(1))
+    }
+
+    func test_anEmptyPinSavedDuringATryDoesNotEndIt() {
+        let kept = MemoryPinStore(pin(1)), pins = TrialPinStore(kept)
+        pins.begin(pin(2))
+        pins.save(nil)
+        XCTAssertEqual(pins.load(), pin(2))
+        pins.save(pin(3))
+        XCTAssertEqual(kept.load(), pin(1))
+        pins.drop()
+        XCTAssertEqual(pins.load(), pin(1))
+    }
+
+    /// Ring A's pending connect finishes late, while the tapped ring B is searched for and is not there.
+    func test_aLateConnectionOfTheOldRingIsNotTheTappedRingsAnswer() {
+        let a = pin(1), b = pin(2)
+        for tried in [b, RingPin(address: b.address, peripheralID: nil)] {
+            var target = LinkTarget()
+            target.adopt(a.peripheralID!)
+            XCTAssertEqual(target.connected(a.peripheralID!, searching: false, pending: true), .cameIntoRange)
+            XCTAssertTrue(target.startSearch(for: tried), "A is let go before the wait")
+            XCTAssertEqual(target.connected(a.peripheralID!, searching: true, pending: false), .notWanted)
+            // B turns up after all.
+            target.adopt(b.peripheralID!)
+            XCTAssertEqual(target.connected(a.peripheralID!, searching: true, pending: false), .notWanted)
+            XCTAssertEqual(target.connected(b.peripheralID!, searching: true, pending: false), .reached)
+            XCTAssertEqual(target.connected(b.peripheralID!, searching: false, pending: false), .notWanted)
+        }
+        // The same ring again: its open connection is used.
+        var same = LinkTarget()
+        XCTAssertFalse(same.startSearch(for: a))
+        same.adopt(a.peripheralID!)
+        XCTAssertFalse(same.startSearch(for: a))
+        XCTAssertEqual(same.connected(a.peripheralID!, searching: true, pending: false), .reached)
     }
 
     func test_R3_aCopyOfTheTappedRingIsNotKept() async throws {
@@ -131,4 +213,36 @@ private final class TryoutLink: RingLink, @unchecked Sendable {
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent? { nil }
     func disconnect() async { calls.append("disconnect") }
     func checkSystemHold() async -> Bool { false }
+}
+
+/// The fake ring behind a link that reads its pin from the store the app gives it, as the phone's link does.
+/// Once connected the ring no longer advertises, so a second connection fails.
+private final class OneConnectionLink: RingLink, @unchecked Sendable {
+    let fake: FakeRing
+    let pins: TrialPinStore
+    private var isOpen = false
+    private(set) var connections = 0
+
+    init(_ fake: FakeRing, pins: TrialPinStore) {
+        self.fake = fake
+        self.pins = pins
+    }
+
+    func connect(timeout: Duration) async throws {
+        guard pins.load()?.peripheralID == FakeRing.pinnedRingID else { throw RingLinkError.ringNotFound }
+        if isOpen { return }
+        guard connections == 0 else { throw RingLinkError.ringNotFound }
+        try await fake.connect(timeout: timeout)
+        connections += 1
+        isOpen = true
+    }
+
+    func discover(timeout: Duration) async throws { try await fake.discover(timeout: timeout) }
+    func write(_ request: GuardedWrite) async throws { try await fake.write(request) }
+    func nextEvent(timeout: Duration) async throws -> RingLinkEvent? { try await fake.nextEvent(timeout: timeout) }
+    func disconnect() async {
+        isOpen = false
+        await fake.disconnect()
+    }
+    func checkSystemHold() async -> Bool { await fake.checkSystemHold() }
 }
