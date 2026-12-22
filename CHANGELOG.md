@@ -18,7 +18,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Changed
 
-- Units start as the iPhone's own (issue 178): °F and miles where the phone's measurement system is US, °C and km everywhere else (the UK too, for its °C), until you pick under Ring, Display, Units. A pick made before is kept; a US phone that never picked now shows °F and miles. VoiceOver, the explainers' "Yours" line and a tapped day in the data coverage card say the same unit as the screen. The data coverage card on Trends follows the units, and the explainer cards give temperature differences in both. Stored data, exports and the doctor report are unchanged. (`UnitSystem.phoneDefault`)
+- Units start as the iPhone's own (issue 178): °F and miles where the phone's measurement system is US, °C and km everywhere else (the UK too, for its °C), until you pick under Ring, Display, Units. A pick made before is kept; a US phone that never picked now shows °F and miles. VoiceOver, the explainers' "Yours" line and a tapped day in the data coverage card say the same unit as the screen. When the phone's units change while Raavu is open, the screen, an open card and typed text stay as they are. The data coverage card on Trends follows the units, and the explainer cards give temperature differences in both. Stored data, exports and the doctor report are unchanged. (`UnitSystem.phoneDefault`)
 
 ### Fixed
 

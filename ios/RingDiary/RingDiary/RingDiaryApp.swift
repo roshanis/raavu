@@ -12,8 +12,9 @@ struct RingDiaryApp: App {
     /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
-    /// The phone's own units. When they change while the app is suspended, the screens are made again, because each
-    /// keeps the default it was first made with. Only for someone who never picked units would it show.
+    /// The person's pick of units; nil until they pick.
+    @AppStorage(UnitSystem.storageKey) private var pickedUnits: String?
+    /// The phone's own units, looked at again on coming back: they count while nothing is picked.
     @State private var phoneUnits = UnitSystem.phoneDefault
 
     init() {
@@ -25,7 +26,7 @@ struct RingDiaryApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .id(phoneUnits)
+                .environment(\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))
                 .environmentObject(model)
                 .environmentObject(ring)
                 .environmentObject(health)
@@ -40,6 +41,19 @@ struct RingDiaryApp: App {
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
             await RingSyncModel.shared.backgroundRefresh()
         }
+    }
+}
+
+private struct UnitsKey: EnvironmentKey {
+    static let defaultValue = UnitSystem.metric
+}
+
+extension EnvironmentValues {
+    /// The units on screen, worked out in one place (RingDiaryApp) and handed to every screen and sheet, so a
+    /// change of the phone's units reaches them all without making a screen again.
+    var units: UnitSystem {
+        get { self[UnitsKey.self] }
+        set { self[UnitsKey.self] = newValue }
     }
 }
 

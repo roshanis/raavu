@@ -21,7 +21,8 @@ struct RingScreen: View {
     /// The open picker is for one backup file to restore from, not for a folder.
     @State var pickerIsForRestore = false
     @State var scrolled = false
-    @AppStorage(UnitSystem.storageKey) private var unitSystemRaw = UnitSystem.phoneDefault.rawValue
+    @Environment(\.units) private var unitSystem
+    @AppStorage(UnitSystem.storageKey) private var pickedUnits: String?
     @AppStorage(DisplayPreferences.compactDashboardKey) private var compactDashboard = false
     @AppStorage(CardFolding.enabledKey) private var foldCards = true
     @AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false
@@ -105,8 +106,8 @@ struct RingScreen: View {
 
                     Section {
                         // The units in use, so one row is always picked; written only when the person picks.
-                        Picker("Units", selection: Binding(get: { UnitSystem.from(raw: unitSystemRaw).rawValue },
-                                                           set: { unitSystemRaw = $0 })) {
+                        Picker("Units", selection: Binding(get: { unitSystem.rawValue },
+                                                           set: { pickedUnits = $0 })) {
                             ForEach(UnitSystem.allCases, id: \.rawValue) { unit in
                                 Text(unit.label).tag(unit.rawValue)
                             }

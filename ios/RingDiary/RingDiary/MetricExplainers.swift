@@ -398,6 +398,8 @@ enum ExplainerText {
 struct ExplainerRequest: Identifiable {
     let explainer: Explainer
     var current: String? = nil
+    /// Opened from a vital: worded by the card, so an open card follows a change of units.
+    var vital: VitalBlock? = nil
 
     var id: String { explainer.id }
 }
@@ -408,6 +410,8 @@ struct ExplainerRequest: Identifiable {
 struct ExplainerCard: View {
     let explainer: Explainer
     var current: String? = nil
+    var vital: VitalBlock? = nil
+    @Environment(\.units) private var unitSystem
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .title3) private var dot: CGFloat = 12
 
@@ -416,7 +420,7 @@ struct ExplainerCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 header(content.title)
-                if let current, !current.isEmpty {
+                if let current = vital?.spoken(unitSystem) ?? current, !current.isEmpty {
                     yours(current)
                 }
                 ForEach(content.sections) { section in
