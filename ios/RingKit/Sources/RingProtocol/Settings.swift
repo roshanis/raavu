@@ -155,12 +155,34 @@ public struct SettingsProfile: Hashable, Sendable {
     public func unconfirmed(by readings: [RingSetting]) -> [RingSetting] {
         settings.filter { !readings.contains($0) }
     }
+}
 
-    /// Whether the ring counts as having this profile after a sync that read `readings` (some, not none). `before`:
-    /// it did already. Then a setting that wasn't read, because the sync was cut short, takes nothing back; one that
-    /// was read with another value does.
-    public func isConfirmed(by readings: [RingSetting], before: Bool) -> Bool {
-        let open = unconfirmed(by: readings)
-        return open.isEmpty || before && open.allSatisfy { setting in !readings.contains { $0.kind == setting.kind } }
+/// What the phone keeps of the ring's settings between syncs: two answers to two questions, so that one can't stand
+/// in for the other.
+public struct SettingsKnown: Equatable, Sendable {
+    /// Whether the ring confirmed the whole profile, for the screens; nil before any reading. A later sync cut short
+    /// takes nothing back; a setting read with another value does.
+    public private(set) var confirmed: Bool?
+    /// The newest reading didn't get to every setting, so one of those may have changed on the ring.
+    public private(set) var unread: Bool
+
+    public init(confirmed: Bool? = nil, unread: Bool = false) {
+        self.confirmed = confirmed
+        self.unread = unread
+    }
+
+    /// Takes what a sync read. A sync that read no setting says nothing.
+    public mutating func take(_ readings: [RingSetting], for profile: SettingsProfile) {
+        guard !readings.isEmpty else { return }
+        let open = profile.unconfirmed(by: readings)
+        let missing = open.filter { setting in !readings.contains { $0.kind == setting.kind } }
+        unread = !missing.isEmpty
+        confirmed = open.isEmpty || confirmed == true && missing.count == open.count
+    }
+
+    /// The profile the next whole sync gets: until the ring confirmed it, and also after a reading cut short, so a
+    /// setting that changed is put right by the sync that finds it. The engine writes only what it reads as different.
+    public func toPass(_ profile: SettingsProfile) -> SettingsProfile? {
+        confirmed == true && !unread ? nil : profile
     }
 }

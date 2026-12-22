@@ -226,6 +226,7 @@ final class RingSyncModel: ObservableObject {
         static let setupStep = "ringsync.setup-step"
         static let loggingSummary = "ringsync.logging-summary"
         static let loggingIsOn = "ringsync.logging-is-on"
+        static let loggingUnread = "ringsync.logging-unread"
         static let loggingPrefs = "ringsync.logging-prefs"
         /// The last week end ("2026-11-15") whose summary was ready, and the last one the card showed.
         static let weekSettled = "ringsync.week-settled"
@@ -659,7 +660,13 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.lastSync)
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
+        defaults.removeObject(forKey: Key.loggingUnread)
         PhoneRingStore.forgetClockSet()
+    }
+
+    /// What is kept of the ring's settings, as the last sync that read them left it.
+    private var loggingKnown: SettingsKnown {
+        SettingsKnown(confirmed: loggingIsOn, unread: defaults.bool(forKey: Key.loggingUnread))
     }
 
     /// The person said no to the question before choosing a ring: the chosen ring stays.
@@ -853,10 +860,10 @@ final class RingSyncModel: ObservableObject {
             : Self.syncScope(scope)
         // Overnight logging is on by default (the owner's choice, 2026-11-21): every whole sync passes the
         // logging profile until a sync has read the ring's settings and found them all as the profile wants,
-        // and again once a read finds them changed. The engine reads the settings first and writes only the
+        // and again once a read finds them changed or was cut short (`SettingsKnown`). The engine reads the settings first and writes only the
         // ones that differ, then reads each back (`SyncEngine.applyProfile`). Steps-only syncs never write.
         let writeProfile: SettingsProfile? = stepsOnly ? nil
-            : (profile ?? (loggingIsOn == true ? nil : desiredLoggingProfile))
+            : (profile ?? loggingKnown.toPass(desiredLoggingProfile))
         syncIsStepsOnly = stepsOnly
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
@@ -1015,7 +1022,9 @@ final class RingSyncModel: ObservableObject {
         syncProblem = problem
         // The logging settings the ring reported (after any writes the sync made).
         if !result.settings.isEmpty {
-            let isOn = desiredLoggingProfile.isConfirmed(by: result.settings, before: loggingIsOn == true)
+            var known = loggingKnown
+            known.take(result.settings, for: desiredLoggingProfile)
+            let isOn = known.confirmed == true
             // Cut short, a read says nothing new about the settings it didn't get to: their words stay as well.
             if !isOn || desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty {
                 loggingSummary = Self.loggingWords(result.settings)
@@ -1023,6 +1032,7 @@ final class RingSyncModel: ObservableObject {
             }
             loggingIsOn = isOn
             defaults.set(isOn, forKey: Key.loggingIsOn)
+            defaults.set(known.unread, forKey: Key.loggingUnread)
         }
         if loggingAsked {
             if result.settings.isEmpty {
