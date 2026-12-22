@@ -86,6 +86,12 @@ public struct SQLiteError: Error, CustomStringConvertible, Equatable {
     public static let transactionLost = SQLiteError(code: SQLITE_ABORT,
                                                     message: "the enclosing transaction was rolled back")
 
+    /// The file is no database, a damaged one, or one without what was asked for: no later try would read it.
+    public var saysNoLaterTryHelps: Bool { [SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_FORMAT].contains(code & 0xFF) }
+
+    /// A reader can't put right what a stopped write left behind; a connection that may write can.
+    public var asksForAWriter: Bool { [SQLITE_READONLY, SQLITE_CANTOPEN].contains(code & 0xFF) }
+
     /// Whether this error says the enclosing transaction is gone.
     public var isTransactionLost: Bool { self == SQLiteError.transactionLost }
 }
