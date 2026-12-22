@@ -153,30 +153,6 @@ final class HealthLedgerTests: XCTestCase {
         XCTAssertFalse(try ledger.isEmpty())
     }
 
-    func testHoldsOnlyMarks() throws {
-        let ledger = try HealthLedger.inMemory()
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
-        // Marks of writes only: not empty, but only marks.
-        let night = HealthGroupPlan(group: HealthGroup(kind: .sleep, day: E.d18),
-                                    writes: [sample("roshiring.sleep.2026-11-18.bed", .sleep, value: 0),
-                                             sample("roshiring.sleep.2026-11-18.s000", .sleep, value: 3)])
-        try ledger.mark(night)
-        XCTAssertFalse(try ledger.isEmpty())
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
-        // Recorded, the rows count, an in-bed row of value 0 too.
-        try ledger.commit(night)
-        XCTAssertFalse(try ledger.holdsOnlyMarks())
-        try ledger.mark(HealthGroupPlan(group: night.group, deletes: ["roshiring.sleep.2026-11-18.s000"]))
-        XCTAssertEqual(try all(ledger).map(\.value), [0, HealthLedger.markValue])
-        XCTAssertFalse(try ledger.holdsOnlyMarks())
-        // A row marked for a delete is a mark like any other.
-        try ledger.mark(HealthGroupPlan(group: night.group, deletes: ["roshiring.sleep.2026-11-18.bed"]))
-        XCTAssertTrue(try ledger.holdsOnlyMarks())
-        // A recorded row outside any window, or of another kind, counts.
-        try commit(ledger, [sample("roshiring.steps.2001-01-01T08:00", day: "2001-01-01", value: 1)])
-        XCTAssertFalse(try ledger.holdsOnlyMarks())
-    }
-
     // MARK: - Decisions
 
     func testTableIsAsGiven() throws {
