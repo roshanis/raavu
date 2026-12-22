@@ -37,44 +37,71 @@ def test_every_place_the_app_stores_something_is_covered():
         for place in ("documentDirectory", "cachesDirectory", "libraryDirectory", "NSHomeDirectory",
                       "containerURL(forSecurityApplicationGroup", "NSUbiquitousKeyValueStore", "suiteName:"):
             assert place not in code, f"{path.name}: {place}"
-        # Application Support: only the folder "Ring", and the deletion's own mark.
-        for match in re.finditer(r"\.applicationSupportDirectory", code):
-            after = code[match.start():match.start() + 300]
-            assert 'appendingPathComponent("Ring", isDirectory: true)' in after or path.name == "DeleteAllRun.swift", path.name
+        # Application Support: only the folder "Ring", the deletion's marks and the note of what stays in Health.
+        assert "applicationSupportDirectory" not in code or path.name == "RingFolder.swift", path.name
+        for match in re.finditer(r"RingFolder\.support\b[^\n]*", code):
+            assert "DeleteAllFlow(" in code[match.start() - 40:match.start()] or "keptFileName" in match[0], path.name
     # Keychain: the widget's entry (deleted) and the backup keys (kept, and the page says so).
     adds = sorted(path.name for path, code in _sources() if "SecItemAdd(" in code)
     assert adds == ["BackupKeychain.swift", "WidgetPublisher.swift"]
 
 
 def test_the_pass_covers_files_copies_settings_widget_and_notifications():
-    run = _function(_code(APP / "DeleteAllRun.swift"), "private func deleteEverything()")
-    steps = ["RingFolder.url()", "DeleteAllData.removeFolder(folder)", "FileManager.default.temporaryDirectory",
-             "WidgetPublisher.removeForDeletion()", "removeAllPendingNotificationRequests()",
-             "removeAllDeliveredNotifications()", "DeleteAllData.removeSettings(domain: domain)", "state = .after("]
+    worker = _code(APP / "DeleteAllRun.swift")
+    run = _function(worker, "func erase() async")
+    # The gate first, then the note of what stays in Health before the ledger goes, and the settings last.
+    steps = ["DataGate.shared.set(shut: true)", "HealthExportRunner.noteWhatStaysInHealth()",
+             "DeleteAllData.removeFolder(RingFolder.path)", "FileManager.default.temporaryDirectory",
+             "WidgetPublisher.removeForDeletion()", "Self.removeNotifications()",
+             "DeleteAllData.removeSettings(domain: domain)", "CFPreferencesAppSynchronize("]
     at = [run.index(step) for step in steps]
     assert at == sorted(at)
     assert "BackupKeychain" not in run and "backups" not in run
+    notes = _function(worker, "private static func removeNotifications() async")
+    assert notes.index("removeAllPendingNotificationRequests()") < notes.index("pendingNotificationRequests().count")
+    assert notes.index("removeAllDeliveredNotifications()") < notes.index("deliveredNotifications().count")
+    # Looking where the folder is makes nothing, so a full disk can't stop a deletion.
+    folder = _code(APP / "RingFolder.swift")
+    assert "create" not in folder[:folder.index("static func url() throws")]
 
 
-def test_nothing_is_deleted_before_the_yes_and_the_mark():
-    start = _function(_code(APP / "DeleteAllRun.swift"), "func start(removeFromHealth: Bool) async")
-    steps = ["busyForDeletion", "state = .working", "Self.confirmed()", "removeForDeletion()", "mark.set()",
-             "closeForDeletion()", "deleteEverything()"]
-    at = [start.index(step) for step in steps]
-    assert at == sorted(at)
+def test_the_yes_comes_from_the_confirmation_only():
     page = _code(APP / "DeleteAllPage.swift")
     assert page.count("run.start(") == 1
     assert "run.start(" in page[page.index(".confirmationDialog("):]
+
+
+def test_running_plans_are_stopped_and_waited_for_and_none_adds_anything_after():
+    ring = _code(APP / "RingSyncModel.swift")
+    close = _function(ring, "func closeForDeletion() async")
+    running = re.search(r"let running = \[([^\]]*)\]", close)[1]
+    assert running == "startTask, reminderPlan, weekPlan, expiryPlan, driftTask"
+    assert close.index("task?.cancel()") < close.index("await task?.value")
+    # Every notification is added in one of those tasks, right after a look at its cancellation.
+    adds = [m.start() for m in re.finditer(r"await center\.add\(", ring)]
+    assert len(adds) == 4 == len(re.findall(r"\bcenter\.add\(|\.add\(request\)", ring))
+    for at in adds:
+        opened = max(ring.rfind(f"{name} = Task {{", 0, at) for name in running.split(", "))
+        assert opened > 0 and "Task.isCancelled" in ring[opened:at]
+    # A permission question answered during a deletion saves nothing.
+    for m in re.finditer(r"requestAuthorization\(options: \[\.alert, \.sound\]\)\) \?\? false\n", ring):
+        assert ring[m.end():].lstrip().startswith("guard !DeleteAllRun.shared.blocksWork else { return }")
 
 
 def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     ring = _code(APP / "RingSyncModel.swift")
     for opener in ("func start()", "private func openStoreIfNeeded()", "func appBecameActive()",
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
-                   "private func publishWidget()"):
+                   "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac()",
+                   "func restorePhoneBackup(", "func startNearby() async", "func runGestureTest() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
     assert "DeleteAllRun.shared.blocksWork" in _function(health, "func trigger(_ trigger: HealthTrigger)")
+    assert "aTestIsRunning" in ring[ring.index("var busyForDeletion"):][:200]
+    summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
+    for code, opener in ((summary, "func reload("), (summary, "private func apply("), (summary, "func usePickedFolder("),
+                         (days, "private func recordRevision(")):
+        assert "DeleteAllRun.shared.blocksWork" in _function(code, opener), opener
     app = _code(APP / "RingDiaryApp.swift")
     root = _function(app, "struct RingDiaryApp: App")
     # The models read files and settings when they are made: the App itself holds none of them.
@@ -83,13 +110,15 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     assert first.index("blocksWork") < first.index("RingSyncModel.shared.start()")
     refresh = root[root.index(".backgroundTask("):]
     assert refresh.index("blocksWork") < refresh.index("backgroundRefresh()")
+    # Nothing on the screens can be tapped while Face ID is asked.
+    assert root.index("AppWithData()") < root.index(".disabled(deletion.blocksWork)") < root.index(".overlay {")
     assert root.index("deletion.state.hidesApp") < root.index("DeleteAllScreen(") < root.index("AppWithData()")
 
 
 def test_face_id_has_its_text_and_a_failed_question_means_no():
     info = plistlib.loads((IOS / "RingDiary" / "Config" / "Info.plist").read_bytes())
     assert info["NSFaceIDUsageDescription"] == "Raavu asks for Face ID before it deletes all your data."
-    asked = _function(_code(APP / "DeleteAllRun.swift"), "static func confirmed() async -> Bool")
+    asked = _function(_code(APP / "DeleteAllRun.swift"), "nonisolated func confirmed() async -> Bool")
     assert "return error?.code == LAError.passcodeNotSet.rawValue" in asked
 
 
@@ -97,4 +126,8 @@ def test_docs_name_the_page():
     for doc in ("README.md", "docs/PRIVACY.md", "docs/IPHONE.md"):
         assert "Delete all my data" in (ROOT / doc).read_text(encoding="utf-8"), doc
     privacy = (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
-    assert "`Library/Application Support/delete-all-confirmed`" in privacy
+    for name in ("delete-all-confirmed", "delete-all-health", "health-kept.json"):
+        assert f"`Library/Application Support/{name}`" in privacy, name
+    assert "Delete all my data deletes it too" in privacy
+    for word in ("contributors", "week.more"):
+        assert word in privacy, word

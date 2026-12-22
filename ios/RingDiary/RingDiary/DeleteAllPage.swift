@@ -90,7 +90,7 @@ struct DeleteAllPage: View {
     }
 }
 
-/// The only screen while a deletion is finished, has failed, or waits for the app to be closed.
+/// The only screen while a deletion runs, is finished, needs an answer, has failed, or waits for the app to be closed.
 struct DeleteAllScreen: View {
     @ObservedObject var run: DeleteAllRun
     @Environment(\.scenePhase) private var scenePhase
@@ -99,17 +99,36 @@ struct DeleteAllScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 switch run.state {
-                case .none, .working, .finishing:
+                case .none, .working, .erasing:
+                    heading(DeleteAllWording.working)
+                    ProgressView()
+                case .finishing:
                     heading(DeleteAllWording.finishingTitle)
                     ProgressView()
+                case .removingFromHealth:
+                    heading(DeleteAllWording.healthRemoving)
+                    Text(DeleteAllWording.healthKeepsData)
+                    ProgressView()
+                case .unknown:
+                    heading(DeleteAllWording.unknownTitle)
+                    Text(DeleteAllWording.unknownBody)
+                    tryAgain
+                case .healthLeft(let left):
+                    heading(DeleteAllWording.healthTitle)
+                    Text(DeleteAllWording.healthBody(left))
+                    Text(DeleteAllWording.healthByHand)
+                    tryAgain
+                    Button(DeleteAllWording.keepData) { run.keepData() }
+                        .buttonStyle(.bordered)
+                    Button(DeleteAllWording.deleteHere, role: .destructive) { Task { await run.deleteOnPhoneOnly() } }
+                        .buttonStyle(.bordered)
                 case .closeRaavu:
                     heading(DeleteAllWording.doneTitle)
                     Text(DeleteAllWording.doneBody)
                 case .failed(let left):
                     heading(DeleteAllWording.failedTitle)
                     Text(DeleteAllWording.failedBody(left))
-                    Button(DeleteAllWording.tryAgain) { run.finish() }
-                        .buttonStyle(.bordered)
+                    tryAgain
                 }
             }
             .font(DashFont.body)
@@ -120,8 +139,13 @@ struct DeleteAllScreen: View {
         .background(Surface.page)
         // On screen means the phone is unlocked, so the settings and the keychain can be reached.
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active, run.state == .finishing { run.finish() }
+            if phase == .active, run.state == .finishing || run.state == .unknown { Task { await run.retry() } }
         }
+    }
+
+    private var tryAgain: some View {
+        Button(DeleteAllWording.tryAgain) { Task { await run.retry() } }
+            .buttonStyle(.bordered)
     }
 
     private func heading(_ text: String) -> some View {

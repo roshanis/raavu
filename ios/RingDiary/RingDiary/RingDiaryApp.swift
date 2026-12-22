@@ -23,7 +23,12 @@ struct RingDiaryApp: App {
             if deletion.state.hidesApp {
                 DeleteAllScreen(run: deletion)
             } else {
+                // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
+                // deletion would take along.
                 AppWithData()
+                    .disabled(deletion.blocksWork)
+                    .accessibilityHidden(deletion.blocksWork)
+                    .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
             }
         }
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {

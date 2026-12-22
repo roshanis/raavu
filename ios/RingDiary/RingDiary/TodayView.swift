@@ -1326,12 +1326,7 @@ private struct DailyTimelineCard: View {
 
 private enum MorningCheckInStore {
     static func url() throws -> URL {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        return dir.appendingPathComponent(MorningCheckInFile.name)
+        try RingFolder.file(MorningCheckInFile.name)
     }
 
     static func read() -> MorningCheckInFile.Contents {

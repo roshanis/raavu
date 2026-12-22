@@ -111,6 +111,7 @@ final class SummaryModel: ObservableObject {
 
     /// Called with the folder the person picked in the Files sheet.
     func usePickedFolder(_ url: URL) {
+        guard !DeleteAllRun.shared.blocksWork else { return }
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -130,7 +131,7 @@ final class SummaryModel: ObservableObject {
     /// Read today.json again. A read already running is left alone, unless `force` (a new folder
     /// was picked): then a new read starts and the older one's result is dropped.
     func reload(force: Bool = false) {
-        guard !isDemo, let bookmark = defaults.data(forKey: bookmarkKey) else { return }
+        guard !isDemo, !DeleteAllRun.shared.blocksWork, let bookmark = defaults.data(forKey: bookmarkKey) else { return }
         if state == .loading && !force { return }
         generation += 1
         let gen = generation
@@ -148,6 +149,12 @@ final class SummaryModel: ObservableObject {
 
     private func apply(_ result: ReadResult, generation gen: Int, bookmark: Data) {
         guard gen == generation else { return }
+        // Read before a deletion began: nothing of it is kept again. If there was no deletion after all, the next
+        // time the app comes to the front reads it again.
+        guard !DeleteAllRun.shared.blocksWork else {
+            state = .idle
+            return
+        }
         // A refreshed bookmark replaces the saved one only if that is still the one this read used.
         if let fresh = result.freshBookmark, defaults.data(forKey: bookmarkKey) == bookmark {
             defaults.set(fresh, forKey: bookmarkKey)

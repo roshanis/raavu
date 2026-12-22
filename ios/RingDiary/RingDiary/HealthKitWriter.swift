@@ -53,13 +53,14 @@ final class HealthKitWriter: HealthWriting, @unchecked Sendable {
 
     /// Deletes every sample of `kind` that this app saved: chosen by their source, this app
     /// (`HKSource.default()`). If that delete fails or finds nothing, the samples are chosen by `knownIDs`
-    /// instead (every identifier in the ledger and every one the window's groups can have).
+    /// instead (every identifier in the ledger and every one the window's groups can have); after a failure that
+    /// may leave older entries behind, so it throws `HealthRemovedByIDOnly`.
     func deleteAllFromThisApp(_ kind: HealthKind, knownIDs: [String]) async throws -> Int {
         let bySource: Int
         do {
             bySource = try await deleteMatching(kind, HKQuery.predicateForObjects(from: HKSource.default()))
         } catch {
-            return try await delete(syncIDs: knownIDs, kind: kind)
+            throw HealthRemovedByIDOnly(removed: try await delete(syncIDs: knownIDs, kind: kind))
         }
         if bySource > 0 { return bySource }
         return try await delete(syncIDs: knownIDs, kind: kind)

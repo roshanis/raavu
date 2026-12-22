@@ -145,9 +145,7 @@ def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
     card = _card()
     # The folder ring.db is in, made as ring.db's is.
     store = card[card.index("enum DayTagStore"):card.index("struct DailyTagsCard")]
-    assert ".applicationSupportDirectory" in store and 'appendingPathComponent("Ring", isDirectory: true)' in store
-    assert "FileProtectionType.completeUntilFirstUserAuthentication" in store
-    assert "appendingPathComponent(DayTagFile.name)" in store
+    assert "try RingFolder.file(DayTagFile.name)" in store
     # Never the settings storage: not in the card, and no line of the app that uses the settings storage
     # mentions a tag.
     for word in ("UserDefaults", "@AppStorage", "@SceneStorage", "JSONEncoder"):
@@ -162,10 +160,9 @@ def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
 def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     card = _card()
     assert card.count("DayTagFile.save(") == 1
-    # No other write: the folder is made only by DayTagStore.url, as ring.db's is.
-    for word in (".write(", "FileHandle", "createFile", "removeItem", "moveItem", "copyItem"):
+    # No other write: the folder is made only by RingFolder, as ring.db's is.
+    for word in (".write(", "createDirectory(", "FileHandle", "createFile", "removeItem", "moveItem", "copyItem"):
         assert word not in card, word
-    assert card.count("createDirectory(") == 1
     # The card draws the tags in the order of TagKind, never sorted.
     assert "ForEach(TagKind.allCases, id: \\.self)" in card
     assert ".sorted" not in card and "sorted(" not in card

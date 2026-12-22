@@ -1801,12 +1801,7 @@ struct ThroughTheDayCard: View {
 /// is, protected until the phone is first unlocked after a restart.
 enum DayTagStore {
     static func url() throws -> URL {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        return dir.appendingPathComponent(DayTagFile.name)
+        try RingFolder.file(DayTagFile.name)
     }
 
     static func read() -> DayTagFile.Contents {

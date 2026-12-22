@@ -59,10 +59,19 @@ public struct HealthRemoval: Equatable, Sendable {
     public var removed: Int
     /// A delete or a ledger change failed.
     public var failed: Bool
+    /// Sent, and still in Health, because Health no longer lets Raavu remove them.
+    public var refusedSleep: Bool
+    public var refusedSteps: Bool
+    /// Only the entries Raavu has a record of could be removed.
+    public var olderMayRemain: Bool
 
-    public init(removed: Int, failed: Bool) {
+    public init(removed: Int, failed: Bool, refusedSleep: Bool = false, refusedSteps: Bool = false,
+                olderMayRemain: Bool = false) {
         self.removed = removed
         self.failed = failed
+        self.refusedSleep = refusedSleep
+        self.refusedSteps = refusedSteps
+        self.olderMayRemain = olderMayRemain
     }
 }
 
