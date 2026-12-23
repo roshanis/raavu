@@ -590,7 +590,7 @@ final class RingSyncModel: ObservableObject {
 
     /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and
     /// starts the first sync over the same connection. Until then the ring chosen before stays, with all that
-    /// is known about it; a ring that can't be reached leaves everything as it was and says so. A paired ring
+    /// is known about it; a ring that can't be reached leaves everything as it was and says so. A ring
     /// that can't be shown to be the ring chosen before is tried only with `confirmed`; without it the Ring
     /// tab asks first.
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
@@ -721,14 +721,16 @@ final class RingSyncModel: ObservableObject {
         confirming = nil
     }
 
-    /// Choose my ring's mark for a ring paired to this phone that can't be shown to be the ring chosen before.
-    func isNotTheChosenRing(_ candidate: RingCandidate) -> Bool {
-        RingPin.needsConfirmation(candidate, current: pinStore.load())
+    /// Whether a listed ring is known to be the ring chosen before; nil when none was.
+    func isChosenRing(_ candidate: RingCandidate) -> Bool? {
+        pinStore.load().map { !RingPin.needsConfirmation(candidate, current: $0) }
     }
 
-    /// Whether a listed ring can't be chosen yet: no ring is chosen, and another one in the list reads the same.
+    /// Whether a listed ring can't be chosen yet: another one in the list reads the same, and neither is known to be
+    /// the ring chosen before.
     func mustBeAlone(_ candidate: RingCandidate) -> Bool {
-        FirstSetup.mustBeAlone(candidate.name, among: candidates.map(\.name), ringChosen: pinStore.load() != nil)
+        guard isChosenRing(candidate) != true else { return false }
+        return FirstSetup.mustBeAlone(candidate.name, among: candidates.filter { isChosenRing($0) != true }.map(\.name))
     }
 
     func forgetRing() {

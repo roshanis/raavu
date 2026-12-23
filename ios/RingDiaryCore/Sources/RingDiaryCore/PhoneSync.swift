@@ -751,13 +751,17 @@ extension RingWording {
     /// The ring section's line for the chosen ring when iOS has it paired to this phone: the normal state
     /// once the ring has paired with the phone, as it did with the Mac.
     public static let pairedToThisPhone = "Paired to this iPhone"
-    /// Choose my ring's line for a ring paired to this phone that can't be shown to be the ring chosen
-    /// before (it may be someone else's ring).
-    public static let pairedNotChosenBefore = "Paired to this iPhone · not the ring you chose before"
-    /// The question before such a ring replaces the chosen one.
+    /// Choose my ring's line under a ring: whether it is paired, and whether it is known to be the ring chosen before
+    /// (`chosen`, nil when none was). One that isn't may still be it, so the line doesn't rule that out.
+    public static func candidateNote(paired: Bool, chosen: Bool?) -> String? {
+        let known = chosen.map { $0 ? "the ring you chose before" : "may not be the ring you chose before" }
+        guard paired else { return known.map { $0.prefix(1).uppercased() + $0.dropFirst() } }
+        return [pairedToThisPhone, known].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// The question before a ring that isn't known to be the chosen one replaces it.
     public static let confirmOtherRingTitle = "Use this ring?"
     public static let confirmOtherRing =
-        "This ring is paired to this iPhone, but Raavu can't tell whether it's the ring you chose before. It may be someone else's ring. Choose it only if it's the ring you wear."
+        "Raavu can't tell whether this is the ring you chose before. It may be someone else's ring. Choose it only if it's the ring you wear."
     public static let useThisRing = "Use this ring"
     /// Shown when another ring is paired to this phone and the chosen ring was not reached. The only sync
     /// problem line that mentions Forget: the ring the person chose, paired to this phone, is normal. It

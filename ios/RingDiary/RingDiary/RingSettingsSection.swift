@@ -12,9 +12,7 @@ struct RingCandidateLabel: View {
         VStack(alignment: .leading, spacing: 2) {
             Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
                 .foregroundStyle(ring.mustBeAlone(candidate) ? Ink.secondary : Ink.primary)
-            if candidate.pairedToThisPhone {
-                note(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore : RingWording.pairedToThisPhone)
-            }
+            if let line = RingWording.candidateNote(paired: candidate.pairedToThisPhone, chosen: ring.isChosenRing(candidate)) { note(line) }
             if ring.mustBeAlone(candidate) { note(FirstSetup.looksTheSame) }
             if let line = FirstSetup.modelNote(candidate.name) { note(line) }
         }
@@ -27,8 +25,8 @@ struct RingCandidateLabel: View {
 
 /// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
 /// Rings are listed by name only; a
-/// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal, unless it can't
-/// be shown to be the ring chosen before: then it is marked so, and choosing it asks first. Only the
+/// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal. Once a ring is chosen,
+/// each row says whether it is that ring; one that may not be is asked about first. Only the
 /// views changed in the design pass: every button calls the same RingSyncModel action as before.
 struct RingSettingsSection: View {
     @EnvironmentObject var ring: RingSyncModel
@@ -96,7 +94,7 @@ struct RingSettingsSection: View {
                 Text(RingWording.tapYourRing(ring.loggingPrefs))
                     .font(.footnote)
                     .foregroundStyle(Ink.secondary)
-                if FirstSetup.sameNames(ring.candidates.map(\.name)) {
+                if ring.candidates.contains(where: { ring.mustBeAlone($0) }) {
                     Text(FirstSetup.sameNamesNote)
                         .font(.footnote)
                         .foregroundStyle(Ink.primary)

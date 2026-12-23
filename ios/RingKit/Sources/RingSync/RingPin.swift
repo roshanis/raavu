@@ -101,6 +101,11 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
         return name == "COLMI Ring" || ["COLMI Ring ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
     }
 
+    /// A name iOS gives as blank is no name: what the ring advertised then counts.
+    private static func given(_ name: String?) -> String? {
+        name?.contains { !$0.isWhitespace } == true ? name : nil
+    }
+
     /// The rings iOS holds connected to this phone, for Choose my ring: the pinned ring whatever its name, those
     /// `canBeListed` by name, and those whose ring advertisement (`advertising`) was seen in the same search. Without
     /// the last, a ring iOS took over during the search under another name would be listed as not paired, and
@@ -108,7 +113,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
     public static func paired(held: [HeldPeripheral], advertising: [RingCandidate], pinID: UUID?) -> [RingCandidate] {
         held.compactMap { ring in
             let seen = advertising.first { $0.peripheralID == ring.id }
-            let name = ring.name ?? seen?.name
+            let name = given(ring.name) ?? seen?.name
             guard ring.id == pinID || seen != nil || canBeListed(name: name) else { return nil }
             return RingCandidate(peripheralID: ring.id, address: nil, name: name, rssi: 0, pairedToThisPhone: true)
         }
@@ -125,7 +130,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
             seen.insert(ring.peripheralID)
             let advertised = advertising.first { $0.peripheralID == ring.peripheralID }
             out.append(RingCandidate(peripheralID: ring.peripheralID, address: advertised?.address ?? ring.address,
-                                     name: ring.name ?? advertised?.name, rssi: advertised?.rssi ?? ring.rssi,
+                                     name: given(ring.name) ?? advertised?.name, rssi: advertised?.rssi ?? ring.rssi,
                                      pairedToThisPhone: true))
         }
         // CoreBluetooth reports 127 (or non-negative values) when scan RSSI is unavailable: sort those
@@ -143,7 +148,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
 public enum RingChoice: Equatable, Sendable {
     /// Keep this pin.
     case pin(RingPin)
-    /// A ring paired to this phone that cannot be shown to be the ring chosen before: keep this pin only
+    /// A ring that cannot be shown to be the ring chosen before: keep this pin only
     /// once the person confirms it is the ring they wear.
     case confirm(RingPin)
     /// The ring cannot be pinned (an advertisement without an address that is not a paired ring).
@@ -235,36 +240,34 @@ public struct RingPin: Hashable, Sendable, Codable {
         return address == nil ? .other : .lookalike
     }
 
-    /// Whether `other` can be shown to be the same physical ring as `self`: matching address when both
-    /// pins carry one, otherwise matching `peripheralID`. Used to decide whether choosing a ring switches
-    /// to a different physical device (resetting device-specific sync state) or re-selects the same one.
+    /// Whether `other` can be shown to be the same physical ring as `self`: this phone's identifier is the same and
+    /// no two known addresses differ. An equal address alone shows nothing, since any device can advertise it (as in
+    /// `sighting`); a ring that got a new identifier then counts as another one, which costs one question and one
+    /// full sync. Decides whether choosing a ring asks first and whether its sync state starts over.
     public func isSameRing(as other: RingPin) -> Bool {
-        if let a = address, let b = other.address { return a == b }
-        if let a = peripheralID, let b = other.peripheralID { return a == b }
-        return false
+        if let a = address, let b = other.address, a != b { return false }
+        guard let a = peripheralID, let b = other.peripheralID else { return false }
+        return a == b
     }
 
     /// What picking `candidate` from the list does, given the pin kept now.
     ///
     /// - Choosing the ring that is already pinned, now paired to this phone (no address seen), keeps the
     ///   address known from its advertisement, so the ring is still recognised if it advertises again.
-    /// - A ring paired to this phone that can't be shown to be the pinned ring may be someone else's, and two
-    ///   rings can have the same name. The app asks first (`.confirm`) and marks the row. Only this phone's
-    ///   identifier for the pinned ring shows it, with no other address known: any device can advertise the
-    ///   pinned ring's address, so the address alone is not enough (as in `sighting`).
+    /// - Any ring that can't be shown to be the pinned one (`isSameRing`) may be someone else's, and two rings can
+    ///   have the same name. The app asks first (`.confirm`) and marks the row. It doesn't depend on the row being
+    ///   paired: iOS can take a ring over between the search and the tap.
     public static func choice(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
         guard var pin = candidate.pin else { return .cannotPin }
         if let current {
-            let sameID = current.peripheralID == candidate.peripheralID
-            let otherAddress = current.address != nil && pin.address != nil && current.address != pin.address
-            if candidate.pairedToThisPhone, !sameID || otherAddress { return .confirm(pin) }
+            guard current.isSameRing(as: pin) else { return .confirm(pin) }
             if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)
     }
 
     /// Whether picking `candidate` needs the person to confirm first (`choice` gives `.confirm`): Choose my
-    /// ring marks such a ring "not the ring you chose before".
+    /// ring says that such a ring may not be the one chosen before.
     public static func needsConfirmation(_ candidate: RingCandidate, current: RingPin?) -> Bool {
         if case .confirm = choice(candidate, current: current) { return true }
         return false

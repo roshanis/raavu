@@ -130,7 +130,7 @@ private struct SetupRing: View {
         }
         if ring.connectingTo == nil, !ring.candidates.isEmpty {
             VStack(alignment: .leading, spacing: Space.l) {
-                if FirstSetup.sameNames(ring.candidates.map(\.name)) { SetupText(FirstSetup.sameNamesNote) }
+                if ring.candidates.contains(where: { ring.mustBeAlone($0) }) { SetupText(FirstSetup.sameNamesNote) }
                 ForEach(ring.candidates) { candidate in
                     Button {
                         ring.choose(candidate)
