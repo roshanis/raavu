@@ -41,11 +41,10 @@ Before most syncs the loop picks one or more of these at random:
   rates of 0 to 3 and 240 to 255, HRV and stress of 255, SpO2 of 255 %, skin temperature of 45.5 °C,
   65,535 steps and 65 km in one quarter hour, a night whose stages add up to 17 times its length,
   and an activity slot dated 2099 inside an otherwise healthy reply.
-- **The phone's clock (round 4, 0.6.0):** the phone's clock is 7 or 1 hours behind, or 1, 10 or 15
-  hours ahead of, the ring's, from the start of the sync (one draw in three) or from a random request on
-  (tallied with "missed" after its name when the sync ends first). From the loop's 08:00 start these keep
-  the phone's date; a move that changes it is finding 6, a known gap with its own test. The made-up ring
-  keeps only its own last seven days of heart-rate log.
+- **The phone's clock (round 4 and issue 206).** The loop moves the phone across time zones
+  before a sync or at a random request. Some moves cross a date boundary. Some runs begin
+  without a saved zone. The fake keeps seven heart-rate days and a rolling three temperature
+  days. Values differ across days so a one-day error shows up even when row counts agree.
 - **The phone:** the app goes to the background (the sync is cancelled at a random request); the
   app is killed (the database files are copied as they are at that moment and opened as the next
   launch would open them); the app is closed and opened again between syncs.
@@ -117,7 +116,48 @@ CHAOS_ROUNDS=400 python -m pytest tests/test_chaos_format.py
 | 3 | 2026-12-18 | Ask Raavu's answer check read only ASCII letters as words, so a word with none in it passed: a worded answer could carry "бессонница" (insomnia), "失眠", a word in Malayalam or Hindi, "ｉｎｓｏｍｎｉａ" in full-width letters, or a 💊, next to the facts' own numbers. A typed question in another language could well get its answer in that language, and the check's promise that the model cannot bring in a word about health or turn the facts round did not hold for it. Before the fix, 441 of the loop's 612 answers with such a word or picture passed (seed 20261218); the other poisons (health words, new numbers, wrong units, "not") were all stopped. | A word with a letter outside ASCII, and any picture or symbol (also punctuation drawn as an emoji, such as "‼️", "⁉️" or "#️⃣", found in Codex's review), now passes only when the facts hold it whole (a month in the phone's own language, such as "déc."), else the answer fails as a new word and the plain facts show (`AskCheck.otherWords`, `AskCheck.symbols`). Tests: `AskCheckChaosTests`. |
 | 4 | 2026-12-18 | Ask Raavu used nights with more time asleep than in bed, so an answer could read "Time asleep: 9 h, out of 6 h in bed". The ring's stages can add up to more than the night's length, and the store keeps such a night when the stages are up to twice its length plus an hour (finding 2's range). | Ask Raavu leaves such a night out of every answer: the sleep figures, the Daily tag comparisons and the ideas for sleeping better (`AskRaavu.consistent`, applied before any answer is worked out; Codex's review found the first fix covered only the sleep figures). A night with time in bed but no time asleep is kept for the tag comparisons. The night stays saved and the other screens are unchanged. Tests: `AskRibbonChaosTests.test_finding4_…` (both). |
 | 5 | 2026-12-21 | A ring database that needs recovery (a hot rollback journal) had its format read from a private, recovered copy, so a newer version's file would never be recovered in place. When that copy could not be made (the temporary folder full or missing), the open went on and recovered the original before refusing it as newer: refused, but changed. The same held in `store.py`. | Overtaken by PR 185's later design: there is no private copy any more. The format is read under the write lock, before anything is changed; SQLite's own upkeep (rolling back a write the newer version left half done, folding a -wal in) may run on the way, as at any open, and keeps every committed row. C12 now checks exactly that: a refused newer file keeps its format and every committed reading, with integrity ok. |
-| 6 | 2026-12-21 | With the phone's date different from the ring's, readings are saved a day off. The ring dates its HRV, stress, sleep, SpO2 and temperature only as "days ago" from its own date, and the phone counts back from the phone's date. On the first sync after a flight that moves the date (before that sync sets the ring's clock), last night is saved a day off (before or after, with the move's direction) and today's HRV, stress, SpO2 and temperature on the wrong day, and they stay there. The same happens when the phone's clock moves across midnight during a sync. More effects of the same gap: heart rate is asked for by the phone's days, so one of the ring's days goes unread in that sync (22 readings in the test); with the clock moved 17 hours ahead at request 12, the later HRV requests are dated a day on, so two days land on one date: today's 48 HRV readings are replaced by the day before's reply, dated a day on (the store keeps the replaced ones in past_samples); with it moved 13 hours back at request 10, six of the seven HRV days are dated a day back; and stress (asked for once, before the move) is checked against the moved receipt time, so its readings from 19:30 to 23:30 count as over a day in the future and are not saved (9 readings). | **Not fixed yet: a known gap** (issue 191). A first fix (the ring's date read from its activity reply) was taken out after review: Codex and Antigravity showed it still went wrong when that reply is lost or empty, around the phone's midnight, with slots ingest rejects, and that it moved the stored receipt time. Issue 191 lists what a fix must handle. `ChaosLoopTests.test_finding6_knownGap_…` checks six clock moves and that each happened, then every row as exactly as the gap allows: steps, calories, distance unchanged; the past tables unchanged but for the 48 HRV rows archived in the +17 h mid-sync case; heart rate: the seven days asked for exactly and in order (counting back from the phone's date at sync start, worked out apart from the plan), and exactly the reference's rows on those the ring keeps; sleep with its stages, SpO2 and temperature each the reference's whole set unchanged or moved one day; stress the same; HRV the same, or (mid-sync) whole days moved one way; the two named cases checked first and exactly (stress through 19:00 kept; the six older HRV days a day on and today's own in past_samples). It then skips, listing what moved (the fix, PR 192, compares every row unmoved). The made-up ring's HRV differs day to day, so a day saved on another day's date shows; the random loop uses only moves that keep the phone's date. |
+| 6 | 2026-12-21 | The first sync after travel could count back from the wrong date and miss a heart-rate day. | After 0.6.0, issues 191 and 206. The phone checks the ring's dated replies and keeps enough information to replay the same dates. |
+
+### Travel regressions (issue 206)
+
+`TravelTests` and `ChaosLoopTests` compare full sets of dated values live and after a replay.
+They cover a spare Mac setting the clock first, an interrupted write, an older installation
+with another ring, returning home during connection, a failed closing read, both orders of a
+queued battery reply and rejection, and a clock one minute fast or slow across summer time.
+They also cover missing or conflicting activity dates, a failed raw insert, a wait before
+transmission, a queued reply, a value-free FF after midnight, the rolling temperature window
+and a pull ending 30 seconds before midnight.
+
+The round 1 tests on PR 209 move the fake through midnight after activity 0 or 6.
+They compare actual day values before and after replay, including the rolling R09
+window. Other tests cross a quarter-hour without crossing midnight, deliver yesterday’s
+activity for the wrong request, mix dates in one reply, and supply a lone step slot
+25 hours east of the phone. They check the missing confirmation, a killed app with
+no steps yet today, a write throwing after the final check, and an acknowledgment
+followed by a failed, cancelled or intentionally omitted battery read.
+
+`MidnightTests` checks the last HRV day, a stale offset, a ring in a third zone,
+drift at the date line, a request in flight at midnight and heart-rate coverage
+on short and full pulls. It tries silent, empty and stalled date checks at
+midday and near midnight, including a group with both safe and uncertain
+readings. It counts raw activity packets and corrupts a recovery temperature
+frame. Seed 206 runs 48 more full pulls. For each original HRV request the
+test labels the fake's daily values by phone date as a comparison. It checks
+that all correct phone rows survive, that any wrong row already had that
+value under the phone rule, and that all rows are right when the phone or
+saved zone matches the ring. It checks the live database and replay.
+
+`FirstDateTests` crosses midnight before the first usable date with both a
+silent request and complete empty replies. It checks the partial result, absence
+of a clock write and the values on replay. Other cases include a failed check
+in a third zone, an HRV day claimed twice, and slow packets with a fast or slow
+clock. The R09 cases check both overlapping day blocks, invalid frame checksums,
+incomplete or repeated frames and a failed date check after the extra reads.
+
+`RingClockMemoryTests` checks an older app's two clock keys through a rejected morning write
+and an afternoon retry. The interrupted closing read test checks the noon slot through the
+Health clock map. `PhoneSyncTests` checks that a due clock still leaves a missing night on the
+45-minute gap and three-try limit. No test connects to a ring or writes to Apple Health.
 
 **Stale past dates are quarantined too.** A slot dated 2099 is left out (ingest drops anything more
 than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage first). A slot

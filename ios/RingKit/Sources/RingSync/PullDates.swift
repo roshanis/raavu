@@ -1,0 +1,201 @@
+// Issue 206. Only the activity reply carries a calendar date for "n days ago".
+// Keep the date it demonstrates separate from the offset suggested by a clock set.
+import Foundation
+import RingKit
+
+extension PhoneTime {
+    func projected(in offset: Int?) -> WallSecond {
+        let shift = RingClockZone.differenceSeconds(ring: offset, phone: offsetSeconds)
+        return WallSecond(secondsSince1970: wall.secondsSince1970 + Int64(shift)) ?? wall
+    }
+
+    /// Encode a demonstrated day at this single instant for the receipt-time
+    /// cutoff, replay label or heart-rate guard. Never advance this value to
+    /// another instant. A date does not establish a time of day.
+    func labelTime(for day: RingDay, hint: Int?) -> WallSecond? {
+        if let hint, RingClockZone.valid(hint), projected(in: hint).minute.ringDay == day {
+            return projected(in: hint)
+        }
+        if wall.minute.ringDay == day { return wall }
+        guard let phone = offsetSeconds, RingClockZone.valid(phone) else { return nil }
+        let zones = RingClockZone.offsets
+        let direction = day > wall.minute.ringDay ? 1 : -1
+        let edge = direction > 0 ? zones.upperBound : zones.lowerBound
+        for offset in stride(from: phone, through: edge, by: direction * 900) {
+            let time = projected(in: offset)
+            if time.minute.ringDay == day { return time }
+        }
+        // A fast UTC+14 or slow UTC-12 ring can be on a day no civil
+        // zone has reached. Only if drift explains it, encode one more
+        // quarter in the receipt label. Never save that as a clock zone.
+        let limit = projected(in: edge).secondsSince1970
+        let margin = Int64(direction) * RingClockZone.driftSeconds
+        guard WallSecond(secondsSince1970: limit + margin)?.minute.ringDay == day,
+              abs(edge + direction * 900 - phone) <= RingLabel.maxRingMinutes * 60 else { return nil }
+        return WallSecond(secondsSince1970: limit + Int64(direction * 900))
+    }
+
+    /// Is the start of this specific day reachable since the earlier send?
+    /// A different device may have set the ring to a third civil offset.
+    func spansMidnight(of day: RingDay, since start: PhoneTime, hint: Int?, otherZones: Bool) -> Bool {
+        let margin = RingClockZone.driftSeconds
+        func spans(_ offset: Int?) -> Bool {
+            let first = start.projected(in: offset).secondsSince1970 - margin
+            let last = projected(in: offset).secondsSince1970 + margin
+            return first < day.timegm && day.timegm <= last
+        }
+        if spans(hint) || spans(offsetSeconds) { return true }
+        return otherZones && stride(from: RingClockZone.offsets.lowerBound,
+                                    through: RingClockZone.offsets.upperBound, by: 900).contains { spans($0) }
+    }
+
+    /// The only boundaries where another civil zone could have rolled over since
+    /// the last dated slot. Used to wait for the next activity reply before publishing.
+    var quarter: Int64 { (wall.secondsSince1970 - Int64(offsetSeconds ?? 0)) / 900 }
+}
+
+extension RingClockZone {
+    static func valid(_ seconds: Int) -> Bool { offsets.contains(seconds) && seconds % 900 == 0 }
+}
+
+/// Only framing and timestamps at the link. Read the contents after recording the batch.
+struct TimedReply {
+    let command: RingCommand
+    let sent: PhoneTime
+    let packets: [[UInt8]]
+    let times: [PhoneTime]
+    let step: Int
+
+    var receipt: PhoneTime { times.first ?? sent }
+    var lastData: PhoneTime {
+        switch command {
+        case .hrv, .stress:
+            guard let i = packets.lastIndex(where: { $0.count > 1 && $0[1] != 0xff }) else { return receipt }
+            return times[i]
+        default: return times.last ?? receipt
+        }
+    }
+
+    /// Two different HRV requests can land on one phone date if the
+    /// phone crosses midnight without any dated activity from the ring.
+    /// Publishing just the earlier one can replace the right day's rows.
+    func conflictingPhoneDay(in pending: [TimedReply], hint: Int?) -> Bool {
+        guard case .hrv(let ago) = command,
+              let day = sent.wall.minute.ringDay.adding(days: -ago) else { return false }
+        return pending.contains { other in
+            guard case .hrv(let n) = other.command, n > ago,
+                  other.sent.wall.minute.ringDay.adding(days: -n) == day,
+                  other.sent.projected(in: hint).minute.ringDay != other.sent.wall.minute.ringDay else { return false }
+            let data = other.packets.filter { $0.count > 1 && $0[1] != 0xff }
+            return !data.isEmpty && data != packets.filter { $0.count > 1 && $0[1] != 0xff }
+        }
+    }
+
+    /// The documented R09 window, in wire order (2, 1, 0). Use only
+    /// complete, checksum-checked day frames. Never infer a rollover
+    /// from an empty, partial, duplicated or flat window.
+    private var temperatureDays: [[UInt8]]? {
+        guard command == .v2(.temperature) else { return nil }
+        var frames = BigDataReassembler()
+        var days: [[UInt8]] = []
+        for chunk in packets {
+            for event in frames.append(chunk) {
+                guard case .frame(let frame) = event, frame.type == .temperature,
+                      frame.payload.count == 50, Int(frame.payload[0]) == 2 - days.count else { return nil }
+                days.append(Array(frame.payload.dropFirst()))
+            }
+        }
+        guard !frames.isMidFrame, days.count == 3, Set(days).count == 3 else { return nil }
+        return days
+    }
+
+    /// The ring's two overlapping blocks must have moved back exactly
+    /// one slot, byte for byte, with distinct readings across both days.
+    func rolledForward(to later: TimedReply) -> Bool {
+        guard let before = temperatureDays, let after = later.temperatureDays,
+              before[1] == after[0], before[2] == after[1] else { return false }
+        return before.suffix(2).allSatisfy { Set($0.dropFirst().filter { $0 != 0 }).count > 1 }
+    }
+
+    /// A suffix whose date might differ stays raw. Ingest reassembles only complete
+    /// frames from the safe prefix, including when the next frame began in the same chunk.
+    func safeCount(offset: Int?) -> Int {
+        let day = sent.projected(in: offset).minute.ringDay
+        guard let cut = times.firstIndex(where: { $0.projected(in: offset).minute.ringDay != day }) else {
+            return packets.count
+        }
+        switch command {
+        case .hrv, .stress:
+            // A UART FF ends the series without supplying any slots.
+            return packets[cut...].allSatisfy { $0.count > 1 && $0[1] == 0xff } ? packets.count : cut
+        default: return cut
+        }
+    }
+}
+
+struct PullDates {
+    var lastEvidence: PhoneTime?
+    var evidenceAgo: Int?
+    var observed: RingDay?
+    /// After a contradiction the only reliable clock information is a date.
+    /// Relative data needs matching observations on both sides.
+    var dateOnly = false
+    /// A single 43 may belong to the previous request. Check an unexpected
+    /// switch once, before choosing another heart-rate day.
+    var candidate: RingDay?
+    var reread: [TimedReply] = []
+    var recovering = false
+    var conflict = false
+    var invalidated = false
+    var pending: [TimedReply] = []
+    var asked: Set<RingDay> = []
+
+    /// A previous activity response can arrive in the next request's slot.
+    /// Only a repeated one-day advance that fits a real midnight can win.
+    /// Prefer the saved zone and phone. A ring set by another device can
+    /// also catch up to the phone's date in a third zone. Do not use that
+    /// exception to move beyond both clocks on a duplicated late reply.
+    func couldAdvance(to day: RingDay, at now: PhoneTime, hint: Int?) -> Bool {
+        guard let previous = observed, day == previous.adding(days: 1), let lastEvidence else { return false }
+        return now.spansMidnight(of: day, since: lastEvidence, hint: hint,
+                                 otherZones: dateOnly || day == now.wall.minute.ringDay)
+    }
+
+    /// Only after raw storage. Decoding, plausibility and the future check are
+    /// the same as for ingestion. Reject dates no civil offset could produce.
+    static func activityDays(_ rows: [StepRow], ago: Int, receipt: PhoneTime, hint: Int?) -> Set<RingDay> {
+        Set(RingIngestor.plausibleSteps(rows).compactMap { slot in
+            guard let day = slot.start.ringDay.adding(days: ago) else { return nil }
+            guard let at = receipt.labelTime(for: day, hint: hint)?.minute,
+                  !RingIngestor.notFuture([slot], at: at, when: { $0.start }).isEmpty else { return nil }
+            return day
+        })
+    }
+
+    /// If both dates are possible, ask first for days common to the two weeks.
+    /// Reserve the edge dates until activity settles which week to ask for.
+    func nextHeartDay(today: RingDay, phone: RingDay, full: Bool) -> RingDay? {
+        guard full else { return observed == nil ? phone : today }
+        let left = Self.week(today).filter { !asked.contains($0) }
+        if observed == nil, phone != today {
+            let other = Self.week(phone)
+            if let common = left.first(where: other.contains) { return common }
+            // Neither week was demonstrated. Preserve the phone's coverage.
+            return other.first { !asked.contains($0) }
+        }
+        return left.first
+    }
+
+    static func week(_ day: RingDay) -> [RingDay] {
+        (0...6).compactMap { day.adding(days: -$0) }
+    }
+}
+
+/// The Bluetooth link executes the last check on its serial queue after the
+/// readiness wait. The engine reads this value only after write returns.
+final class SendStamp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: PhoneTime?
+    func mark(_ value: PhoneTime) { lock.lock(); time = value; lock.unlock() }
+    var value: PhoneTime? { lock.lock(); defer { lock.unlock() }; return time }
+}

@@ -72,7 +72,7 @@ The look follows `docs/APP-DESIGN.md`: one module pattern everywhere (a title, t
 
 "This phone" is the default whenever the phone has any ring data; the app remembers that it has, so the first frame after launch (even while a sync runs) is already the phone's dashboard. "Your Mac" stays as a fallback that shows the Mac's `today.json` as before. With ring data on the phone, an older Mac summary says the phone syncs the ring now (never "after its 08:00 sync"), and from 3 days old that the Mac stopped syncing.
 
-**Known limit for pilot users: flights.** The first sync after a flight to another date can save sleep, HRV, stress, SpO2 and temperature a day off, and some of them can stay on the wrong day after later syncs. Those replies carry no calendar date. Raavu counts from the phone's date, which can differ from the ring's. A day of heart rate can also stay unread at that sync. The fix is planned for after 0.6.0 (issues 191 and 206; details in [ACCURACY.md](ACCURACY.md)).
+**After a flight or a daylight saving change.** The iPhone checks dates in the ring's activity against the time zone saved for the chosen ring. It uses the ring's day to ask for heart rate and count back to sleep, HRV, stress, SpO2 and temperature. Near midnight it may ask for some readings again. If the date is still unclear, the phone keeps the disputed replies out of history and leaves the clock alone. Those readings may never appear if the ring stops returning them. This applies to new syncs after 0.6.0. It does not correct old readings saved a day off. See [Accuracy](ACCURACY.md) for the limits.
 
 #### Trying the setup in the Simulator
 

@@ -34,8 +34,17 @@ public actor SyncEngine {
     private let history: RingHistory
     private let markerMode: @Sendable () -> GuardMode
     private let wallNow: @Sendable () -> WallSecond
+    private let ringClock: RingClockZone?
     private let clock: any SyncClock
     private let onProgress: (@Sendable (SyncProgress) -> Void)?
+    private let onClockWrite: (@Sendable (ClockWrite) -> Void)?
+    private let onZoneLost: (@Sendable () -> Void)?
+    /// A projection only for this pull. The dated activity replies can disprove it.
+    private var runRingOffset: Int?
+    /// The offset the ring's clock is taken to keep between runs of this engine: `ringClock`'s at first,
+    /// then the one each clock write left (`ClockWrite.kept`), so a second run of the
+    /// same engine dates by what the first one did.
+    private var rememberedOffset: Int?
     private let cancelFlag = CancelFlag()
     private var running = false
 
@@ -43,24 +52,55 @@ public actor SyncEngine {
     ///   - markerMode: the mode the owner's marker allows, read before every request, so lowering the
     ///     marker lowers the guard at once. The effective mode is min(`buildMode`, marker).
     ///   - wallNow: the phone's local wall clock (the clock the ring is set to).
+    ///   - ringClock: the zone the ring's clock was last set in, and the phone's clock with its UTC offset
+    ///     (issue 191). When given, its `phoneNow` is read instead of `wallNow`. The ring dates HRV, stress,
+    ///     sleep, SpO2 and temperature only as "days ago" from its own date, so they are dated, and heart
+    ///     rate is asked for, by the ring's wall clock: the phone's, moved by the difference
+    ///     (`RingClockZone.differenceSeconds`). With no zone kept (before this app's first clock set, or
+    ///     after a reinstall) the ring's clock is taken as the phone's, as without `ringClock`. Nil: `wallNow` is the ring's clock.
     ///   - clock: the monotonic clock for timeouts; `FakeRing` passes its virtual clock.
     ///   - onProgress: called on this actor at each stage; hop to the main actor to show it.
     ///   - settingsWrites: false turns settings writes off even in owner mode (see `settingsWrites`).
     public init(link: any RingLink, history: RingHistory, buildMode: GuardMode = .readOnly,
                 settingsWrites: Bool = true,
                 markerMode: @escaping @Sendable () -> GuardMode, wallNow: @escaping @Sendable () -> WallSecond,
+                ringClock: RingClockZone? = nil,
                 clock: any SyncClock = SystemSyncClock(), timeouts: SyncTimeouts = .standard,
-                onProgress: (@Sendable (SyncProgress) -> Void)? = nil) {
+                onProgress: (@Sendable (SyncProgress) -> Void)? = nil,
+                onClockWrite: (@Sendable (ClockWrite) -> Void)? = nil,
+                onZoneLost: (@Sendable () -> Void)? = nil) {
         self.link = link
         self.history = history
         self.buildMode = buildMode
         self.settingsWrites = settingsWrites
         self.markerMode = markerMode
         self.wallNow = wallNow
+        self.ringClock = ringClock
         self.clock = clock
         self.timeouts = timeouts
         self.onProgress = onProgress
+        self.onClockWrite = onClockWrite
+        self.onZoneLost = onZoneLost
+        self.runRingOffset = ringClock?.ringOffsetSeconds
+        self.rememberedOffset = ringClock?.ringOffsetSeconds
     }
+
+    /// One reading of the phone's clock: its wall time and, when the app gives it, its UTC offset at that
+    /// same moment, so the two never straddle a zone change.
+    nonisolated func phoneNow() -> PhoneTime {
+        ringClock?.phoneNow() ?? PhoneTime(wall: wallNow(), offsetSeconds: nil)
+    }
+
+    /// How far the ring's clock is ahead of the phone's at `now`, in seconds (0 when unknown).
+    func ringDifference(_ now: PhoneTime) -> Int {
+        guard ringClock != nil else { return 0 }
+        return RingClockZone.differenceSeconds(ring: runRingOffset, phone: now.offsetSeconds)
+    }
+
+    /// The ring's wall clock at `now`: the phone's, moved by `ringDifference`. Counted in seconds, so a
+    /// sync at 23:59:58 keeps its day.
+    func ringWall(_ now: PhoneTime) -> WallSecond { now.projected(in: runRingOffset) }
+
 
     /// Asks the running sync to stop. It stops at its next packet or timeout check, keeps what it has
     /// stored, disconnects and reports `.cancelled`. A cancel before `run` starts cancels that run.
@@ -77,9 +117,10 @@ public actor SyncEngine {
     /// system-hold check. Never throws: everything that happened is in the result, and the run is
     /// logged in sync_runs ("ok", or "failed" with the reason).
     public func run(_ options: SyncOptions = SyncOptions()) async -> SyncResult {
-        let startedAtWall = wallNow()
+        let startedAtWall = phoneNow().wall
         let started = clock.elapsed
         let state = RunState(mode: effectiveMode)
+        state.batteryRequested = options.readBattery
         guard !running else {
             return result(state, options: options, startedAt: startedAtWall.minute, started: started,
                           failure: .alreadyRunning)
@@ -89,9 +130,13 @@ public actor SyncEngine {
             running = false
             cancelFlag.clear()
         }
+        runRingOffset = rememberedOffset
+        // Not through `self`: the engine keeps its link.
+        link.stampArrivals { [ringClock, wallNow] in ringClock?.phoneNow() ?? PhoneTime(wall: wallNow(), offsetSeconds: nil) }
 
-        let today = startedAtWall.minute.ringDay
-        state.planned = SyncPlan.commands(options: options, today: today).count + (options.setClock ? 1 : 0)
+        // Add bounded date checks and recovery reads only when needed.
+        state.planned = SyncPlan.commands(options: options, today: startedAtWall.minute.ringDay).count
+            + (options.setClock ? 1 : 0)
 
         var failure: SyncFailure?
         do {
@@ -111,10 +156,26 @@ public actor SyncEngine {
                     }
                 }
                 try await self.connectAndDiscover(state)
-                try await self.requests(options, today: today, state: state, session: session)
+                // An unbound phone may have changed zones while connecting. Do not
+                // project the clock until the link is ready to read the history.
+                let today = self.phoneNow().wall.minute.ringDay
+                do {
+                    try await self.requests(options, today: today, state: state, session: session)
+                } catch {
+                    // Even a cancelled closing read can leave a clock rejection
+                    // queued. Count it before the session writes its failure log.
+                    if state.clockWrite != nil { await self.closeLink(state) }
+                    // A disconnect must not strand replies already safe to place.
+                    try self.flush(state, session: session)
+                    throw error
+                }
+                // Finish any outstanding clock decision before logging the outcome.
+                if state.clockWrite != nil { await self.closeLink(state) }
                 // Extras are not counted: they ride along with a sync that runs for something else.
                 let failed = state.steps.filter { !$0.status.isSuccess && !$0.extra }.count
                 if failed > 0 { throw SyncFailure.incomplete(failedRequests: failed) }
+                // A date conflict or a rollover can leave part of the history unread.
+                if state.ringDateChanged { throw SyncFailure.ringDateChanged }
             }
         } catch let error as SyncFailure {
             failure = error
@@ -123,10 +184,7 @@ public actor SyncEngine {
         } catch {
             failure = .storage("\(error)")
         }
-
-        report(.disconnecting, state)
-        // The link lets the ring go even when the task running this sync was cancelled.
-        await link.disconnect()
+        if !state.disconnected { await closeLink(state) }
         // The system-hold check waits a few seconds and then asks the system (after a sync that reached the
         // pinned ring it answers at once: that is never a hold); after a cancel there is no
         // time for that (the background time ran out), and asking at once could mistake this app's own
@@ -206,34 +264,126 @@ public actor SyncEngine {
         // a sync only a limited time).
         var extraUnanswered = false
         let todayBlock = SyncPlan.todayBlockCount(scope: options.scope, today: today)
-        for (index, command) in SyncPlan.historyCommands(scope: options.scope, today: today,
+        let pullStart = phoneNow()
+        if runRingOffset == nil { runRingOffset = pullStart.offsetSeconds }
+        state.pullStart = pullStart
+        state.ringToday = ringWall(pullStart).minute.ringDay
+        for (index, planned) in SyncPlan.historyCommands(scope: options.scope, today: today,
                                                          rereadNight: options.rereadNight).enumerated() {
-            // A full pull: today's block is stored (each reply is committed as it ends), so the screens
-            // may read it before the older days come in.
-            if let todayBlock, index == todayBlock { report(.request(command), state, todayStored: true) }
+            var command = planned
+            if case .hrLog = planned {
+                let now = phoneNow()
+                let day = historyDay(now, state)
+                // Keep the phone week anchored as on main. Only dated
+                // evidence should displace its oldest day during a pull.
+                if let next = state.dates.nextHeartDay(today: day, phone: today,
+                                                       full: options.scope == .full) {
+                    command = .hrLog(day: next)
+                    state.dates.asked.insert(next)
+                } else {
+                    state.ringDateChanged = true
+                    state.planned -= 1
+                    continue
+                }
+            }
+            if let todayBlock, index >= todayBlock, !state.announcedToday, !state.ringDateChanged,
+               state.dates.pending.isEmpty, state.steps.contains(where: {
+                   $0.command == .hrLog(day: state.ringToday ?? today) && $0.status == .complete
+               }) {
+                state.announcedToday = true
+                report(.request(command), state, todayStored: true)
+            }
             let extra = extras.contains(command)
             if extra && extraUnanswered {
                 state.planned -= 1
                 continue
             }
-            var step = try await exchange(command, state: state, session: session, extra: extra)
-            if step.status == .corruptFrameRetried {
-                step = try await exchange(command, state: state, session: session, retry: true, extra: extra)
+            let step = try await historyRequest(command, state: state, session: session, extra: extra)
+            if case .activity = command, !options.scope.isStepsOnly {
+                try await checkChange(command, state: state, session: session)
             }
             // Every reply that was asked for, an extra's too, must be in whole before the clock is set.
             if step.status != .complete { historyComplete = false }
             if extra && step.unanswered { extraUnanswered = true }
         }
-        // A steps-only sync reads too little to count as the history pull the clock set waits for.
-        state.historyPulled = historyComplete && !options.scope.isStepsOnly
+        // Even an apparently consistent offset may be stale. Check any
+        // waiting tail before deciding what can be published or re-read.
+        try await confirmTail(state, session: session)
+        try flush(state, session: session)
+        if !state.dates.reread.isEmpty {
+            // Even a successful recovery cannot make an uncertain rollover
+            // whole. Keep the originals and bracket this single extra pass.
+            state.ringDateChanged = true
+            let originals = state.dates.reread
+            let day = state.dates.observed
+            state.dates.reread.removeAll()
+            state.dates.recovering = true
+            for reply in originals {
+                let command = reply.command
+                state.planned += 1
+                let step = try await historyRequest(command, state: state, session: session, extra: extras.contains(command))
+                if step.status != .complete { historyComplete = false }
+            }
+            let repeats = state.dates.pending
+            try await confirmTail(state, session: session)
+            if let day, day == state.dates.observed, state.dates.pending.isEmpty, state.dates.reread.isEmpty {
+                try recoverPreviousDay(originals, repeats: repeats, day: day, state: state, session: session)
+            }
+            try flush(state, session: session)
+        }
+        let end = phoneNow()
+        let finalDay = historyDay(end, state)
+        var expected = options.scope == .full ? PullDates.week(finalDay) : [finalDay]
+        // A short pull on a ring already ahead of the phone still owes
+        // the earlier phone day that the original plan would have read.
+        if options.scope != .full, state.dates.observed == finalDay, today < finalDay,
+           PullDates.week(finalDay).contains(today) {
+            expected.append(today)
+        }
+        // A late correction can leave one edge outside both candidate weeks
+        // (two dates apart), or the sole HR slot in a today-and-yesterday read
+        // may have gone out before yesterday supplied the first usable date.
+        // Use a single guarded read after the intervening history, never a
+        // duplicate. A rollover always stays partial.
+        let missing = expected.filter { !state.dates.asked.contains($0) }
+        if !options.scope.isStepsOnly, !state.ringDateChanged,
+           state.dates.observed == finalDay, missing.count == 1, let day = missing.first {
+            state.planned += 1
+            let repair = try await exchange(.hrLog(day: day), state: state, session: session)
+            if repair.status == .complete { state.dates.asked.insert(day) }
+            else { historyComplete = false }
+        }
+        if (!state.dates.dateOnly && ringDay(from: pullStart, to: phoneNow()) != state.ringToday) ||
+            (!options.scope.isStepsOnly && !state.dates.asked.isSuperset(of: expected)) {
+            state.ringDateChanged = true
+        }
+        state.historyPulled = historyComplete && !options.scope.isStepsOnly &&
+            !state.ringDateChanged && !state.dates.invalidated
 
         // 7. The clock, only after the history pull. The guard refuses it below owner mode, and before
         //    the history flag is set; either way nothing is written.
         if options.setClock {
-            let now = wallNow()
-            let step = try await exchange(.setTime(now, language: options.clockLanguage), state: state,
+            let now = phoneNow()
+            state.clockPending = now
+            let step: Step
+            do {
+                step = try await exchange(.setTime(now.wall, language: options.clockLanguage), state: state,
                                           session: session)
-            if step.written && step.status.isSuccess { state.clockSetTo = now }
+            } catch {
+                // Cancelled or disconnected after the write: whether the ring took it is unknown.
+                settleClockWrite(.unconfirmed, state: state)
+                throw error
+            }
+            if step.written {
+                switch step.status {
+                case .complete: settleClockWrite(.acknowledgedOpen, state: state)
+                // Silence is the usual success. A late error reply can still reject it (`lateClockRejection`).
+                case .noReplyNeeded: settleClockWrite(.silent, state: state)
+                case .errorReply: settleClockWrite(.rejected, state: state)
+                default: settleClockWrite(.unconfirmed, state: state)
+                }
+            }
+            if step.written && step.status.isSuccess { state.clockSetTo = now.wall }
         }
 
         // 8. Battery again (not in a steps-only sync).
@@ -242,13 +392,68 @@ public actor SyncEngine {
         }
     }
 
+    /// Closing the queue and taking its contents are one operation on the link.
+    /// This also runs on cancellation. A battery packet can precede an already
+    /// delivered 81, so silence is tentative until this point.
+    private func closeLink(_ state: RunState) async {
+        report(.disconnecting, state)
+        let tail = await link.disconnectAndDrain()
+        state.disconnected = true
+        guard state.clockWrite != nil else { return }
+        for event in tail {
+            if case .uart(let bytes) = event, let packet = try? RingPacket(validating: bytes) {
+                _ = lateClockRejection(packet, state: state)
+            }
+        }
+        if state.clockWrite?.outcome == .silent, state.closingBatteryReceived {
+            settleClockWrite(.sent, state: state)
+        } else if state.clockWrite?.outcome == .acknowledgedOpen {
+            if state.closingBatteryReceived || !state.batteryRequested {
+                settleClockWrite(.acknowledged, state: state)
+            } else {
+                invalidate(state)
+            }
+        }
+    }
+
+    /// Keeps the clock write's outcome so far, passes it on (the app keeps it at once, so it holds even if the app is
+    /// stopped before the sync ends), and keeps the ring's offset for a later run of this engine.
+    private func settleClockWrite(_ outcome: ClockWrite.Outcome, state: RunState) {
+        guard var write = state.clockWrite else { return }
+        write.outcome = outcome
+        state.clockWrite = write
+        if outcome == .rejected || outcome == .rejectedLate { state.clockSetTo = nil }
+        if ringClock != nil { rememberedOffset = write.ringOffsetSeconds }
+        onClockWrite?(write)
+    }
+
+    /// An error reply to the clock set that comes after its wait ended (the ring was taken as silent):
+    /// the ring kept its old clock. The set's step becomes the error reply it is, as if it had come in
+    /// time, so the sync ends partial and a later one sets the clock again.
+    private func lateClockRejection(_ packet: RingPacket, state: RunState) -> Bool {
+        guard packet.isErrorReply, packet.commandID == RingCommandID.setTime,
+              state.clockWrite?.outcome == .silent || state.clockWrite?.outcome == .acknowledgedOpen else { return false }
+        // The current request did not accept this packet. Count it with
+        // the clock step even when it was waiting at disconnect.
+        state.packetsReceived += 1
+        settleClockWrite(.rejectedLate, state: state)
+        invalidate(state)
+        if let i = state.steps.lastIndex(where: { if case .setTime = $0.command { return true } else { return false } }) {
+            let step = state.steps[i]
+            state.steps[i] = SyncStepReport(command: step.command, status: .errorReply(RingCommandID.setTime | 0x80),
+                                            packets: step.packets + 1, rows: step.rows, extra: step.extra)
+        }
+        return true
+    }
+
     private func readBattery(state: RunState, session: RingSyncSession) async throws {
         let step = try await exchange(.battery, state: state, session: session)
         guard step.status == .complete, let bytes = step.packets.last,
               let packet = try? RingPacket(validating: bytes), let status = BatteryStatus(reply: packet) else { return }
+        if state.clockWrite != nil { state.closingBatteryReceived = true }
         state.battery = status
         do {
-            try session.recordBattery(percent: status.percent, charging: status.charging, at: wallNow().minute)
+            try session.recordBattery(percent: status.percent, charging: status.charging, at: phoneNow().wall.minute)
         } catch {
             throw SyncFailure.storage("\(error)")
         }
@@ -309,9 +514,17 @@ public actor SyncEngine {
     /// throws. Throws only what ends the whole sync. `extra` marks a request the sync does not need
     /// (`SyncPlan.extraCommands`): its step is reported as one, and its silence never ends the sync.
     private func exchange(_ command: RingCommand, state: RunState, session: RingSyncSession,
-                          retry: Bool = false, extra: Bool = false) async throws -> Step {
+                          retry: Bool = false, extra: Bool = false, dateCheck: Bool = false) async throws -> Step {
         try checkCancelled()
-        let context = GuardContext(buildMode: buildMode, markerMode: markerMode(), hostNow: wallNow(),
+        // The clock set is checked against the phone's clock it writes; a heart-rate day against the ring's.
+        let now = phoneNow()
+        let hostNow: WallSecond
+        switch command {
+        case .hrLog where state.dates.observed != nil:
+            hostNow = now.labelTime(for: historyDay(now, state), hint: runRingOffset) ?? now.wall
+        default: hostNow = now.wall
+        }
+        let context = GuardContext(buildMode: buildMode, markerMode: markerMode(), hostNow: hostNow,
                                    historyPulled: state.historyPulled)
         let request: GuardedWrite
         do {
@@ -328,9 +541,45 @@ public actor SyncEngine {
         }
 
         report(.request(command), state)
-        let requestedAt = wallNow().minute
+        let stamp = SendStamp()
+        let pending = state.clockPending.map {
+            ClockWrite(wall: $0.wall, offsetSeconds: $0.offsetSeconds,
+                       previousOffsetSeconds: rememberedOffset, outcome: .sending)
+        }
+        let offset = runRingOffset, day = state.ringToday, start = state.pullStart
         do {
-            try await link.write(request)
+            // The link can throw after the final check, even after transmitting.
+            // Install the same pending write on either exit so the outer catch
+            // can publish .unconfirmed and a second run cannot reuse the hint.
+            defer {
+                if case .setTime = command, stamp.value != nil {
+                    state.clockWrite = pending
+                    rememberedOffset = nil
+                }
+            }
+            let sent = try await link.write(request, onlyIf: { [onClockWrite] in
+                let instant = self.phoneNow()
+                if case .setTime = command, let pending, let start {
+                    guard instant.offsetSeconds == pending.offsetSeconds,
+                          instant.wall.minute.ringDay == pending.wall.minute.ringDay,
+                          abs(instant.wall.secondsSince1970 - pending.wall.secondsSince1970) <= 120,
+                          self.ringDay(from: start, to: instant, ringOffset: offset,
+                                       drift: RingClockZone.driftSeconds) == day else { return false }
+                    // Publish uncertainty on the link queue, before writeValue.
+                    // An app killed inside the write must never reuse the old hint.
+                    stamp.mark(instant)
+                    onClockWrite?(pending)
+                } else {
+                    stamp.mark(instant)
+                }
+                return true
+            })
+            guard sent else {
+                let status = SyncStepStatus.notAllowed(
+                    GuardRefusal(.needsHistoryFirst, "the clock may have changed before the write"))
+                finish(command, status, packets: 0, rows: [:], extra: extra, state: state)
+                return Step(status: status, packets: [], written: false)
+            }
         } catch let error as RingLinkError {
             finish(command, .interrupted, packets: 0, rows: [:], extra: extra, state: state)
             throw SyncFailure.write(error)
@@ -341,6 +590,7 @@ public actor SyncEngine {
         }
 
         var wait = ReplyWait(command: command, sentAt: clock.elapsed, timeouts: timeouts)
+        var times: [PhoneTime] = []
         var ending: SyncFailure?
         // Whether a one-frame-per-day V2 reply (temperature) ended on its quiet gap rather than on the
         // frame for today: a frame may still be on its way.
@@ -356,15 +606,15 @@ public actor SyncEngine {
                 endedOnQuiet = wait.tracker.endsOnQuiet
                 break
             }
-            let event: RingLinkEvent?
+            let arrived: RingArrival?
             do {
-                event = try await link.nextEvent(timeout: wait.deadline - now)
+                arrived = try await link.nextArrival(timeout: wait.deadline - now)
             } catch {
                 ending = (isCancelled || error is CancellationError) ? SyncFailure.cancelled : SyncFailure.disconnected("\(error)")
                 break
             }
-            guard let event else { continue }
-            switch event {
+            guard let arrived else { continue }
+            switch arrived.event {
             case .disconnected(let why):
                 ending = .disconnected(why)
             case .uart(let bytes):
@@ -372,11 +622,16 @@ public actor SyncEngine {
                     state.badPackets += 1
                     continue
                 }
-                if !wait.accept(packet, bytes: bytes, at: clock.elapsed) && packet.isUnsolicited {
+                let before = wait.packets.count
+                if !wait.accept(packet, bytes: bytes, at: clock.elapsed),
+                   !lateClockRejection(packet, state: state), packet.isUnsolicited {
                     state.unsolicitedPackets += 1
                 }
+                if wait.packets.count > before { times.append(arrived.at ?? phoneNow()) }
             case .bigData(let chunk):
+                let before = wait.packets.count
                 wait.accept(chunk: chunk, at: clock.elapsed, retry: retry)
+                if wait.packets.count > before { times.append(arrived.at ?? phoneNow()) }
             }
             if ending != nil { break }
         }
@@ -387,7 +642,7 @@ public actor SyncEngine {
             // next request cannot take them as its own. The step keeps its status (timeout, stall, or
             // what the quiet gap of a temperature reply made it: complete, or a corrupt frame).
             do {
-                try await settle(&wait, state: state)
+                try await settle(&wait, state: state, times: &times)
             } catch let failure as SyncFailure {
                 ending = failure
             } catch {
@@ -397,7 +652,8 @@ public actor SyncEngine {
 
         state.packetsReceived += wait.packets.count   // also those of a reply that can't be stored
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
-        let rows = try store(command, packets: wait.packets, requestedAt: requestedAt, session: session)
+        let rows = try store(command, packets: wait.packets, sent: stamp.value ?? now, times: times,
+                             state: state, session: session, acceptDate: !dateCheck || status == .complete)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
         if let ending { throw ending }
 
@@ -414,23 +670,311 @@ public actor SyncEngine {
         return step
     }
 
-    /// Stores one reply raw, then decoded, through the sync session. Non-history replies store nothing.
-    private func store(_ command: RingCommand, packets: [[UInt8]], requestedAt: WallMinute,
-                       session: RingSyncSession) throws -> [String: Int] {
-        guard !packets.isEmpty else { return [:] }
-        do {
-            return try session.record(command, packets: packets, requestedAt: requestedAt,
-                                      receivedAt: wallNow().minute)?.rows ?? [:]
-        } catch {
-            throw SyncFailure.storage("\(error)")
+    /// The ring's date, when it is the same all through `from` to `to`, also with the ring's
+    /// clock up to `drift` seconds off. Nil: its midnight may have passed.
+    private func ringDay(from: PhoneTime, to: PhoneTime) -> RingDay? { ringDay(from: from, to: to, ringOffset: runRingOffset, drift: 0) }
+
+    private nonisolated func ringDay(from: PhoneTime, to: PhoneTime, ringOffset: Int?, drift: Int64) -> RingDay? {
+        let first = WallSecond(secondsSince1970: from.projected(in: ringOffset).secondsSince1970 - drift)?.minute.ringDay
+        let last = WallSecond(secondsSince1970: to.projected(in: ringOffset).secondsSince1970 + drift)?.minute.ringDay
+        return first == last ? first : nil
+    }
+
+    /// A saved offset is a hint. Either clock can put these bytes within
+    /// the drift margin of midnight, even inside the same quarter hour.
+    private func possibleMidnight(from: PhoneTime, to: PhoneTime) -> Bool {
+        let margin = RingClockZone.driftSeconds
+        return ringDay(from: from, to: to, ringOffset: runRingOffset, drift: margin) == nil ||
+            ringDay(from: from, to: to, ringOffset: to.offsetSeconds, drift: margin) == nil
+    }
+
+    /// A failed check must cover every plausible rollover that caused us
+    /// to wait, including a third zone catching up to the phone's date.
+    private func rolloverPossible(_ state: RunState, since evidence: PhoneTime, through last: PhoneTime) -> Bool {
+        possibleMidnight(from: evidence, to: last) ||
+            state.dates.couldAdvance(to: last.wall.minute.ringDay, at: last, hint: runRingOffset)
+    }
+
+    /// Keep the clock used to detect a midnight separate from the day used
+    /// to label a reply. A contradicted hint is never replaced by a guessed zone.
+    private func historyDay(_ now: PhoneTime, _ state: RunState) -> RingDay {
+        // A slow ring may still be on the previous day after the
+        // projected midnight. Use the last demonstrated week for HR.
+        state.dates.observed ?? ringWall(now).minute.ringDay
+    }
+
+    private func historyTime(_ now: PhoneTime, _ state: RunState) -> WallSecond? {
+        if state.dates.dateOnly, let day = state.dates.observed {
+            return now.labelTime(for: day, hint: nil)
         }
+        return ringWall(now)
+    }
+
+    /// Rollover recovery has the same one-retry limit for a bad V2 frame as the original read.
+    private func historyRequest(_ command: RingCommand, state: RunState, session: RingSyncSession,
+                                extra: Bool) async throws -> Step {
+        let first = try await exchange(command, state: state, session: session, extra: extra)
+        guard first.status == .corruptFrameRetried else { return first }
+        return try await exchange(command, state: state, session: session, retry: true, extra: extra)
+    }
+
+    /// A request can receive its predecessor's packets. A single new date is
+    /// insufficient to move the remaining history. Repeat that read at most
+    /// once, without recursing through the history plan.
+    private func checkChange(_ command: RingCommand, state: RunState, session: RingSyncSession) async throws {
+        guard let candidate = state.dates.candidate else { return }
+        // A timeout on this retry cannot turn an impossible midday jump into
+        // evidence of midnight. Only hold data whose day really is in doubt.
+        let possible = state.dates.couldAdvance(to: candidate, at: phoneNow(), hint: runRingOffset)
+        state.planned += 1
+        let check = try await exchange(command, state: state, session: session, dateCheck: true)
+        if state.dates.candidate != nil || check.status != .complete {
+            state.ringDateChanged = true
+            state.dates.conflict = possible && state.dates.candidate != nil
+            state.dates.candidate = nil
+            invalidate(state)
+        }
+    }
+
+    private func confirmTail(_ state: RunState, session: RingSyncSession) async throws {
+        guard !state.dates.pending.isEmpty, let ago = state.dates.evidenceAgo else { return }
+        // Prefer a day which actually supplied a date. If today just became
+        // empty after midnight, yesterday can still show that the day changed.
+        for check in (ago == 0 ? [0, 1] : [ago]) {
+            state.planned += 1
+            let command = RingCommand.activity(daysAgo: check)
+            let step = try await exchange(command, state: state, session: session, dateCheck: true)
+            guard step.status == .complete else { break }
+            try await checkChange(command, state: state, session: session)
+            if state.dates.pending.isEmpty { return }
+        }
+        // A complete but empty 43 is no confirmation either. This makes
+        // historyPulled false even when every step technically completed.
+        // flush decides independently which individual replies remain safe.
+        state.ringDateChanged = true
+    }
+
+    /// Commit bytes first, including for activity. A half-finished pull can be
+    /// replayed safely: only labels released by resolve() produce samples.
+    private func store(_ command: RingCommand, packets: [[UInt8]], sent: PhoneTime, times: [PhoneTime],
+                       state: RunState, session: RingSyncSession, acceptDate: Bool) throws -> [String: Int] {
+        guard let receipt = times.first else { return [:] }
+        let reply = TimedReply(command: command, sent: sent, packets: packets, times: times,
+                               step: state.steps.count)
+        switch command {
+        case .activity(let ago):
+            // Steps carry their own dates. record stores raw before decoding,
+            // so one batch suffices unless the cutoff or date is in doubt.
+            // Even with no hint a date-line crossing can exceed 24 hours.
+            let farAhead = ago == 0 && receipt.offsetSeconds.map {
+                RingClockZone.offsets.upperBound - $0 >= 24 * 3600
+            } == true
+            let hold = farAhead || ringDifference(receipt) != 0 || state.dates.dateOnly ||
+                state.dates.conflict || !state.dates.pending.isEmpty
+            let recorded = try session.record(command, packets: packets, requestedAt: sent.wall.minute,
+                                              receivedAt: receipt.wall.minute, hold: hold)
+            let decoded = history.ingestor.decoder.steps(packets)
+            let days = PullDates.activityDays(decoded, ago: ago, receipt: receipt, hint: runRingOffset)
+            if acceptDate { try observe(days, ago: ago, reply: reply, state: state, session: session) }
+            guard hold else { return recorded?.rows ?? [:] }
+            // An old slot cannot establish today's date, even when its end
+            // is right on the 30-day limit. Use the ring minute for any
+            // batch that can reach that limit, including mixed dates.
+            let couldBeStale = decoded.contains {
+                receipt.wall.minute.minutes(since: $0.start) >= RingIngestor.pastLimitMinutes - RingLabel.maxRingMinutes
+            }
+            let at = days.count == 1 || couldBeStale ? historyTime(receipt, state) : receipt.wall
+            return try resolve(reply, at: at, state: state, session: session)
+        case .hrLog:
+            let minutes = state.dates.observed == nil ? 0 :
+                historyTime(receipt, state)?.minute.minutes(since: receipt.wall.minute) ?? 0
+            return try session.record(command, packets: packets, requestedAt: sent.wall.minute,
+                                      receivedAt: receipt.wall.minute, ringMinutes: minutes)?.rows ?? [:]
+        case .hrv, .stress, .v2:
+            // Framing and timestamps suffice to decide whether to wait. A
+            // held batch is immutable. Append a dated copy only once resolved.
+            let last = reply.lastData
+            let waiting = state.dates.recovering || state.dates.dateOnly || state.dates.conflict ||
+                (ringClock != nil && (state.dates.lastEvidence.map {
+                    $0.quarter != last.quarter || rolloverPossible(state, since: $0, through: last)
+                } ?? true))
+            if waiting || reply.safeCount(offset: runRingOffset) < packets.count {
+                try session.record(command, packets: packets, requestedAt: sent.wall.minute,
+                                   receivedAt: receipt.wall.minute, hold: true)
+                if waiting {
+                    state.dates.pending.append(reply)
+                    return [:]
+                }
+            }
+            return try resolve(reply, at: ringWall(receipt), state: state, session: session)
+        default: return [:]
+        }
+    }
+
+    private func invalidate(_ state: RunState) {
+        state.dates.invalidated = true
+        rememberedOffset = nil
+        onZoneLost?()
+    }
+
+    private func observe(_ days: Set<RingDay>, ago: Int, reply: TimedReply, state: RunState,
+                         session: RingSyncSession) throws {
+        guard let day = days.first else { return }
+        // A mixed reply supplies no date. Its individually dated steps are
+        // still ingestible. An independent, consistent reply can settle it.
+        guard days.count == 1 else {
+            if state.dates.observed == nil { state.dates.conflict = true }
+            return
+        }
+        let now = reply.receipt
+        let previous = state.dates.observed
+        let changed = previous != nil && previous != day
+        let contradicted = day != ringWall(now).minute.ringDay
+        if changed && (state.dates.dateOnly || contradicted) {
+            guard let candidate = state.dates.candidate else {
+                state.dates.candidate = day
+                return
+            }
+            guard candidate == day else { return }
+            guard state.dates.couldAdvance(to: day, at: now, hint: runRingOffset) else {
+                // Repeating the wrong group still cannot move the calendar
+                // at midday. Keep the demonstrated date for later data, but
+                // do not write a clock over the missed activity.
+                state.dates.candidate = nil
+                state.ringDateChanged = true
+                invalidate(state)
+                return
+            }
+        }
+        // The projected clock can catch up while the confirming request
+        // is in flight. The first report still contradicted that clock.
+        let earlyChange = changed && state.dates.candidate == day
+        state.dates.candidate = nil
+        state.dates.conflict = false
+        let crossed = !state.dates.dateOnly && state.pullStart.map { ringDay(from: $0, to: now) == nil } == true
+        if crossed || changed { state.ringDateChanged = true }
+        if !state.dates.dateOnly && (contradicted || earlyChange) {
+            state.dates.dateOnly = true
+            invalidate(state)
+            if previous == nil { state.ringToday = day }
+        }
+        // Without an earlier date, the first observation proves nothing
+        // about replies that could precede the start of the reported day.
+        // Check each send, including a fast ring just short of midnight.
+        // When the ring is ahead, a stale hint can already show the
+        // new date even though a different civil zone just reached it.
+        let thirdZone = day > now.wall.minute.ringDay
+        var safe: [TimedReply] = []
+        for pending in state.dates.pending {
+            let uncertain: Bool
+            if previous == nil {
+                uncertain = now.spansMidnight(of: day, since: pending.sent, hint: runRingOffset,
+                                              otherZones: thirdZone)
+            } else if changed, case .hrv(let n) = pending.command, n > 0 {
+                // A slow ring may have answered n just after the projected
+                // midnight but before its own. It would overwrite day n-1.
+                uncertain = state.dates.dateOnly || ringWall(pending.sent).minute.ringDay == day
+            } else {
+                uncertain = changed && state.dates.dateOnly
+            }
+            if uncertain {
+                if !state.dates.reread.contains(where: { $0.command == pending.command }) {
+                    state.dates.reread.append(pending)
+                }
+            } else {
+                safe.append(pending)
+            }
+        }
+        state.dates.pending = safe
+        state.dates.observed = day
+        state.dates.evidenceAgo = ago
+        // A reply generated before midnight can arrive after it.
+        state.dates.lastEvidence = reply.sent
+        try flush(state, session: session, confirmed: true)
+    }
+
+    /// The ring can no longer return yesterday's stress or the oldest
+    /// temperature day. Restore those originals only when a confirmed
+    /// reread shows the two retained R09 blocks shifted back one day.
+    private func recoverPreviousDay(_ originals: [TimedReply], repeats: [TimedReply], day: RingDay,
+                                    state: RunState, session: RingSyncSession) throws {
+        let temp = RingCommand.v2(.temperature)
+        guard let yesterday = day.adding(days: -1),
+              let original = originals.first(where: { $0.command == temp }),
+              let current = repeats.last(where: { $0.command == temp }),
+              state.steps[original.step].status == .complete, state.steps[current.step].status == .complete,
+              original.rolledForward(to: current) else { return }
+        for reply in originals where reply.step <= original.step {
+            // A short pull has no HRV(1) to cover the previous day.
+            let onlyHRV = reply.command == .hrv(daysAgo: 0) &&
+                !state.steps.contains { $0.command == .hrv(daysAgo: 1) && ($0.rows["hrv"] ?? 0) > 0 }
+            guard reply.command == .stress || reply.command == temp || onlyHRV else { continue }
+            guard let time = reply.receipt.labelTime(for: yesterday, hint: runRingOffset) else { continue }
+            let result = try session.record(reply.command, packets: reply.packets, requestedAt: time.minute,
+                                            receivedAt: reply.receipt.wall.minute,
+                                            ringMinutes: time.minute.minutes(since: reply.receipt.wall.minute))
+            updateRows(result?.rows ?? [:], for: reply, state: state)
+        }
+    }
+
+    private func updateRows(_ rows: [String: Int], for reply: TimedReply, state: RunState) {
+        let step = state.steps[reply.step]
+        state.steps[reply.step] = SyncStepReport(command: step.command, status: step.status,
+                                                 packets: step.packets, rows: rows, extra: step.extra)
+    }
+
+    private func flush(_ state: RunState, session: RingSyncSession, confirmed: Bool = false) throws {
+        let pending = state.dates.pending
+        state.dates.pending.removeAll()
+        if state.dates.conflict || (!pending.isEmpty && !confirmed && (state.dates.dateOnly || state.dates.candidate != nil)) {
+            state.ringDateChanged = true
+            if !state.dates.invalidated { invalidate(state) }
+            return
+        }
+        for reply in pending {
+            // A quarter-hour boundary prompts a check, but is not by
+            // itself a reason to lose data if that check fails.
+            if !confirmed, let evidence = state.dates.lastEvidence,
+               rolloverPossible(state, since: evidence, through: reply.lastData) {
+                state.ringDateChanged = true
+                continue
+            }
+            // Neither the phone nor a stored offset proves which side of
+            // midnight an undated ring is on. Leave only disputed replies raw.
+            if state.dates.observed == nil,
+               ringWall(reply.sent).minute.ringDay != reply.sent.wall.minute.ringDay ||
+                reply.conflictingPhoneDay(in: pending, hint: runRingOffset) {
+                state.ringDateChanged = true
+                continue
+            }
+            let rows = try resolve(reply, at: historyTime(reply.receipt, state), state: state, session: session)
+            updateRows(rows, for: reply, state: state)
+        }
+    }
+
+    private func resolve(_ reply: TimedReply, at: WallSecond?, state: RunState,
+                         session: RingSyncSession) throws -> [String: Int] {
+        guard let at else {
+            state.ringDateChanged = true
+            return [:]
+        }
+        let count: Int
+        if case .activity = reply.command { count = reply.packets.count }
+        else if state.dates.dateOnly { count = reply.packets.count }
+        else { count = reply.safeCount(offset: runRingOffset) }
+        if count < reply.packets.count { state.ringDateChanged = true }
+        guard count > 0 else { return [:] }
+        let date = state.dates.dateOnly ? at : ringWall(reply.sent)
+        return try session.record(reply.command, packets: Array(reply.packets.prefix(count)),
+                                  requestedAt: date.minute, receivedAt: reply.receipt.wall.minute,
+                                  ringMinutes: at.minute.minutes(since: reply.receipt.wall.minute))?.rows ?? [:]
     }
 
     /// After a timeout or a stall, or a temperature reply that ended on its quiet gap: for
     /// `timeouts.settle`, late packets go to the reply that ended, as if it were still waiting, so they
     /// are stored with it and the next request cannot take them as its own. Its status stays what the
     /// wait made it. Throws on a disconnect or a cancel.
-    private func settle(_ wait: inout ReplyWait, state: RunState) async throws {
+    private func settle(_ wait: inout ReplyWait, state: RunState, times: inout [PhoneTime]) async throws {
         let status = wait.status
         wait.status = nil
         defer { wait.status = status }
@@ -438,15 +982,15 @@ public actor SyncEngine {
         while !isCancelled {
             let now = clock.elapsed
             guard now < until else { return }
-            let event: RingLinkEvent?
+            let arrived: RingArrival?
             do {
-                event = try await link.nextEvent(timeout: until - now)
+                arrived = try await link.nextArrival(timeout: until - now)
             } catch {
                 if isCancelled || error is CancellationError { throw SyncFailure.cancelled }
                 throw SyncFailure.disconnected("\(error)")
             }
-            guard let event else { return }
-            switch event {
+            guard let arrived else { return }
+            switch arrived.event {
             case .disconnected(let why):
                 throw SyncFailure.disconnected(why)
             case .uart(let bytes):
@@ -454,11 +998,16 @@ public actor SyncEngine {
                     state.badPackets += 1
                     continue
                 }
-                if !wait.accept(packet, bytes: bytes, at: clock.elapsed) && packet.isUnsolicited {
+                let before = wait.packets.count
+                if !wait.accept(packet, bytes: bytes, at: clock.elapsed),
+                   !lateClockRejection(packet, state: state), packet.isUnsolicited {
                     state.unsolicitedPackets += 1
                 }
+                if wait.packets.count > before { times.append(arrived.at ?? phoneNow()) }
             case .bigData(let chunk):
+                let before = wait.packets.count
                 wait.accept(chunk: chunk, at: clock.elapsed, retry: true)
+                if wait.packets.count > before { times.append(arrived.at ?? phoneNow()) }
             }
         }
         throw SyncFailure.cancelled
@@ -491,14 +1040,14 @@ public actor SyncEngine {
         let outcome: SyncResult.Outcome
         switch failure {
         case .none: outcome = .complete
-        case .some(.incomplete(_)): outcome = .partial
+        case .some(.incomplete(_)), .some(.ringDateChanged): outcome = .partial
         case .some(.cancelled): outcome = .cancelled
         case .some: outcome = .failed
         }
         return SyncResult(outcome: outcome, failure: failure, startedAt: startedAt, mode: state.mode,
                           rows: state.session?.rows ?? [:], battery: state.battery,
                           duration: clock.elapsed - started, steps: state.steps, settings: state.settings,
-                          settingsDrift: state.settingsDrift, clockSetTo: state.clockSetTo,
+                          settingsDrift: state.settingsDrift, clockSetTo: state.clockSetTo, clockWrite: state.clockWrite,
                           systemHold: state.systemHold, unsolicitedPackets: state.unsolicitedPackets,
                           badPackets: state.badPackets)
     }
@@ -518,7 +1067,23 @@ final class RunState: @unchecked Sendable {
     var settings: [RingSetting] = []
     var settingsDrift: [RingSetting] = []
     var clockSetTo: WallSecond?
+    /// The phone's clock read for the clock set, before it is written.
+    var clockPending: PhoneTime?
+    /// The clock set once written (`SyncResult.clockWrite`).
+    var clockWrite: ClockWrite?
     var historyPulled = false
+    var batteryRequested = false
+    var closingBatteryReceived = false
+    var disconnected = false
+    var dates = PullDates()
+    var announcedToday = false
+    /// The first day sought by this pull, corrected by the first usable dated reply.
+    var ringToday: RingDay?
+    /// The ring's date moved on during the pull, or a reply was held raw across it.
+    var ringDateChanged = false
+    /// The phone's clock before the first history request: no midnight may have passed since when the clock
+    /// set goes out.
+    var pullStart: PhoneTime?
     var systemHold = false
     var unsolicitedPackets = 0
     var badPackets = 0
@@ -663,5 +1228,46 @@ final class CancelFlag: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         value = false
+    }
+}
+
+/// One reading of the phone's clock: its local wall time, and its UTC offset at that same moment when
+/// known (nil in tests that give only a wall clock).
+public struct PhoneTime: Sendable, Equatable {
+    public var wall: WallSecond
+    public var offsetSeconds: Int?
+
+    public init(wall: WallSecond, offsetSeconds: Int?) {
+        self.wall = wall
+        self.offsetSeconds = offsetSeconds
+    }
+}
+
+/// The zone the ring's clock keeps (issue 191). The phone sets the ring's clock to its own local time, and
+/// the ring keeps that zone until the next clock set: after a flight, or a change to or from summer time,
+/// the two differ until then. `ringOffsetSeconds` is the phone's UTC offset when it last wrote the ring's
+/// clock (the app keeps it with each clock set; nil when it is not known, for example after a reinstall, a switch
+/// to another ring or a clock set with no clear answer, until the next clock set); `phoneNow` reads the phone's wall
+/// clock and UTC offset together.
+public struct RingClockZone: Sendable {
+    /// The UTC offsets there are: UTC-12 to UTC+14.
+    public static let offsets = -12 * 3600 ... 14 * 3600
+    /// How far the ring's clock may have drifted from the phone that set it.
+    static let driftSeconds: Int64 = 120
+
+    public let ringOffsetSeconds: Int?
+    public let phoneNow: @Sendable () -> PhoneTime
+
+    public init(ringOffsetSeconds: Int?, phoneNow: @escaping @Sendable () -> PhoneTime) {
+        self.ringOffsetSeconds = ringOffsetSeconds.flatMap { Self.valid($0) ? $0 : nil }
+        self.phoneNow = phoneNow
+    }
+
+    /// How far the ring's clock is ahead of the phone's, in seconds: the ring's offset less the phone's.
+    /// 0 when either offset is unknown or not a real one (`offsets`), or when the difference
+    /// is not a whole number of quarter hours.
+    public static func differenceSeconds(ring: Int?, phone: Int?) -> Int {
+        guard let ring, let phone, offsets.contains(ring), offsets.contains(phone), (ring - phone) % 900 == 0 else { return 0 }
+        return ring - phone
     }
 }

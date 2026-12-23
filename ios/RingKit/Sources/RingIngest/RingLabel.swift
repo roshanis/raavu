@@ -6,6 +6,12 @@
 //   hrv:<YYYY-MM-DD>      0x39 replies for that day
 //   stress:<YYYY-MM-DD>   0x37 replies for that day
 //   big:<name>            big-data V2 frames/chunks; days_ago is relative to the moment the reply arrived
+//   held:<label>          original bytes that never produce rows. When the date becomes clear,
+//                         a separate dated batch contains the resolved bytes.
+//
+// A nonzero @ring±N suffix projects the phone receipt time onto the ring day for V2
+// and the 30-day past and 24-hour future cutoffs. N is in minutes, a multiple of 15 up to 26 hours.
+// See reference/ingest.py and Tests/Golden/ring-label-endings.json.
 import RingTime
 
 public enum RingLabel: Hashable, Sendable {
@@ -31,9 +37,48 @@ public enum RingLabel: Hashable, Sendable {
         label.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
     }
 
+    /// What goes in front of a label to keep its reply raw only (`RingSyncSession.record(hold:)`): ingest
+    /// routes on the part before the first ":", "held", which it does not decode.
+    public static let heldPrefix = "held:"
+
+    /// The most the ring's clock can be ahead of or behind the phone's: 26 hours (UTC-12 to UTC+14).
+    public static let maxRingMinutes = 26 * 60
+
+    /// A label split into its base and the ring clock's difference from the phone's in minutes (nil when
+    /// it has no ending). Nil for a malformed ending: anything after "@" but "ring", a sign and a whole
+    /// number of quarter hours, not zero, at most `maxRingMinutes`.
+    public static func split(_ label: String) -> (base: String, ringMinutes: Int?)? {
+        // By bytes, as ingest.py splits: an "@" followed by a combining mark is still the delimiter.
+        let bytes = Array(label.utf8)
+        guard let at = bytes.firstIndex(of: UInt8(ascii: "@")) else { return (label, nil) }
+        let ending = bytes[(at + 1)...]
+        guard ending.count > 5, ending.prefix(4).elementsEqual("ring".utf8) else { return nil }
+        let sign = ending[at + 5]
+        guard sign == UInt8(ascii: "+") || sign == UInt8(ascii: "-") else { return nil }
+        let digits = ending.dropFirst(5)
+        guard !digits.isEmpty, digits.count <= 4,
+              digits.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+              let n = Int(String(decoding: digits, as: UTF8.self)), n != 0, n <= maxRingMinutes,
+              n % 15 == 0 else { return nil }
+        return (String(decoding: bytes[..<at], as: UTF8.self), sign == UInt8(ascii: "-") ? -n : n)
+    }
+
+    /// The label without its ending (the label itself when the ending is malformed).
+    public static func base(_ label: String) -> String { split(label)?.base ?? label }
+
+    /// `label` with the ring clock's difference from the phone's, when it is not zero. Nil when the
+    /// difference is not a whole number of quarter hours within `maxRingMinutes`.
+    public static func text(_ label: String, ringMinutes: Int) -> String? {
+        guard ringMinutes != 0 else { return label }
+        guard (-maxRingMinutes...maxRingMinutes).contains(ringMinutes) else { return nil }
+        let text = "\(label)@ring\(ringMinutes > 0 ? "+" : "-")\(abs(ringMinutes))"
+        return split(text) == nil ? nil : text
+    }
+
     /// The day in a "hr:", "hrv:" or "stress:" label: "YYYY-MM-DD", or a "YYYY-MM-DDTHH:MM[:SS]" time
-    /// whose time of day is ignored. Nil for anything else.
+    /// whose time of day is ignored. Nil for anything else. An "@" ending is not part of it.
     public static func day(in label: String) -> RingDay? {
+        guard let label = split(label)?.base else { return nil }
         guard let colon = label.firstIndex(of: ":") else { return nil }
         let rest = String(label[label.index(after: colon)...])
         return RingDay(iso: rest) ?? WallSecond(iso: rest)?.minute.ringDay
@@ -41,6 +86,7 @@ public enum RingLabel: Hashable, Sendable {
 
     /// Parses a stored label, or nil when it is not one of the five forms.
     public init?(text: String) {
+        guard let text = RingLabel.split(text)?.base else { return nil }
         let kind = RingLabel.kind(of: text)
         let rest = text.firstIndex(of: ":").map { String(text[text.index(after: $0)...]) }
         switch kind {

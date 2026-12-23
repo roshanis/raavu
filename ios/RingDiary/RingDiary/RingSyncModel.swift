@@ -650,6 +650,11 @@ final class RingSyncModel: ObservableObject {
         if switchedRing {
             resetDeviceSyncState()
         } else {
+            // A first pin: a clock-set zone kept from before (0.5.2's Forget left it) may be another ring's.
+            if pinStore.load() == nil {
+                PhoneRingStore.forgetRingZone()
+                PhoneRingStore.forgetClockSet()
+            }
             log = PhoneSyncLog(lastGoodSync: log.lastGoodSync, lastFullSync: log.lastFullSync, stepsReadAt: log.stepsReadAt,
                                yesterdaysStepsReadAt: log.yesterdaysStepsReadAt, nightRereads: log.nightRereads,
                                nightTriedAt: log.nightTriedAt, nightEndBeforeReread: log.nightEndBeforeReread)
@@ -709,6 +714,7 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingSummary)
         defaults.removeObject(forKey: Key.loggingIsOn)
         defaults.removeObject(forKey: Key.loggingUnread)
+        PhoneRingStore.forgetRingZone()
         PhoneRingStore.forgetClockSet()
     }
 
@@ -1136,7 +1142,7 @@ final class RingSyncModel: ObservableObject {
             return PhoneLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
-        case .incomplete:
+        case .incomplete, .ringDateChanged:
             return .partial
         case .alreadyRunning:
             return nil

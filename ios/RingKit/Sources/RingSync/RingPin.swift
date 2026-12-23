@@ -346,3 +346,27 @@ public final class MemoryPinStore: RingPinStore, @unchecked Sendable {
         self.pin = pin
     }
 }
+
+/// Local to the phone. An old clock log places Health samples, but only a
+/// completed set for this pin can also supply a date hint to the next sync.
+public enum RingZoneBinding {
+    private static let key = "ringsync.clock-set-pin"
+    private static let openKey = "ringsync.clock-zone-open"
+
+    public static func isOpen(for pin: RingPin?, defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: openKey) as? Bool == false,
+              let pin, let bound = UserDefaultsPinStore(defaults: defaults, key: key).load() else { return true }
+        return pin != bound
+    }
+
+    public static func save(open: Bool, for pin: RingPin?, defaults: UserDefaults = .standard) {
+        let store = UserDefaultsPinStore(defaults: defaults, key: key)
+        if open || pin == nil {
+            defaults.set(true, forKey: openKey)
+            store.save(nil)
+        } else {
+            store.save(pin)
+            defaults.set(false, forKey: openKey)
+        }
+    }
+}

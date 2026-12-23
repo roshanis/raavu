@@ -1,4 +1,5 @@
 import RingGuard
+import RingHealth
 import RingKit
 import XCTest
 @testable import RingSync
@@ -134,6 +135,32 @@ final class RingTryoutTests: XCTestCase {
         XCTAssertEqual(kept.load(), pin(1))
     }
 
+    /// The sync schedule can survive an address match (#215). A clock binding
+    /// still belongs to the exact pin, including the identifier on this phone.
+    @MainActor
+    func testTryingAnotherIdentifierCannotTransferTheClockBinding() async throws {
+        let suite = "try-clock-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let kept = UserDefaultsPinStore(defaults: defaults), pins = TrialPinStore(kept)
+        let old = pin(1), next = RingPin(address: old.address, peripheralID: pin(2).peripheralID)
+        kept.save(old)
+        let log = [try XCTUnwrap(ClockSet(wall: SyncFixture.start, secondsFromGMT: -21600)).text]
+        defaults.set(log, forKey: ClockSetLog.key)
+        RingZoneBinding.save(open: false, for: old, defaults: defaults)
+        for fails in [true, false] {
+            let link = TryoutLink(pins: pins, failing: fails ? "discover" : nil)
+            let end = await RingTryout.choose(next, link: link, pins: pins) {
+                XCTAssertEqual(pins.triesAnotherRing(), false)
+                pins.keep()
+            }
+            XCTAssertEqual(end, fails ? .notReached(.ringNotFound) : .reached)
+            XCTAssertEqual(kept.load(), fails ? old : next)
+            XCTAssertEqual(RingZoneBinding.isOpen(for: kept.load(), defaults: defaults), !fails)
+            XCTAssertEqual(defaults.stringArray(forKey: ClockSetLog.key), log)
+        }
+    }
+
     func test_anEmptyPinSavedDuringATryDoesNotEndIt() {
         let kept = MemoryPinStore(pin(1)), pins = TrialPinStore(kept)
         pins.begin(pin(2))
@@ -229,7 +256,11 @@ private final class TryoutLink: RingLink, @unchecked Sendable {
     }
 
     func discover(timeout: Duration) async throws { try step("discover") }
-    func write(_ request: GuardedWrite) async throws { calls.append("write") }
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard check() else { return false }
+        calls.append("write")
+        return true
+    }
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent? { nil }
     func disconnect() async { calls.append("disconnect") }
     func checkSystemHold() async -> Bool { false }
@@ -260,7 +291,9 @@ private final class OneConnectionLink: RingLink, @unchecked Sendable {
     }
 
     func discover(timeout: Duration) async throws { try await fake.discover(timeout: timeout) }
-    func write(_ request: GuardedWrite) async throws { try await fake.write(request) }
+    func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
+        try await fake.write(request, onlyIf: check)
+    }
     func nextEvent(timeout: Duration) async throws -> RingLinkEvent? { try await fake.nextEvent(timeout: timeout) }
     func disconnect() async {
         isOpen = false

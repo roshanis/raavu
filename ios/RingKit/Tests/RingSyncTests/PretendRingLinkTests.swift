@@ -96,6 +96,27 @@ final class PretendRingLinkTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RingLinkError, .connectTimedOut) }
     }
 
+    func testRefusedWritesSendNothingAndDoNotAdvanceThePretendDrop() async throws {
+        let link = link(MemoryPinStore(pin(.stopsOnce)))
+        try await link.connect(timeout: .seconds(1))
+        try await link.discover(timeout: .seconds(1))
+        let greeting = try await link.nextEvent(timeout: .seconds(1))
+        XCTAssertEqual(greeting, .uart(SyntheticRing.packetSize()))
+        let request = try PacketGuard.prepare(.battery, context: GuardContext(buildMode: .probe, markerMode: .probe,
+                                                                             hostNow: SyncFixture.start))
+        for _ in 1...PretendRingLink.stopsAtRequest {
+            let sent = try await link.write(request, onlyIf: { false })
+            XCTAssertFalse(sent)
+        }
+        XCTAssertFalse(defaults.bool(forKey: PretendRingLink.stoppedKey))
+        let sent = try await link.write(request, onlyIf: { true })
+        XCTAssertTrue(sent)
+        guard case .uart = try await link.nextEvent(timeout: .seconds(1)) else { return XCTFail("missing battery") }
+        let tail = try await link.nextEvent(timeout: .milliseconds(100))
+        XCTAssertNil(tail)
+        await link.disconnect()
+    }
+
     func testALinkThatLetGoAnswersNothing() async throws {
         let link = link(MemoryPinStore(pin(.works)))
         try await link.connect(timeout: .seconds(1))

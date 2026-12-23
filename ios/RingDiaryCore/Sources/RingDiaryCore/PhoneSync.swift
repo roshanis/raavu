@@ -790,7 +790,7 @@ extension RingWording {
     public static let bluetoothNotAllowed =
         "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
-    public static let partial = "Some of the ring's data didn't come through. The rest is saved, and the next sync fills the gap."
+    public static let partial = "Some readings are missing. The rest are saved. The next sync may recover more."
     public static let interrupted = "The sync stopped early. What arrived is saved."
     public static let cannotOpenData = "Raavu couldn't open its ring data on this phone."
     public static let dataFromNewerVersion =

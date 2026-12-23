@@ -14,7 +14,7 @@ public enum IngestError: Error, Equatable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .badLabel(let label): return "IngestError: no day in label \(label)"
+        case .badLabel(let label): return "IngestError: bad label \(label)"
         case .badHex(let id): return "IngestError: raw packet \(id) is not hex text"
         case .badTime(let text): return "IngestError: \(text) is not a time"
         }
@@ -147,13 +147,19 @@ public struct RingIngestor {
     }
 
     /// Parses one labelled batch and upserts it. Returns {kind: rows}. `at` is when the reply arrived:
-    /// big-data days_ago counts back from its day, and rows dated over a day after it are dropped. Unknown labels write nothing.
+    /// big-data days_ago counts back from its day, and rows dated over a day after it are dropped. A
+    /// label ending in "@ring±<minutes>" (`RingLabel`) reads `at` on the ring's clock instead. Unknown labels write nothing.
     /// For a "big:" batch, a reassembled frame is decoded only when `keepFrame` says so (default: all,
     /// as ingest.py does); a skipped frame counts under "skipped_frames".
     @discardableResult
     public func ingest(label: String, packets: [[UInt8]], at: WallMinute,
                        keepFrame: ([UInt8]) -> Bool = { _ in true }) throws -> [String: Int] {
-        switch RingLabel.kind(of: label) {
+        // `at` on the ring's clock (the label's difference, checked: a malformed ending is a bad label):
+        // big-data days_ago counts back from its day, and nothing dated over a day after it is kept.
+        guard let parts = RingLabel.split(label) else { throw IngestError.badLabel(label) }
+        let ringAt: WallMinute? = parts.ringMinutes.map { at.adding(minutes: $0) } ?? at
+        guard let at = ringAt else { throw IngestError.badLabel(label) }
+        switch RingLabel.kind(of: parts.base) {
         case "steps":
             let split = Self.partitionClockWindow(Self.plausibleSteps(decoder.steps(packets)), at: at, pastEnd: Self.slotEnd, futureStart: \.start)
             try store.keepPastSteps(split.stale, why: "stale")

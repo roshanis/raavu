@@ -123,9 +123,10 @@ public final class PretendRingLink: RingSignalReading, @unchecked Sendable {
 
     public func discover(timeout: Duration) async throws { try await connected().discover(timeout: timeout) }
 
-    public func write(_ request: GuardedWrite) async throws {
+    public func write(_ request: GuardedWrite, onlyIf check: @escaping @Sendable () -> Bool) async throws -> Bool {
         try await Task.sleep(for: pace.request)
         let fake = try connected()
+        guard check() else { return false }
         let (ring, count) = lock.withLock { () -> (Ring?, Int) in
             open?.requests += 1
             return (open?.ring, open?.requests ?? 0)
@@ -138,6 +139,7 @@ public final class PretendRingLink: RingSignalReading, @unchecked Sendable {
         if let ring, case .settingsWrite = request.command {
             defaults.set(Data(fake.settings.flatMap(Self.bytes)), forKey: Self.settingsKey + "\(ring.rawValue)")
         }
+        return true
     }
 
     public func nextEvent(timeout: Duration) async throws -> RingLinkEvent? {

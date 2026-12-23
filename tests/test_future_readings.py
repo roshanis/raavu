@@ -2,8 +2,10 @@
 """#116 & #136: readings or nights dated more than 1 day after the reply arrived are dropped, and
 readings or nights ending more than 30 days before the reply arrived are quarantined into
 past_samples / past_sleep while raw_packets keeps every reply verbatim. Synthetic data only."""
+import json
 import struct
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -80,6 +82,91 @@ def test_a_reparse_drops_them_too(db):
     assert stored_steps(db) == ["2025-06-19T01:00"]
     # The raw reply is kept as it came.
     assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == len(packets)
+
+
+GOLDEN = json.loads((Path(__file__).resolve().parents[1] / "ios" / "RingKit" / "Tests" / "Golden"
+                     / "ring-label-endings.json").read_text())
+
+
+@pytest.mark.parametrize("case", GOLDEN["endings"], ids=lambda c: c["label"])
+def test_a_label_ending_is_read_as_the_swift_side_reads_it(case):
+    """Issue 191: "@ring+<minutes>" / "@ring-<minutes>", a whole number of quarter hours, not zero, at most
+    26 hours; anything else after "@" is a bad label. RingIngestTests reads the same cases."""
+    if case.get("bad"):
+        with pytest.raises(ValueError):
+            ingest.split_label(case["label"])
+    else:
+        base, minutes = ingest.split_label(case["label"])
+        assert minutes == case["ring_minutes"]
+        assert base == case["label"].split("@", 1)[0]
+
+
+@pytest.mark.parametrize("case", GOLDEN["replays"], ids=lambda c: c["label"])
+def test_the_24_hour_check_counts_on_the_rings_clock_live_and_on_reparse(db, case):
+    """Issue 191: the label keeps how far the ring's clock was ahead of the phone's, and the not-in-the-
+    future check allows 24 hours after synced_at read on the ring's clock: the last 15-minute slot at that
+    edge is kept and the next one dropped, either way round. A re-parse gives the same. Same cases as
+    RingIngestTests/LabelEndingGoldenTests.swift."""
+    at = datetime.fromisoformat(case["synced_at"])
+    packets = [bytes.fromhex(h) for h in case["packets"]]
+    store.add_raw(db, at, case["label"], packets)
+    assert ingest.ingest(db, case["label"], packets, at) == {"steps": len(case["steps"])}
+    assert stored_steps(db) == case["steps"]
+    ingest.reparse(db)
+    assert stored_steps(db) == case["steps"]
+
+
+@pytest.mark.parametrize("case", GOLDEN["past_replays"], ids=lambda c: c["label"])
+def test_thirty_day_limit_on_the_ring_clock_live_and_on_replay(db, case):
+    # Seconds exist only at live ingest. Check whole nights by end and steps by slot start.
+    at = datetime.fromisoformat(case["synced_at"]).replace(second=59, microsecond=999999)
+    packets = [bytes.fromhex(h) for h in case["packets"]]
+    label = case["label"]
+    store.add_raw(db, at, label, packets)
+    ingest.ingest(db, label, packets, at)
+    for replay in (False, True):
+        if replay:
+            ingest.reparse(db)
+        for samples, nights, expected in (("samples", "sleep_sessions", "kept"), ("past_samples", "past_sleep", "past")):
+            rows = db.execute(f"SELECT ts FROM {samples} WHERE kind='steps' UNION ALL SELECT end FROM {nights}").fetchall()
+            assert [row[0] for row in rows] == case[expected]
+            if label.startswith("held:"):
+                assert db.execute(f"SELECT COUNT(*) FROM {samples}").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone() == (len(packets),)
+
+
+def test_a_bad_ending_keeps_the_raw_reply_and_is_reported_on_reparse(db):
+    packets = steps_reply((25, 6, 19))
+    label = "steps:0@2025-06-20T09:30"  # the first try's ending (a time), never released
+    store.add_raw(db, AT, label, packets)
+    with pytest.raises(ValueError):
+        ingest.ingest(db, label, packets, AT)
+    errors = ingest.reparse(db)["errors"]
+    assert len(errors) == 1 and "bad label ending" in errors[0]
+    assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == len(packets)
+
+def test_a_held_reply_is_kept_raw_and_never_decoded_live_or_on_reparse(db):
+    """Issue 191: the phone holds a big-data reply whose request went out on one ring date and whose last
+    packet came on the next ("held:" in front of its label): ingest writes nothing for it, the raw reply is
+    kept, and a re-parse neither decodes it nor reports it. The same reply under its own label decodes."""
+    def crc16(data):
+        crc = 0xFFFF
+        for b in data:
+            crc ^= b
+            for _ in range(8):
+                crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+        return crc
+
+    payload = bytes([0, 0x1E]) + bytes(range(130, 178))
+    frame = bytes([0xBC, 0x25]) + struct.pack("<HH", len(payload), crc16(payload)) + payload
+    for label in ("held:big:temp", "held:big:temp@ring+660"):
+        store.add_raw(db, AT, label, [frame])
+        assert ingest.ingest(db, label, [frame], AT) == {}
+    assert db.execute("SELECT COUNT(*) FROM samples WHERE kind = 'temp'").fetchone()[0] == 0
+    assert "errors" not in ingest.reparse(db)
+    assert db.execute("SELECT COUNT(*) FROM samples WHERE kind = 'temp'").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM raw_packets").fetchone()[0] == 2
+    assert ingest.ingest(db, "big:temp", [frame], AT) == {"temp": 48}
 
 
 def test_in_clock_window_uses_thirty_day_past_limit():
