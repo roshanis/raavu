@@ -144,7 +144,7 @@ def steps_reply_complete(packets: Iterable[Packet]) -> bool:
     belong: no reply, an error reply, a header alone, a lost or damaged packet, a packet of another day
     (a late one from the request before can fill a gap) or two packets for one slot all give False."""
     ours = [bytes(pk) for pk in packets]
-    if not ours or any(pk[0] != CMD_STEPS or not _sound(pk) for pk in ours):
+    if not ours or any(not _sound(pk) or pk[0] != CMD_STEPS for pk in ours):
         return False
     if any(pk[1] == NO_DATA for pk in ours):
         return all(pk[1] == NO_DATA for pk in ours)

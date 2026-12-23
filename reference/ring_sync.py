@@ -38,8 +38,8 @@ LOW_BATTERY = 20
 # The exit status when ring.db is in a newer format: scripts/ring_sync.sh then says to update Raavu,
 # not to put the ring on and try again.
 NEWER_FORMAT_EXIT = 3
-# The exit status when part of the activity history did not arrive: scripts/ring_sync.sh then still backs
-# up what did, and says to sync again.
+# The exit status when part of the activity history did not arrive: scripts/ring_sync.sh then says to
+# sync again and makes no backup.
 INCOMPLETE_EXIT = 4
 
 
@@ -219,31 +219,49 @@ async def read_activity(client, tap, db, counts, errors, days_ago: int, again=Fa
     return whole and stored, P.steps_dates(packets)
 
 
-async def ask_missing_again(client, tap, db, counts, errors, missing: list[int]) -> list[int]:
-    """Ask once more for the days (as days ago) that did not arrive in full. Returns those still missing.
-    The day after each in the count is asked for too: that is where it went if the ring began a new day."""
-    whole = {}
+async def ask_missing_again(client, tap, db, counts, errors, missing: dict[int, set[date]]) -> list[int]:
+    """Ask once more for the days (as days ago, with the dates seen in the first answer) that did not arrive
+    in full. Returns those still missing. The day after each in the count is asked for too: that is where it
+    went if the ring began a new day."""
+    answers = {}
     for n in sorted({m for n in missing for m in (n, n + 1) if m < DAYS}):
-        whole[n], _ = await read_activity(client, tap, db, counts, errors, n, again=True)
-    return [n for n in missing if not (whole[n] and whole.get(n + 1, True))]
+        answers[n] = await read_activity(client, tap, db, counts, errors, n, again=True)
+    still = []
+    for n, dates in missing.items():
+        both = [answers[m] for m in (n, n + 1) if m in answers]
+        # A "no data" answer doesn't count for a day whose first answer had activity.
+        if not all(whole for whole, _ in both) or not dates <= set().union(*(seen for _, seen in both)):
+            still.append(n)
+    return still
 
 
-async def activity_at_risk_is_stored(client, tap, db, errors, seen: set[date]) -> bool:
+async def activity_at_risk_is_stored(client, tap, db, errors, seen_today: set[date], seen_yesterday: set[date]) -> bool:
     """Read today's and yesterday's activity once more, right before the clock is set, trying twice.
 
     These are the ring's own days, and the ones a clock that goes back can cost. The first read is a minute
     old by now: steps were added since, and the ring's midnight, which the Mac can't see, may have passed.
     Today goes first: if midnight passes between the two, both answers are about the day that just ended, so
-    no day is skipped, and the second try sorts it out. The newest ring date `seen` in this sync must be in
-    one of the two whole answers, so a stray "no data" can't stand in for a day known to have activity."""
+    no day is skipped, and the second try sorts it out. The dates seen in the earlier answers must be in the
+    whole ones, so a stray "no data" can't stand in for a day known to have activity."""
     for _ in range(2):
         today_whole, today = await read_activity(client, tap, db, {}, errors, 0, again=True)
         yesterday_whole, yesterday = await read_activity(client, tap, db, {}, errors, 1, again=True)
-        seen |= today | yesterday
-        if (today_whole and yesterday_whole and not today & yesterday
-                and (not seen or max(seen) in today | yesterday)):
+        # When what was today is yesterday now, midnight has passed and the older day is out of danger.
+        covered = seen_today & yesterday or seen_today | seen_yesterday <= today | yesterday
+        if today_whole and yesterday_whole and not today & yesterday and covered:
             return True
+        seen_today, seen_yesterday = seen_today | today, seen_yesterday | yesterday
     return False
+
+
+def clock_was_left(db) -> bool:
+    """Whether the last sync that ran to its end left the ring's clock as it was."""
+    row = db.execute("SELECT notes FROM sync_runs WHERE COALESCE(status, 'ok') IN ('ok', 'incomplete') "
+                     "ORDER BY synced_at DESC LIMIT 1").fetchone()
+    try:
+        return bool(json.loads(row[0]).get("clock_left")) if row else False
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 async def sync(db, started: datetime) -> dict:
@@ -264,23 +282,32 @@ async def sync(db, started: datetime) -> dict:
         await keep_profile(client, tap, started)
 
         # The days (as days ago) whose activity is not stored in whole.
-        activity_missing: list[int] = []
+        activity_missing: dict[int, set[date]] = {}
         seen: set[date] = set()
+        recent: list[set[date]] = []  # the dates in the first answers about today and yesterday
+        # After a sync that left the clock alone, the ring can still be on another date than the Mac. HRV,
+        # stress, SpO2, sleep and temperature come as "days ago", so unless today's activity has the Mac's
+        # date they are only kept raw. This sync sets the clock, and the next one reads them again.
+        relative, clock_left = "", clock_was_left(db)
         for n in range(DAYS):
             # Each day is computed at request time, so crossing midnight mid-sync is safe.
             day = ingest.day_for(n, datetime.now())
             whole, dates = await read_activity(client, tap, db, counts, errors, n)
             if not whole or dates & seen:  # a date that came before is another day's answer
-                activity_missing.append(n)
+                activity_missing[n] = set() if whole else dates
             seen |= dates
+            if n < 2:
+                recent.append(dates)
+            if n == 0 and clock_left and dates != {day.date()}:
+                relative = "held:"
             day = ingest.day_for(n, datetime.now())
             _keep(db, counts, errors, f"hr:{day.date()}",
                   await uart(client, tap, 0x15, list(struct.pack("<L", calendar.timegm(day.timetuple())))))
             day = ingest.day_for(n, datetime.now())
-            _keep(db, counts, errors, f"hrv:{day.date()}", await uart(client, tap, 0x39, list(struct.pack("<L", n))))
+            _keep(db, counts, errors, f"{relative}hrv:{day.date()}", await uart(client, tap, 0x39, list(struct.pack("<L", n))))
 
         day = ingest.day_for(0, datetime.now())
-        _keep(db, counts, errors, f"stress:{day.date()}", await uart(client, tap, 0x37, []))
+        _keep(db, counts, errors, f"{relative}stress:{day.date()}", await uart(client, tap, 0x37, []))
 
         # Big-data V2 channel
         chunks: list[bytes] = []
@@ -310,25 +337,32 @@ async def sync(db, started: datetime) -> dict:
                     else:
                         await asyncio.sleep(0.5)
                         break
-            _keep(db, counts, errors, f"big:{name}", P.reassemble_bigdata(chunks) or list(chunks))
+            _keep(db, counts, errors, f"{relative}big:{name}", P.reassemble_bigdata(chunks) or list(chunks))
         # Set the ring's clock ONLY after pulling history so stepping the clock backward
         # (traveling west or DST fall-back) never discards today's unsynced activity data. An older
         # day that is still missing doesn't hold the clock back: a clock left wrong would put the next sync's
         # readings on the wrong day.
         # Today is left to the last read: it is one of the two days there even when midnight has passed.
-        activity_missing = await ask_missing_again(client, tap, db, counts, errors, [n for n in activity_missing if n])
+        activity_missing.pop(0, None)
+        still_missing = await ask_missing_again(client, tap, db, counts, errors, activity_missing)
         gap = None
-        if await activity_at_risk_is_stored(client, tap, db, errors, seen):
+        clock_left = not await activity_at_risk_is_stored(client, tap, db, errors, *recent)
+        if not clock_left:
             await set_clock(client)
-            if activity_missing:
-                days = ", ".join("yesterday" if n == 1 else f"{n} days ago" for n in activity_missing)
+            if still_missing:
+                days = ", ".join("yesterday" if n == 1 else f"{n} days ago" for n in still_missing)
                 gap = f"activity did not arrive in full for {days}"
+            elif relative:
+                gap = ("the ring's clock may have been on another date, so sleep, HRV, stress, SpO2 and temperature "
+                       "are not in your history yet. The clock is set now, and the next sync reads them again")
         else:
             gap = "today's and yesterday's activity did not arrive in full, so the ring's clock was not set"
         bat_end = await _battery(client, db, "sync-end")
     notes = {**counts, "errors": errors}
     if gap is not None:
         notes["incomplete"] = gap
+    if clock_left:
+        notes["clock_left"] = True
     store.record_run(db, started, "ok" if gap is None else "incomplete", bat_end.battery_level, notes)
     if errors:
         print(f"[{ts()}] parse errors (raw packets kept in ring.db; fix parser then --reparse): {errors}")

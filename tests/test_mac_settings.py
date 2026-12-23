@@ -249,6 +249,14 @@ def test_an_incomplete_sync_makes_no_backup_and_says_to_sync_again(tmp_path):
     assert "SYNC INCOMPLETE" in r.stdout and "SYNC FAILED" not in r.stdout
     assert "sync again" in r.stdout and "./raavu backup" in r.stdout
     assert not (proj / "backups").exists() and list(cloud.iterdir()) == []
+    # A backup made earlier the same day stays as it is.
+    assert _run(proj, env, "backup_db.sh").returncode == 0
+    saved, = (proj / "backups" / "daily").glob("ring-*.db.gz")
+    before = saved.read_bytes()
+    with sqlite3.connect(proj / "ring.db") as db:
+        db.execute("UPDATE samples SET value = 99")
+    assert _run(proj, env, "ring_sync.sh").returncode == 1
+    assert saved.read_bytes() == before
 
 
 @needs_zsh

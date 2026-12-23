@@ -6,6 +6,7 @@ reply that is missing, cut off or damaged must leave the clock alone, and the ru
 Every reply here is made up; no Bluetooth is used."""
 import contextlib
 import functools
+import itertools
 import sqlite3
 import struct
 from datetime import datetime, timedelta
@@ -58,6 +59,7 @@ WHOLE = [
 ]
 NOT_WHOLE = [
     pytest.param([], id="no reply"),
+    pytest.param([b""], id="empty packet"),
     pytest.param([ERROR], id="error reply"),
     pytest.param([*whole(D), ERROR], id="error after the data"),
     pytest.param([HEADER], id="header only"),
@@ -93,7 +95,7 @@ def test_a_reply_with_something_missing_is_not_whole(packets):
 def ring(monkeypatch, tmp_path):
     """A stand-in ring: `ring.activity[n]` is the 0x43 reply for n days ago. `ring.events` has the
     requests, the clock writes and the battery reads in order; `ring.now` is the Mac's clock."""
-    state = SimpleNamespace(now=NOW, events=[], db=tmp_path / "ring.db",
+    state = SimpleNamespace(now=NOW, events=[], db=tmp_path / "ring.db", replies={},
                             activity={n: whole(NOW - timedelta(days=n)) for n in range(S.DAYS)},
                             on_activity=lambda days_ago, nth: None)
 
@@ -136,7 +138,7 @@ def ring(monkeypatch, tmp_path):
         state.events.append((cmd, list(sub)))
         if cmd == 0x43:
             state.on_activity(sub[0], state.events.count((cmd, list(sub))))
-        return state.activity[sub[0]] if cmd == 0x43 else []
+        return state.activity[sub[0]] if cmd == 0x43 else state.replies.get(cmd, [])
 
     state.real_uart = S.uart
     monkeypatch.setattr(S, "datetime", Clock)
@@ -400,6 +402,59 @@ def test_a_raw_reply_that_could_not_be_stored_ends_the_sync(ring, monkeypatch):
     assert run(ring) == 1
     assert clocks(ring) == 0
     assert rows(ring, "SELECT status FROM sync_runs") == [("failed",)]
+
+
+def test_yesterday_cut_short_and_then_no_data_leaves_the_clock_alone(ring):
+    """Codex on PR 217: today arrived in full, which hid that yesterday's second answer couldn't be right."""
+    def activity(days_ago, nth):
+        if days_ago == 1:
+            ring.activity[1] = whole(NOW - timedelta(days=1))[:-1] if nth == 1 else [NO_DATA]
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring))
+
+
+HRV = [pkt(0x39, 0, 5, 30), pkt(0x39, 1, 0, 41, *[0] * 11), pkt(0x39, 2), pkt(0x39, 3), pkt(0x39, 4, *[0] * 12)]
+
+
+def test_after_the_clock_was_left_alone_undated_readings_wait_for_the_ring_date(ring):
+    """Codex on PR 217: one hour east, the clock was left alone at 23:20. At 00:40 the ring was still on the
+    day before, and its HRV was saved a day late."""
+    ring.replies = {0x39: HRV}
+    ring.now = datetime(2026, 11, 30, 23, 20)
+    good, ring.activity[0] = ring.activity[0], []
+    assert_incomplete(ring, run(ring))
+    ring.activity[0] = good  # the ring's day is still Nov 30
+    ring.now = datetime(2026, 12, 1, 0, 40)
+    before = rows(ring, "SELECT * FROM samples WHERE kind = 'hrv' ORDER BY ts")
+    assert run(ring) == S.INCOMPLETE_EXIT and clocks(ring) == 1  # the clock is right from here on
+    with contextlib.closing(store.connect(ring.db)) as db:
+        S.ingest.reparse(db)
+    assert before and rows(ring, "SELECT * FROM samples WHERE kind = 'hrv' ORDER BY ts") == before
+    assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label = 'held:hrv:2026-12-01'") == [(len(HRV),)]
+    # The next sync, with the clock right, files them.
+    ring.activity = {n: whole(ring.now - timedelta(days=n)) for n in range(S.DAYS)}
+    ring.now += timedelta(minutes=5)
+    assert run(ring) == 0
+    assert len(rows(ring, "SELECT * FROM samples WHERE kind = 'hrv'")) > len(before)
+
+
+def test_after_the_clock_was_left_alone_the_same_date_files_everything(ring):
+    ring.replies = {0x39: HRV}
+    good, ring.activity[0] = ring.activity[0], []
+    assert_incomplete(ring, run(ring))
+    ring.activity[0] = good
+    ring.now += timedelta(minutes=5)
+    assert run(ring) == 0
+    assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label LIKE 'held:hrv%'") == [(0,)]
+
+
+@pytest.mark.parametrize("worn", list(itertools.product([True, False], repeat=S.DAYS)))
+def test_a_healthy_ring_always_finishes_whatever_days_it_was_worn(ring, worn):
+    """Codex and Antigravity on PR 217: a ring not worn for two days could never finish a sync."""
+    ring.activity = {n: whole(NOW - timedelta(days=n)) if on else [NO_DATA] for n, on in enumerate(worn)}
+    assert run(ring) == 0
+    assert clocks(ring) == 1
 
 
 def test_an_incomplete_run_does_not_count_as_a_sync(ring):

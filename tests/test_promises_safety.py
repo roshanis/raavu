@@ -170,6 +170,8 @@ def test_R2_the_mac_reads_the_whole_history_before_it_sets_the_clock(tmp_path, m
             asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 7, 0)))
         assert "uart:43" in events and "clock" not in events
         events.clear()
+        db.close()
+        db = store.connect(tmp_path / "another.db")  # a ring whose clock wasn't left alone before
         activity = [bytes([0x43, 0xFF]) + bytes(13) + bytes([0x42])]  # the ring's whole "no data" answer
         asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 8, 0)))
     finally:
