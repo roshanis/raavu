@@ -573,8 +573,9 @@ final class RingSyncModel: ObservableObject {
                 let found = try await link.scanForCandidates(duration: .seconds(8))
                 candidates = found
                 searched = true
-                // Two or more listed rings that could be the chosen one: name them, never guess.
-                if let pin = link.pinnedRing, case .several(let rings) = pin.match(in: found) {
+                // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
+                // be tapped yet: the line above the list then says what to do.
+                if let pin = link.pinnedRing, case .several(let rings) = pin.match(in: found), !rings.contains(where: { mustBeAlone($0) }) {
                     choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
                 }
             } catch RingLinkError.bluetoothNotAllowed {

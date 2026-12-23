@@ -10,13 +10,10 @@ final class RingPinSwitchTests: XCTestCase {
     private let idA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     private let idB = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
 
-    /// Any device can advertise the address, so with another identifier it isn't known to be the same ring.
-    func testSameAddressWithAnotherPeripheralIDIsNotKnownToBeTheSameRing() {
+    func testSameAddressIsSameRingEvenIfPeripheralIDChanged() {
         let first = RingPin(address: addrA, peripheralID: idA)
         let second = RingPin(address: addrA, peripheralID: idB)
-        XCTAssertFalse(first.isSameRing(as: second))
-        XCTAssertFalse(RingPin(address: addrA).isSameRing(as: first))
-        XCTAssertTrue(first.isSameRing(as: first))
+        XCTAssertTrue(first.isSameRing(as: second))
     }
 
     func testDifferentAddressIsDifferentRingEvenWithSamePeripheralID() {
@@ -33,6 +30,17 @@ final class RingPinSwitchTests: XCTestCase {
         XCTAssertFalse(known.isSameRing(as: otherPaired))
         XCTAssertTrue(samePaired.isSameRing(as: known))
         XCTAssertFalse(otherPaired.isSameRing(as: known))
+    }
+
+    /// The question before a ring is chosen is stricter: an equal address with another identifier isn't enough.
+    func testOnlyTheIdentifierShowsSurelyTheSameRing() {
+        let saved = RingPin(address: addrA, peripheralID: idA)
+        for (other, sure) in [(RingPin(address: addrA, peripheralID: idA), true), (RingPin(address: nil, peripheralID: idA), true),
+                              (RingPin(address: addrA, peripheralID: idB), false), (RingPin(address: addrB, peripheralID: idA), false),
+                              (RingPin(address: addrA, peripheralID: nil), false), (RingPin(address: nil, peripheralID: idB), false)] {
+            XCTAssertEqual(saved.isSurely(other), sure)
+            XCTAssertEqual(other.isSurely(saved), sure)
+        }
     }
 
     func testDisjointPinsAreNeverSameRing() {
