@@ -136,20 +136,11 @@ final class FirstSetupTests: XCTestCase {
         for name in ["COLMI Ring 2", " COLMI Ring"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.brandName, name) }
     }
 
-    func testRingsThatReadTheSameAreSaid() {
-        XCTAssertTrue(FirstSetup.sameNames(["R09 one", "R02", "R09 one"]))
-        XCTAssertTrue(FirstSetup.sameNames([nil, " "]))
-        for names in [[], ["R09 one"], ["R09 one", nil, "R09 two"]] as [[String?]] { XCTAssertFalse(FirstSetup.sameNames(names)) }
-    }
-
-    /// With no ring chosen, only the rings that read the same wait; the others can be tapped.
+    /// Only the rings that read the same wait; the others can be tapped.
     func testRingsThatReadTheSameCantBeChosenBeforeOneIsAlone() {
-        let names: [String?] = ["COLMI Ring 2", "R09 one", " COLMI RING 2", nil, ""]
-        XCTAssertEqual(names.map { FirstSetup.mustBeAlone($0, among: names, ringChosen: false) }, [true, false, true, true, true])
-        for name in names {
-            XCTAssertFalse(FirstSetup.mustBeAlone(name, among: names, ringChosen: true))   // the chosen ring is known by its identifier
-            XCTAssertFalse(FirstSetup.mustBeAlone(name, among: [name], ringChosen: false))
-        }
+        let names: [String?] = ["COLMI Ring 2", "R09 one", " COLMI RING 2", nil, " "]
+        XCTAssertEqual(names.map { FirstSetup.mustBeAlone($0, among: names) }, [true, false, true, true, true])
+        for name in names { XCTAssertFalse(FirstSetup.mustBeAlone(name, among: [name, "R09 two"])) }
     }
 
     func testTheWords() {

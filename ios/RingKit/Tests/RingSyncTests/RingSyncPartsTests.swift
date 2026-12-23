@@ -472,7 +472,7 @@ final class PairedRingPinTests: XCTestCase {
                        .pin(RingPin(address: nil, peripheralID: id)))
         let advertised = RingCandidate(peripheralID: id, address: otherAddress, name: nil, rssi: -50)
         XCTAssertEqual(RingPin.choice(advertised, current: RingPin(address: address, peripheralID: id)),
-                       .pin(RingPin(address: otherAddress, peripheralID: id)))
+                       .confirm(RingPin(address: otherAddress, peripheralID: id)))
         XCTAssertEqual(RingPin.choice(RingCandidate(peripheralID: id, address: nil, name: nil, rssi: -50), current: nil),
                        .cannotPin)
     }
@@ -485,12 +485,13 @@ final class PairedRingPinTests: XCTestCase {
         let other = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 other", rssi: 0, pairedToThisPhone: true)
         XCTAssertEqual(RingPin.choice(other, current: pinned), .confirm(RingPin(address: nil, peripheralID: other.peripheralID)))
         XCTAssertTrue(RingPin.needsConfirmation(other, current: pinned))
-        // The pinned ring itself, or a ring that advertises its address, needs no question.
+        // The pinned ring itself needs no question; another one does, also when it only advertises.
         let same = RingCandidate(peripheralID: pinned.peripheralID!, address: nil, name: "R09 sample", rssi: 0,
                                  pairedToThisPhone: true)
         XCTAssertFalse(RingPin.needsConfirmation(same, current: pinned))
         let advertising = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "R02", rssi: -50)
-        XCTAssertFalse(RingPin.needsConfirmation(advertising, current: pinned))
+        XCTAssertTrue(RingPin.needsConfirmation(advertising, current: pinned))
+        XCTAssertFalse(RingPin.needsConfirmation(advertising, current: nil))
         XCTAssertFalse(RingPin.needsConfirmation(other, current: nil))
     }
 
@@ -531,16 +532,30 @@ final class PairedRingPinTests: XCTestCase {
         }
     }
 
+    /// Two rings nearby with the same name, neither held by iOS when the list was made. iOS may take one over before
+    /// the tap, so the question can't depend on the paired mark.
+    func testAnotherRingNearbyWithTheSameNameIsAskedAbout() {
+        let mine = RingCandidate(peripheralID: UUID(), address: address, name: "COLMI Ring 2", rssi: -60)
+        let other = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "COLMI Ring 2", rssi: -40)
+        for list in [[mine, other], [other, mine]].map({ RingCandidate.merged(advertising: $0, paired: []) }) {
+            for pin in [RingPin(address: nil, peripheralID: mine.peripheralID), RingPin(address: address, peripheralID: mine.peripheralID)] {
+                XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: pin) }, [other])
+            }
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: RingPin(address: address)) }.count, 2)
+        }
+    }
+
     /// A ring seen advertising that iOS holds when the list is built stays marked as paired, whatever iOS calls it.
     func testARingTakenOverDuringTheSearchIsListedAsPaired() {
         let seen = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "COLMI Ring 2", rssi: -40)
         let unnamed = RingCandidate(peripheralID: UUID(), address: otherAddress, name: nil, rssi: -40)
         let pin = RingPin(address: nil, peripheralID: UUID())
-        for (ring, name) in [(seen, "COLMI RING 2"), (seen, nil), (unnamed, nil), (unnamed, "Other")] as [(RingCandidate, String?)] {
+        for (ring, name) in [(seen, "COLMI RING 2"), (seen, nil), (seen, ""), (seen, "  "), (unnamed, nil), (unnamed, "Other")] as [(RingCandidate, String?)] {
             let paired = RingCandidate.paired(held: [HeldPeripheral(id: ring.peripheralID, name: name)], advertising: [ring], pinID: pin.peripheralID)
             let list = RingCandidate.merged(advertising: [ring], paired: paired)
             XCTAssertEqual(list.count, 1)
             XCTAssertTrue(list[0].pairedToThisPhone)
+            if name?.trimmingCharacters(in: .whitespaces).isEmpty != false { XCTAssertEqual(list[0].name, ring.name) }
             XCTAssertEqual(RingPin.choice(list[0], current: pin), .confirm(RingPin(address: otherAddress, peripheralID: ring.peripheralID)))
         }
         // Not seen advertising: by name, or because it is the chosen ring.

@@ -1565,7 +1565,7 @@ final class TodaySourceTests: XCTestCase {
         let texts = problems.compactMap { RingWording.text(for: $0) }
             + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
                RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), MorningReminder.body, RingWording.pairedToThisPhone,
-               RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.pairedNotChosenBefore,
+               RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.candidateNote(paired: true, chosen: false)!,
                RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing, RingWording.useThisRing]
         XCTAssertEqual(texts.count, problems.count + 11)
         for text in texts {
@@ -1590,7 +1590,12 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertTrue(other.contains("may not be yours"))
         XCTAssertFalse(other.contains("that's the one"))
         // Choose my ring marks such a ring, and asks before it replaces the chosen one.
-        XCTAssertTrue(RingWording.pairedNotChosenBefore.contains("not the ring you chose before"))
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: false), "Paired to this iPhone · may not be the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: false, chosen: false), "May not be the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: true), "Paired to this iPhone · the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: false, chosen: true), "The ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: nil), "Paired to this iPhone")
+        XCTAssertNil(RingWording.candidateNote(paired: false, chosen: nil))
         XCTAssertTrue(RingWording.confirmOtherRing.contains("someone else's ring"))
         XCTAssertTrue(RingWording.confirmOtherRing.contains("only if it's the ring you wear"))
         XCTAssertEqual(RingWording.pairedToThisPhone, "Paired to this iPhone")
@@ -1647,7 +1652,7 @@ final class TodaySourceTests: XCTestCase {
         let texts = problems.compactMap { RingWording.text(for: $0) }
             + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
                RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
-               RingWording.pairedNotChosenBefore, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
+               RingWording.candidateNote(paired: true, chosen: false)!, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
                RingWording.useThisRing, RingWording.candidateName(nil)]
         for text in texts {
             XCTAssertFalse(text.lowercased().contains("find my"), text)

@@ -10,10 +10,13 @@ final class RingPinSwitchTests: XCTestCase {
     private let idA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     private let idB = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
 
-    func testSameAddressIsSameRingEvenIfPeripheralIDChanged() {
+    /// Any device can advertise the address, so with another identifier it isn't known to be the same ring.
+    func testSameAddressWithAnotherPeripheralIDIsNotKnownToBeTheSameRing() {
         let first = RingPin(address: addrA, peripheralID: idA)
         let second = RingPin(address: addrA, peripheralID: idB)
-        XCTAssertTrue(first.isSameRing(as: second))
+        XCTAssertFalse(first.isSameRing(as: second))
+        XCTAssertFalse(RingPin(address: addrA).isSameRing(as: first))
+        XCTAssertTrue(first.isSameRing(as: first))
     }
 
     func testDifferentAddressIsDifferentRingEvenWithSamePeripheralID() {

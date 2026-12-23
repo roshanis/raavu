@@ -549,9 +549,10 @@ re-exports nothing; import `RingKit` too).
   finishes late for the ring chosen before never counts as the tapped ring's (`LinkTarget`). The `RingPin` is
   kept in the app's UserDefaults (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
   `peripheralID` only; pins saved earlier, with an address, still decode. `RingPin.choice(_:current:)`
-  gives `.pin`, `.cannotPin`, or `.confirm` for a paired ring whose identifier is not the
-  pinned one, or whose address is known to differ: it may be someone else's ring, so the app marks it "not the
-  ring you chose before" and asks first. An equal address alone doesn't skip the question. `RingPin.isRing` matches by
+  gives `.pin`, `.cannotPin`, or `.confirm` for any ring that `RingPin.isSameRing` can't show to be
+  the pinned one (the same identifier, and no two known addresses that differ): it may be someone else's ring, so
+  the app says "may not be the ring you chose before" and asks first. An equal address alone doesn't skip the
+  question, and after it the sync state starts over. `RingPin.isRing` matches by
   address when both sides have one, otherwise by `peripheralID`; `RingPin.match(in:)` gives `.several`
   when two or more listed rings match, and the app then names them instead of guessing. The sync's search
   is stricter (`RingPin.sighting`): it connects only when this phone's `peripheralID` matches too. The
