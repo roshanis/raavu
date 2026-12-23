@@ -452,6 +452,63 @@ def test_after_the_clock_was_left_alone_undated_readings_wait_for_the_clock(ring
     assert len(hrv(ring)) > len(before)
 
 
+STRESS = [pkt(0x37, *p[1:15]) for p in HRV]
+
+
+@pytest.mark.parametrize("today_on_the_ring, code", [(whole(NOW + timedelta(days=1)), 0), ([NO_DATA], S.INCOMPLETE_EXIT)])
+def test_stress_is_filed_when_the_ring_is_seen_to_have_the_macs_date(ring, monkeypatch, capsys, today_on_the_ring, code):
+    """Codex on PR 217: the link dropped at the clock, and the next sync was a day later. The ring only gives
+    today's stress, so keeping it raw left that day out for good."""
+    def drop(_client):
+        raise RuntimeError("disconnected")
+
+    with monkeypatch.context() as m:
+        m.setattr(S, "set_clock", drop)
+        assert run(ring) == 1
+    assert S.clock_is_due()
+    ring.now += timedelta(days=1)
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+    ring.activity = {n: whole(ring.now - timedelta(days=n)) for n in range(S.DAYS)}
+    ring.activity[0] = today_on_the_ring
+    assert run(ring) == code and not S.clock_is_due()
+    assert ("Sync again before midnight" in capsys.readouterr().out) == bool(code)
+    with contextlib.closing(store.connect(ring.db)) as db:
+        for replayed in (False, True):
+            if replayed:
+                S.ingest.reparse(db)
+            assert rows(ring, "SELECT DISTINCT substr(ts, 1, 10) FROM samples WHERE kind = 'stress'") == [("2026-12-01",)]
+
+
+@pytest.mark.parametrize("ring_ahead_min", [-180, -60, -2, 0, 2, 60, 180])
+@pytest.mark.parametrize("midnight_after", range(0, 30, 2))
+@pytest.mark.parametrize("whose_midnight", ["mac", "ring"])
+def test_nothing_is_filed_under_a_day_the_ring_was_not_on(ring, monkeypatch, ring_ahead_min, midnight_after, whose_midnight):
+    """A minute passes with every request, and midnight, the Mac's or the ring's, comes after any of them."""
+    midnight = datetime(2026, 12, 1)
+    ahead = timedelta(minutes=ring_ahead_min)
+    ring.now = midnight - timedelta(minutes=midnight_after) - (ahead if whose_midnight == "ring" else timedelta())
+    true_day = {}  # reply -> the ring's day it is about
+
+    async def uart(_client, _tap, cmd, sub):
+        ring.now += timedelta(minutes=1)
+        today = ring.now + ahead
+        if cmd == 0x43:
+            return whole(today - timedelta(days=sub[0]))
+        if cmd not in (0x37, 0x39):
+            return []
+        reply = [pkt(cmd, 0xEE, len(true_day))]
+        true_day[reply[0]] = (today - timedelta(days=sub[0] if sub else 0)).date()
+        return reply
+
+    monkeypatch.setattr(S, "uart", uart)
+    S.remember_clock_due()
+    run(ring)
+    filed = rows(ring, "SELECT label, hex FROM raw_packets WHERE label LIKE 'hrv:%' OR label LIKE 'stress:%'")
+    assert all(label.split(":")[1] == str(true_day[bytes(reply)]) for label, reply in filed)
+    if ring_ahead_min == 0 and not 0 < midnight_after < 29:
+        assert len(filed) == len(true_day)
+
+
 def test_the_note_about_the_clock_keeps_the_time_zone(ring):
     assert run(ring) == 0
     offset = S._clock_note()["utc_offset_min"]
@@ -478,7 +535,6 @@ def test_an_incomplete_run_does_not_count_as_a_sync(ring):
     finally:
         db.close()
     ring.activity[0] = whole(NOW)
-    for minutes, code in [(5, S.INCOMPLETE_EXIT), (10, 0)]:  # the first sets the clock, the second reads the rest
-        ring.now = NOW + timedelta(minutes=minutes)
-        assert run(ring) == code
-    assert rows(ring, "SELECT status FROM sync_runs ORDER BY synced_at") == [("incomplete",), ("incomplete",), ("ok",)]
+    ring.now = NOW + timedelta(minutes=5)
+    assert run(ring) == 0
+    assert rows(ring, "SELECT status FROM sync_runs ORDER BY synced_at") == [("incomplete",), ("ok",)]

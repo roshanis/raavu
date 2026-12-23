@@ -23,8 +23,9 @@ if [[ $SYNC_STATUS -ne 0 && $SYNC_STATUS -ne 4 ]]; then
   exit 1
 fi
 if [[ $SYNC_STATUS -eq 4 ]]; then
-  # ring_sync.py's INCOMPLETE_EXIT: part of the activity did not arrive. What did is in ring.db. No backup is
-  # made, so an incomplete one never takes the place of a good one from the same day.
+  # ring_sync.py's INCOMPLETE_EXIT: activity did not arrive in full, or some readings had no sure date. What
+  # did arrive is in ring.db. No backup is made, so an incomplete one never takes the place of a good one
+  # from the same day.
   echo "SYNC INCOMPLETE. Keep the ring near the Mac and sync again. No backup was made; ./raavu backup makes one." | tee -a "$LOG"
   exit 1
 fi

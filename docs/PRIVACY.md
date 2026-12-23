@@ -19,7 +19,7 @@ Paths are relative to the project folder unless they start with `~`. Every file 
 | The one ring this Mac may sync: its address from its advertisement, the last 4 characters of its name, and the Mac's identifier for it | `ring-pin.local.json` (and `.tmp-<random>.local.json` beside it, only if a write of it failed) | `read_connected.py --pin`, run by hand; the sync stores the Mac's identifier for that ring when it finds it advertising |
 | The ring's previous logging settings | `settings-backup-<date>-<time>.json` | `ring_sync.py`, `read_connected.py` |
 | The Mac's settings (ring logging); no readings | `settings.local.json` | `settings.py` (`./raavu settings`) |
-| The time zone the ring's clock was last set in, when, and whether a sync still has to set it | `.ring-clock.local.json` | `ring_sync.py` |
+| The time zone the ring's clock was last set in, when, and whether a sync still has to set it | `.ring-clock.local.json` (and `.tmp-clock-<random>.local.json` beside it, only if a write of it was cut off) | `ring_sync.py` |
 | Output of the research tools | `packets-*.txt`, `tools/probe-*.log` | `read_connected.py`, `tools/` |
 | Left by removed Mac features, never deleted by the project: the dashboard page, the phone summary, CSV exports, morning notes, logs of the automatic sync, the link log, and the iCloud Drive copies | `dashboard.html`, `demo-dashboard.html`, `demo.db`, `today.json`, `exports/`, table `morning_notes` in `ring.db`, `morning-note.local.json`, `logs/auto-sync.log`, `logs/launchd.log`, `logs/note-selftest.json`, `logs/last-clean-autosync.txt`, `ringsync.cdhash`, `~/Library/Application Support/colmi-ring/`, and `Colmi Ring Backups` in iCloud Drive | removed programs |
 
