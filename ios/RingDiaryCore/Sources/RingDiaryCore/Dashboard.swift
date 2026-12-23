@@ -593,7 +593,7 @@ public enum BatteryWording {
     /// One sentence on how long the battery lasts, with "estimate" in it.
     public static func projection(rate: Double?, hoursLeft: Double?, daysLeft: Double?, warn: Bool) -> String {
         guard let rate else {
-            return "No estimate yet: it needs two battery readings off the charger in the last 48 hours."
+            return "No estimate yet: it needs at least 3 hours of battery readings off the charger in the last 48 hours."
         }
         guard hoursLeft != nil else {
             return "The battery hasn't run down in the last 48 hours, so there is no time-left estimate yet."

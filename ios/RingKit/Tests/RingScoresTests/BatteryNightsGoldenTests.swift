@@ -111,7 +111,7 @@ final class BatteryNightsGoldenTests: XCTestCase {
             if p.ratePercentPerHour == nil { withoutRate += 1 } else { withRate += 1 }
         }
         XCTAssertGreaterThanOrEqual(withSeconds, 29, "readings with seconds")
-        XCTAssertGreaterThanOrEqual(withRate, 14)
+        XCTAssertGreaterThanOrEqual(withRate, 9)
         XCTAssertGreaterThanOrEqual(withoutRate, 6)
     }
 }

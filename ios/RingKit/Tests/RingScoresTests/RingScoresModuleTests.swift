@@ -224,11 +224,21 @@ final class RingScoresModuleTests: XCTestCase {
                                                now: now).warn)
         // 60% at 6% an hour: 10 hours left, warns on the time; 12 hours exactly does not
         let soon = WallMinute(iso: "2026-01-10T10:00")!
-        XCTAssertEqual(BatteryStats.projection([reading("2026-01-10T08:00", 72), reading("2026-01-10T10:00", 60)], now: soon),
+        XCTAssertEqual(BatteryStats.projection([reading("2026-01-10T07:00", 78), reading("2026-01-10T10:00", 60)], now: soon),
                        BatteryProjection(ratePercentPerHour: 6.0, hoursLeft: 10.0, daysLeft: 0.4, warn: true))
-        let twelve = BatteryStats.projection([reading("2026-01-10T08:00", 70), reading("2026-01-10T10:00", 60)], now: soon)
+        let twelve = BatteryStats.projection([reading("2026-01-10T07:00", 75), reading("2026-01-10T10:00", 60)], now: soon)
         XCTAssertEqual(twelve.hoursLeft, 12.0)
         XCTAssertFalse(twelve.warn)
+    }
+
+    /// A new ring's first two syncs, as seen on a real one: 2% less in 2 minutes isn't 60% an hour.
+    func testAFewMinutesOfReadingsGiveNoEstimate() {
+        let start = [reading("2026-01-10T08:00", 93), reading("2026-01-10T08:02", 91)]
+        XCTAssertEqual(BatteryStats.projection(start, now: WallMinute(iso: "2026-01-10T08:02")!), .unavailable)
+        XCTAssertEqual(BatteryStats.projection([reading("2026-01-10T08:00", 90), reading("2026-01-10T10:59", 80)],
+                                               now: WallMinute(iso: "2026-01-10T11:00")!), .unavailable)
+        XCTAssertEqual(BatteryStats.projection([reading("2026-01-10T08:00", 90), reading("2026-01-10T11:00", 84)],
+                                               now: WallMinute(iso: "2026-01-10T11:00")!).ratePercentPerHour, 2.0)
     }
 
     func testLowLevelWarnsWithoutAnEstimate() {

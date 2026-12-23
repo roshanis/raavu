@@ -93,6 +93,9 @@ public enum BatteryStats {
     public static let afterChargeSeconds = 30 * 60
     /// The projection uses intervals whose midpoint is at most this old.
     public static let windowSeconds = 48 * 3600
+    /// Fewer hours of valid intervals than this give no estimate: a sync reads the level twice, and one
+    /// percent less a minute later is 60% an hour.
+    public static let projectionMinHours = 3.0
     /// The projection warns at this level or below...
     public static let warnPercent = 25
     /// ...or with fewer than this many hours left.
@@ -228,20 +231,20 @@ public enum BatteryStats {
     }
 
     /// `battery_stats.projection`: readings after `now` are left out, so a page for an earlier day
-    /// does not use them.
+    /// does not use them. No rate and no time left before the intervals add up to `projectionMinHours`.
     public static func projection(_ readings: [BatteryReading], now: WallMinute) -> BatteryProjection {
         let nowSecond = WallSecond(minute: now)
         let known = readings.filter { $0.second <= nowSecond }
         let nowSeconds = now.minutesSince1970 * 60
         let recent = intervals(known).filter { nowSeconds - $0.midSeconds <= windowSeconds }
         let last = newest(known)
-        guard !recent.isEmpty, let lastPercent = last?.percent else {
+        let hours = Py.sum(recent.map(\.hours))
+        guard Py.round(hours, 6) >= projectionMinHours, let lastPercent = last?.percent else {
             // No estimate, but a low last reading still says "Charge soon".
             return BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,
                                      warn: shouldWarn(last, hoursLeft: nil))
         }
         let used = Py.sum(recent.map(\.used)).double
-        let hours = Py.sum(recent.map(\.hours))
         let rate = Py.round(used / hours, 2)
         let left: Double? = rate > 0 ? Py.round(Double(lastPercent) / rate, 1) : nil
         return BatteryProjection(ratePercentPerHour: rate, hoursLeft: left,

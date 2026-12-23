@@ -405,11 +405,22 @@ final class PairedRingPinTests: XCTestCase {
         XCTAssertFalse(RingPin(address: address).isRing(address: nil, peripheralID: id))
     }
 
+    /// A new R09, named as a real one was: listed when iOS holds it, and listed next to another ring that is paired.
+    func testANewRingWithTheBrandInItsNameIsListedBesideAPairedOne() {
+        let pairedID = UUID(), unknownID = UUID()
+        let own = RingCandidate(peripheralID: pairedID, address: nil, name: "R09 sample", rssi: 0, pairedToThisPhone: true)
+        let new = RingCandidate(peripheralID: unknownID, address: address, name: "COLMI Ring 2", rssi: -60)
+        XCTAssertEqual(RingCandidate.merged(advertising: [new], paired: [own]), [own, new])
+        let held = HeldPeripheral(id: unknownID, name: "COLMI Ring 2")
+        XCTAssertEqual(SystemHold.classify(pinID: pairedID, held: [held]), .anotherRing)
+        XCTAssertEqual(SystemHold.classify(pinID: unknownID, held: [held]), .pinned(unknownID))
+    }
+
     func testOnlyRingNamesAreListedFromTheSystemsLinks() {
-        for name in ["R09 sample", "R02", "R10 sample", " R06"] {
+        for name in ["R09 sample", "R02", "R10 sample", " R06", "COLMI Ring 2", "COLMI R10 sample"] {
             XCTAssertTrue(RingCandidate.looksLikeRing(name: name), name)
         }
-        for name in [nil, "", "Headphones", "r09", "R2", "Ring R09"] as [String?] {
+        for name in [nil, "", "Headphones", "r09", "R2", "Ring R09", "COLMI", "COLMI P80", "COLMI Watch"] as [String?] {
             XCTAssertFalse(RingCandidate.looksLikeRing(name: name), name ?? "nil")
         }
     }
