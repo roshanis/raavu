@@ -108,8 +108,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
 
     /// The rings iOS holds connected to this phone, for Choose my ring: the pinned ring whatever its name, those
     /// `canBeListed` by name, and those whose ring advertisement (`advertising`) was seen in the same search. Without
-    /// the last, a ring iOS took over during the search under another name would be listed as not paired, and
-    /// choosing it would not ask. They carry no address: iOS doesn't give it.
+    /// the last, a ring iOS took over during the search under another name would be listed as not paired. They carry no address: iOS doesn't give it.
     public static func paired(held: [HeldPeripheral], advertising: [RingCandidate], pinID: UUID?) -> [RingCandidate] {
         held.compactMap { ring in
             let seen = advertising.first { $0.peripheralID == ring.id }
@@ -240,11 +239,21 @@ public struct RingPin: Hashable, Sendable, Codable {
         return address == nil ? .other : .lookalike
     }
 
-    /// Whether `other` can be shown to be the same physical ring as `self`: this phone's identifier is the same and
-    /// no two known addresses differ. An equal address alone shows nothing, since any device can advertise it (as in
-    /// `sighting`); a ring that got a new identifier then counts as another one, which costs one question and one
-    /// full sync. Decides whether choosing a ring asks first and whether its sync state starts over.
+    /// Whether `other` can be shown to be the same physical ring as `self`: matching address when both
+    /// pins carry one, otherwise matching `peripheralID`. Used to decide whether choosing a ring switches
+    /// to a different physical device (resetting device-specific sync state) or re-selects the same one.
     public func isSameRing(as other: RingPin) -> Bool {
+        if let a = address, let b = other.address { return a == b }
+        if let a = peripheralID, let b = other.peripheralID { return a == b }
+        return false
+    }
+
+    /// Whether `other` is surely this ring for this phone: the same identifier, and no two known addresses that differ.
+    /// Stricter than `isSameRing`: any device can advertise an address, so an equal one alone shows nothing (as in
+    /// `sighting`). Decides only whether choosing a ring asks first and how its row is marked. The sync state goes by
+    /// `isSameRing`: starting over makes the next sync read all days again, which after a flight can move more of
+    /// them to a wrong date (raavu issue 206).
+    public func isSurely(_ other: RingPin) -> Bool {
         if let a = address, let b = other.address, a != b { return false }
         guard let a = peripheralID, let b = other.peripheralID else { return false }
         return a == b
@@ -254,13 +263,13 @@ public struct RingPin: Hashable, Sendable, Codable {
     ///
     /// - Choosing the ring that is already pinned, now paired to this phone (no address seen), keeps the
     ///   address known from its advertisement, so the ring is still recognised if it advertises again.
-    /// - Any ring that can't be shown to be the pinned one (`isSameRing`) may be someone else's, and two rings can
+    /// - Any ring that can't be shown to be the pinned one (`isSurely`) may be someone else's, and two rings can
     ///   have the same name. The app asks first (`.confirm`) and marks the row. It doesn't depend on the row being
     ///   paired: iOS can take a ring over between the search and the tap.
     public static func choice(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
         guard var pin = candidate.pin else { return .cannotPin }
         if let current {
-            guard current.isSameRing(as: pin) else { return .confirm(pin) }
+            guard current.isSurely(pin) else { return .confirm(pin) }
             if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)

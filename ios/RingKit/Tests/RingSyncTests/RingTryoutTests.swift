@@ -183,17 +183,15 @@ final class RingTryoutTests: XCTestCase {
         XCTAssertEqual(pins.load(), pin(1))
     }
 
-    /// What the try learns decides whether the sync state starts over. With another identifier it always does, also
-    /// with the old ring's address: it can be the old ring under a new identifier or another one with that address.
-    func test_onlyTheKnownIdentifierKeepsTheSyncState() {
-        let before = pin(1)
-        for (id, learned, isAnother) in [(pin(9), before.address, true), (pin(9), pin(2).address, true), (pin(9), nil, true),
-                                         (before, before.address, false), (before, nil, false), (before, pin(2).address, true)] {
-            let newID = id.peripheralID
+    /// The ring chosen before, paired and with a new identifier, is tapped without an address. Its address,
+    /// learned during the try, shows that it is the same ring, so nothing known about it is forgotten.
+    func test_theOldRingLearnedDuringTheTryIsNotAnotherRing() {
+        let before = pin(1), newID = pin(9).peripheralID
+        for (learned, isAnother) in [(before.address, false), (pin(2).address, true), (nil, true)] {
             let pins = TrialPinStore(MemoryPinStore(before))
             XCTAssertNil(pins.triesAnotherRing())
             pins.begin(RingPin(address: nil, peripheralID: newID))
-            XCTAssertEqual(pins.triesAnotherRing(), newID != before.peripheralID)
+            XCTAssertEqual(pins.triesAnotherRing(), true)
             if let learned { pins.save(RingPin(address: learned, peripheralID: newID)) }
             XCTAssertEqual(pins.triesAnotherRing(), isAnother)
         }

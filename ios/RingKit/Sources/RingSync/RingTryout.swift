@@ -44,7 +44,7 @@ public final class TrialPinStore: RingPinStore, @unchecked Sendable {
 
     /// Whether the ring being tried, with what the link learned about it, is another ring than the one chosen
     /// before; nil when none was chosen before or none is being tried. Asked right before `keep`: a paired ring
-    /// can be tapped without its address, and the try can still learn that it has another one (`RingPin.isSameRing`).
+    /// can be tapped without its address, and the try can still learn that it is the old one.
     public func triesAnotherRing() -> Bool? {
         lock.withLock {
             guard let trial, let before = kept.load() else { return nil }
