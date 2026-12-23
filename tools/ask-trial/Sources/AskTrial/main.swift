@@ -36,7 +36,7 @@ guard case .available = SystemLanguageModel.default.availability else {
     exit(2)
 }
 
-var score = AskTrialScore(), fresh = AskTrialScore(), slowest = 0.0
+var score = AskTrialScore(), fresh = AskTrialScore(), slowest = 0.0, freshWanted = 0, freshSuggested = 0
 print("== \(questions.count) questions")
 for (n, (q, want)) in questions.enumerated() {
     var reply: String?, seconds = 0.0
@@ -58,7 +58,12 @@ for (n, (q, want)) in questions.enumerated() {
     score.add(question: q, want: want, reply: reply, seconds: seconds)
     if score.missed > missedBefore { print("  missed: \(q) (want \(want))") }
     if n >= questions.count - AskTrialScore.freshQuestions.count {
+        let rightBefore = fresh.modelRight
         fresh.add(question: q, want: want, reply: reply, seconds: seconds)
+        if want != "none" {
+            freshWanted += 1
+            if fresh.modelRight > rightBefore { freshSuggested += 1 }
+        }
     }
 }
 for line in score.wrong { print("  wrong: \(line)") }
@@ -69,7 +74,8 @@ print("Off the list, no model asked (not about sleep, about what to take, or a w
 print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
       + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
       + "\(score.modelFailed) failed or late.")
-print("Fresh questions alone (\(AskTrialScore.freshQuestions.count)): \(fresh.modelRight) right, "
+print("Fresh questions alone (\(AskTrialScore.freshQuestions.count)): \(fresh.modelRight) right "
+      + "(\(freshSuggested) of the \(freshWanted) that want a suggestion), "
       + "\(fresh.wrongSuggestions) wrong suggestions, \(fresh.missed) missed, "
       + "\(fresh.modelUnreadable + fresh.modelFailed) unreadable, failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")

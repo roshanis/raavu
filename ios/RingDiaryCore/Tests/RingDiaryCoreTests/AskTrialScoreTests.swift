@@ -130,6 +130,19 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertTrue(trial(calls: 35, broken: 3, reply: "none").gatePassed(total: 95))
     }
 
+    /// 41 of every 47 must be right: 82 of 94 pass, 81 don't, with a model that otherwise works.
+    func testTooManyMissesFailTheGate() {
+        for (missed, passes) in [(12, true), (13, false)] {
+            var score = AskTrialScore()
+            for _ in 0..<60 { score.add(question: questions[0].0, want: questions[0].1, reply: nil) }
+            for n in 0..<34 {
+                score.add(question: questions[2].0, want: questions[2].1, reply: n < missed ? "none" : questions[2].1)
+            }
+            XCTAssertEqual(score.missed, missed)
+            XCTAssertEqual(score.gatePassed(total: 94), passes, "\(missed)")
+        }
+    }
+
     /// The fresh questions all reach the model, wanted suggestions and refusals alike, and none is an old one.
     func testTheFreshQuestionsAllAskTheModel() {
         let old = Set(AskTrialScore.questions.map { AskQuestions.normalized($0.0) })
@@ -142,6 +155,7 @@ final class AskTrialScoreTests: XCTestCase {
         }
         XCTAssertEqual(score.modelRight, AskTrialScore.freshQuestions.count, score.wrong.joined(separator: "\n"))
         XCTAssertGreaterThanOrEqual(AskTrialScore.freshQuestions.filter { $0.1 == "none" }.count, 5)
+        XCTAssertGreaterThanOrEqual(AskTrialScore.freshQuestions.filter { $0.1 != "none" }.count, 15)
     }
 
     /// What a Mac answered with the instructions of 0.5.2: a label with its description, mostly the wrong label.

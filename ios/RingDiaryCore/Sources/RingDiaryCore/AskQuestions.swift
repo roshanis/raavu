@@ -231,9 +231,9 @@ public enum AskQuestions {
     }
 
     /// Whether `text` (normalized, without the tags' names) is about sleep: Ask answers nothing else, and the model
-    /// finds a sleep question even for "Tell me about my week" (#183). "rest of my day" is no rest, and "last night"
-    /// alone only says when, unless it is the night itself that is asked about ("Was last night good?") or how many
-    /// hours it gave.
+    /// finds a sleep question even for "Tell me about my week" (#183). "rest of my day" is no rest. "last night"
+    /// mostly only says when ("What did I do last night?"), so it counts only when the night itself is asked about
+    /// ("How good was last night?") or how many hours it gave.
     static func mentionsSleep(_ text: String) -> Bool {
         let sleepWords: Set<String> = ["sleep", "sleeping", "slept", "asleep", "awake", "wake", "woke", "night", "nights",
                                        "bed", "bedtime", "rest", "rested", "tired"]
@@ -244,9 +244,12 @@ public enum AskQuestions {
             return !(words[i] == "night" && i > 0 && words[i - 1] == "last")
         }
         if cue { return true }
-        guard (" " + text + " ").contains(" last night ") else { return false }
-        return words.starts(with: ["was", "last", "night"])
-            || (words.contains("hours") && (words.contains("get") || words.contains("got")))
+        // "Was last night a busy day at work?" is about something else.
+        let otherThings: Set<String> = ["work", "workday", "home", "trip", "day", "time", "tv", "watching", "dinner"]
+        guard otherThings.isDisjoint(with: words) else { return false }
+        let spaced = " " + text + " "
+        return ["was", "did", "about"].contains { spaced.contains(" \($0) last night ") }
+            || (spaced.contains(" last night ") && words.contains("hours") && (words.contains("get") || words.contains("got")))
     }
 
     /// Every word the questions on the list use outside the tags' names, from the templates themselves (fast:
@@ -263,67 +266,69 @@ public enum AskQuestions {
     /// ("How many hours do I sleep when I take a morning walk?"). These are fixed patterns, so an unusual wording can
     /// still pass; what it gets then is a button for a question about the person's own nights, never advice.
     static func asksWhatToTake(_ normalizedText: String) -> Bool {
-        // "Can you show me ..." asks Raavu for something; it is not about what the person may do.
-        let words = withoutRequests(normalizedText.split(separator: " ").map(String.init))
+        // Each tag's name as one mark, so what comes after "take" and "how much" can be seen.
+        var text = " " + normalizedText + " "
+        for p in tagPhrases { text = text.replacingOccurrences(of: " " + p + " ", with: " # ") }
+        let words = text.split(separator: " ").map(String.init)
         func word(_ i: Int) -> String? { words.indices.contains(i) ? words[i] : nil }
+        // "How much sleep do I have on average?" has its object in front.
+        let asksHowMuchSleep = words.indices.contains { i in
+            (words[i] == "much" || words[i] == "many")
+                && ["sleep", "rest", "time", "hours", "nights"].contains(word(i + 1) ?? "")
+        }
+        let portions: Set<String> = ["#", "cup", "cups", "glass", "anything", "dinner"]
+
         func isIntake(_ i: Int) -> Bool {
             switch word(i) {
             case "take", "drink", "eat": return true
-            case "taking", "drinking", "eating", "having": return word(i - 1) == "be"
+            case "taking", "drinking", "eating", "having", "#": return word(i - 1) == "be"
             case "have":
-                // "have slept", "have more sleep" and "have a better night" are about sleep, not about something to have.
-                let what = words[(i + 1)...].first { !["a", "more", "less", "better", "good", "enough"].contains($0) }
-                return !["slept", "been", "had", "sleep", "rest", "night", "nights"].contains(what ?? "")
+                // "have slept" and "have a better night" are about sleep; "have a beer" and "What should I have to
+                // sleep better?" are about something to have.
+                let small: Set<String> = ["a", "an", "any", "the", "my", "more", "less", "some", "good", "late"]
+                guard let what = words[(i + 1)...].first(where: { !small.contains($0) }) else { return true }
+                if portions.contains(what) { return true }
+                return !asksHowMuchSleep && ["to", "before", "at", "during", "in", "on", "for", "when"].contains(what)
             default: return false
             }
         }
+
+        // "should I", "can you", "how do I": what follows is asked about, up to the next part of the sentence. So
+        // "Can you take magnesium?" is caught, and "Can you show me how I slept?" and "Do I sleep better when I
+        // take magnesium?" are not.
+        let asking: Set<String> = ["should", "can", "could", "would", "may", "do"]
+        let nextPart: Set<String> = ["i", "you", "we", "when", "whenever", "if", "after", "while", "than", "how", "what"]
         for (i, w) in words.enumerated() {
-            if w == "to", isIntake(i + 1) { return true }   // "Is it good to take ..."
-            if ["should", "can", "could", "would", "may"].contains(w), isIntake(i + 2) || isIntake(i + 3) { return true }
+            if w == "to" || asking.contains(w), isIntake(i + 1) { return true }   // "good to take", "what I should take"
+            guard asking.contains(w), ["i", "you", "we"].contains(word(i + 1) ?? "") else { continue }
+            var k = i + 2
+            while let next = word(k), !nextPart.contains(next) {
+                if isIntake(k) { return true }
+                k += 1
+            }
         }
 
-        // Each tag's name as one mark, so what comes after "take" and "how much" can be seen.
-        var text = " " + words.joined(separator: " ") + " "
-        for p in tagPhrases { text = text.replacingOccurrences(of: " " + p + " ", with: " # ") }
-        let marked = text.split(separator: " ").map(String.init)
-        for (i, w) in marked.enumerated() {
-            let after = marked[(i + 1)...].drop { ["more", "less", "of", "my", "the"].contains($0) }
-            let next = Array(after.prefix(3))
+        for (i, w) in words.enumerated() {
             switch w {
             case "take", "taking":
-                if next.first != "#" { return true }
-            case "many":
-                // Hours and nights are counted; anything else counted is something to have.
-                let counted: Set<String> = ["hours", "minutes", "nights", "days", "weeks", "times"]
-                if next.first == "#" || counted.isDisjoint(with: next) { return true }
-            case "much":
-                guard i > 0, marked[i - 1] == "how" else { continue }
-                switch next.first {
-                case "should", "can", "could", "would":
-                    // Of these, only "How much should I sleep?" is about sleep.
-                    if !["sleep", "rest"].contains(next.last ?? "") { return true }
-                case "do", "did", "have":
-                    if ["take", "have", "drink", "eat"].contains(next.last ?? "") { return true }
-                case "does", "am", "time", "better", "worse", "sleep", "rest", "night", "nights", "i": continue
-                default: return true
+                // "take a morning walk" is something the person does; anything else, or "take more ...", is not.
+                if words[(i + 1)...].first(where: { !["my", "the"].contains($0) }) != "#" { return true }
+            case "much", "many":
+                guard i > 0, words[i - 1] == "how" else { continue }
+                // What is counted or measured: something to have, or not said at all ("Magnesium, how much?").
+                let after = Array(words[(i + 1)...].drop { ["more", "less", "of", "my", "the"].contains($0) })
+                guard let measured = after.first else { return true }
+                if portions.contains(measured) || ["before", "at", "for", "to"].contains(measured) { return true }
+                let start = words.count - after.count
+                if (start..<start + 4).contains(where: isIntake) { return true }
+                // "How much is good before bed?"
+                if measured == "is", after.count > 1, ["good", "bad", "enough", "normal", "usual"].contains(after[1]) {
+                    return true
                 }
             default: continue
             }
         }
         return false
-    }
-
-    /// `words` without "can you", "could you" and the like.
-    private static func withoutRequests(_ words: [String]) -> [String] {
-        var out: [String] = []
-        for w in words {
-            if w == "you", let last = out.last, ["can", "could", "would", "will"].contains(last) {
-                out.removeLast()
-            } else {
-                out.append(w)
-            }
-        }
-        return out
     }
 
     /// Sample mode only: the question the screenshots show with a made-up suggestion. One that could really get it.

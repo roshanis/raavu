@@ -76,7 +76,7 @@ public struct AskTrialScore: Equatable, Sendable {
     public var modelAsked: Int { modelRight + missed + wrongSuggestions + modelFailed + modelUnreadable }
 
     /// Whether the model itself worked: at most 1 in 20 of its replies failed, came late or could not be read.
-    /// Most trial questions never reach the model, so without this the gate passed with 6 of 21 calls failing
+    /// Many trial questions never reach the model, so without this the gate passed with 6 of 21 calls failing
     /// (#183).
     public var modelWorked: Bool { (modelFailed + modelUnreadable) * 20 <= modelAsked }
 
