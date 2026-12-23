@@ -15,8 +15,8 @@ public struct ReleaseNotes: Equatable, Sendable {
         day: "2026-12-23",
         changes: [
             "First setup is three short screens and needs only your ring and this iPhone.",
-            "Everything except the ring itself is now on this Settings page.",
-            "Times and units follow your iPhone. You can pick other units under Display.",
+            "The Ring tab now has a Settings button for display, notifications, backups and more.",
+            "Times follow your iPhone. Its measurement system sets the default units. Change them under Display.",
             "Delete all my data is one page that lists what goes and what stays.",
             "Setup check has a result you can send when you ask for help.",
             "Known limit: after a flight to another date, the first sync can save some readings a day off.",
@@ -36,7 +36,7 @@ public struct ReleaseNotes: Equatable, Sendable {
     public static func versionText(app: String, build: String) -> String { "\(app) (\(build))" }
 
     /// The date in the phone's own language and order ("December 23, 2026"), the same day in every time zone.
-    /// Nil when `day` isn't a date.
+    /// Nil when `day` isn't a date, also when Foundation would move it to a real one (February 29 to March 1).
     public func dayText(locale: Locale = .current) -> String? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -45,7 +45,7 @@ public struct ReleaseNotes: Equatable, Sendable {
         reader.timeZone = calendar.timeZone
         reader.locale = Locale(identifier: "en_US_POSIX")
         reader.dateFormat = "yyyy-MM-dd"
-        guard let date = reader.date(from: day) else { return nil }
+        guard let date = reader.date(from: day), reader.string(from: date) == day else { return nil }
         let writer = DateFormatter()
         writer.locale = locale
         writer.calendar = calendar

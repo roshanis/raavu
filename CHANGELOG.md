@@ -6,7 +6,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## 0.6.0 - 2026-12-23
 
-The ninth tagged release, made for the first invited testers. It has a new first setup, one Settings page, the iPhone's own clock and units, Delete all my data, and a setup check you can send when asking for help. Newly read data dated more than 30 days back, such as after the ring's clock was reset, stays out of your history. Known limit: the first sync after a flight to another date can save sleep, HRV, stress, SpO2 and temperature a day off, some of them can stay on the wrong day, and a day of heart rate can stay unread at that sync (`docs/IPHONE.md`). App version 0.6.0 (`MARKETING_VERSION`).
+The ninth tagged release, made for the first invited testers. It has a new first setup, one Settings page, times in the iPhone's own clock format, default units from its measurement system, Delete all my data, and a setup check you can send when asking for help. Newly read data dated more than 30 days back, such as after the ring's clock was reset, stays out of your history. Known limit: the first sync after a flight to another date can save sleep, HRV, stress, SpO2 and temperature a day off, some of them can stay on the wrong day, and a day of heart rate can stay unread at that sync (`docs/IPHONE.md`). App version 0.6.0 (`MARKETING_VERSION`).
 
 ### Added
 

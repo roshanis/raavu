@@ -23,7 +23,7 @@ final class ReleaseNotesTests: XCTestCase {
     }
 
     func testADayThatIsNoDateShowsNothing() {
-        for day in ["", "soon", "2026-13-40"] {
+        for day in ["", "soon", "2026-13-40", "2026-02-29", "2026-04-31"] {
             XCTAssertNil(ReleaseNotes(version: "1.2.3", day: day, changes: []).dayText(), day)
         }
     }
