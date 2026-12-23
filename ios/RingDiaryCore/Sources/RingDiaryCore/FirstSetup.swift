@@ -167,7 +167,7 @@ public enum FirstSetup {
         let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if name.isEmpty { return unknownModel }
         if name.hasPrefix("COLMI RING") { return brandName }
-        return name.hasPrefix("R09") ? nil : otherModel
+        return name.hasPrefix("R09") || name.hasPrefix("COLMI R09") ? nil : otherModel
     }
 
     /// Above the list when two rings in it read the same: nothing private is shown to tell them apart.

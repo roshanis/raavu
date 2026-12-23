@@ -29,7 +29,7 @@ public enum SystemHold: Equatable, Sendable {
     case anotherRing
 
     /// Sorts what the system holds. The pinned ring is found only by the pin's identifier, never by name.
-    /// Other peripherals count only when their name is this ring model's (R0…, R1…, COLMI Ring…); anything else (a
+    /// Other peripherals count only when their name is this ring model's (R0…, R1…); anything else (a
     /// keyboard, headphones) is ignored.
     public static func classify(pinID: UUID?, held: [HeldPeripheral]) -> SystemHold {
         if let pinID, held.contains(where: { $0.id == pinID }) { return .pinned(pinID) }

@@ -85,11 +85,20 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
     }
 
     /// Whether a name is this ring model's: the rings name themselves R0… or R1… (R02, R06, R09, R10, …).
-    /// A Colmi ring can put the brand first: a new R09 names itself "COLMI Ring 2". Colmi's watches don't match.
-    /// Used for the rings iOS holds connected, which have no advertisement to check.
+    /// `SystemHold` goes by it: a sync that missed the chosen ring counts such a device as another ring held, and
+    /// waits longer before it tries again. So it stays narrow; the list goes by `canBeListed`.
     public static func looksLikeRing(name: String?) -> Bool {
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        return ["R0", "R1", "COLMI R0", "COLMI R1", "COLMI Ring"].contains { name.hasPrefix($0) }
+        return name.hasPrefix("R0") || name.hasPrefix("R1")
+    }
+
+    /// Whether Choose my ring lists a device iOS holds connected, which has no advertisement to check: the names
+    /// above, also with the brand first, and "COLMI Ring" alone or with more words. A new R09 names itself
+    /// "COLMI Ring 2". Being listed connects nothing: the person taps, and the services are checked first.
+    public static func canBeListed(name: String?) -> Bool {
+        if looksLikeRing(name: name) { return true }
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return name == "COLMI Ring" || ["COLMI Ring ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
     }
 
     /// The list Choose my ring shows: the rings paired to this phone first (by name), then the rings seen
@@ -226,15 +235,14 @@ public struct RingPin: Hashable, Sendable, Codable {
     ///
     /// - Choosing the ring that is already pinned, now paired to this phone (no address seen), keeps the
     ///   address known from its advertisement, so the ring is still recognised if it advertises again.
-    /// - A ring paired to this phone that is not the pinned ring, while the pin has an address, cannot be
-    ///   shown to be the ring chosen before: it may be someone else's ring paired to this phone. Its pin
-    ///   would replace an address-checked pin with an identifier-only one, so the app asks first
-    ///   (`.confirm`) and never does that silently.
+    /// - A ring paired to this phone that can't be shown to be the pinned ring may be someone else's, and two
+    ///   rings can have the same name. The app asks first (`.confirm`), whatever the pin and the ring's row
+    ///   hold, and marks the row.
     public static func choice(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
         guard var pin = candidate.pin else { return .cannotPin }
-        if pin.address == nil, let current, let known = current.address {
-            guard current.peripheralID == candidate.peripheralID else { return .confirm(pin) }
-            pin.address = known
+        if let current {
+            if candidate.pairedToThisPhone, !current.isSameRing(as: pin) { return .confirm(pin) }
+            if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)
     }

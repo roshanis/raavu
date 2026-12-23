@@ -517,7 +517,7 @@ re-exports nothing; import `RingKit` too).
   `connectHeldOnlyCount`, `signalReads`, `signalReadTimes` and `overlappingSignalReads` say what happened.
 - **`SystemHold`** and **`ConnectRoute`** (platform-free, tested on Linux): `SystemHold.classify(pinID:held:)`
   sorts the `HeldPeripheral`s the system holds into `.pinned(id)` (by the pin's identifier only, also
-  when another ring is held too), `.anotherRing` (a ring named `R0…`/`R1…`/`COLMI Ring…` that is not the pinned one,
+  when another ring is held too), `.anotherRing` (a ring named `R0…`/`R1…` that is not the pinned one,
   or any such ring when the pin has no identifier) or `.none`. `isProblem(reachedPinnedRing:now:)` is the
   hold detector's rule, and `notFoundError` the error of a connect that never reached the ring.
   `ConnectRoute.plan(pin:hold:)` gives `.systemLink(id)` or `.scan(alsoConnectTo:)`.
@@ -540,7 +540,7 @@ re-exports nothing; import `RingKit` too).
   `writeValue(_:for:type:)` only from a `GuardedWrite` (UART without response, V2 with response, as the
   guard names them). It never reads a characteristic and never asks for pairing.
   `scanForCandidates(duration:)` gives the "choose your ring" list (`RingCandidate`): first the rings iOS
-  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…` or `COLMI Ring…`, or the pinned
+  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…`, `COLMI R0…`, `COLMI R1…` or `COLMI Ring …`, or the pinned
   ring; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
   (`RingCandidate.merged`). The link saves no choice itself. `RingTryout.choose` puts the
   tapped ring in a `TrialPinStore`, which the link reads, connects and finds the two services, asks once more

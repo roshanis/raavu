@@ -129,7 +129,7 @@ final class FirstSetupTests: XCTestCase {
     }
 
     func testARingThatIsNotKnownToBeAnR09IsMarked() {
-        for name in ["R09_TEST", " r09_test"] { XCTAssertNil(FirstSetup.modelNote(name), name) }
+        for name in ["R09_TEST", " r09_test", "COLMI R09_TEST"] { XCTAssertNil(FirstSetup.modelNote(name), name) }
         for name in ["R02_TEST", "R10_TEST", "Ring"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.otherModel, name) }
         for name in [nil, "", "  "] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.unknownModel) }
         // The name of a new R09, seen on a real ring; its model isn't in it.
