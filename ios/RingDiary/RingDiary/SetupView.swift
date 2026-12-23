@@ -140,7 +140,7 @@ private struct SetupRing: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(ring.isFinding)
+                    .disabled(ring.isFinding || ring.mustBeAlone(candidate))
                 }
             }
             .dashCard()

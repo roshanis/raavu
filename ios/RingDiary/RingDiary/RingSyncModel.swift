@@ -595,7 +595,7 @@ final class RingSyncModel: ObservableObject {
     /// tab asks first.
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
-        guard !DeleteAllRun.shared.blocksWork else { return }
+        guard !DeleteAllRun.shared.blocksWork, !mustBeAlone(candidate) else { return }
 #if RING_GESTURE_TEST
         guard linkLock.mayFindRing else { return }
 #endif
@@ -724,6 +724,11 @@ final class RingSyncModel: ObservableObject {
     /// Choose my ring's mark for a ring paired to this phone that can't be shown to be the ring chosen before.
     func isNotTheChosenRing(_ candidate: RingCandidate) -> Bool {
         RingPin.needsConfirmation(candidate, current: pinStore.load())
+    }
+
+    /// Whether a listed ring can't be chosen yet: no ring is chosen, and another one in the list reads the same.
+    func mustBeAlone(_ candidate: RingCandidate) -> Bool {
+        FirstSetup.mustBeAlone(candidate.name, among: candidates.map(\.name), ringChosen: pinStore.load() != nil)
     }
 
     func forgetRing() {

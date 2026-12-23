@@ -540,8 +540,8 @@ re-exports nothing; import `RingKit` too).
   `writeValue(_:for:type:)` only from a `GuardedWrite` (UART without response, V2 with response, as the
   guard names them). It never reads a characteristic and never asks for pairing.
   `scanForCandidates(duration:)` gives the "choose your ring" list (`RingCandidate`): first the rings iOS
-  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…`, `COLMI R0…`, `COLMI R1…` or `COLMI Ring …`, or the pinned
-  ring; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
+  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…`, `COLMI R0…`, `COLMI R1…` or `COLMI Ring …`, seen advertising in the same search, or the pinned
+  ring; `RingCandidate.paired`; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
   (`RingCandidate.merged`). The link saves no choice itself. `RingTryout.choose` puts the
   tapped ring in a `TrialPinStore`, which the link reads, connects and finds the two services, asks once more
   whether the try was stopped, and only then calls the app's `keep`, which saves the ring and starts the first
@@ -549,9 +549,9 @@ re-exports nothing; import `RingKit` too).
   finishes late for the ring chosen before never counts as the tapped ring's (`LinkTarget`). The `RingPin` is
   kept in the app's UserDefaults (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
   `peripheralID` only; pins saved earlier, with an address, still decode. `RingPin.choice(_:current:)`
-  gives `.pin`, `.cannotPin`, or `.confirm` for a paired ring that is not the pinned ring while the pin
-  has an address: it may be someone else's ring, so the app marks it "not the ring you chose before" and
-  asks before an identifier-only pin replaces the address-checked one. `RingPin.isRing` matches by
+  gives `.pin`, `.cannotPin`, or `.confirm` for a paired ring whose identifier is not the
+  pinned one, or whose address is known to differ: it may be someone else's ring, so the app marks it "not the
+  ring you chose before" and asks first. An equal address alone doesn't skip the question. `RingPin.isRing` matches by
   address when both sides have one, otherwise by `peripheralID`; `RingPin.match(in:)` gives `.several`
   when two or more listed rings match, and the app then names them instead of guessing. The sync's search
   is stricter (`RingPin.sighting`): it connects only when this phone's `peripheralID` matches too. The

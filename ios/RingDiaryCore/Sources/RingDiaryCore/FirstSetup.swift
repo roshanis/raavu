@@ -166,14 +166,22 @@ public enum FirstSetup {
     public static func modelNote(_ name: String?) -> String? {
         let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if name.isEmpty { return unknownModel }
-        if name.hasPrefix("COLMI RING") { return brandName }
+        if name == "COLMI RING" || name.hasPrefix("COLMI RING ") { return brandName }
         return name.hasPrefix("R09") || name.hasPrefix("COLMI R09") ? nil : otherModel
     }
 
     /// Above the list when two rings in it read the same: nothing private is shown to tell them apart.
     public static let sameNamesNote =
-        "Some of these rings look the same here. Take the others to another room, look again, and tap yours when it is the only one."
+        "Some of these rings look the same here. Take the others to another room, or go there with yours, and look again. Tap yours when it is the only one."
     public static func sameNames(_ names: [String?]) -> Bool {
-        Set(names.map { RingWording.candidateName($0) }).count < names.count
+        Set(names.map(label)).count < names.count
     }
+    /// Under a ring that can't be tapped yet (`mustBeAlone`).
+    public static let looksTheSame = "Looks the same as another ring here, so it can't be chosen yet"
+    /// Whether the ring named `name` waits until no other listed ring reads the same: while no ring is chosen,
+    /// nothing marks the right one, and a wrong tap would read another person's history and change their ring.
+    public static func mustBeAlone(_ name: String?, among names: [String?], ringChosen: Bool) -> Bool {
+        !ringChosen && names.filter { label($0) == label(name) }.count > 1
+    }
+    private static func label(_ name: String?) -> String { RingWording.candidateName(name).lowercased() }
 }

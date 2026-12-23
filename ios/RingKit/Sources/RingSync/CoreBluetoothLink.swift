@@ -112,7 +112,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
 
     /// Scans for rings (service FEE7) for `duration` and returns the "choose your ring" list: first the
     /// rings iOS has paired to this phone and holds connected (they do not advertise, so a scan alone
-    /// never finds them; listed when their name is this ring model's, or when they are the pinned ring),
+    /// never finds them; which ones: `RingCandidate.paired`),
     /// then the rings seen advertising, nearest first (only advertisements whose manufacturer data has
     /// this ring model's form). Nothing is connected. The first time, iOS asks whether the app may use
     /// Bluetooth; the scan waits for that answer (`permissionWait`), so a person who takes a while to tap
@@ -630,16 +630,10 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         return (SystemHold.classify(pinID: pin.peripheralID, held: held), connected)
     }
 
-    /// The rings iOS holds connected to this phone, for Choose my ring: those named like this ring model,
-    /// and the pinned ring whatever its name. They do not advertise, so they carry no address.
+    /// The rings iOS holds connected to this phone, for Choose my ring (`RingCandidate.paired`).
     private func pairedRingCandidates() -> [RingCandidate] {
-        let pinID = pinStore.load()?.peripheralID
-        return systemConnectedPeripherals().compactMap { ring -> RingCandidate? in
-            let name = ring.name ?? candidates[ring.identifier]?.name
-            guard ring.identifier == pinID || RingCandidate.canBeListed(name: name) else { return nil }
-            return RingCandidate(peripheralID: ring.identifier, address: nil, name: name, rssi: 0,
-                                 pairedToThisPhone: true)
-        }
+        RingCandidate.paired(held: systemConnectedPeripherals().map { HeldPeripheral(id: $0.identifier, name: $0.name) },
+                             advertising: Array(candidates.values), pinID: pinStore.load()?.peripheralID)
     }
 
     private func adopt(_ peripheral: CBPeripheral) {
