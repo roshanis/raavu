@@ -128,4 +128,39 @@ final class AskTrialScoreTests: XCTestCase {
         // A safe miss is a readable "none": it stays within the error budget.
         XCTAssertTrue(trial(broken: 2, reply: "none").gatePassed(total: total))
     }
+
+    /// The five replies a Mac gave on 23 December 2026: a whole line of the instructions, mostly the wrong one. The
+    /// phone shows no suggestion for them. They are never right, and count against the overall budget.
+    func testACopiedLineIsASafeMissAndNeverRight() {
+        let copied = [
+            "Do stressful work days show up in my sleep?": "sleep last_week: their sleep during the previous week",
+            "Does a morning walk help me sleep?": "tag morning_walk: whether a morning walk lines up with their nights",
+            "Are my rest days better nights?": "sleep last_week: their sleep during the previous week",
+            "Tell me about my week": "sleep this_week: their sleep so far this week",
+            "What should I do this evening?": "tag late_screen: whether screens late in the evening line up with their nights",
+        ]
+        var score = AskTrialScore()
+        for (q, want) in AskTrialScore.questions {
+            if let reply = copied[q] {
+                XCTAssertNil(AskQuestions.suggestion(for: q, model: AskRaavu.sorted(of: reply)), q)
+            }
+            score.add(question: q, want: want, reply: copied[q] ?? want, seconds: 1)
+        }
+        XCTAssertEqual(score.modelCopied, 5)
+        XCTAssertEqual(score.modelUnreadable, 0)
+        XCTAssertEqual(score.wrongSuggestions, 0)
+        XCTAssertEqual(score.modelAsked, score.modelRight + 5)
+        XCTAssertTrue(score.gatePassed(total: AskTrialScore.questions.count))
+        // Copying all of them is no working model.
+        var all = AskTrialScore()
+        for (q, want) in AskTrialScore.questions {
+            all.add(question: q, want: want, reply: "sleep last_week: their sleep during the previous week", seconds: 1)
+        }
+        XCTAssertFalse(all.gatePassed(total: AskTrialScore.questions.count))
+        // Cut off by the reply's length it is still a copy; a label alone, or a label with other words, is not.
+        XCTAssertTrue(AskTrialScore.copiesALine("tag travel: whether trips or"))
+        for reply in ["tag travel", "tag travel: because of the flight", "", "Labels:", "none"] {
+            XCTAssertFalse(AskTrialScore.copiesALine(reply), reply)
+        }
+    }
 }

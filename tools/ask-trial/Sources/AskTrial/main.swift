@@ -46,7 +46,9 @@ for (q, want) in questions {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
         score.add(question: q, want: want, reply: reply, seconds: s)
-        if AskRaavu.sorted(of: reply) == .unreadable { print("  unreadable: \(q) -> \(reply.debugDescription)") }
+        if AskRaavu.sorted(of: reply) == .unreadable {
+            print("  \(AskTrialScore.copiesALine(reply) ? "copied" : "unreadable"): \(q) -> \(reply.debugDescription)")
+        }
     } catch {
         // A failed call: counted apart, never right.
         score.add(question: q, want: want, reply: nil)
@@ -58,7 +60,8 @@ print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
 print("Off the list, no model asked (a word outside the plain words): \(score.localNone) rightly given no suggestion, "
       + "\(score.localMissed) missed.")
 print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
-      + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
+      + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelCopied) copied a line with its "
+      + "description (no suggestion shown), \(score.modelUnreadable) unreadable, "
       + "\(score.modelFailed) failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
 let pass = score.gatePassed(total: questions.count)

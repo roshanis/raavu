@@ -15,7 +15,7 @@ All notable changes to this project are recorded in this file. The layout follow
   - Before the morning sync, a period such as the last 7 days with nothing recorded says that no earlier nights were recorded, not only that last night isn't counted yet.
   - A long question on a button has space above and below its text when it wraps, and its corners no longer grow with it. This includes the four ready questions. The screenshots now show both kinds at the largest text size.
   - A question typed with a left curly quote as its apostrophe is recognised.
-  - The Mac trial for the suggestions fails when more than 1 in 20 of the model's replies failed, came late or could not be read. Before, 6 of 21 could fail and it still passed.
+  - The Mac trial for the suggestions fails when more than 1 in 20 of the model's replies failed, came late or could not be read. Before, 6 of 21 could fail and it still passed. A reply that copies a line of the instructions with its description is counted apart: the phone shows no suggestion for it, so it is a miss, not a failed call. The trial prints each reply it can't read.
 
 ## 0.6.0 - 2026-12-23
 

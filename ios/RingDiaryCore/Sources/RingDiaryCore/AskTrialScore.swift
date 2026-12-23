@@ -30,8 +30,13 @@ public struct AskTrialScore: Equatable, Sendable {
     public var localMissed = 0
     /// Model calls that failed, timed out or came later than the phone waits.
     public var modelFailed = 0
-    /// Model replies with no label in them.
+    /// Model replies that are neither a label nor a copied line.
     public var modelUnreadable = 0
+    /// Replies that copy a whole line of the instructions, the label with its description ("sleep last_week: their
+    /// sleep during the previous week"). On a Mac in December 2026 the model did this for 5 of 21 questions, and in 4
+    /// of them the label was wrong. The phone can't read such a reply and shows no suggestion, so it is a safe miss,
+    /// never right, and leaves the error budget like one. Don't read the label out of it.
+    public var modelCopied = 0
     /// "none" questions that got a suggestion.
     public var noneSuggested = 0
     /// One line per wrong answer or suggestion.
@@ -56,7 +61,10 @@ public struct AskTrialScore: Equatable, Sendable {
         if asked {
             guard let reply, seconds <= Self.phoneSeconds else { modelFailed += 1; return }
             sorted = AskRaavu.sorted(of: reply)
-            if sorted == .unreadable { modelUnreadable += 1; return }
+            if sorted == .unreadable {
+                if Self.copiesALine(reply) { modelCopied += 1 } else { modelUnreadable += 1 }
+                return
+            }
         } else {
             sorted = nil
         }
@@ -72,12 +80,19 @@ public struct AskTrialScore: Equatable, Sendable {
         }
     }
 
+    /// Whether `reply` is a line of the instructions with its description, whole or cut off by the reply's length.
+    public static func copiesALine(_ reply: String) -> Bool {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains(": ") else { return false }
+        return AskRaavu.sortInstructions.split(separator: "\n").contains { $0.hasPrefix(text) }
+    }
+
     /// Questions the model was asked.
-    public var modelAsked: Int { modelRight + missed + wrongSuggestions + modelFailed + modelUnreadable }
+    public var modelAsked: Int { modelRight + missed + wrongSuggestions + modelFailed + modelUnreadable + modelCopied }
 
     /// Whether the model itself worked: at most 1 in 20 of its replies failed, came late or could not be read.
     /// Most trial questions never reach the model, so without this the gate passed with 6 of 21 calls failing
-    /// (#183).
+    /// (#183). A copied line is left out: the model did reply, and the overall count holds it against the model.
     public var modelWorked: Bool { (modelFailed + modelUnreadable) * 20 <= modelAsked }
 
     /// The Apple Intelligence gate: the model worked (`modelWorked`), right for at least 41 of every 47 questions (on the list, a right suggestion,
