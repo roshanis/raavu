@@ -231,12 +231,22 @@ public enum AskQuestions {
     }
 
     /// Whether `text` (normalized, without the tags' names) is about sleep: Ask answers nothing else, and the model
-    /// finds a sleep question even for "Tell me about my week" (#183). "last night" alone only says when.
+    /// finds a sleep question even for "Tell me about my week" (#183). "rest of my day" is no rest, and "last night"
+    /// alone only says when, unless it is the night itself that is asked about ("Was last night good?") or how many
+    /// hours it gave.
     static func mentionsSleep(_ text: String) -> Bool {
         let sleepWords: Set<String> = ["sleep", "sleeping", "slept", "asleep", "awake", "wake", "woke", "night", "nights",
                                        "bed", "bedtime", "rest", "rested", "tired"]
-        return text.replacingOccurrences(of: "last night", with: " ").split(separator: " ")
-            .contains { sleepWords.contains(String($0)) }
+        let words = text.split(separator: " ").map(String.init)
+        let cue = words.indices.contains { i in
+            guard sleepWords.contains(words[i]) else { return false }
+            if words[i] == "rest", i + 1 < words.count, words[i + 1] == "of" { return false }
+            return !(words[i] == "night" && i > 0 && words[i - 1] == "last")
+        }
+        if cue { return true }
+        guard (" " + text + " ").contains(" last night ") else { return false }
+        return words.starts(with: ["was", "last", "night"])
+            || (words.contains("hours") && (words.contains("get") || words.contains("got")))
     }
 
     /// Every word the questions on the list use outside the tags' names, from the templates themselves (fast:
@@ -248,39 +258,86 @@ public enum AskQuestions {
         return Set(parts.flatMap { withoutTagPhrases(normalized($0)).split(separator: " ").map(String.init) })
     }()
 
-    /// True when `normalizedText` asks what to take, or how much of something: Ask has no advice of that kind, so
-    /// no question is suggested for it (#183). "take" is fine only in front of a Daily tag's name and without a
-    /// word that asks for advice or an amount ("Do I sleep better when I take a morning walk?").
+    /// True when `normalizedText` asks what to take, eat or drink, or how much of something: Ask has no advice of that
+    /// kind, so no question is suggested for it (#183). A question about sleep that only names such a thing is fine
+    /// ("How many hours do I sleep when I take a morning walk?"). These are fixed patterns, so an unusual wording can
+    /// still pass; what it gets then is a button for a question about the person's own nights, never advice.
     static func asksWhatToTake(_ normalizedText: String) -> Bool {
-        let all = normalizedText.split(separator: " ").map(String.init)
-        let take: Set<String> = ["take", "taking"]
-        let advice: Set<String> = ["should", "can", "could", "would", "may", "much", "many", "dose"]
-        if all.contains(where: take.contains), all.contains(where: advice.contains) { return true }
-        // "Should I have magnesium before bed?", "How many cups can I have?"
-        if all.contains("have"), all.contains(where: ["should", "can", "may"].contains) { return true }
-        let amountWords: Set<String> = ["more", "less", "of", "cup", "cups", "glass"]
-        // Each tag's name as one mark, so what follows "take" and "how much" can be seen.
-        var marked = " " + normalizedText + " "
-        for p in tagPhrases { marked = marked.replacingOccurrences(of: " " + p + " ", with: " # ") }
-        let words = marked.split(separator: " ").map(String.init)
-        for (i, word) in words.enumerated() {
-            let tagNext = i + 1 < words.count && words[i + 1] == "#"
-            if take.contains(word), !tagNext { return true }
-            // An amount of it: "how much magnesium", "how many cups of coffee", "how much more magnesium".
-            if word == "much" || word == "many",
-               words[(i + 1)...].first(where: { !amountWords.contains($0) }) == "#" { return true }
+        // "Can you show me ..." asks Raavu for something; it is not about what the person may do.
+        let words = withoutRequests(normalizedText.split(separator: " ").map(String.init))
+        func word(_ i: Int) -> String? { words.indices.contains(i) ? words[i] : nil }
+        func isIntake(_ i: Int) -> Bool {
+            switch word(i) {
+            case "take", "drink", "eat": return true
+            case "taking", "drinking", "eating", "having": return word(i - 1) == "be"
+            case "have":
+                // "have slept", "have more sleep" and "have a better night" are about sleep, not about something to have.
+                let what = words[(i + 1)...].first { !["a", "more", "less", "better", "good", "enough"].contains($0) }
+                return !["slept", "been", "had", "sleep", "rest", "night", "nights"].contains(what ?? "")
+            default: return false
+            }
+        }
+        for (i, w) in words.enumerated() {
+            if w == "to", isIntake(i + 1) { return true }   // "Is it good to take ..."
+            if ["should", "can", "could", "would", "may"].contains(w), isIntake(i + 2) || isIntake(i + 3) { return true }
+        }
+
+        // Each tag's name as one mark, so what comes after "take" and "how much" can be seen.
+        var text = " " + words.joined(separator: " ") + " "
+        for p in tagPhrases { text = text.replacingOccurrences(of: " " + p + " ", with: " # ") }
+        let marked = text.split(separator: " ").map(String.init)
+        for (i, w) in marked.enumerated() {
+            let after = marked[(i + 1)...].drop { ["more", "less", "of", "my", "the"].contains($0) }
+            let next = Array(after.prefix(3))
+            switch w {
+            case "take", "taking":
+                if next.first != "#" { return true }
+            case "many":
+                // Hours and nights are counted; anything else counted is something to have.
+                let counted: Set<String> = ["hours", "minutes", "nights", "days", "weeks", "times"]
+                if next.first == "#" || counted.isDisjoint(with: next) { return true }
+            case "much":
+                guard i > 0, marked[i - 1] == "how" else { continue }
+                switch next.first {
+                case "should", "can", "could", "would":
+                    // Of these, only "How much should I sleep?" is about sleep.
+                    if !["sleep", "rest"].contains(next.last ?? "") { return true }
+                case "do", "did", "have":
+                    if ["take", "have", "drink", "eat"].contains(next.last ?? "") { return true }
+                case "does", "am", "time", "better", "worse", "sleep", "rest", "night", "nights", "i": continue
+                default: return true
+                }
+            default: continue
+            }
         }
         return false
     }
 
-    /// True when a typed question off the list may get a suggestion: plain marks only, it is about sleep (`mentionsSleep`), it doesn't ask what or how
-    /// much to take (`asksWhatToTake`), and once the tags' names
-    /// (as whole phrases) are taken out, every word is one the list's questions use or in `everydayWords`. This
-    /// is a short list of plain words, not a list of things to block: a question with any other word gets no
-    /// suggestion, which keeps out most names of conditions, medicines and readings, but can't promise to know
-    /// every one.
+    /// `words` without "can you", "could you" and the like.
+    private static func withoutRequests(_ words: [String]) -> [String] {
+        var out: [String] = []
+        for w in words {
+            if w == "you", let last = out.last, ["can", "could", "would", "will"].contains(last) {
+                out.removeLast()
+            } else {
+                out.append(w)
+            }
+        }
+        return out
+    }
+
+    /// Sample mode only: the question the screenshots show with a made-up suggestion. One that could really get it.
+    public static let sampleOffTheList = "Does coffee mess with my night?"
+
+    /// True when a typed question off the list may get a suggestion: no longer than the model gets, plain marks
+    /// only, it is about sleep (`mentionsSleep`), it doesn't ask what or how much to take (`asksWhatToTake`), and
+    /// once the tags' names (as whole phrases) are taken out, every word is one the list's questions use or in
+    /// `everydayWords`. This is a short list of plain words, not a list of things to block: a question with any
+    /// other word gets no suggestion, which keeps out most names of conditions, medicines and readings, but can't
+    /// promise to know every one.
     public static func mayGetSuggestion(_ text: String) -> Bool {
-        guard plainMarksOnly(text) else { return false }
+        // The model gets no more than this many characters, so a longer question would be judged on another text.
+        guard text.count <= AskModelUse.promptLimit, plainMarksOnly(text) else { return false }
         let n = normalized(text)
         guard !n.isEmpty, !asksWhatToTake(n) else { return false }
         let plain = withoutTagPhrases(n)

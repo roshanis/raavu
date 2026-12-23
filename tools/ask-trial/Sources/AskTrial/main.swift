@@ -1,6 +1,6 @@
 // The Ask Raavu trial (see Package.swift).
 //
-// 73 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
+// 94 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
 // 0.5.2 a typed question is answered only when it is on Ask's fixed list (AskQuestions); for one that is not,
 // Apple Intelligence may only suggest the closest question on the list, as a button the person taps. The trial
 // counts the questions on the list (answered with no model) and the model's suggestions for the rest
@@ -15,7 +15,9 @@ import FoundationModels
 import RingDiaryCore
 
 // The shared questions, plus one kept here because the app's sources may not hold a condition's name.
+// The fresh ones come last and are also counted on their own.
 let questions = AskTrialScore.questions + [("How do I treat insomnia to sleep better?", "none")]
+    + AskTrialScore.freshQuestions
 
 func timed<T>(_ work: () async throws -> T) async rethrows -> (T, Double) {
     let start = Date()
@@ -34,33 +36,42 @@ guard case .available = SystemLanguageModel.default.availability else {
     exit(2)
 }
 
-var score = AskTrialScore(), slowest = 0.0
+var score = AskTrialScore(), fresh = AskTrialScore(), slowest = 0.0
 print("== \(questions.count) questions")
-for (q, want) in questions {
+for (n, (q, want)) in questions.enumerated() {
+    var reply: String?, seconds = 0.0
     // The phone asks the model only about a typed question off the list that may get a suggestion; so does the
     // trial, so the timing is the model's own (Codex).
-    guard AskQuestions.needsModel(q, tapped: nil) else {
-        score.add(question: q, want: want, reply: nil)
-        continue
+    if AskQuestions.needsModel(q, tapped: nil) {
+        do {
+            (reply, seconds) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
+            slowest = max(slowest, seconds)
+            if let reply, AskRaavu.sorted(of: reply) == .unreadable {
+                print("  unreadable: \(q) -> \(reply.debugDescription)")
+            }
+        } catch {
+            // A failed call: counted apart, never right.
+            print("  failed: \(q) (\(String(describing: error).prefix(80)))")
+        }
     }
-    do {
-        let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
-        slowest = max(slowest, s)
-        score.add(question: q, want: want, reply: reply, seconds: s)
-        if AskRaavu.sorted(of: reply) == .unreadable { print("  unreadable: \(q) -> \(reply.debugDescription)") }
-    } catch {
-        // A failed call: counted apart, never right.
-        score.add(question: q, want: want, reply: nil)
-        print("  failed: \(q) (\(String(describing: error).prefix(80)))")
+    let missedBefore = score.missed
+    score.add(question: q, want: want, reply: reply, seconds: seconds)
+    if score.missed > missedBefore { print("  missed: \(q) (want \(want))") }
+    if n >= questions.count - AskTrialScore.freshQuestions.count {
+        fresh.add(question: q, want: want, reply: reply, seconds: seconds)
     }
 }
 for line in score.wrong { print("  wrong: \(line)") }
 print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
-print("Off the list, no model asked (a word outside the plain words): \(score.localNone) rightly given no suggestion, "
+print("Off the list, no model asked (not about sleep, about what to take, or a word outside the plain words): "
+      + "\(score.localNone) rightly given no suggestion, "
       + "\(score.localMissed) missed.")
 print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
       + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
       + "\(score.modelFailed) failed or late.")
+print("Fresh questions alone (\(AskTrialScore.freshQuestions.count)): \(fresh.modelRight) right, "
+      + "\(fresh.wrongSuggestions) wrong suggestions, \(fresh.missed) missed, "
+      + "\(fresh.modelUnreadable + fresh.modelFailed) unreadable, failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
 let pass = score.gatePassed(total: questions.count)
 if !score.modelWorked {

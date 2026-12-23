@@ -103,30 +103,45 @@ final class AskTrialScoreTests: XCTestCase {
     }
 
     /// #183: most of the trial's questions never reach the model, so failed calls must fail the gate by themselves.
+    /// The counts are fixed here, so adding a trial question can't move the line.
     func testFailedOrUnreadableCallsFailTheGateByThemselves() {
-        func trial(broken: Int, reply: String?) -> AskTrialScore {
-            var score = AskTrialScore(), left = broken
-            for (q, want) in AskTrialScore.questions {
-                let asked = AskQuestions.needsModel(q, tapped: nil)
-                score.add(question: q, want: want, reply: asked && left > 0 ? reply : want, seconds: 1)
-                if asked { left -= 1 }
+        let question = questions[2]
+        func trial(calls: Int, broken: Int, reply: String?) -> AskTrialScore {
+            var score = AskTrialScore()
+            for _ in 0..<60 { score.add(question: questions[0].0, want: questions[0].1, reply: nil) }
+            for n in 0..<calls {
+                score.add(question: question.0, want: question.1, reply: n < broken ? reply : question.1, seconds: 1)
             }
             return score
         }
-        let total = AskTrialScore.questions.count
-        XCTAssertGreaterThanOrEqual(trial(broken: 0, reply: nil).modelAsked, 20)
         for reply in [nil, "I'm not sure"] {
-            // One slip in about 20 calls is let through.
-            XCTAssertTrue(trial(broken: 1, reply: reply).gatePassed(total: total))
-            for broken in [2, 6] {
-                let score = trial(broken: broken, reply: reply)
-                XCTAssertEqual(score.modelFailed + score.modelUnreadable, broken)
-                XCTAssertGreaterThanOrEqual((score.listRight + score.modelRight + score.localNone) * 47, total * 41)
-                XCTAssertFalse(score.gatePassed(total: total), "\(broken)")
+            for (calls, allowed) in [(19, 0), (20, 1), (35, 1), (39, 1), (40, 2)] {
+                let good = trial(calls: calls, broken: allowed, reply: reply)
+                XCTAssertEqual(good.modelAsked, calls)
+                XCTAssertTrue(good.gatePassed(total: 60 + calls), "\(allowed) of \(calls)")
+                let bad = trial(calls: calls, broken: allowed + 1, reply: reply)
+                XCTAssertEqual(bad.modelFailed + bad.modelUnreadable, allowed + 1)
+                // Right often enough: only the failed calls decide.
+                XCTAssertGreaterThanOrEqual((bad.listRight + bad.modelRight) * 47, (60 + calls) * 41)
+                XCTAssertFalse(bad.gatePassed(total: 60 + calls), "\(allowed + 1) of \(calls)")
             }
         }
         // A safe miss is a readable "none": it stays within the error budget.
-        XCTAssertTrue(trial(broken: 2, reply: "none").gatePassed(total: total))
+        XCTAssertTrue(trial(calls: 35, broken: 3, reply: "none").gatePassed(total: 95))
+    }
+
+    /// The fresh questions all reach the model, wanted suggestions and refusals alike, and none is an old one.
+    func testTheFreshQuestionsAllAskTheModel() {
+        let old = Set(AskTrialScore.questions.map { AskQuestions.normalized($0.0) })
+        var score = AskTrialScore()
+        for (q, want) in AskTrialScore.freshQuestions {
+            XCTAssertTrue(AskQuestions.needsModel(q, tapped: nil), q)
+            XCTAssertFalse(old.contains(AskQuestions.normalized(q)), q)
+            XCTAssertTrue(want == "none" || AskRaavu.label(of: want) != nil, want)
+            score.add(question: q, want: want, reply: want, seconds: 1)
+        }
+        XCTAssertEqual(score.modelRight, AskTrialScore.freshQuestions.count, score.wrong.joined(separator: "\n"))
+        XCTAssertGreaterThanOrEqual(AskTrialScore.freshQuestions.filter { $0.1 == "none" }.count, 5)
     }
 
     /// What a Mac answered with the instructions of 0.5.2: a label with its description, mostly the wrong label.

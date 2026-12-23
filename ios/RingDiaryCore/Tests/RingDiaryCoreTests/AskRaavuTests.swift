@@ -134,7 +134,7 @@ final class AskRaavuTests: XCTestCase {
     func testNoNightsSaysSo() {
         let f = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
-        XCTAssertTrue(sp(f.plain).contains("no nights were recorded"), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("there are no nights to count"), f.plain)
     }
 
     /// Codex: before the morning sync, last night is pending, not missing.
@@ -143,9 +143,9 @@ final class AskRaavuTests: XCTestCase {
             let empty = AskRaavu.facts(for: .sleep(period), nights: [], tags: DayTagLog(), today: today,
                                        lastNightIn: false, locale: en)
             XCTAssertTrue(empty.plain.contains(AskRaavu.pendingLine), "\(period) \(empty.plain)")
-            XCTAssertFalse(empty.plain.contains("no nights were recorded"), "\(period)")
-            // #183: a period with earlier nights says they are missing too. Last night alone has none.
-            XCTAssertEqual(empty.plain.contains("no earlier nights were recorded"), period != .lastNight, empty.plain)
+            XCTAssertFalse(empty.plain.contains("there are no nights to count"), "\(period)")
+            // #183: a period with earlier nights says it has none of them too. Last night alone has none.
+            XCTAssertEqual(empty.plain.contains("there are no earlier nights to count"), period != .lastNight, empty.plain)
         }
         // On a Monday, this week is last night only.
         let monday = AskRaavu.facts(for: .sleep(.thisWeek), nights: [], tags: DayTagLog(), today: "2026-12-14",
@@ -160,11 +160,27 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(month.plain.contains(AskRaavu.pendingLine), month.plain)
     }
 
+    /// Codex: a night can be recorded and still be left out (a nap, here 2 h 40 min in bed), so an answer without
+    /// a usable night must not say that nothing was recorded.
+    func testARecordedNightThatIsLeftOutIsNotCalledUnrecorded() {
+        let short = AskNight(day: "2026-12-14", asleepMinutes: 140, inBedMinutes: 160, bedtimeMinute: 23 * 60,
+                             wakeMinute: 100, restingHR: 58)
+        for nights in [[short], []] {
+            for lastNightIn in [false, true] {
+                let f = AskRaavu.facts(for: .sleep(.thisWeek), nights: nights, tags: DayTagLog(), today: "2026-12-15",
+                                       lastNightIn: lastNightIn, locale: en)
+                XCTAssertFalse(f.plain.contains("recorded"), f.plain)
+                XCTAssertTrue(f.plain.contains(lastNightIn ? "there are no nights to count"
+                                                           : "there are no earlier nights to count"), f.plain)
+            }
+        }
+    }
+
     func testUnusableNightsAreLeftOut() {
         let ns = nights { k, n in if k == 0 { n.inBedMinutes = 90 } }
         let f = AskRaavu.facts(for: .sleep(.lastNight), nights: ns, tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
-        XCTAssertTrue(sp(f.plain).contains("no nights were recorded"), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("there are no nights to count"), f.plain)
     }
 
     // MARK: tags

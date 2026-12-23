@@ -13,6 +13,9 @@ public enum AskModelUse {
     /// The person's switch for suggestions (`AskSheet.appleKey`), off until turned on.
     public static let switchKey = "ask.appleIntelligence"
 
+    /// The most characters of a question the model gets.
+    public static let promptLimit = 300
+
     /// The model is asked only when the switch is on and the model can run now.
     public static func asksModel(switchOn: Bool, availability: AppleModelAvailability) -> Bool {
         switchOn && availability == .available
@@ -30,7 +33,7 @@ public enum AskModelUse {
             return (nil, switchOn ? "model_unavailable" : "off")
         }
         do {
-            let reply = try await model(String(text.prefix(300)))
+            let reply = try await model(String(text.prefix(promptLimit)))
             return (AskRaavu.sorted(of: reply), "ok")
         } catch {
             return (nil, reason(error))

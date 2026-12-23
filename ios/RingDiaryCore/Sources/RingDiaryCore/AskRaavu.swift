@@ -234,9 +234,10 @@ public enum AskRaavu {
         // Every period but last week ends with last night.
         let pending = !lastNightIn && period != .lastWeek
         guard !these.isEmpty else {
-            guard pending else { return AskFacts(title: title, lines: ["\(r.name): no nights were recorded."]) }
-            // A period of more than last night says that its earlier nights are missing too (#183).
-            let earlier = r.days.count > 1 ? "no earlier nights were recorded. " : ""
+            guard pending else { return AskFacts(title: title, lines: ["\(r.name): there are no nights to count."]) }
+            // A period of more than last night says that it has no earlier nights either (#183). "To count", because
+            // a night can be recorded and still be left out: a nap, or one with damaged times.
+            let earlier = r.days.count > 1 ? "there are no earlier nights to count. " : ""
             return AskFacts(title: title, lines: ["\(r.name): " + earlier + pendingLine])
         }
         let asleep = average(these.compactMap(\.asleepMinutes))

@@ -52,7 +52,7 @@ final class AskRibbonChaosTests: XCTestCase {
         let facts = AskRaavu.facts(for: .sleep(.lastNight), nights: [bad], tags: DayTagLog(), today: today,
                                    lastNightIn: true, locale: Locale(identifier: "en_GB"))
         XCTAssertEqual(facts.lines.count, 1, facts.plain)
-        XCTAssertTrue(facts.plain.hasSuffix("no nights were recorded."), facts.plain)
+        XCTAssertTrue(facts.plain.hasSuffix("there are no nights to count."), facts.plain)
         // As long asleep as in bed is a real night.
         var whole = bad
         whole.asleepMinutes = 360

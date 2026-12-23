@@ -101,7 +101,7 @@ struct AskSheet: View {
                 .background(Surface.page)
                 .task {
                     guard demoDeclined else { return }
-                    answer = Answer(question: "Did coffee ruin my night?", suggestion: .tag(.lateCaffeine))
+                    answer = Answer(question: AskQuestions.sampleOffTheList, suggestion: .tag(.lateCaffeine))
                     try? await Task.sleep(for: .milliseconds(600))
                     proxy.scrollTo("suggestion", anchor: .top)
                 }

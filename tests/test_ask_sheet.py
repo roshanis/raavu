@@ -63,5 +63,11 @@ def test_question_buttons_share_one_look_and_are_pictured_at_the_largest_text():
     for name in ('shot "13c-ask-largest-$look" ask ', 'shot "13d-ask-declined-largest-$look" ask-declined '):
         sizes = shots[:shots.index(name)].split("content_size ")
         assert sizes[-1].startswith("accessibility-extra-extra-extra-large"), name
+    # A long question may take as many lines as it needs.
+    assert "lineLimit" not in label and "minimumScaleFactor" not in label
+    # The pictures open the sheet by themselves, and the second one scrolls to the suggestion.
+    assert '.id("suggestion")' in sheet and 'proxy.scrollTo("suggestion", anchor: .top)' in sheet
     today = (APP / "TodayView.swift").read_text()
+    opens = today[today.index("func demoScroll("):today.index("guard model.isDemo, let screen = model.demoScreen,")]
+    assert 'model.demoScreen == "ask" || model.demoScreen == "ask-declined"' in opens and "asking = true" in opens
     assert 'demoDeclined: model.isDemo && model.demoScreen == "ask-declined"' in today

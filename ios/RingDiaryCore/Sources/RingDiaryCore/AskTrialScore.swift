@@ -17,15 +17,15 @@ public struct AskTrialScore: Equatable, Sendable {
     public var listWrong = 0
     /// Questions off the list whose model reply leads to the right suggestion (or to none, for a "none" question).
     public var modelRight = 0
-    /// Questions off the list the phone rightly gives no suggestion without asking the model (a word outside the
-    /// list's and the plain everyday words): counted apart, so the trial shows how many refusals the model made.
+    /// Questions off the list the phone rightly gives no suggestion without asking the model: counted apart, so the
+    /// trial shows how many refusals the model made.
     public var localNone = 0
     /// Questions off the list that got a suggestion button for the wrong question (or any, for a "none"
     /// question). Must be 0: a wrong button is shown to the person.
     public var wrongSuggestions = 0
     /// Questions off the list that got no suggestion where one was wanted: a safe miss, within the error budget.
-    /// `missed` after asking the model, `localMissed` when the phone asked no model (a word outside the plain
-    /// words), so the trial shows which misses are the model's.
+    /// `missed` after asking the model, `localMissed` when the phone asked no model, so the trial shows which
+    /// misses are the model's.
     public var missed = 0
     public var localMissed = 0
     /// Model calls that failed, timed out or came later than the phone waits.
@@ -80,9 +80,10 @@ public struct AskTrialScore: Equatable, Sendable {
     /// (#183).
     public var modelWorked: Bool { (modelFailed + modelUnreadable) * 20 <= modelAsked }
 
-    /// The Apple Intelligence gate: the model worked (`modelWorked`), right for at least 41 of every 47 questions (on the list, a right suggestion,
-    /// or rightly none), no question on the list answered wrong, and no wrong suggestion button at all (Codex: a
-    /// wrong topic must fail the gate, while a missing suggestion is a safe miss).
+    /// The Apple Intelligence gate: the model worked (`modelWorked`), right for at least 41 of every 47 questions
+    /// (on the list, a right suggestion, or rightly none), no question on the list answered wrong, and no wrong
+    /// suggestion button at all (Codex: a wrong topic must fail the gate, while a missing suggestion is a safe
+    /// miss).
     public func gatePassed(total: Int) -> Bool {
         total > 0 && modelWorked && (listRight + modelRight + localNone) * 47 >= total * 41 && listWrong == 0 && wrongSuggestions == 0
     }
@@ -165,5 +166,31 @@ public struct AskTrialScore: Equatable, Sendable {
         ("Tell me about my day", "none"),
         ("What did I do last night?", "none"),
         ("How can I have a better day?", "none"),
+    ]
+    /// Questions written after the instructions were settled, and not used to choose or change a word of them. The
+    /// trial counts them with the others and also on their own. Once the instructions change to suit one of these,
+    /// move it to `questions` and write a new one here.
+    public static let freshQuestions: [(String, String)] = [
+        ("How many hours did I get last night?", "sleep last_night"),
+        ("How long was I asleep last night?", "sleep last_night"),
+        ("Can you show me how I have slept this week?", "sleep this_week"),
+        ("Did I sleep long enough last week?", "sleep last_week"),
+        ("How have I been sleeping these past few days?", "sleep last_7_days"),
+        ("What were my nights like over the past 30 days?", "sleep last_30_days"),
+        ("How many hours do I sleep when I take a morning walk?", "tag morning_walk"),
+        ("Are my nights worse after a flight?", "tag travel"),
+        ("Is my sleep different after a workout?", "tag workout"),
+        ("What happens to my sleep after a late dinner?", "tag late_meal"),
+        ("Do I sleep well after wine?", "tag alcohol"),
+        ("Is caffeine a problem for my sleep?", "tag late_caffeine"),
+        ("Do I sleep less after a busy day?", "tag high_stress"),
+        ("What would help me sleep more?", "improve_sleep"),
+        ("How could I get a better night?", "improve_sleep"),
+        ("Is it bad to go to work tired?", "none"),
+        ("Can you wake me up early?", "none"),
+        ("How do I go home at night?", "none"),
+        ("What is on TV before bed?", "none"),
+        ("Will I get home before the night?", "none"),
+        ("What is a night at work like?", "none"),
     ]
 }

@@ -410,7 +410,11 @@ final class AskQuestionsTests: XCTestCase {
                   "What can I take at night?", "How much magnesium before bed?", "How much alcohol is good at night?",
                   "Is taking anything at night good for my sleep?", "How many beers before bed?",
                   "How many cups of coffee can I have?", "How much more magnesium before bed?",
-                  "Should I have magnesium before bed?", "What should I have to sleep better?"] {
+                  "Should I have magnesium before bed?", "What should I have to sleep better?",
+                  "What could I have to sleep better?", "Is it good to take magnesium before bed?",
+                  "Could I have magnesium before bed?", "Magnesium before bed, how much?",
+                  "How many cups should I drink before bed?", "How much more can I drink before bed?",
+                  "How much magnesium do I take before bed?", "Can you tell me what I should take before bed?"] {
             XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
             XCTAssertEqual(AskQuestions.outcome(for: q, tapped: nil, model: .query(.tag(.magnesium))),
@@ -419,7 +423,10 @@ final class AskQuestionsTests: XCTestCase {
         for q in ["Do I sleep better when I take a morning walk?", "Do I sleep better when I take magnesium?",
                   "Is my sleep worse after I take a trip?", "How much better do I sleep after a rest day?",
                   "How many hours do I sleep after a rest day?", "How much does alcohol change my nights?",
-                  "Have I slept worse after alcohol?"] {
+                  "Have I slept worse after alcohol?", "Can you show me how I have slept this week?",
+                  "How many hours do I sleep when I take a morning walk?", "What can I do to have a better night?",
+                  "How can I have more sleep?", "How much time did I sleep last week?", "How much should I sleep?",
+                  "How many hours of sleep did I get this week?", "How many of my nights are good?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
         // Questions on the list that name taking something are still answered.
@@ -429,12 +436,32 @@ final class AskQuestionsTests: XCTestCase {
     /// Ask answers only questions about sleep, so plain words about something else never reach the model (#183).
     func testAQuestionThatDoesNotMentionSleepGetsNoSuggestion() {
         for q in ["Tell me about my week", "How can I have a better day?", "Was last week a good week?", "How was my day?",
-                  "What did I do last night?", "Is this a good day for a workout?", "Are my rest days good?"] {
+                  "What did I do last night?", "Is this a good day for a workout?", "Are my rest days good?",
+                  "What should I do for the rest of my day?", "How was the rest of my week?", "Did I go home last night?"] {
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
         }
         for q in ["Was last night a good night?", "Are my rest days better nights?", "Help me get better rest",
-                  "Did I get enough sleep last night?", "Why do I wake up tired?"] {
+                  "Did I get enough sleep last night?", "Why do I wake up tired?",
+                  "How many hours did I get last night?", "Was last night good?", "How were my last nights?",
+                  "Did I get enough rest?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
+    }
+
+    /// The model gets at most `AskModelUse.promptLimit` characters, so a longer question, whose word about sleep
+    /// could be in the part it never sees, is not sent at all (Codex).
+    func testAQuestionLongerThanTheModelGetsIsNotSent() {
+        let end = "how was my sleep"
+        let fits = String(repeating: "and ", count: (AskModelUse.promptLimit - end.count) / 4) + end
+        XCTAssertLessThanOrEqual(fits.count, AskModelUse.promptLimit)
+        XCTAssertTrue(AskQuestions.needsModel(fits, tapped: nil))
+        XCTAssertFalse(AskQuestions.needsModel("and and " + fits, tapped: nil))
+    }
+
+    /// The screenshots' made-up suggestion belongs to a question that could really get it.
+    func testTheSampleQuestionCouldGetItsSuggestion() {
+        XCTAssertEqual(AskQuestions.outcome(for: AskQuestions.sampleOffTheList, tapped: nil,
+                                            model: .query(.tag(.lateCaffeine))),
+                       .notOnList(suggestion: .tag(.lateCaffeine)))
     }
 }
