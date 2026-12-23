@@ -252,6 +252,21 @@ def test_an_incomplete_sync_backs_up_what_arrived_and_says_to_sync_again(tmp_pat
 
 
 @needs_zsh
+def test_an_incomplete_sync_never_replaces_todays_backup(tmp_path):
+    """Codex on PR 217: ring.db was lost, and an empty sync's new one took the place of today's good copy."""
+    proj, cloud, env = _project(tmp_path, sync_exit=4)
+    assert _run(proj, env, "backup_db.sh").returncode == 0
+    saved, = (proj / "backups" / "daily").glob("ring-*.db.gz")
+    before = saved.read_bytes()
+    with sqlite3.connect(proj / "ring.db") as db:
+        db.execute("UPDATE samples SET value = 99")
+    r = _run(proj, env, "ring_sync.sh")
+    assert r.returncode == 1
+    assert "today's earlier backup is kept" in r.stdout and "SYNC INCOMPLETE" in r.stdout
+    assert saved.read_bytes() == before
+
+
+@needs_zsh
 def test_a_newer_format_says_to_update_not_to_wear_the_ring(tmp_path):
     """Codex on PR 185: ring_sync.py's newer-format exit (3) gets the update line, no Bluetooth advice."""
     proj, cloud, env = _project(tmp_path, sync_exit=3)

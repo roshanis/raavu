@@ -38,10 +38,12 @@ Required behaviour:
   - A packet with a non-BCD date or a slot ≥ 96 is skipped.
   - A 0xFF "no data" reply gives `[]`.
 - **steps_reply_complete:**
-  - True for a 0xFF "no data" reply on its own, and for a header with every data
-    packet from 0 to total − 1 (PROTOCOL.md §6.1), in any order.
-  - False for no reply, an error reply (0xC3), a header alone, or a missing or
-    damaged packet. Unlike the other functions, it checks length and checksum,
+  - True for a 0xFF "no data" reply with nothing else, and for a header with
+    every data packet from 0 to total − 1 (PROTOCOL.md §6.1), in any order. An
+    exact repeat of a packet is allowed.
+  - False for no reply, an error reply (0xC3), a header alone, two headers that
+    differ, a missing or damaged packet, packets of two dates, or two packets
+    for one slot. Unlike the other functions, it checks length and checksum,
     and a foreign packet makes it False.
 - **parse_hr_log:**
   - Slot length comes from the header (default 5 if absent).
@@ -109,6 +111,6 @@ packet that isn't a settings reply. It is used only by tests and diagnostics.
 | `tests/test_parsers.py`, `tests/test_adversarial_*.py`, `tests/test_vectors.py` | every function |
 
 `tests/vectors/*.json` hold synthetic input/expected-output pairs for every
-function. `tests/vectors-private/`, when present locally, holds the same for
+function except `steps_reply_complete` (`tests/test_ring_sync_incomplete.py`). `tests/vectors-private/`, when present locally, holds the same for
 real captures. It is git-ignored and never published. A replacement module is
 acceptable when `pytest` passes with both sets present.

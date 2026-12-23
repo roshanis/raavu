@@ -16,7 +16,7 @@ import os
 import tempfile
 import struct
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import json
@@ -98,7 +98,7 @@ async def uart(client, tap, cmd, sub, settle=1.5, max_wait=6.0):
 
 class IncompleteSync(RuntimeError):
     """The sync ran to its end, but not all the activity history is in ring.db. The run is already
-    recorded as "incomplete", and the ring's clock was not set."""
+    recorded as "incomplete"."""
 
 
 def _safe(counts, errors, label, fn) -> bool:
@@ -190,7 +190,7 @@ def remember_clock(offset_min: int, path: Path | None = None) -> None:
 
 async def set_clock(client) -> None:
     """Set the ring's clock to local wall time, written as if UTC so the library doesn't convert it.
-    Called only after all history has been read and the activity is stored in whole. When the clock goes back (travel west, end of daylight
+    Called only after all history has been read and the activity it could cost is stored. When the clock goes back (travel west, end of daylight
     saving), says so: this was seen to make the ring drop that day's activity, which the sync has
     already saved by then. Same command as before; this only adds the note."""
     offset = utc_offset_min()
@@ -204,16 +204,30 @@ async def set_clock(client) -> None:
     print(f"[{ts()}] clock set to local time")
 
 
-def activity_gap(missing: list[int], first_day: datetime, last_day: datetime) -> str | None:
-    """Why the activity history can't be counted as read in whole, or None when it can. `missing` holds the
-    days (as days ago) that did not arrive or could not be stored; the two days are the Mac's date when
-    today's activity was asked for and when all the history was in."""
-    if missing:
-        days = ", ".join("today" if n == 0 else "yesterday" if n == 1 else f"{n} days ago" for n in missing)
-        return f"activity did not arrive in full for: {days}"
-    if first_day != last_day:
-        return "a new day began during the sync"
-    return None
+async def read_activity(client, tap, db, counts, errors, days_ago: int) -> tuple[bool, date | None]:
+    """Ask for one day's activity and store it. Returns whether the whole day arrived and was stored, and
+    the ring's date in the reply (None for a "no data" answer or an incomplete one)."""
+    packets = await uart(client, tap, 0x43, [days_ago, 0x0F, 0x00, 0x5F, 0x01])
+    stored = _keep(db, counts, errors, f"steps:{days_ago}", packets)
+    if not stored or not P.steps_reply_complete(packets):
+        return False, None
+    rows = P.parse_steps(packets)
+    return True, rows[0][0].date() if rows else None
+
+
+async def activity_at_risk_is_stored(client, tap, db, errors) -> bool:
+    """Read yesterday's and today's activity once more, right before the clock is set, trying twice.
+
+    These are the ring's own days, and the ones a clock that goes back can cost. The first read is a minute
+    old by now: steps were added since, and the ring's midnight, which the Mac can't see, may have passed.
+    The ring's dates must follow each other too, so a late reply to the first request can't stand in for
+    the second."""
+    for _ in range(2):
+        yesterday_ok, yesterday = await read_activity(client, tap, db, {}, errors, 1)
+        today_ok, today = await read_activity(client, tap, db, {}, errors, 0)
+        if yesterday_ok and today_ok and (yesterday is None or today is None or yesterday < today):
+            return True
+    return False
 
 
 async def sync(db, started: datetime) -> dict:
@@ -235,13 +249,10 @@ async def sync(db, started: datetime) -> dict:
 
         # The days (as days ago) whose activity is not stored in whole.
         activity_missing: list[int] = []
-        first_day = ingest.day_for(0, datetime.now())
         for n in range(DAYS):
             # Each day is computed at request time, so crossing midnight mid-sync is safe.
             day = ingest.day_for(n, datetime.now())
-            steps = await uart(client, tap, 0x43, [n, 0x0F, 0x00, 0x5F, 0x01])
-            stored = _keep(db, counts, errors, f"steps:{n}", steps)
-            if not stored or not P.steps_reply_complete(steps):
+            if not (await read_activity(client, tap, db, counts, errors, n))[0]:
                 activity_missing.append(n)
             day = ingest.day_for(n, datetime.now())
             _keep(db, counts, errors, f"hr:{day.date()}",
@@ -282,12 +293,17 @@ async def sync(db, started: datetime) -> dict:
                         break
             _keep(db, counts, errors, f"big:{name}", P.reassemble_bigdata(chunks) or list(chunks))
         # Set the ring's clock ONLY after pulling history so stepping the clock backward
-        # (traveling west or DST fall-back) never discards today's unsynced activity data. For the same
-        # reason it is left alone when that activity did not arrive in whole, or when a new day began
-        # after today's was asked for.
-        gap = activity_gap(activity_missing, first_day, ingest.day_for(0, datetime.now()))
-        if gap is None:
+        # (traveling west or DST fall-back) never discards today's unsynced activity data. An older
+        # day that is missing doesn't hold the clock back: the ring keeps it for the next sync, and a clock
+        # left wrong would put that sync's readings on the wrong day.
+        gap = None
+        if await activity_at_risk_is_stored(client, tap, db, errors):
             await set_clock(client)
+            older = [n for n in activity_missing if n > 1]  # the last read covered today and yesterday
+            if older:
+                gap = f"activity did not arrive in full for {', '.join(f'{n} days ago' for n in older)}"
+        else:
+            gap = "today's and yesterday's activity did not arrive in full, so the ring's clock was not set"
         bat_end = await _battery(client, db, "sync-end")
     notes = {**counts, "errors": errors}
     if gap is not None:
@@ -325,7 +341,7 @@ def main():
             with store.no_deletes(db):  # the sync can only add or update, never delete
                 counts = asyncio.run(sync(db, started))
         except IncompleteSync as e:  # already recorded, with what did arrive
-            print(f"[{ts()}] SYNC INCOMPLETE: {e}. What arrived is saved; the ring's clock was not set.")
+            print(f"[{ts()}] SYNC INCOMPLETE: {e}. What arrived is saved.")
             raise SystemExit(INCOMPLETE_EXIT) from None
         except Exception as e:  # record failures too, then exit non-zero for ring_sync.sh
             store.record_run(db, started, "failed", None, {"error": f"{type(e).__name__}: {e}"})

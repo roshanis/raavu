@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""The spare Mac sync sets the ring's clock only when all the activity history is stored in whole.
+"""The spare Mac sync sets the ring's clock only when the activity that could cost is stored in whole.
 
 Setting the clock back was seen to make the ring drop that day's activity (docs/PROMISES.md R2), so a
 reply that is missing, cut off or damaged must leave the clock alone, and the run must not count as "ok".
 Every reply here is made up; no Bluetooth is used."""
+import functools
 import sqlite3
 import struct
 from datetime import datetime, timedelta
@@ -69,6 +70,10 @@ NOT_WHOLE = [
     pytest.param([HEADER, pkt(0x43, 0x26, 0x13, 0x01, 20, 0, 1)], id="impossible date"),
     pytest.param([HEADER, pkt(0x43, 0x26, 0x11, 0x30, 96, 0, 1)], id="impossible slot"),
     pytest.param([NO_DATA, slot(D, 0, 1)], id="no data and data"),
+    pytest.param([*whole(D)[:3], slot(D - timedelta(days=1), 2, 3)], id="gap filled by another day's packet"),
+    pytest.param([HEADER, slot(D, 0, 2), slot(D, 1, 2)[:4] + slot(D, 0, 2)[4:5] + slot(D, 1, 2)[5:15]
+                  + bytes([(slot(D, 1, 2)[15] - 1) & 0xFF])], id="two packets for one slot"),
+    pytest.param([*whole(D), pkt(0x43, 0xF0, 3, 0)], id="two headers that disagree"),
     pytest.param([damaged(NO_DATA)], id="damaged no-data reply"),
 ]
 
@@ -89,7 +94,7 @@ def ring(monkeypatch, tmp_path):
     requests, the clock writes and the battery reads in order; `ring.now` is the Mac's clock."""
     state = SimpleNamespace(now=NOW, events=[], db=tmp_path / "ring.db",
                             activity={n: whole(NOW - timedelta(days=n)) for n in range(S.DAYS)},
-                            on_request=lambda cmd, sub: None)
+                            on_activity=lambda days_ago, nth: None)
 
     class Clock(datetime):
         @classmethod
@@ -127,10 +132,12 @@ def ring(monkeypatch, tmp_path):
         return None
 
     async def uart(_client, _tap, cmd, sub):
-        state.on_request(cmd, sub)
         state.events.append((cmd, list(sub)))
+        if cmd == 0x43:
+            state.on_activity(sub[0], state.events.count((cmd, list(sub))))
         return state.activity[sub[0]] if cmd == 0x43 else []
 
+    state.real_uart = S.uart
     monkeypatch.setattr(S, "datetime", Clock)
     monkeypatch.setattr(S, "connected_ring", found)
     monkeypatch.setattr(S, "make_client", lambda _dev: Client())
@@ -163,17 +170,21 @@ def clocks(ring):
     return sum(kind == "clock" for kind, _ in ring.events)
 
 
-def assert_incomplete(ring, code):
+def assert_incomplete(ring, code, clock=0):
     assert code == S.INCOMPLETE_EXIT
-    assert clocks(ring) == 0
+    assert clocks(ring) == clock
     assert rows(ring, "SELECT status, battery FROM sync_runs") == [("incomplete", 80)]
 
 
 def test_whole_activity_sets_the_clock_once_after_all_the_history(ring):
     assert run(ring) == 0
     assert clocks(ring) == 1
-    kinds = [kind for kind, _ in ring.events]
-    assert kinds[-2:] == ["clock", "battery"] and kinds.count(0x43) == S.DAYS and kinds.count("v2") == 3
+    asked = [(0x43, [n, 0x0F, 0x00, 0x5F, 0x01]) for n in range(S.DAYS)]
+    assert [e for e in ring.events if e[0] == 0x43] == [*asked, asked[1], asked[0]]
+    # Yesterday and today are read once more after all the rest, right before the clock.
+    assert ring.events[-5][0] == "v2"
+    assert ring.events[-4:] == [asked[1], asked[0], ("clock", None), ("battery", "sync-end")]
+    assert sum(kind == "v2" for kind, _ in ring.events) == 3
     assert rows(ring, "SELECT status FROM sync_runs") == [("ok",)]
 
 
@@ -191,25 +202,90 @@ def test_todays_activity_not_in_whole_leaves_the_clock_alone(ring, packets):
     assert_incomplete(ring, run(ring))
     # What did arrive is kept as it came, and the older days are stored.
     kept = rows(ring, "SELECT hex FROM raw_packets WHERE label = 'steps:0' ORDER BY rowid")
-    assert [bytes(p) for (p,) in kept] == packets
+    assert [bytes(p) for (p,) in kept] == packets * 3  # the first read and two tries before the clock
     assert len(rows(ring, "SELECT 1 FROM raw_packets WHERE label = 'steps:6'")) == 4
 
 
-def test_an_older_day_not_in_whole_leaves_the_clock_alone_too(ring, capsys):
+def test_yesterday_not_in_whole_leaves_the_clock_alone_too(ring, capsys):
+    """A clock that goes back over midnight makes yesterday the ring's current day again."""
     ring.activity[1] = []
-    ring.activity[3] = [HEADER]
     assert_incomplete(ring, run(ring))
-    assert "for: yesterday, 3 days ago." in capsys.readouterr().out
+    assert "the ring's clock was not set" in capsys.readouterr().out
 
 
-def test_an_incomplete_sync_asks_for_the_same_history(ring):
-    """Only the clock write is left out: every request, and its bytes, stay as they were."""
-    run(ring)
-    normal = [e for e in ring.events if e[0] != "clock"]
-    ring.events.clear()
-    ring.activity[0] = []
-    run(ring)
-    assert ring.events == normal
+def test_an_older_day_not_in_whole_is_incomplete_but_the_clock_is_set(ring, capsys):
+    """Codex on PR 217: a clock left wrong for an old gap would put the next sync's readings on the wrong day."""
+    ring.activity[3] = [HEADER]
+    ring.activity[6] = [ERROR]
+    assert_incomplete(ring, run(ring), clock=1)
+    out = capsys.readouterr().out
+    assert "for 3 days ago, 6 days ago." in out and "clock was not set" not in out
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+def test_a_gap_that_closes_before_the_clock_does_no_harm(ring, failing):
+    """Today's first read, or that and the first try before the clock, fail. The last try has it all."""
+    good = ring.activity[0]
+
+    def activity(days_ago, nth):
+        if days_ago == 0:
+            ring.activity[0] = [ERROR] if nth <= failing else good
+
+    ring.on_activity = activity
+    assert run(ring) == 0
+    assert clocks(ring) == 1
+
+
+def test_steps_taken_during_the_sync_are_read_before_the_clock(ring):
+    def activity(days_ago, nth):
+        if days_ago == 0 and nth == 2:
+            ring.activity[0] = [HEADER, *(slot(NOW, i, 3, steps=[100, 100, 180][i]) for i in range(3))]
+
+    ring.on_activity = activity
+    assert run(ring) == 0
+    assert rows(ring, "SELECT value FROM samples WHERE kind = 'steps' AND ts = '2026-11-30T00:30'") == [(180,)]
+
+
+def test_the_rings_midnight_during_the_sync_reads_both_its_days(ring):
+    """The ring is ahead of the Mac and starts a new day after today was read. Its new today is "no data", and
+    the day that ended has steps the first read didn't."""
+    def activity(days_ago, nth):
+        if nth == 2:
+            ring.activity = {0: [NO_DATA], 1: [HEADER, slot(NOW, 0, 1, steps=555)]}
+
+    ring.on_activity = activity
+    assert run(ring) == 0
+    assert clocks(ring) == 1
+    assert rows(ring, "SELECT value FROM samples WHERE kind = 'steps' AND ts = '2026-11-30T00:00'") == [(555,)]
+
+
+def test_one_days_reply_does_not_stand_in_for_the_next(ring):
+    ring.activity[0] = ring.activity[1]
+    assert_incomplete(ring, run(ring))
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_late_packet_on_the_real_link_does_not_fill_a_gap(ring, monkeypatch, lost):
+    """Codex on PR 217, with the real `uart`: the last packet of the day before comes again, just when today's
+    last packet is lost. With nothing lost the same link sets the clock."""
+    tap = SimpleNamespace(packets=[])
+
+    async def send(_client, packet):
+        if packet[0] == 0x43:
+            day = NOW - timedelta(days=packet[1])
+            reply = whole(day) if packet[1] or not lost else [*whole(day)[:-1], whole(NOW - timedelta(days=1))[-1]]
+            tap.packets += [(0.0, p) for p in reply]
+
+    client = S.make_client(None)
+    type(client).send_packet = send
+    monkeypatch.setattr(S, "make_client", lambda _dev: client)
+    monkeypatch.setattr(S, "Tap", lambda _client: tap)
+    monkeypatch.setattr(S, "uart", functools.partial(ring.real_uart, settle=0.0, max_wait=0.02))
+    if lost:
+        assert_incomplete(ring, run(ring))
+    else:
+        assert run(ring) == 0
+        assert clocks(ring) == 1
 
 
 def test_activity_that_could_not_be_stored_leaves_the_clock_alone(ring, monkeypatch):
@@ -232,18 +308,6 @@ def test_a_raw_reply_that_could_not_be_stored_ends_the_sync(ring, monkeypatch):
     assert run(ring) == 1
     assert clocks(ring) == 0
     assert rows(ring, "SELECT status FROM sync_runs") == [("failed",)]
-
-
-def test_midnight_during_the_sync_leaves_the_clock_alone(ring):
-    """The new day's activity was never asked for."""
-    ring.now = datetime(2026, 11, 30, 23, 59)
-
-    def request(cmd, _sub):
-        if cmd == 0x37:
-            ring.now = datetime(2026, 12, 1, 0, 0)
-
-    ring.on_request = request
-    assert_incomplete(ring, run(ring))
 
 
 def test_an_incomplete_run_does_not_count_as_a_sync(ring):

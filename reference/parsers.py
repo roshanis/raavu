@@ -127,22 +127,24 @@ def parse_steps(packets: Iterable[Packet]) -> list[tuple[datetime, int, Optional
 
 
 def steps_reply_complete(packets: Iterable[Packet]) -> bool:
-    """Whether `packets` are one whole 0x43 reply: either the single "no data" packet, or a header and
-    every data packet it was cut into (docs/PROTOCOL.md 6.1).
+    """Whether `packets` are one whole 0x43 reply: either the "no data" packet, or a header and every data
+    packet it was cut into (docs/PROTOCOL.md 6.1). The same packet received twice counts once.
 
-    parse_steps keeps what it can from a cut-off reply. This says whether anything is missing: no reply,
-    an error reply, a header alone, a lost or damaged packet all give False."""
+    parse_steps keeps what it can from a cut-off reply. This says whether anything is missing or doesn't
+    belong: no reply, an error reply, a header alone, a lost or damaged packet, a packet of another day
+    (a late one from the request before can fill a gap) or two packets for one slot all give False."""
     ours = [bytes(pk) for pk in packets]
     if not ours or any(len(pk) != 16 or pk[0] != CMD_STEPS or pk[15] != sum(pk[:15]) & 0xFF for pk in ours):
         return False
     if any(pk[1] == NO_DATA for pk in ours):
         return all(pk[1] == NO_DATA for pk in ours)
     data = {pk for pk in ours if pk[1] != STEPS_HEADER}
-    if len(data) == len(set(ours)) or any(_step_row(pk, None) is None for pk in data):
-        return False  # no header, or a date or slot that can't be right
-    # Every packet gives the same total, and each place from 0 to total - 1 is filled once. A packet sent
-    # twice is the same bytes, so it counts once in the set.
-    return bool(data) and {pk[6] for pk in data} == {len(data)} and {pk[5] for pk in data} == set(range(len(data)))
+    if len(set(ours)) - len(data) != 1 or any(_step_row(pk, None) is None for pk in data):
+        return False  # no header or two that disagree, or a date or slot that can't be right
+    if len({pk[1:4] for pk in data}) != 1 or len({pk[4] for pk in data}) != len(data):
+        return False
+    # Every packet gives the same total, and each place from 0 to total - 1 is filled once.
+    return {pk[6] for pk in data} == {len(data)} and {pk[5] for pk in data} == set(range(len(data)))
 
 
 # ------------------------------------- slot series: HR, stress and HRV
