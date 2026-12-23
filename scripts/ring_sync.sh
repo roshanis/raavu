@@ -23,14 +23,9 @@ if [[ $SYNC_STATUS -ne 0 && $SYNC_STATUS -ne 4 ]]; then
   exit 1
 fi
 if [[ $SYNC_STATUS -eq 4 ]]; then
-  # ring_sync.py's INCOMPLETE_EXIT: part of the activity did not arrive. What did is in ring.db. It is backed
-  # up too, but never in place of a backup already made today.
-  if [[ -e "backups/daily/ring-$(date +%F).db.gz" ]]; then
-    echo "backup: today's earlier backup is kept" | tee -a "$LOG"
-  else
-    ./scripts/backup_db.sh | tee -a "$LOG"
-  fi
-  echo "SYNC INCOMPLETE. Keep the ring near the Mac and sync again." | tee -a "$LOG"
+  # ring_sync.py's INCOMPLETE_EXIT: part of the activity did not arrive. What did is in ring.db. No backup is
+  # made, so an incomplete one never takes the place of a good one from the same day.
+  echo "SYNC INCOMPLETE. Keep the ring near the Mac and sync again. No backup was made; ./raavu backup makes one." | tee -a "$LOG"
   exit 1
 fi
 ./scripts/backup_db.sh | tee -a "$LOG"

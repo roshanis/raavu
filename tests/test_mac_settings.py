@@ -240,30 +240,15 @@ def test_a_failed_sync_makes_no_backup(tmp_path):
 
 
 @needs_zsh
-def test_an_incomplete_sync_backs_up_what_arrived_and_says_to_sync_again(tmp_path):
-    """ring_sync.py's incomplete exit (4): what arrived is in ring.db, so it is backed up, but it is no success."""
+def test_an_incomplete_sync_makes_no_backup_and_says_to_sync_again(tmp_path):
+    """ring_sync.py's incomplete exit (4). Codex on PR 217: a backup of an incomplete ring.db could take the
+    place of the good one made the same day."""
     proj, cloud, env = _project(tmp_path, sync_exit=4)
     r = _run(proj, env, "ring_sync.sh")
     assert r.returncode == 1
     assert "SYNC INCOMPLETE" in r.stdout and "SYNC FAILED" not in r.stdout
-    assert list((proj / "backups" / "daily").glob("ring-*.db.gz"))
-    assert r.stdout.rstrip().endswith("sync again.")  # the last line says what to do
-    assert list(cloud.iterdir()) == []
-
-
-@needs_zsh
-def test_an_incomplete_sync_never_replaces_todays_backup(tmp_path):
-    """Codex on PR 217: ring.db was lost, and an empty sync's new one took the place of today's good copy."""
-    proj, cloud, env = _project(tmp_path, sync_exit=4)
-    assert _run(proj, env, "backup_db.sh").returncode == 0
-    saved, = (proj / "backups" / "daily").glob("ring-*.db.gz")
-    before = saved.read_bytes()
-    with sqlite3.connect(proj / "ring.db") as db:
-        db.execute("UPDATE samples SET value = 99")
-    r = _run(proj, env, "ring_sync.sh")
-    assert r.returncode == 1
-    assert "today's earlier backup is kept" in r.stdout and "SYNC INCOMPLETE" in r.stdout
-    assert saved.read_bytes() == before
+    assert "sync again" in r.stdout and "./raavu backup" in r.stdout
+    assert not (proj / "backups").exists() and list(cloud.iterdir()) == []
 
 
 @needs_zsh

@@ -126,6 +126,16 @@ def parse_steps(packets: Iterable[Packet]) -> list[tuple[datetime, int, Optional
     return [(when, *values) for when, values in _in_order(rows)]
 
 
+def _sound(packet: bytes) -> bool:
+    """Whether a UART packet arrived undamaged: 16 bytes with the right checksum."""
+    return len(packet) == 16 and packet[15] == sum(packet[:15]) & 0xFF
+
+
+def steps_dates(packets: Iterable[Packet]) -> set[date]:
+    """The ring's dates in the undamaged data packets of 0x43 replies, whole or not."""
+    return {when.date() for when, *_ in parse_steps(pk for pk in map(bytes, packets) if _sound(pk))}
+
+
 def steps_reply_complete(packets: Iterable[Packet]) -> bool:
     """Whether `packets` are one whole 0x43 reply: either the "no data" packet, or a header and every data
     packet it was cut into (docs/PROTOCOL.md 6.1). The same packet received twice counts once.
@@ -134,7 +144,7 @@ def steps_reply_complete(packets: Iterable[Packet]) -> bool:
     belong: no reply, an error reply, a header alone, a lost or damaged packet, a packet of another day
     (a late one from the request before can fill a gap) or two packets for one slot all give False."""
     ours = [bytes(pk) for pk in packets]
-    if not ours or any(len(pk) != 16 or pk[0] != CMD_STEPS or pk[15] != sum(pk[:15]) & 0xFF for pk in ours):
+    if not ours or any(pk[0] != CMD_STEPS or not _sound(pk) for pk in ours):
         return False
     if any(pk[1] == NO_DATA for pk in ours):
         return all(pk[1] == NO_DATA for pk in ours)

@@ -4,6 +4,7 @@
 Setting the clock back was seen to make the ring drop that day's activity (docs/PROMISES.md R2), so a
 reply that is missing, cut off or damaged must leave the clock alone, and the run must not count as "ok".
 Every reply here is made up; no Bluetooth is used."""
+import contextlib
 import functools
 import sqlite3
 import struct
@@ -180,10 +181,10 @@ def test_whole_activity_sets_the_clock_once_after_all_the_history(ring):
     assert run(ring) == 0
     assert clocks(ring) == 1
     asked = [(0x43, [n, 0x0F, 0x00, 0x5F, 0x01]) for n in range(S.DAYS)]
-    assert [e for e in ring.events if e[0] == 0x43] == [*asked, asked[1], asked[0]]
-    # Yesterday and today are read once more after all the rest, right before the clock.
+    assert [e for e in ring.events if e[0] == 0x43] == [*asked, asked[0], asked[1]]
+    # Today and yesterday are read once more after all the rest, right before the clock.
     assert ring.events[-5][0] == "v2"
-    assert ring.events[-4:] == [asked[1], asked[0], ("clock", None), ("battery", "sync-end")]
+    assert ring.events[-4:] == [asked[0], asked[1], ("clock", None), ("battery", "sync-end")]
     assert sum(kind == "v2" for kind, _ in ring.events) == 3
     assert rows(ring, "SELECT status FROM sync_runs") == [("ok",)]
 
@@ -201,8 +202,9 @@ def test_todays_activity_not_in_whole_leaves_the_clock_alone(ring, packets):
     ring.activity[0] = packets
     assert_incomplete(ring, run(ring))
     # What did arrive is kept as it came, and the older days are stored.
-    kept = rows(ring, "SELECT hex FROM raw_packets WHERE label = 'steps:0' ORDER BY rowid")
-    assert [bytes(p) for (p,) in kept] == packets * 3  # the first read and two tries before the clock
+    kept = rows(ring, "SELECT label, hex FROM raw_packets WHERE label LIKE '%steps:0' ORDER BY rowid")
+    assert [bytes(p) for _, p in kept] == packets * 3  # the first read and two tries before the clock
+    assert {label for label, _ in kept[len(packets):]} <= {"held:steps:0"}
     assert len(rows(ring, "SELECT 1 FROM raw_packets WHERE label = 'steps:6'")) == 4
 
 
@@ -224,7 +226,7 @@ def test_an_older_day_not_in_whole_is_incomplete_but_the_clock_is_set(ring, caps
 
 @pytest.mark.parametrize("failing", [1, 2])
 def test_a_gap_that_closes_before_the_clock_does_no_harm(ring, failing):
-    """Today's first read, or that and the first try before the clock, fail. The last try has it all."""
+    """Only the last of the three reads of today has it all."""
     good = ring.activity[0]
 
     def activity(days_ago, nth):
@@ -257,6 +259,96 @@ def test_the_rings_midnight_during_the_sync_reads_both_its_days(ring):
     assert run(ring) == 0
     assert clocks(ring) == 1
     assert rows(ring, "SELECT value FROM samples WHERE kind = 'steps' AND ts = '2026-11-30T00:00'") == [(555,)]
+
+
+def test_midnight_between_the_last_two_reads_skips_no_day(ring):
+    """Codex on PR 217: the ring's midnight passed between the two, and the day that ended was in neither."""
+    old_today, old_yesterday = ring.activity[0], ring.activity[1]
+    ring.activity[0] = []  # not read until the last pair
+
+    def activity(days_ago, nth):
+        first = sum(e == (0x43, [0, 0x0F, 0x00, 0x5F, 0x01]) for e in ring.events)
+        if first == 2 and days_ago == 0:
+            ring.activity[0] = old_today
+        elif first >= 2 and days_ago == 1:  # midnight has passed
+            ring.activity[0], ring.activity[1] = [NO_DATA], old_today
+        else:
+            ring.activity[1] = old_yesterday
+
+    ring.on_activity = activity
+    run(ring)
+    assert clocks(ring) == 1
+    assert len(rows(ring, "SELECT 1 FROM samples WHERE kind = 'steps' AND ts LIKE '2026-11-30T%'")) == 3
+
+
+def test_a_stray_no_data_answer_does_not_hide_known_activity(ring):
+    """Codex on PR 217: today was cut short, and a repeated "no data" for yesterday then answered for it."""
+    ring.activity[1] = [NO_DATA]
+
+    def activity(days_ago, nth):
+        if days_ago == 0:
+            ring.activity[0] = whole(NOW)[:-1] if nth == 1 else [NO_DATA]
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring))
+
+
+def test_an_old_day_is_asked_for_again_before_the_clock(ring):
+    """Codex on PR 217: a clock set forward moves the oldest day out of the ring's week."""
+    good = ring.activity[6]
+
+    def activity(days_ago, nth):
+        if days_ago == 6:
+            ring.activity[6] = [] if nth == 1 else good
+
+    ring.on_activity = activity
+    assert run(ring) == 0
+    assert len(rows(ring, "SELECT 1 FROM samples WHERE kind = 'steps' AND ts LIKE '2026-11-24T%'")) == 3
+
+
+def test_one_day_repeated_for_the_next_is_a_missing_day(ring):
+    ring.activity[4] = ring.activity[3]
+
+    def activity(days_ago, nth):
+        if days_ago == 4 and nth == 2:
+            ring.activity[4] = []
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring), clock=1)
+
+
+def test_a_damaged_second_read_never_replaces_a_good_value(ring):
+    def activity(days_ago, nth):
+        if days_ago == 0 and nth > 1:
+            ring.activity[0] = [*whole(NOW)[:3], damaged(whole(NOW)[3])]
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring))
+    sql = "SELECT value FROM samples WHERE kind = 'steps' AND ts = '2026-11-30T00:30'"
+    assert rows(ring, sql) == [(100,)]
+    with contextlib.closing(store.connect(ring.db)) as db:
+        S.ingest.reparse(db)
+    assert rows(ring, sql) == [(100,)]
+
+
+def test_a_slow_reply_is_read_to_its_end(monkeypatch):
+    """96 packets, 70 ms apart, take longer than the 6 seconds a silent ring gets."""
+    at, sent = [0.0], whole(NOW, 96)
+    tap = SimpleNamespace(packets=[])
+
+    async def sleep(seconds):
+        at[0] += seconds
+        tap.packets[:] = [(0.0, p) for p in sent[:int(at[0] / 0.07)]]
+
+    async def send(_packet):
+        return None
+
+    monkeypatch.setattr(S.asyncio, "sleep", sleep)
+    monkeypatch.setattr(S.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: at[0]))
+    coroutine = S.uart(SimpleNamespace(send_packet=send), tap, 0x43, [0])
+    with pytest.raises(StopIteration) as done:
+        coroutine.send(None)
+    assert done.value.value == sent
 
 
 def test_one_days_reply_does_not_stand_in_for_the_next(ring):
