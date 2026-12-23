@@ -238,8 +238,8 @@ public enum AskQuestions {
     /// Phrases with a word such as "night" or "rest" in them that are about something else.
     static let notAboutSleep = ["rest of", "what did i do last night", "up to last night"]
 
-    /// Whether `text` (normalized, without the tags' names) has a word for sleep, bed or night: Ask answers nothing else, and the model finds a
-    /// sleep question even for "Tell me about my week" (#183).
+    /// Whether `text` (normalized, without the tags' names) has a word for sleep, bed or night: Ask answers nothing
+    /// else, and the model finds a sleep question even for "Tell me about my week" (#183).
     static func mentionsSleep(_ text: String) -> Bool {
         let sleepWords: Set<String> = ["sleep", "sleeping", "slept", "asleep", "awake", "wake", "woke", "night", "nights",
                                        "bed", "bedtime", "rest", "rested", "tired"]
