@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct SettingsPage: View {
     /// Sample mode's screens that show this page or something on it.
     static let demoScreens: Set<String> = ["settings", "settings-display", "ring-mac", "ring-backups", "ring-delete",
+                                           "settings-about",
                                            "doctor-report"]
 
     @EnvironmentObject var model: SummaryModel
@@ -114,6 +115,7 @@ struct SettingsPage: View {
                 DeleteAllSection()
 
                 Section {
+                    ReleaseRows()
                     if let line = AppExpiry.message(AppExpiry.status(expiration: model.appExpiryDate)) {
                         Label {
                             Text(line)
@@ -137,6 +139,7 @@ struct SettingsPage: View {
                 try? await Task.sleep(for: .milliseconds(800))
                 switch screen {
                 case "settings-display": proxy.scrollTo("display", anchor: .top)
+                case "settings-about": proxy.scrollTo("about", anchor: .top)
                 case "ring-mac": proxy.scrollTo("mac", anchor: .top)
                 case "ring-backups": proxy.scrollTo("backups", anchor: .top)
                 case "doctor-report": proxy.scrollTo("doctor", anchor: .top)

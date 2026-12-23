@@ -270,9 +270,11 @@ for look in light dark; do
   shot "11-ring-section-$look" ring-section  # the Ring section, filled with made-up values
   shot "11-settings-$look" settings         # the Settings page: Mornings and Notifications
   shot "11a-settings-display-$look" settings-display   # its Display section, with a note under a switch
+  shot "11g-settings-about-$look" settings-about   # About: the version, its date and what's new
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "11e-settings-largest-$look" settings
   shot "11f-ring-section-largest-$look" ring-section
+  shot "11h-settings-about-largest-$look" settings-about
   xcrun simctl ui "$UDID" content_size large
   shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
