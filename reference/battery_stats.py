@@ -5,7 +5,8 @@ is measured between two consecutive readings only when neither is charging,
 the first isn't within 30 minutes after a charging reading, and both are at
 least 10% (the gauge is unreliable near empty). The "time left" projection is
 time-weighted: battery used divided by hours, summed over the valid intervals,
-so two readings a minute apart cannot dominate it.
+so two readings a minute apart cannot dominate it. With under 3 hours of valid intervals in all there is
+no rate and no time left: a sync reads the level twice, and one percent less a minute later is 60% an hour.
 
 "Charge soon" (warn) is set only when the battery is actually low: the latest reading is 25% or less,
 or under 12 hours are left at the recent rate. A full ring that drains fast (100% at 4.7% an hour is
@@ -24,6 +25,7 @@ AFTER_CHARGE = timedelta(minutes=30)
 WINDOW = timedelta(hours=48)
 WARN_PCT = 25     # warn at this level or below
 WARN_HOURS = 12   # or with fewer hours left than this
+PROJECTION_MIN_HOURS = 3  # fewer hours of valid intervals give no estimate
 SAMPLE_MINUTES = 5  # link logger interval
 NIGHT_EVENING_FROM = 18 * 60  # minute of day: the evening side starts (the day before the morning)
 NIGHT_SPLIT = 4 * 60          # before this an early reading still belongs to the evening side
@@ -123,15 +125,17 @@ def nights(readings):
 
 def projection(readings, now: datetime) -> dict:
     """Battery used per hour over the intervals of the last 48 h before `now` (total
-    % used divided by total hours) and the resulting time left. Readings taken
+    % used divided by total hours) and the resulting time left, once those intervals
+    add up to PROJECTION_MIN_HOURS. Readings taken
     after `now` are left out, so a build for an earlier day does not use them."""
     readings = [x for x in readings if x[0] <= now]
     recent = [x for x in _intervals(readings) if now - x[0] <= WINDOW]
     last = max(readings, key=lambda x: x[0]) if readings else None
-    if not recent or last is None or last[1] is None:
+    span = sum(hours for _, _, hours in recent)
+    if round(span, 6) < PROJECTION_MIN_HOURS or last is None or last[1] is None:
         return {"rate_pct_per_h": None, "hours_left": None, "days_left": None,
                 "warn": should_warn(last, None)}
-    rate = round(sum(used for _, used, _ in recent) / sum(hours for _, _, hours in recent), 2)
+    rate = round(sum(used for _, used, _ in recent) / span, 2)
     hours = round(last[1] / rate, 1) if rate > 0 else None
     return {"rate_pct_per_h": rate, "hours_left": hours,
             "days_left": round(hours / 24, 1) if hours is not None else None,

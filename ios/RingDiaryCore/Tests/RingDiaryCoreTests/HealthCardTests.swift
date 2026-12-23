@@ -17,9 +17,10 @@ final class HealthCardTests: XCTestCase {
 
     private func card(available: Bool = true, on: Bool = true, noteSeen: Bool = true,
                       sleep: HealthShare = .allowed, steps: HealthShare = .allowed, lastRun: HealthLastRun? = nil,
-                      work: HealthWorkQueue.Work? = nil, removal: HealthRemoval? = nil) -> HealthCard {
+                      work: HealthWorkQueue.Work? = nil, removal: HealthRemoval? = nil,
+                      leftAlone: String? = nil) -> HealthCard {
         HealthCard.make(available: available, healthSwitch: HealthSwitch(on: on, stepsNoteSeen: noteSeen),
-                        sleep: sleep, steps: steps, lastRun: lastRun, work: work, removal: removal, now: now,
+                        sleep: sleep, steps: steps, lastRun: lastRun, work: work, removal: removal, leftAlone: leftAlone, now: now,
                         calendar: chicago, locale: gb)
     }
 
@@ -50,7 +51,7 @@ final class HealthCardTests: XCTestCase {
 
     func testOnNotSentYet() {
         let c = card()
-        XCTAssertEqual(c.footer, HealthWording.footerOn)
+        XCTAssertEqual(c.footer, HealthWording.footerOn())
         XCTAssertEqual(texts(c), ["Not sent yet. It sends the next time you open Raavu.",
                                   "Sending sleep and steps."])
     }
@@ -124,11 +125,71 @@ final class HealthCardTests: XCTestCase {
         XCTAssertEqual(c.lines, [])
     }
 
+    /// Days that Delete all my data left alone are said while they hold back sending, and nothing is called sent that
+    /// was not.
+    func testDaysLeftAlone() {
+        func iso(_ days: Int, from date: Date? = nil) -> String {
+            String(WallClock.isoMinute(chicago.date(byAdding: .day, value: days, to: date ?? now)!, timeZone: chicago.timeZone).prefix(10))
+        }
+        func card(_ days: Int, ranDaysAgo: Int? = 0, on: Bool = true, share: HealthShare = .allowed) -> HealthCard {
+            let ran = ranDaysAgo.map { chicago.date(byAdding: .day, value: -$0, to: now)! }
+            return self.card(on: on, sleep: share, steps: share,
+                             lastRun: ran.map { HealthLastRun(at: Int64($0.timeIntervalSince1970), failed: false) },
+                             leftAlone: iso(days))
+        }
+        func line(_ days: Int) -> String {
+            "Raavu leaves everything in Health up to \(DashboardWording.longDay(iso(days), locale: gb)) as it is, because it can be from before you installed the app or deleted your data. Only later days are sent."
+        }
+        for days in [0, 2] {
+            XCTAssertEqual(texts(card(days)), [HealthWording.nothingToSendYet, "Sending sleep and steps.", line(days)], "\(days)")
+            XCTAssertEqual(texts(card(days, ranDaysAgo: nil)).first, HealthWording.nothingToSendYet)
+        }
+        // The last run was on a day that is left alone, the next one has something to send.
+        XCTAssertEqual(texts(card(-1, ranDaysAgo: 1)).first, HealthWording.notSentYet)
+        XCTAssertTrue(texts(card(-1)).first!.hasPrefix("Sent to Health at"))
+        XCTAssertTrue(texts(card(-29)).contains(line(-29)), "the first day of the run's window")
+        XCTAssertFalse(texts(card(-30)).contains { $0.contains("deleted your data") }, "older than what is sent anyway")
+        XCTAssertFalse(texts(card(0, on: false)).contains { $0.contains("deleted your data") })
+        XCTAssertFalse(texts(card(0, share: .refused)).contains { $0.contains("deleted your data") })
+        // The footer doesn't promise the last 30 days then.
+        XCTAssertTrue(card(-3).footer!.contains("for the days after \(DashboardWording.longDay(iso(-3), locale: gb)). It"))
+        XCTAssertEqual(card(-30).footer, HealthWording.footerOn())
+    }
+
+    /// The window counts calendar days, also over the end of daylight saving time.
+    func testTheLeftAloneWindowCountsCalendarDays() {
+        // 30 November 2026, 23:30 in Chicago; the clocks went back on 1 November.
+        let late = chicago.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 23, minute: 30))!
+        func said(_ iso: String) -> Bool {
+            texts(HealthCard.make(available: true, healthSwitch: HealthSwitch(on: true, stepsNoteSeen: true), sleep: .allowed,
+                                  steps: .allowed, lastRun: nil, work: nil, removal: nil, leftAlone: iso, now: late,
+                                  calendar: chicago, locale: gb)).contains { $0.contains("deleted your data") }
+        }
+        XCTAssertTrue(said("2026-11-01"))
+        XCTAssertFalse(said("2026-10-31"))
+        // And 00:30 on 30 March 2027, two weeks after they went forward.
+        let early = chicago.date(from: DateComponents(year: 2027, month: 3, day: 30, hour: 0, minute: 30))!
+        func saidEarly(_ iso: String) -> Bool {
+            texts(HealthCard.make(available: true, healthSwitch: HealthSwitch(on: true, stepsNoteSeen: true), sleep: .allowed,
+                                  steps: .allowed, lastRun: nil, work: nil, removal: nil, leftAlone: iso, now: early,
+                                  calendar: chicago, locale: gb)).contains { $0.contains("deleted your data") }
+        }
+        XCTAssertTrue(saidEarly("2027-03-01"))
+        XCTAssertFalse(saidEarly("2027-02-28"))
+    }
+
     func testAfterRemoving() {
         XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 12, failed: false)).lines,
                        [HealthCardLine("Removed 12 entries from Health. Sending is off.", .done)])
         XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 1, failed: false)).lines,
                        [HealthCardLine("Removed 1 entry from Health. Sending is off.", .done)])
+        XCTAssertEqual(texts(card(on: false, removal: HealthRemoval(removed: 5, failed: false, olderMayRemain: true))),
+                       [HealthWording.removed(5), HealthWording.olderMayRemain])
+        // Nothing found of a kind: said as that, never as "Removed 0 entries".
+        XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 0, failed: false, foundNoSleep: true, foundNoSteps: true)).lines,
+                       [HealthCardLine("Health found no sleep or steps from Raavu to remove. If you still see some there, delete it in the Health app.", .quiet)])
+        XCTAssertEqual(texts(card(on: false, removal: HealthRemoval(removed: 5, failed: false, foundNoSteps: true))),
+                       [HealthWording.removed(5), HealthWording.foundNone(HealthRemoval(removed: 5, failed: false, foundNoSteps: true))!])
         XCTAssertEqual(card(on: false, removal: HealthRemoval(removed: 5, failed: true)).lines,
                        [HealthCardLine(HealthWording.removeFailed, .problem)])
         // Switched on again, the removal's line is gone from the status lines.

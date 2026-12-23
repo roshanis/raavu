@@ -16,11 +16,16 @@ public struct RingClockMemory: Equatable, Sendable {
     /// another offset got no clear answer. A full or today-only sync then sets the clock again.
     public var zoneOpen: Bool
 
-    public init(log: [String] = [], day: String? = nil, offsetSeconds: Int? = nil, zoneOpen: Bool = false) {
+    /// The last set was for another ring. Its log still places earlier readings.
+    public var anotherRing: Bool
+
+    public init(log: [String] = [], day: String? = nil, offsetSeconds: Int? = nil,
+                zoneOpen: Bool = false, anotherRing: Bool = false) {
         self.log = log
         self.day = day
         self.offsetSeconds = offsetSeconds
-        self.zoneOpen = zoneOpen
+        self.zoneOpen = zoneOpen || anotherRing
+        self.anotherRing = anotherRing
     }
 
     /// The UTC offset the ring's clock keeps; nil when it is not known.
@@ -34,6 +39,7 @@ public struct RingClockMemory: Equatable, Sendable {
         var out = self
         if !kept.sure { out.zoneOpen = true }
         guard kept.took else { return out }
+        out.anotherRing = false
         if kept.sure { out.zoneOpen = offset == nil }
         if let entry = offset.flatMap({ ClockSet(wall: wall, secondsFromGMT: $0) }) {
             out.log = ClockSetLog.recording(entry, to: log, lastSetDay: day, lastSetOffset: offsetSeconds)

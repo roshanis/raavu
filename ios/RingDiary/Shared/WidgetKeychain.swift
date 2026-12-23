@@ -10,8 +10,18 @@ import Security
 enum WidgetKeychain {
     /// What names the entry: its class, service and account.
     static var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: WidgetShare.keychainService,
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service,
          kSecAttrAccount: WidgetShare.keychainAccount]
+    }
+
+    /// A Debug build for the Simulator (the one with pretend rings) has an entry of its own, also where an unsigned build
+    /// has no keychain group to keep it apart from the ordinary app's.
+    private static var service: String {
+#if DEBUG && targetEnvironment(simulator)
+        WidgetShare.pretendKeychainService
+#else
+        WidgetShare.keychainService
+#endif
     }
 
     /// The keychain's answer (errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed while the phone

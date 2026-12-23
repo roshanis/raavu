@@ -24,7 +24,7 @@ enum MacBackupCopy {
     static let noBackup = "There's no ring backup in this folder yet. Your Mac adds one after each morning sync. Check that you chose iCloud Drive > Colmi Ring Backups."
     static let stillDownloading = "The newest backup is still downloading from iCloud. Try again in a minute, with the phone online."
     static let notCopied = "Raavu couldn't copy the newest backup. Try again in a minute."
-    static let noFolder = "Choose the backups folder first: Ring tab > Your Mac > Choose the folder again."
+    static let noFolder = "Choose the backups folder first: Ring tab > Settings > Your Mac > Choose the folder again."
 
     /// The copy's own folder in the app's temporary folder starts with this.
     static let folderPrefix = "mac-import-"
@@ -75,7 +75,7 @@ enum MacBackupCopy {
         return .success(Copied(path: copy.path, folder: work, name: newest.fileName))
     }
 
-    /// Copies a single backup file chosen by the person (for Ring tab > Your backups > Restore from a
+    /// Copies a single backup file chosen by the person (for Ring tab > Settings > Your backups > Restore from a
     /// backup) into the app's own temporary folder via a coordinated read. Never changes the chosen file.
     static func copyPickedBackup(_ url: URL) -> Result<Copied, Problem> {
         let ok = url.startAccessingSecurityScopedResource()

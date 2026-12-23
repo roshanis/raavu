@@ -196,7 +196,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         XCTAssertEqual(levels, 408)
         XCTAssertEqual(rates, 101)
         XCTAssertEqual(nights, 41)
-        XCTAssertEqual(estimates, 49)
+        XCTAssertEqual(estimates, 38)
     }
 
     /// The import route. The same rows lie in a backup of the Mac's database, rows to the second and

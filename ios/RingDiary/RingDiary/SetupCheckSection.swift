@@ -2,7 +2,7 @@ import RingDiaryCore
 import SwiftUI
 import UIKit
 
-/// Ring tab > Setup check (#129): one button that checks the ring, the last sync, the phone's database
+/// Ring tab > Settings > Setup check (#129): one button that checks the ring, its overnight logging, the last sync, the phone's database
 /// and Your backups, then lists each as OK, Check or Problem. "Send the result" opens the exact text with
 /// Copy and Share under it, so nobody sends a text they haven't been shown. The lines come from
 /// `SetupCheck` and hold no readings, ring names or ids, so the result can be sent when asking for help.
@@ -16,8 +16,10 @@ struct SetupCheckSection: View {
         Section {
             Button {
                 panel.begin()
-                checkedBefore = true
-                Task { panel.finish(await ring.setupCheck(now: Date())) }
+                Task {
+                    panel.finish(await ring.setupCheck(now: Date()))
+                    checkedBefore = true
+                }
             } label: {
                 Label(checkedBefore ? "Check again" : "Check setup", systemImage: "checklist")
             }

@@ -84,6 +84,23 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(sp(f.plain).hasSuffix("so about the same."), f.plain)
     }
 
+    func testRewordingAnOpenAnswerUsesTheNewClock() {
+        let previous = ClockText.style
+        defer { ClockText.style = previous }
+        let input = nights()
+        func answer() -> String {
+            AskRaavu.facts(for: .sleep(.thisWeek), nights: input, tags: DayTagLog(), today: today,
+                           lastNightIn: true, locale: en).plain.replacingOccurrences(of: "\u{00a0}", with: " ")
+        }
+        ClockText.style = .hours24
+        let original = answer()
+        XCTAssertTrue(original.contains("Average bedtime 23:00. Average wake-up 07:00."))
+        ClockText.style = .hours12
+        XCTAssertTrue(answer().contains("Average bedtime 11:00 PM. Average wake-up 7:00 AM."))
+        ClockText.style = .hours24
+        XCTAssertEqual(answer(), original)
+    }
+
     func testBedtimesAroundMidnightAverageNearMidnight() {
         XCTAssertEqual(AskRaavu.meanClock([23 * 60 + 30, 30]), 0)
         XCTAssertEqual(AskRaavu.meanClock([22 * 60, 23 * 60]), 22 * 60 + 30)

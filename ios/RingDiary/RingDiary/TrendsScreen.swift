@@ -231,12 +231,7 @@ struct TrendsScreen: View {
 /// experiments.json next to ring.db and day-tags.json in Library/Application Support/Ring.
 enum ExperimentStore {
     static func url() throws -> URL {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        return dir.appendingPathComponent(ExperimentFile.name)
+        try RingFolder.file(ExperimentFile.name)
     }
 
     static func read() -> ExperimentFile.Contents {
@@ -397,7 +392,7 @@ struct PersonalExperimentsCard: View {
             contents = ExperimentStore.read()
             tagLog = DayTagStore.read().shownLog ?? DayTagLog()
         } else {
-            contents = .none
+            contents = ExperimentFile.Contents.none   // not `.none`, which is nil here: the card would stay empty
             tagLog = DayTagLog()
         }
     }

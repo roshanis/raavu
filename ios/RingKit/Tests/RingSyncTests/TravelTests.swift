@@ -97,11 +97,17 @@ final class TravelTests: XCTestCase {
     }
 
     func testClosingTimeoutOrEitherQueueOrderThenBackHome() async throws {
+        try await checkClosingReplies(anotherRing: false)
+        try await checkClosingReplies(anotherRing: true)
+    }
+
+    private func checkClosingReplies(anotherRing: Bool) async throws {
         let battery = FakeRing.Reply.uart(SyntheticRing.packet(RingCommandID.battery, [70, 0]))
         let rejection = FakeRing.Reply.uart(SyntheticRing.errorReply(RingCommandID.setTime))
         for closing in [[], [battery, rejection], [rejection, battery]] {
-            let fake = FakeRing(today: SyncFixture.today)
-            let before = RingClockMemory(day: "2026-11-09", offsetSeconds: west)
+            // A fresh pin has no hint. Match its date so a clock write is eligible.
+            let fake = FakeRing(today: anotherRing ? nov11 : SyncFixture.today)
+            let before = RingClockMemory(day: "2026-11-09", offsetSeconds: west, anotherRing: anotherRing)
             let seen = ClockWriteLog(memory: before)
             let lost = CancelFlag()
             fake.script(.battery, [battery])
@@ -111,8 +117,13 @@ final class TravelTests: XCTestCase {
                     fake.letQueueFill(for: .milliseconds(100))
                 }
             }
-            let result = await pull(fake, try RingHistory.inMemory(), wall: "2026-11-11T01:00:00",
-                                    phone: east, hint: west, writes: seen, lost: lost).run(SyncOptions(setClock: true))
+            let run = try RingHistory.inMemory()
+            let result = await pull(fake, run, wall: "2026-11-11T01:00:00",
+                                    phone: east, hint: before.ringOffsetSeconds, writes: seen, lost: lost)
+                .run(SyncOptions(setClock: true, trigger: .manual))
+            let notes = try XCTUnwrap(run.database.connection.scalar("SELECT notes FROM sync_runs")?.string)
+            let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: notes))
+            XCTAssertEqual(telemetry.packets, result.steps.reduce(0) { $0 + $1.packets }, "closing replies: \(closing)")
             fake.onWrite = nil
             XCTAssertEqual(result.outcome, .partial)
             if closing.isEmpty {
@@ -124,12 +135,34 @@ final class TravelTests: XCTestCase {
                 XCTAssertNil(result.clockSetTo)
                 XCTAssertTrue(lost.isSet)
                 XCTAssertEqual(seen.memory.log, before.log)
+                XCTAssertEqual(seen.memory.anotherRing, anotherRing)
             }
             let home = FakeRing(today: nov11), history = try RingHistory.inMemory()
             _ = await pull(home, history, wall: "2026-11-11T08:00:00", phone: west,
                            hint: lost.isSet ? nil : seen.memory.ringOffsetSeconds).run()
             try await checkWeek(home, history)
         }
+    }
+
+    func testLogCountsAQueuedClockRejectionWhenTheClosingReadIsCancelled() async throws {
+        let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+        let engine = pull(fake, history, wall: "2026-11-10T08:00:00", phone: west, hint: west)
+        fake.script(.battery, [.uart(SyntheticRing.packet(RingCommandID.battery, [70, 0]))])
+        fake.script(.battery, [.uart(SyntheticRing.errorReply(RingCommandID.setTime))])
+        fake.onWrite = { command in
+            if command == .battery && fake.commands.contains(where: isSetTime) {
+                fake.letQueueFill(for: .milliseconds(100))
+                engine.cancel()
+            }
+        }
+        let result = await engine.run(SyncOptions(trigger: .manual))
+        fake.onWrite = nil
+        XCTAssertEqual(result.outcome, .cancelled)
+        XCTAssertEqual(result.clockWrite?.outcome, .rejectedLate)
+        XCTAssertEqual(fake.disconnectCount, 1)
+        let notes = try XCTUnwrap(history.database.connection.scalar("SELECT notes FROM sync_runs")?.string)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: notes))
+        XCTAssertEqual(telemetry.packets, result.steps.reduce(0) { $0 + $1.packets })
     }
 
     func testReturnHomeDuringConnectionWithNoTrustedZone() async throws {
@@ -409,6 +442,32 @@ extension TravelTests {
             XCTAssertEqual(result.clockWrite?.outcome, .sent)
             try liveAndReplay(history) { got in
                 XCTAssertTrue(got.samples.filter { $0.kind == "hrv" } == expected.samples.filter { $0.kind == "hrv" })
+            }
+        }
+    }
+
+    /// A stale reply cannot establish the ring date. Its 30-day cutoff still uses the saved offset.
+    func testStaleActivityUsesRingMinuteEvenWhenItCannotSupplyADate() async throws {
+        for (shift, badSlot) in [(-3600, false), (3600, false), (-3600, true), (3600, true)] {
+            let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+            var packets = SyntheticRing.activity(day: SyncFixture.day(30), slots: badSlot ? 3 : 2)
+            // A second bad date must not change the cutoff for the neighbouring slots.
+            if badSlot {
+                let future = try XCTUnwrap(RingDay(iso: "2099-01-01"))
+                packets[3] = SyntheticRing.activity(day: future, slots: 3)[3]
+            }
+            fake.script(.activity(daysAgo: 0), packets.map { .uart($0) })
+            // Ring 07:30. The 07:00 slot is stale, the 07:15 slot ends exactly on the limit.
+            let wall = shift < 0 ? "2026-11-10T08:30:00" : "2026-11-10T06:30:00"
+            let result = await pull(fake, history, wall: wall, phone: west, hint: west + shift)
+                .run(.stepsOnly(yesterday: false))
+            XCTAssertEqual(result.outcome, .complete)
+            XCTAssertEqual(fake.commands, [.activity(daysAgo: 0)])
+            for replay in [false, true] {
+                if replay { XCTAssertEqual(try history.reparse().errors, []) }
+                let db = history.database.connection
+                XCTAssertEqual(try db.query("SELECT ts FROM samples WHERE kind='steps'"), [[.text("2026-10-11T07:15")]])
+                XCTAssertEqual(try db.query("SELECT ts FROM past_samples WHERE kind='steps'"), [[.text("2026-10-11T07:00")]])
             }
         }
     }

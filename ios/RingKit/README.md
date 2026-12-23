@@ -34,7 +34,7 @@ with synthetic golden files, never from anything else.
 | `RingScores` | `scores.py` (`battery_stats.py`, `note_facts.py` for those parts) | Same results as the Mac on the same rows. |
 | `RingKit` | — | Umbrella: `import RingKit` re-exports the seven modules in `RingKitModules.names`, `RingTime` to `RingScores` above; `RingSync`, `RingHealth` and `RingReport` are separate products. `RingHistory` is the thin facade the app uses; `syncSession(at:_:)`, `syncSessionAsync(at:_:)` and `RingLabel(command:requestedAt:)` are the sync engine's glue. |
 | `RingSync` | `docs/PROTOCOL.md` and the RingKit API **only** (the gesture test: the gesture design; `NearbyCheckRun`: the Ring nearby design) | The sync engine (a separate product). `RingLink` transport, `SyncEngine` actor, `FakeRing`; `CoreBluetoothLink` only under `#if canImport(CoreBluetooth)`. Writes only `GuardedWrite`s; discovers only the UART and V2 services. `GestureTestRun`: the gesture test's reads, the battery and then, only when the battery is above 10 % and not charging (`GestureTestRun.batteryRange`), `3B 01 01`; nothing else. `NearbyCheckRun` (the app's Ring nearby runs it): connects only through the link iOS already holds and reads the ring's signal strength on the phone; it sends nothing to the ring. |
-| `RingHealth` | `docs/PROTOCOL.md` §4, §6.1 and §7.3, `RingTime` and `RingStore`'s rows | A separate product, not in the umbrella. The log of the ring clock sets the phone made: `ClockSet` (the wall second written and the phone's UTC offset, text `YYYY-MM-DDTHH:MM:SS\|-21600`, sign always written, at most 18 hours) and `ClockSetLog` (append, keep the newest 200, parse dropping bad entries, and `recording`, which puts a seed at 12:00:00 of the day the app stored before the log existed in an empty log first, only when that is before the new set). `RingClockMap` turns the ring's wall times into real moments: the log's entries sorted by real moment make segments (an entry with the same offset as the one before it is dropped), the phone's zone rules (`ZoneRules`) cover the time before the first entry, a steps slot read with a segment's offset fits it when it overlaps it, a night when it lies inside it (120 seconds of slack at each edge); exactly one fitting offset places it, otherwise it is left out. `HealthMapping` turns the stored steps slots and each wake day's night into `HealthSample`s (900-second steps samples; an in-bed sample and one per light, deep, REM or awake stage, light as core) with fixed identifiers (`HealthIDs`, prefix `roshiring.`), and says which slots and nights it left as they are. `HealthDevice` holds the device constants "Ring", "Colmi", "R09". `HealthPlan` compares each group in the window (a ring day of steps, a wake day's night) with the ledger: a sample with no ledger row is written with the run stamp (`max(now, high-water + 1)`), one whose start, end or value changed with `max(run stamp, ledger version + 1)`, an equal one not at all (but a night with any sample written is written whole), and a ledger row no longer wanted is deleted; skipped nights and kept slots are left as they are; with the sweep (any run that starts on a ledger holding no row but marks, such as the first run), it also deletes every identifier of each group in the window that is neither wanted nor kept (`HealthIDs.possible`: 96 slots of a steps day, `.bed` and `s000` to `s124` of a wake day). `HealthLedger` keeps what was written in its own SQLite table `health_samples`, apart from the ring's database, marking each group before it is applied and recording it after, each in one transaction. `HealthExporter.run` applies the plans oldest first through a `HealthWriting` writer (the marks, save, delete, then the ledger; a mark has value -1, which no wanted sample has, so after a group stopped half-way, the next run that plans it writes again each of its marked samples still wanted), stores the run stamp, or the largest version the run writes when that is greater, before its first mark, save or delete, stops at the first failure, and leaves a kind that is not allowed alone; `HealthExporter.removeAll` deletes each allowed kind and removes each kind's ledger rows, which stay for an allowed kind whose ledger read or delete failed and for a kind whose ledger removal failed. `FakeHealthWriter` is the in-memory writer the tests use. The app keeps the log's texts in UserDefaults. |
+| `RingHealth` | `docs/PROTOCOL.md` §4, §6.1 and §7.3, `RingTime` and `RingStore`'s rows | A separate product, not in the umbrella. The log of the ring clock sets the phone made: `ClockSet` (the wall second written and the phone's UTC offset, text `YYYY-MM-DDTHH:MM:SS\|-21600`, sign always written, at most 18 hours) and `ClockSetLog` (append, keep the newest 200, parse dropping bad entries, and `recording`, which puts a seed at 12:00:00 of the day the app stored before the log existed in an empty log first, only when that is before the new set). `RingClockMap` turns the ring's wall times into real moments: the log's entries sorted by real moment make segments (an entry with the same offset as the one before it is dropped), the phone's zone rules (`ZoneRules`) cover the time before the first entry, a steps slot read with a segment's offset fits it when it overlaps it, a night when it lies inside it (120 seconds of slack at each edge); exactly one fitting offset places it, otherwise it is left out. `HealthMapping` turns the stored steps slots and each wake day's night into `HealthSample`s (900-second steps samples; an in-bed sample and one per light, deep, REM or awake stage, light as core) with fixed identifiers (`HealthIDs`, prefix `roshiring.`), and says which slots and nights it left as they are. `HealthDevice` holds the device constants "Ring", "Colmi", "R09". `HealthPlan` compares each group in the window (a ring day of steps, a wake day's night) with the ledger: a sample with no ledger row is written with the run stamp (`max(now, high-water + 1)`), one whose start, end or value changed with `max(run stamp, ledger version + 1)`, an equal one not at all (but a night with any sample written is written whole), and a ledger row no longer wanted is deleted; skipped nights and kept slots are left as they are, and nothing the ledger doesn't know is deleted. `HealthKept` is a small file with one date: days up to it get no plan. Delete all my data notes it, and so does a new install before it makes its database (`noteInstall`), because an earlier install may have left entries the ledger can't know. An install from before that rule gets its note at its next export or removal (`decide`). `HealthLedger` keeps what was written in its own SQLite table `health_samples`, apart from the ring's database, marking each group before it is applied and recording it after, each in one transaction. `HealthExporter.run` applies the plans oldest first through a `HealthWriting` writer (the marks, save, delete, then the ledger; a mark has value -1, which no wanted sample has, so after a group stopped half-way, the next run that plans it writes again each of its marked samples still wanted), stores the run stamp, or the largest version the run writes when that is greater, before its first mark, save or delete, stops at the first failure, and leaves a kind that is not allowed alone; `HealthExporter.removeAll` deletes each allowed kind and removes each kind's ledger rows, which stay for an allowed kind whose ledger read or delete failed and for a kind whose ledger removal failed. `FakeHealthWriter` is the in-memory writer the tests use. The app keeps the log's texts in UserDefaults. |
 | `RingReport` | the doctor report plan (`docs/IPHONE.md`, "Report for your doctor"), `docs/ACCURACY.md` and RingScores' `DayMetrics` | A separate product, not in the umbrella. `DoctorReport`: a window of 30, 60 or 90 days ending today (`ReportWindow`), one `ReportDay` per day from the app's day metrics (a night only when it is 3 to 16 hours), and per measure (`ReportMetric`: sleep record, resting heart rate (night), night HRV, night SpO2, night skin temperature, steps) the days with data, average, lowest, highest and the two halves compared with a fixed allowance (`ReportSummary`); the usual bedtime and wake time are the middle of the valid nights (`ReportSleepTimes`). Fixed formats with no locale (`ReportFormat`) and fixed texts with no judgement words (`ReportWording`). `ReportSample` makes synthetic reports for tests and pictures. `FHIRReport`: the report as a FHIR R4 (4.0.1) JSON `Bundle` of type `collection`: a `Patient` (with the name only when one was typed), the ring as a `Device`, and one `Observation` per measure and day with data (LOINC codes, UCUM units, the night or the day as `effectivePeriod` with the phone's offset, how the number is made as a note). Night HRV has a local code, not a LOINC one, because the ring does not publish how it works out the value. Identifiers are UUID-shaped (version 8) from a seed and the resource's name; `JSONText` writes the keys in a fixed order, so the same report gives the same bytes. `ReportPDF`: the report as a US Letter PDF (page 1: period, optional name, the wellness note, the summary table and how each number is made; then a daily chart per measure; then every day in a table, newest first; a footer with page numbers on each page), drawn by `PDFDocument`, a small PDF 1.4 writer with the two standard Helvetica fonts in WinAnsiEncoding (characters outside it are written as "?"; the FHIR file keeps the name as typed), lines, rectangles and dots. Same bytes for the same report. `DataExport`: plain daily JSON (`raavu-daily-export`, version 1) and CSV export (`docs/EXPORT.md`), at most 90 days and 256 KB, with no name or identifiers. `TempExport`: per-request temporary directory writer (removes the folder on failure) and `TempExport.Ticket` so a stale share request removes only its own folder. |
 
 **Not yet implemented** (waiting for shared schema migrations so the Mac and the
@@ -88,7 +88,8 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
   PROTOCOL.md promises no reply. Where PROTOCOL.md is silent the tracker waits, and the engine's
   timeout ends the wait.
 - `RingSetting` and `SettingsProfile`: the §5 settings, their read and write payloads, read-reply
-  decoding and the read-back comparison (`unconfirmed(by:)`).
+  decoding and the read-back comparison (`unconfirmed(by:)`). `SettingsKnown`: what the phone keeps of them
+  between syncs, and whether the next sync gets the profile.
 - `RingBLE` and `RingCharacteristic`: service and characteristic UUIDs (protocol constants) and the
   services to discover (never all of them).
 - `BatteryStatus`, `LiveReading`, `DeviceEvent`: the battery reply, live readings and unsolicited
@@ -189,14 +190,18 @@ random, truncated and sliced inputs and check that nothing traps.
   `raw_packets`, aborts (TEMP triggers, this connection only). Calls may nest; the guard stays until the
   outermost one ends (`deletesBlocked` tells). Every `RingHistory` write runs inside it.
 - `RingIngestor(store:decoder:)`: `record(label:packets:at:)` stores the raw reply first and then decodes
-  it; `ingest` routes by label (`steps:`, `hr:`, `hrv:`, `stress:`, `big:`; `RingLabel` builds them);
+  it; `ingest` routes by label (`steps:`, `hr:`, `hrv:`, `stress:`, `big:`; `RingLabel` builds them),
+  dropping decoded rows dated more than 1 day (`futureLimitMinutes`) after `at` and quarantining readings
+  or nights ending more than 30 days (`pastLimitMinutes`) before `at` into `past_samples` / `past_sleep`
+  (`why = "stale"`), while keeping every raw reply verbatim in `raw_packets`;
   `reparse()` rebuilds every derived kind (never battery) by replaying stored batches in id order, in one
   transaction, reporting a bad batch without stopping (but stopping with the error if SQLite rolled the
   transaction back). `keepFrame:` lets the caller skip reassembled V2 frames (skipped ones count under
   `"skipped_frames"`); the default decodes every frame, as ingest.py does.
 - A label may end in `@ring+N` or `@ring-N`, a nonzero difference in minutes in steps of 15
   up to 1,560. The link stamps the first packet on the phone clock. The label projects that
-  receipt time onto the ring day for the future cutoff and V2 replay. Swift and Python share
+  receipt minute onto the ring clock for both the 30-day past and 24-hour future limits
+  and for V2 replay. Swift and Python share
   `Tests/Golden/ring-label-endings.json`. The original `held:` batch never decodes. If a later
   activity reply resolves it, the phone appends a dated copy. This can add raw rows but leaves
   the original bytes and the guard against updates intact.
@@ -265,7 +270,7 @@ newest file out with a file coordinator, and imports the copy.
 
 ### Phone backups in short
 
-The phone can save a copy of its own database in a folder its owner chose (Ring tab > Your backups),
+The phone can save a copy of its own database in a folder its owner chose (Ring tab > Settings > Your backups),
 only when the folder is chosen and when the person taps Back up now. Built, not yet on any phone.
 
 - `RingDatabase.writeBackup(toPath:)` (facade: `RingHistory.writeBackup(toPath:)`) copies the database with
@@ -349,7 +354,14 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   stores them under `RingLabel(command:requestedAt:)`: `.activity(n)` → `steps:n`, `.hrLog(day)` →
   `hr:<day>`, `.hrv(n)` → `hrv:<day n back from the request>`, `.stress` → `stress:<request day>`,
   `.v2(.sleep/.spo2/.temperature)` → `big:sleep/spo2/temp`; other requests are not history and return
-  nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run.
+  nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run. When
+  `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.automatic` / `"auto"`, `.background`, `.unknown`),
+  `SyncEngine` attaches `SyncRunTelemetry` so `sync_runs.notes` JSON records `"v": 1`, `"duration_ms"`,
+  `"trigger"`, `"scope"`, and `"packets"` alongside row counts (and `"error"` on failed runs), with no
+  timezone or location fields. The packet count includes each accepted reply packet once,
+  including retries, date checks and a late clock rejection during the battery read or at
+  disconnect. It excludes raw copies, unrelated notifications and discarded queue contents.
+  `SyncRunTelemetry.decode(notesJSON:)` returns `nil` for legacy rows.
 - Reading: `sleepRecord(for:)` (`store.sleep_for_day`), `metrics(for:)` (`store.day_metrics`, computed
   by RingScores from the stored rows), `report(for:)` → `DayReport` (scores with contributors and
   hypnogram, insights, the 14-day baseline, the plain note and its fixed sentence),
@@ -447,7 +459,9 @@ re-exports nothing; import `RingKit` too).
   until the link drains and any requested closing read succeeds. With battery reads disabled
   an acknowledgment can settle after draining, while silence leaves the zone open. A write
   that throws after the final check leaves the zone unknown even on a second run of the same
-  engine. Each callback starts with the pre-sync log.
+  engine. Each callback starts with the pre-sync log and the flag for another ring. A kept
+  clock set clears that flag. A late rejection restores it. A failed try changes neither the
+  log nor the binding. Keeping a new ring opens the zone before the first sync.
 - Store activity before decoding its slots. A plausible date plus the requested days ago gives
   the ring's day. If that contradicts the hint, drop the hint and defer the set. Until the date
   is settled, prefer heart-rate dates shared by both weeks, then preserve phone coverage. If
@@ -593,14 +607,19 @@ re-exports nothing; import `RingKit` too).
   `writeValue(_:for:type:)` only from a `GuardedWrite` (UART without response, V2 with response, as the
   guard names them). It never reads a characteristic and never asks for pairing.
   `scanForCandidates(duration:)` gives the "choose your ring" list (`RingCandidate`): first the rings iOS
-  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…` or `R1…`, or the pinned
-  ring; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
-  (`RingCandidate.merged`). `choose(_:confirmed:)` keeps the `RingPin` in the app's UserDefaults
-  (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
+  holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…`, `COLMI R0…`, `COLMI R1…` or `COLMI Ring …`, seen advertising in the same search, or the pinned
+  ring; `RingCandidate.paired`; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
+  (`RingCandidate.merged`). The link saves no choice itself. `RingTryout.choose` puts the
+  tapped ring in a `TrialPinStore`, which the link reads, connects and finds the two services, asks once more
+  whether the try was stopped, and only then calls the app's `keep`, which saves the ring and starts the first
+  sync over the open connection. Any other ending lets the ring go and leaves the saved one. A connection that
+  finishes late for the ring chosen before never counts as the tapped ring's (`LinkTarget`). The `RingPin` is
+  kept in the app's UserDefaults (`UserDefaultsPinStore`): `address` (optional) and `peripheralID`. A paired ring is pinned by its
   `peripheralID` only; pins saved earlier, with an address, still decode. `RingPin.choice(_:current:)`
-  gives `.pin`, `.cannotPin`, or `.confirm` for a paired ring that is not the pinned ring while the pin
-  has an address: it may be someone else's ring, so the app marks it "not the ring you chose before" and
-  asks before an identifier-only pin replaces the address-checked one. `RingPin.isRing` matches by
+  gives `.pin`, `.cannotPin`, or `.confirm` for any ring that `RingPin.isSurely` can't show to be
+  the pinned one (the same identifier, and no two known addresses that differ): it may be someone else's ring, so
+  the app says "may not be the ring you chose before" and asks first. An equal address alone doesn't skip the
+  question. Whether the sync state starts over goes by `RingPin.isSameRing`, for which an equal address is enough. `RingPin.isRing` matches by
   address when both sides have one, otherwise by `peripheralID`; `RingPin.match(in:)` gives `.several`
   when two or more listed rings match, and the app then names them instead of guessing. The sync's search
   is stricter (`RingPin.sighting`): it connects only when this phone's `peripheralID` matches too. The
@@ -651,6 +670,8 @@ re-exports nothing; import `RingKit` too).
   its waiter in the `signal` slot and gives the dBm, or nil on a timeout or an error, and a drop ends a
   read in flight with `.notConnected`; `bluetoothIsPoweredOn` (true, false, or nil while Bluetooth is
   starting or resetting) feeds the app's "connected now" line.
+- `PretendRingLink`: three pretend rings over `FakeRing`, in real time, which the app uses in place of
+  `CoreBluetoothLink` in Debug builds for the Simulator. Not compiled for an iPhone or in Release.
 - Tests (`RingSyncTests`, Linux and the iOS Simulator, all synthetic): a full read-only sync, read-only
   refusing the clock set, owner mode setting the clock last (and not at all after an incomplete pull),
   the marker lowering an owner build, every write passing the guard, today-only, last night read again

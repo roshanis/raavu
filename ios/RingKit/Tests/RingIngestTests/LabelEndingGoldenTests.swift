@@ -1,6 +1,6 @@
 // RingIngestTests: the "@ring+<minutes>" / "@ring-<minutes>" label ending (issue 191), read from
 // Tests/Golden/ring-label-endings.json, the same cases tests/test_future_readings.py reads, so the phone and
-// the reference agree on which endings are good and where the 24-hour check falls. Synthetic data only.
+// the reference agree on which endings are good and where the 24-hour and 30-day checks fall. Synthetic data only.
 import Foundation
 import XCTest
 import RingTime
@@ -48,6 +48,32 @@ final class LabelEndingGoldenTests: XCTestCase {
             XCTAssertEqual(try steps(), want, label)
             _ = try ingestor.reparse()
             XCTAssertEqual(try steps(), want, "\(label): the replay")
+        }
+    }
+
+    func testThirtyDayLimitOnTheRingClockLiveAndOnReplay() throws {
+        let cases = try Golden.load("ring-label-endings.json")["past_replays"].array
+        XCTAssertEqual(cases.count, 6)
+        for c in cases {
+            let label = try XCTUnwrap(c["label"].string)
+            let at = try XCTUnwrap(c["synced_at"].string.flatMap(WallMinute.init(iso:)))
+            let packets = c["packets"].array.compactMap(\.string).map(hex)
+            let store = try RingDatabase.inMemory()
+            let ingestor = RingIngestor(store: store)
+            try ingestor.record(label: label, packets: packets, at: at)
+            for replay in [false, true] {
+                if replay { XCTAssertEqual(try ingestor.reparse().errors, []) }
+                let db = store.connection
+                let kept = try db.query("SELECT ts FROM samples WHERE kind='steps' UNION ALL SELECT end FROM sleep_sessions")
+                let past = try db.query("SELECT ts FROM past_samples WHERE kind='steps' UNION ALL SELECT end FROM past_sleep")
+                XCTAssertEqual(kept.compactMap { $0.first?.string }, c["kept"].array.compactMap(\.string), label)
+                XCTAssertEqual(past.compactMap { $0.first?.string }, c["past"].array.compactMap(\.string), label)
+                if label.hasPrefix("held:") {
+                    XCTAssertEqual(try db.scalar("SELECT COUNT(*) FROM samples")?.int, 0, label)
+                    XCTAssertEqual(try db.scalar("SELECT COUNT(*) FROM past_samples")?.int, 0, label)
+                }
+                XCTAssertEqual(try store.connection.scalar("SELECT COUNT(*) FROM raw_packets")?.int, packets.count)
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-"""Privacy mode is one switch under Ring tab > Display; Today and Trends have no eye button."""
+"""Privacy mode is one switch under Ring tab > Settings > Display; Today and Trends have no eye button."""
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -24,12 +24,12 @@ def test_the_switch_is_the_only_control():
                if "$privacyMode" in p.read_text(encoding="utf-8")
                or "privacyMode.toggle()" in p.read_text(encoding="utf-8")
                or "privacyMode =" in p.read_text(encoding="utf-8").replace("privacyMode = false", "")]
-    assert writers == ["RingScreen.swift"]
-    ring = _read("RingScreen.swift")
+    assert writers == ["SettingsPage.swift"]
+    ring = _read("SettingsPage.swift")
     assert 'Toggle("Privacy mode", isOn: $privacyMode)' in ring
     assert "@AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false" in ring
     # The note under Display says what it covers and where to turn it off.
-    assert "Privacy mode: hides the scores and readings on Today, Trends, the doctor report and the widget until you turn it off here." in ring
+    assert ".settingNote(SettingsLayout.privacyNote)" in ring
     # Switching it tells the sync model, which writes the widget's entry again at once (P2).
     assert "ring.privacyModeChanged()" in ring
 
@@ -51,7 +51,7 @@ def test_both_pages_still_cover_their_numbers():
 
 
 def test_docs_say_where_the_switch_is():
-    assert "Ring tab > Display > Privacy mode" in (HERE / "docs" / "IPHONE.md").read_text(encoding="utf-8")
+    assert "Ring tab > Settings > Display > Privacy mode" in (HERE / "docs" / "IPHONE.md").read_text(encoding="utf-8")
     assert "no button on Today or Trends" in (HERE / "README.md").read_text(encoding="utf-8")
     assert "eye button is gone" in (HERE / "CHANGELOG.md").read_text(encoding="utf-8")
 
@@ -79,13 +79,19 @@ def test_a_failed_hidden_widget_write_is_handled():
     assert "WidgetWrite.publish(snapshot, previous: current()" in pub
     assert "SecItemDelete(WidgetKeychain.query as CFDictionary)" in pub
     sync = _read("RingSyncModel.swift")
-    assert "if WidgetPublisher.hiddenWritePending { publishWidget() }" in sync
+    assert "refreshWidgetClock(foreground: true)" in sync
+    assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in sync
+    assert pub.index("if action.publish { publish() }") < pub.index("if action.reload { WidgetCenter")
+    rules = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/WidgetFaceRules.swift").read_text(encoding="utf-8")
+    assert "retry = WidgetWrite.retryOnForeground(outcome)" in rules
+    assert "let publish = foreground && (retry || (hidden && askAtOpening))" in rules
+    assert "return (publish, !publish && !hidden && (first || clockReload))" in rules
 
 
 def test_the_ring_tab_warns_when_the_widget_may_still_show_old_scores():
     """Codex's second review of PR 109: if the widget's entry can be neither replaced nor removed, the switch
     must not quietly promise the widget is hidden."""
-    ring = _read("RingScreen.swift")
+    ring = _read("SettingsPage.swift")
     assert "if privacyMode && ring.widgetMayShowOldScores {" in ring
     assert 'Label(WidgetWrite.oldScoresWarning, systemImage: "exclamationmark.triangle")' in ring
     assert '.accessibilityLabel("Warning. " + WidgetWrite.oldScoresWarning)' in ring

@@ -27,7 +27,7 @@ def _swift_string(name: str) -> str:
 
 PRIVACY_SECTION = [
     "### Apple Health (off unless you switch it on)",
-    "If you turn on Ring tab > Apple Health, Raavu writes the ring's nights (in bed and the light, deep, REM and "
+    "If you turn on Ring tab > Settings > Apple Health, Raavu writes the ring's nights (in bed and the light, deep, REM and "
     "awake stages) and the ring's steps per 15 minutes to the Health app on the same iPhone, for the last 30 days and "
     "from then on.",
     "Apple's own screen asks which of the two it may write.",
@@ -54,8 +54,9 @@ PRIVACY_SENTENCES = [
     "with two exceptions described below, both off unless you switch them on: the phone's backups if you choose a "
     "folder for them, and the copy of sleep and steps to Apple Health on the iPhone.",
     "Nothing of this leaves the app by itself: the app has no network code (a test checks this). It writes outside "
-    "the app in only two cases, each off unless you turn it on: a backups folder you choose in the Ring tab (Your "
-    "backups), and Apple Health, below.",
+    "the app in only two cases, each off unless you turn it on: a backups folder you choose in Ring tab > Settings > "
+    "Your "
+    "backups, and Apple Health, below.",
     "Deleting the app deletes all of this from the phone, except what is in the backups folder you chose (the "
     "copies, any temporary copy a save left there, and the marker file) and perhaps the widget's keychain entry, as "
     "above; the ring and the Mac keep their own "
@@ -86,7 +87,7 @@ def test_privacy_has_the_apple_health_section_and_sentences():
 def test_accuracy_no_longer_says_the_app_never_writes_to_health():
     text = read("docs/ACCURACY.md")
     assert "does not read from or write to Health" not in text
-    assert ("The app never reads from Health. If you turn on Ring tab > Apple Health, it writes the ring's steps "
+    assert ("The app never reads from Health. If you turn on Ring tab > Settings > Apple Health, it writes the ring's steps "
             "there, and Health decides which source it counts first (`docs/IPHONE.md`, Apple Health).") in text
 
 
@@ -126,16 +127,16 @@ def test_the_changelog_has_one_apple_health_entry():
 
 
 def test_the_about_card_says_it_writes_to_health_only_when_turned_on():
-    screen = (APP / "RingScreen.swift").read_text(encoding="utf-8")
-    # The About card's words live in RingDiaryCore (RingTabLayout.about) since 0.6.0.
-    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text(
+    screen = (APP / "SettingsPage.swift").read_text(encoding="utf-8")
+    # The About card's words live in RingDiaryCore (SettingsLayout.about) since 0.6.0.
+    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "SettingsLayout.swift").read_text(
         encoding="utf-8")
     assert "\\(PhoneBackupWording.aboutInternet) \\(HealthWording.aboutSentence)\"," in layout
-    assert "ForEach(RingTabLayout.about" in screen
+    assert "ForEach(SettingsLayout.about" in screen
     assert _swift_string("aboutSentence") == (
         "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")
-    # The card comes right after the ring's settings, before the Mac's section.
-    assert screen.index("RingSettingsSection()") < screen.index("HealthSection()") < screen.index('Text("Your Mac")')
+    # The card comes before the Mac's section.
+    assert screen.index("HealthSection()") < screen.index('Text("Your Mac")')
 
 
 def test_the_health_texts_hold_no_dash_or_banned_word():

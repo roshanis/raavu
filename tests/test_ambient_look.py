@@ -44,7 +44,7 @@ def test_the_day_sentence_keeps_one_slot_and_plain_is_one_choice_away():
     assert HERO.count("if let line = dayLine {") == 1 and "if let line = overnightLine {" not in HERO
     line = _body(HERO, "private var dayLine: String?")
     assert "mood == .evening" in line and "return overnightLine" in line
-    ring = _code(APP / "RingScreen.swift")
+    ring = _code(APP / "SettingsPage.swift")
     assert "Picker(AmbientLook.pickerTitle, selection: $lookRaw)" in ring
     assert "ForEach(AmbientLook.Look.allCases" in ring
     today = _code(APP / "TodayView.swift")

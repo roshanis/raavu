@@ -5,7 +5,7 @@ import Foundation
 /// card is still there and opens in place. Which cards are open is remembered on this iPhone as a short
 /// list of card names (no readings). Display only.
 public enum CardFolding {
-    /// On unless turned off: Ring tab > Display > "Fold cards on Today".
+    /// On unless turned off: Ring tab > Settings > Display > "Fold cards on Today".
     public static let enabledKey = "display.fold-cards"
     /// The open cards, as their keys joined by commas ("Readiness,night").
     public static let openKey = "display.open-cards"

@@ -70,9 +70,37 @@ actor HealthExportRunner {
         return try RingFolder.url().appendingPathComponent(ledgerFileName)
     }
 
+    /// The day up to which sending leaves Health alone since Delete all my data or a new install (`HealthKept`): next to the ring
+    /// folder, not in it, because that deletion makes it.
+    static let keptFileName = "health-kept.json"
+    private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
+
+    /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes the day up to which
+    /// a later export leaves Health alone. False when that is not certain to be noted.
+    static func noteWhatStaysInHealth(ledger: String?, now: Date = Date()) -> Bool {
+        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
+        return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
+    }
+
+    /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks.
+    static func leftAloneThrough() -> String? { HealthKept.peek(keptURL)?.through?.iso }
+
+    /// Before the first `ring.db` of an install is made. When this can't be noted now, `HealthKept.decide` does it later.
+    static func noteInstall(now: Date = Date()) {
+        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return }
+        try? HealthKept.noteInstall(keptURL, today: today)
+    }
+
+    /// The day this install made its database, as the time zone of now tells it.
+    private static func installed() -> RingDay? {
+        let database = RingFolder.path.appendingPathComponent("ring.db", isDirectory: false)
+        guard let made = try? database.resourceValues(forKeys: [.creationDateKey]).creationDate else { return nil }
+        return WallMinute(instant: made, timeZone: .current)?.ringDay
+    }
+
     private func openLedger() throws -> HealthLedger {
         if let ledger { return ledger }
-        let opened = try HealthLedger(path: ledgerURL.path)
+        let opened = try HealthLedger.open(at: ledgerURL)
         ledger = opened
         return opened
     }
@@ -80,6 +108,12 @@ actor HealthExportRunner {
     /// The window: the phone's local today and the 29 days before it.
     private static func window(now: Date, zone: TimeZone) -> ClosedRange<RingDay>? {
         WallMinute(instant: now, timeZone: zone).map { HealthMapping.window(today: $0.ringDay) }
+    }
+
+    /// The days that sending leaves alone. Sample mode has a ledger of its own, and no earlier install.
+    private func kept(_ ledger: HealthLedger, today: RingDay) throws -> HealthKept {
+        guard ledgerURL.lastPathComponent == Self.ledgerFileName else { return HealthKept() }
+        return try HealthKept.decide(Self.keptURL, ledger: ledger, installed: Self.installed(), today: today)
     }
 
     /// One export run over the last 30 days, read from `store`. Nil when a run or a removal is in progress.
@@ -100,24 +134,34 @@ actor HealthExportRunner {
         } catch {
             return .ran(HealthExportReport(at: seconds, failed: true))
         }
-        guard let ledger = try? openLedger() else { return .ran(HealthExportReport(at: seconds, failed: true)) }
+        guard let ledger = try? openLedger(),
+              let kept = try? kept(ledger, today: window.upperBound) else {
+            return .ran(HealthExportReport(at: seconds, failed: true))
+        }
         let rules = PhoneZoneRules(zone: zone)
         let sets = ClockSetLog.parse(UserDefaults.standard.stringArray(forKey: ClockSetLog.key) ?? [])
         let report = await HealthExporter.run(rows: rows, ledger: ledger, writer: writer, highWater: DefaultsHighWater(),
-                                              map: RingClockMap(sets: sets, zone: rules), zone: rules, now: seconds)
+                                              kept: kept, map: RingClockMap(sets: sets, zone: rules), zone: rules, now: seconds)
         return .ran(report)
     }
 
     /// "Remove what Raavu sent to Health" (`HealthExporter.removeAll`) over the ledger and the window
-    /// of the last 30 days. Nil when a run or a removal is in progress.
+    /// of the last 30 days. A ledger that can't be opened, or is a link, is left as it is: Health also deletes by
+    /// source. Nil when a run or a removal is in progress.
     func remove(now: Date) async -> HealthRemoval? {
         guard !working else { return nil }
         working = true
         defer { working = false }
-        guard let window = Self.window(now: now, zone: TimeZone.current), let ledger = try? openLedger() else {
+        guard let window = Self.window(now: now, zone: TimeZone.current) else {
             return HealthRemoval(removed: 0, failed: true)
         }
+        let ledger = try? openLedger()
+        // Before the rows that tell of what was sent are gone.
+        if let ledger { _ = try? kept(ledger, today: window.upperBound) }
         let result = await HealthExporter.removeAll(ledger: ledger, writer: writer.forRemoval, window: window)
-        return HealthRemoval(removed: result.removed, failed: result.failed)
+        return HealthRemoval(removed: result.removed, failed: result.failed,
+                             refusedSleep: result.refused.contains(.sleep), refusedSteps: result.refused.contains(.steps),
+                             foundNoSleep: result.foundNone.contains(.sleep), foundNoSteps: result.foundNone.contains(.steps),
+                             olderMayRemain: !result.byIDOnly.isEmpty)
     }
 }

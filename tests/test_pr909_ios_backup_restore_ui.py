@@ -1,4 +1,4 @@
-"""Tests for PR 909: iOS Ring tab > Your backups > Restore from a backup UI invariants."""
+"""Tests for PR 909: iOS Ring tab > Settings > Your backups > Restore from a backup UI invariants."""
 
 from pathlib import Path
 
@@ -11,7 +11,7 @@ def test_phone_backup_restore_uses_coordinated_read_and_no_deletes():
     store = (APP / "PhoneRingStore.swift").read_text(encoding="utf-8")
     model = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
     section = (APP / "BackupSection.swift").read_text(encoding="utf-8")
-    screen = (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    screen = (APP / "SettingsPage.swift").read_text(encoding="utf-8")
 
     # Coordinated read-only copy of picked file (never modifies user's backup).
     assert "static func copyPickedBackup(_ url: URL)" in mac_copy
@@ -31,7 +31,7 @@ def test_phone_backup_restore_uses_coordinated_read_and_no_deletes():
     assert section.count("restoreButton") >= 3  # both branches + definition
     assert "PhoneBackupRestoreWording.buttonTitle" in section
     assert "pickingRestoreFile" in screen
-    # One picker for the whole tab; a locked copy is opened with the phone's own keys.
+    # One picker for the whole page; a locked copy is opened with the phone's own keys.
     assert screen.count(".fileImporter(") == 1
     assert "BackupKeychain.all()" in model and "AESGCMBackupSealer()" in model
     assert "ring.restorePhoneBackup(from: url)" in screen

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every text for sending the ring's sleep and steps to Apple Health: the card on the Ring tab, the
+/// Every text for sending the ring's sleep and steps to Apple Health: the card on the Settings page, the
 /// note about steps, the Remove confirmation, the two usage texts and the About sentence. Wellness
 /// wording only. Times are as `ClockText` shows them; a day is written as the
 /// Nights list writes it (`DashboardWording.longDay`).
@@ -11,8 +11,11 @@ public enum HealthWording {
     public static let toggle = "Send to Apple Health"
     public static let footerOff =
         "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until you turn this on, and nothing is read from Health."
-    public static let footerOn =
-        "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this iPhone, for the last 30 days and from now on. It sends while Raavu is open, so Health shows new data after you open the app. Health may keep a copy in your iCloud, as your Health settings say."
+    /// `after`: the last day that is left alone (since Delete all my data or a new install), while that is one of the last 30.
+    public static func footerOn(after day: String? = nil, locale: Locale = .current) -> String {
+        let days = day.map { "for the days after \(DashboardWording.longDay($0, locale: locale))" } ?? "for the last 30 days and from now on"
+        return "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this iPhone, \(days). It sends while Raavu is open, so Health shows new data after you open the app. Health may keep a copy in your iCloud, as your Health settings say."
+    }
     /// Instead of the switch, where Apple Health is not available.
     public static let notAvailable = "Apple Health isn't available on this device."
 
@@ -45,6 +48,8 @@ public enum HealthWording {
     }
 
     public static let notSentYet = "Not sent yet. It sends the next time you open Raavu."
+    /// While every day so far is left alone (`leftAloneLine` says up to when).
+    public static let nothingToSendYet = "Nothing to send yet."
     public static let sendingNow = "Sending to Health…"
 
     /// Which of the two kinds Health allows Raavu to write; nil when neither.
@@ -55,6 +60,11 @@ public enum HealthWording {
         case (false, true): return "Sending steps only."
         case (false, false): return nil
         }
+    }
+
+    /// Since Delete all my data or a new install, up to and including `day`.
+    public static func leftAloneLine(through day: String, locale: Locale = .current) -> String {
+        "Raavu leaves everything in Health up to \(DashboardWording.longDay(day, locale: locale)) as it is, because it can be from before you installed the app or deleted your data. Only later days are sent."
     }
 
     /// The line when `n` step counts or nights were left out around a clock change; nil when none.
@@ -86,6 +96,22 @@ public enum HealthWording {
     public static let removeFailed =
         "Couldn't remove everything from Health this time. Try again, or delete it in the Health app."
 
+    /// After a removal that could only delete the entries Raavu has a record of.
+    public static let olderMayRemain =
+        "Raavu could only remove the entries it has a record of. Older ones, from before an earlier deletion or reinstall, may still be in Health."
+
+    /// After a removal in which Health found nothing of a kind; nil when it found some of each kind it could look for.
+    public static func foundNone(_ removal: HealthRemoval) -> String? {
+        let what: String
+        switch (removal.foundNoSleep, removal.foundNoSteps) {
+        case (true, true): what = "sleep or steps"
+        case (true, false): what = "sleep"
+        case (false, true): what = "steps"
+        case (false, false): return nil
+        }
+        return "Health found no \(what) from Raavu to remove. If you still see some there, delete it in the Health app."
+    }
+
     /// While Health refuses Raavu at least one kind (added in part 3b): Remove cannot delete that kind,
     /// so the card says how to remove it (design 3.9).
     public static let removeLimit =
@@ -95,7 +121,7 @@ public enum HealthWording {
 
     /// NSHealthUpdateUsageDescription.
     public static let updateUsage =
-        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in the Ring tab."
+        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings."
     /// NSHealthShareUsageDescription.
     public static let shareUsage = "Raavu doesn't read anything from Health."
     /// The About card's sentence after the one about the internet (`PhoneBackupWording.aboutInternet`).

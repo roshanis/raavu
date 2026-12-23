@@ -26,7 +26,7 @@
 //   what goes over the air. The headers call an RSSI of 127 "not available" only for a scan's
 //   advertisement (CBCentralManager.h); Ring nearby counts 127, and any value of 0 or above, as no reading.
 #if canImport(CoreBluetooth)
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import Foundation
 import RingGuard
 import RingProtocol
@@ -38,13 +38,13 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     public static let defaultRestoreIdentifier = "ringsync.central"
 
     /// The two services this link discovers (docs/PROTOCOL.md §1). Never all services.
-    static let serviceUUIDs = [CBUUID(string: RingBLE.uartService), CBUUID(string: RingBLE.v2Service)]
-    static let uartWriteUUID = CBUUID(string: RingBLE.uartWrite)
-    static let uartNotifyUUID = CBUUID(string: RingBLE.uartNotify)
-    static let v2WriteUUID = CBUUID(string: RingBLE.v2Write)
-    static let v2NotifyUUID = CBUUID(string: RingBLE.v2Notify)
-    static let advertisedServiceUUID = CBUUID(string: RingBLE.advertisedService)
-    static let uartServiceUUID = CBUUID(string: RingBLE.uartService)
+    nonisolated(unsafe) static let serviceUUIDs = [CBUUID(string: RingBLE.uartService), CBUUID(string: RingBLE.v2Service)]
+    nonisolated(unsafe) static let uartWriteUUID = CBUUID(string: RingBLE.uartWrite)
+    nonisolated(unsafe) static let uartNotifyUUID = CBUUID(string: RingBLE.uartNotify)
+    nonisolated(unsafe) static let v2WriteUUID = CBUUID(string: RingBLE.v2Write)
+    nonisolated(unsafe) static let v2NotifyUUID = CBUUID(string: RingBLE.v2Notify)
+    nonisolated(unsafe) static let advertisedServiceUUID = CBUUID(string: RingBLE.advertisedService)
+    nonisolated(unsafe) static let uartServiceUUID = CBUUID(string: RingBLE.uartService)
 
     private let queue: DispatchQueue
     /// The waiter slots and `perform` (LinkWaits.swift): a timeout or a cancel empties a waiter's slot.
@@ -57,6 +57,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
 
     // State below is touched only on `queue`.
     private var peripheral: CBPeripheral?
+    /// The identifier of `peripheral`, and what a finished connection to it means (`LinkTarget`).
+    private var target = LinkTarget()
     private var restoredPeripherals: [CBPeripheral] = []
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
     private var events: [RingArrival] = []
@@ -93,7 +95,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     }
 
     /// - Parameters:
-    ///   - pinStore: where the chosen ring is kept (the app's UserDefaults).
+    ///   - pinStore: where the chosen ring is kept (the app's UserDefaults, behind a `TrialPinStore`).
     ///   - restoreIdentifier: lets iOS relaunch the app for a pending connect (state restoration).
     public init(pinStore: RingPinStore, restoreIdentifier: String? = CoreBluetoothLink.defaultRestoreIdentifier,
                 queue: DispatchQueue = DispatchQueue(label: "ringsync.bluetooth")) {
@@ -112,7 +114,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
 
     /// Scans for rings (service FEE7) for `duration` and returns the "choose your ring" list: first the
     /// rings iOS has paired to this phone and holds connected (they do not advertise, so a scan alone
-    /// never finds them; listed when their name is this ring model's, or when they are the pinned ring),
+    /// never finds them; which ones: `RingCandidate.paired`),
     /// then the rings seen advertising, nearest first (only advertisements whose manufacturer data has
     /// this ring model's form). Nothing is connected. The first time, iOS asks whether the app may use
     /// Bluetooth; the scan waits for that answer (`permissionWait`), so a person who takes a while to tap
@@ -135,26 +137,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         }
     }
 
-    /// Keeps `candidate` as the owner's ring, and says what happened (`RingPin.choice`). A ring paired to
-    /// this phone that cannot be shown to be the ring chosen before is kept only with `confirmed` (the
-    /// person said it is the ring they wear); without it the pin is left as it is and `.confirm` comes
-    /// back. `.cannotPin` keeps nothing.
-    @discardableResult
-    public func choose(_ candidate: RingCandidate, confirmed: Bool = false) -> RingChoice {
-        let choice = RingPin.choice(candidate, current: pinStore.load())
-        switch choice {
-        case .pin(let pin):
-            pinStore.save(pin)
-        case .confirm(let pin) where confirmed:
-            pinStore.save(pin)
-            return .pin(pin)
-        case .confirm, .cannotPin:
-            break
-        }
-        return choice
-    }
-
-    /// The chosen ring, if any.
+    /// The chosen ring, or the one being tried (`TrialPinStore`), if any.
     public var pinnedRing: RingPin? { pinStore.load() }
 
     /// Whether iOS has the pinned ring paired to this phone and holds its own link to it right now: the
@@ -335,6 +318,9 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 shot.resume(.failure(self.stateError()))
                 return
             }
+            // A ring left from before (another one was tapped while a pending connect waited) goes first: its
+            // late connection must not end this search as if the pinned ring had answered.
+            if self.target.startSearch(for: pin) { self.letGoOfTheLastRing() }
             if let current = self.peripheral, current.identifier == pin.peripheralID, current.state == .connected {
                 // Connected already, through a pending connect: the sync takes the connection over.
                 self.reachedPinnedRing = true
@@ -665,16 +651,10 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         return (SystemHold.classify(pinID: pin.peripheralID, held: held), connected)
     }
 
-    /// The rings iOS holds connected to this phone, for Choose my ring: those named like this ring model,
-    /// and the pinned ring whatever its name. They do not advertise, so they carry no address.
+    /// The rings iOS holds connected to this phone, for Choose my ring (`RingCandidate.paired`).
     private func pairedRingCandidates() -> [RingCandidate] {
-        let pinID = pinStore.load()?.peripheralID
-        return systemConnectedPeripherals().compactMap { ring -> RingCandidate? in
-            let name = ring.name ?? candidates[ring.identifier]?.name
-            guard ring.identifier == pinID || RingCandidate.looksLikeRing(name: name) else { return nil }
-            return RingCandidate(peripheralID: ring.identifier, address: nil, name: name, rssi: 0,
-                                 pairedToThisPhone: true)
-        }
+        RingCandidate.paired(held: systemConnectedPeripherals().map { HeldPeripheral(id: $0.identifier, name: $0.name) },
+                             advertising: Array(candidates.values), pinID: pinStore.load()?.peripheralID)
     }
 
     private func adopt(_ peripheral: CBPeripheral) {
@@ -685,7 +665,19 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
             }
         }
         self.peripheral = peripheral
+        target.adopt(peripheral.identifier)
         peripheral.delegate = self
+    }
+
+    /// Lets go of the peripheral a search is not for, and forgets it: its callbacks no longer count.
+    private func letGoOfTheLastRing() {
+        guard let old = peripheral else { return }
+        old.delegate = nil
+        if old.state != .disconnected {
+            if old.state == .connected { ownLinkEndedAt = ContinuousClock.now }
+            cancelOrDefer(old)
+        }
+        peripheral = nil
     }
 
     /// The only place this link asks the system to connect: no options, so no pairing is asked for.
@@ -846,24 +838,21 @@ extension CoreBluetoothLink: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard peripheral == self.peripheral else {
-            // Not the pinned ring: never keep it.
-            central.cancelPeripheralConnection(peripheral)
-            return
-        }
-        if waits.isWaiting(.connect) {
+        switch target.connected(peripheral.identifier, searching: waits.isWaiting(.connect), pending: wantsPendingConnect) {
+        case .reached:
             // Reached (by the scan, or by the connect by identifier that ran alongside it): stop looking.
             if central.isScanning { central.stopScan() }
             scanningForPin = nil
             reachedPinnedRing = true
             resume(.connect, .success(()))
-        } else if wantsPendingConnect {
+        case .cameIntoRange:
             // The pending connect completed: the ring came into range. The app syncs or lets go.
             wantsPendingConnect = false
             connectedByItself = true
             ringConnectedHandler?()
-        } else {
-            // Nobody asked for this connection any more (also a connect that a sync gave up on).
+        case .notWanted:
+            // Not the ring this link is for, or nobody asked for this connection any more (also a connect
+            // that a sync gave up on): never keep it.
             central.cancelPeripheralConnection(peripheral)
         }
     }

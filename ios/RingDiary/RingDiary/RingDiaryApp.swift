@@ -7,6 +7,41 @@ import SwiftUI
 /// network requests of its own.
 @main
 struct RingDiaryApp: App {
+    /// Ring tab > Settings > Delete all my data. While a deletion is not finished, nothing below is opened or started.
+    @StateObject private var deletion = DeleteAllRun.shared
+
+    init() {
+        ClockText.followPhone()
+        RingSyncModel.requireOwnBundleID()
+        guard !DeleteAllRun.shared.blocksWork else { return }
+        // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
+        // early so iOS can hand back a pending connect (state restoration).
+        RingSyncModel.shared.start()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            if deletion.state.hidesApp {
+                DeleteAllScreen(run: deletion)
+            } else {
+                // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
+                // deletion would take along.
+                AppWithData()
+                    .disabled(deletion.blocksWork)
+                    .accessibilityHidden(deletion.blocksWork)
+                    .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
+            }
+        }
+        .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
+            guard await !DeleteAllRun.shared.blocksWork else { return }
+            await RingSyncModel.shared.backgroundRefresh()
+        }
+    }
+}
+
+/// The app with its models, which read the phone's data and settings when they are made: only once no
+/// deletion is left to finish.
+struct AppWithData: View {
     @StateObject private var model = SummaryModel()
     @StateObject private var ring = RingSyncModel.shared
     /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
@@ -17,32 +52,33 @@ struct RingDiaryApp: App {
     /// The phone's own units, looked at again on coming back: they count while nothing is picked.
     @State private var phoneUnits = UnitSystem.phoneDefault
 
-    init() {
-        ClockText.followPhone()
-        // At every launch, also a background one for Bluetooth or a refresh: the ring link must exist
-        // early so iOS can hand back a pending connect (state restoration).
-        RingSyncModel.shared.start()
+    var body: some View {
+        RootView()
+            .environment(\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))
+            .environmentObject(model)
+            .environmentObject(ring)
+            .environmentObject(health)
+            // Also the phase it starts with: after a finished deletion the app is on screen already.
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active {
+                    ClockText.followPhone()   // the 24-Hour Time switch may have changed
+                    followPhoneUnits()
+                    model.reload()
+                    ring.appBecameActive()
+                }
+            }
+            // The phone can tell of a new measurement system or clock after the app is on screen, or while it stays there.
+            .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+                .receive(on: RunLoop.main)) { _ in
+                    guard !DeleteAllRun.shared.blocksWork else { return }
+                    ClockText.followPhone()
+                    ring.refreshWidgetClock(foreground: false)
+                    followPhoneUnits()
+                }
     }
 
-    var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environment(\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))
-                .environmentObject(model)
-                .environmentObject(ring)
-                .environmentObject(health)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        ClockText.followPhone()   // the 24-Hour Time switch may have changed
-                        if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
-                        model.reload()
-                        ring.appBecameActive()
-                    }
-                }
-        }
-        .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
-            await RingSyncModel.shared.backgroundRefresh()
-        }
+    private func followPhoneUnits() {
+        if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }
     }
 }
 
@@ -65,10 +101,12 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            // A ring database from a newer version also opens the tabs, so Today can say to update Raavu
-            // (the first screen has nowhere to say it).
-            if model.hasFolder || ring.startedWithRing || ring.hasRing || ring.phoneSummary != nil || ring.phoneHasData
-                || ring.syncProblem == .dataFromNewerVersion {
+            // The first setup until its last screen, then the tabs. A ring database from a newer version also
+            // opens the tabs, so Today can say to update Raavu.
+            if !FirstSetup.isShown(step: ring.setupStep,
+                                   inUse: model.hasFolder || ring.startedWithRing || ring.hasRing
+                                       || ring.phoneSummary != nil || ring.phoneHasData,
+                                   newerDatabase: ring.syncProblem == .dataFromNewerVersion) {
                 MainTabs()
             } else {
                 SetupView()

@@ -3,7 +3,7 @@ import Foundation
 /// "Check in before the score": an optional way to open Today in the morning. With the switch on, today's
 /// page asks "How do you feel this morning?" first and keeps the day's numbers covered until the person
 /// answers or taps Skip, so the answer is their own and not coloured by the score. Off unless turned on
-/// (Ring tab > Display). Display only: no score, sync or stored reading changes, and nothing is ever
+/// (Ring tab > Settings > Display). Display only: no score, sync or stored reading changes, and nothing is ever
 /// locked away: Skip always shows the page, and so does a check-in file that cannot be read.
 public enum CheckInFirst {
     /// The switch (UserDefaults, this iPhone only). Off when never set.

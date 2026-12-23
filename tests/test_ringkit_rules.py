@@ -420,7 +420,7 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert text.count("let clockBefore = PhoneRingStore.clockMemory(for: pin)\n") == 1
     assert "ringClock: PhoneRingStore.ringClockZone(clockBefore)," in text
     # Every write goes through RingClockMemory (tested in RingHealthTests and, across both callbacks
-    # and the next sync, in RingSyncTests), read from and saved to the four keys whole.
+    # and the next sync, in RingSyncTests), including the pin binding and other-ring flag.
     write = text[text.index("    static func recordClockWrite(_ write: ClockWrite, before: RingClockMemory, pin: RingPin?) {\n"):]
     write = write[:write.index("\n    }\n") + len("\n    }\n")]
     assert write == (
@@ -443,6 +443,10 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }" in save
     assert "if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }" in save
     assert "else { d.removeObject(forKey: clockOffsetKey) }" in save
+    assert 'static let clockOtherRingKey = "ringsync.clock-other-ring"' in text
+    assert "anotherRing: d.bool(forKey: clockOtherRingKey)" in load
+    assert "if memory.anotherRing { d.set(true, forKey: clockOtherRingKey) }" in save
+    assert "else { d.removeObject(forKey: clockOtherRingKey) }" in save
     assert "RingZoneBinding.save(open: memory.zoneOpen, for: pin, defaults: d)" in save
     # The sync gets what is kept as it is; a zone only assumed is never kept.
     zone = text[text.index("    static func ringClockZone(_ memory: RingClockMemory) -> RingClockZone {\n"):]
@@ -469,7 +473,14 @@ def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
     reset = reset[:reset.index("\n    }\n")]
     assert "PhoneRingStore.forgetRingZone()" in reset
     # A first pin too: 0.5.2's Forget left the keys behind.
-    assert "if previousPin == nil { PhoneRingStore.forgetRingZone() }" in model
+    keep = model[model.index("    private func keep(_ candidate: RingCandidate) {"):]
+    keep = keep[:keep.index("trialPins.keep()")]
+    assert re.search(r"if pinStore.load\(\) == nil \{\s+PhoneRingStore\.forgetRingZone\(\)\s+"
+                     r"PhoneRingStore\.forgetClockSet\(\)\s+\}", keep)
+    choose = model[model.index("    func choose(_ candidate: RingCandidate"):]
+    choose = choose[:choose.index("\n    }\n")]
+    assert "forgetRingZone" not in choose and "forgetClockSet" not in choose
+    assert "recordClockWrite" not in choose and "saveClockMemory" not in choose
     text = _swift(APP_DIR / "PhoneRingStore.swift")
     assert "static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }" in text
 
@@ -726,7 +737,8 @@ def test_only_ring_nearbys_run_reads_the_signal():
     # The users of readSignal( among the RingSync sources and the app: the protocol, the phone's link (its one
     # signal-strength read), the fake, and the run. The app never names it.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT) if re.search(r"\breadSignal\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     # The protocol the sync engine takes has neither the signal read nor the held-link connect: they live in
     # two narrower protocols declared after it.
     link = _swift(RINGSYNC / "RingLink.swift")
@@ -756,7 +768,8 @@ def test_only_ring_nearbys_run_connects_through_the_held_link():
     # phone's link and the fake (their own definitions), and the declaration in RingLink.swift.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT, CORE_SOURCES)
                    if re.search(r"\bconnectHeldOnly\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     assert re.findall(r".*\bconnectHeldOnly\(.*", _swift(CB_LINK)) == [
         "    public func connectHeldOnly(timeout: Duration) async throws {"]
     assert re.findall(r".*\bconnectHeldOnly\(.*", _swift(RINGSYNC / "RingLink.swift")) == [
@@ -825,7 +838,8 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
     assert text.count("CBCentralManagerScanOptionAllowDuplicatesKey: false") == 2
     # Only Ring nearby's run asks for a reading; the sync engine, the tests' runs and the app never do.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT) if re.search(r"\breadSignal\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
     link = _swift(RINGSYNC / "RingLink.swift")
     core = _braced(link, link.index("public protocol RingLink:"))
     assert "readSignal" not in core and "connectHeldOnly" not in core
@@ -909,7 +923,8 @@ def test_the_held_only_connect_never_scans():
     # blink's run (FindBlinkRun.swift), which does not exist on this branch.
     users = sorted(p.name for p in _all_swift(SOURCES, APP_ROOT, CORE_SOURCES)
                    if re.search(r"\bconnectHeldOnly\(", _swift(p)))
-    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift", "RingLink.swift"]
+    assert users == ["CoreBluetoothLink.swift", "FakeRing.swift", "NearbyCheckRun.swift",
+                     "PretendRingLink.swift", "RingLink.swift"]
 
 
 def test_a_drop_ends_a_signal_read_with_not_connected():
@@ -1017,9 +1032,9 @@ def test_every_ring_user_in_the_app_checks_exclusive_link_use():
     # app's decision, or the plan.
     rest = code[start:end]
     assert rest.index("if syncNowAsked {") < rest.index("syncNowAsked = false") \
-        < rest.index("runSync(userActive: true)") \
-        < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening()") \
-        < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening()"))
+        < rest.index("runSync(userActive: true, trigger: .manual)") \
+        < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening(trigger: .automatic)") \
+        < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening("))
     assert "@Published private(set) var exclusiveLinkUse = false" in code
     assert _line_of(code, code.index("var exclusiveLinkUse = false")) not in flagged
     # startNearby's first guard starts with the shared rule, as a condition of its own; the gesture test's lock

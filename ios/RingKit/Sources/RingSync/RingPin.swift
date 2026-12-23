@@ -85,10 +85,37 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
     }
 
     /// Whether a name is this ring model's: the rings name themselves R0… or R1… (R02, R06, R09, R10, …).
-    /// Used for the rings iOS holds connected, which have no advertisement to check.
+    /// `SystemHold` goes by it: a sync that missed the chosen ring counts such a device as another ring held, and
+    /// waits longer before it tries again. So it stays narrow; the list goes by `canBeListed`.
     public static func looksLikeRing(name: String?) -> Bool {
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
         return name.hasPrefix("R0") || name.hasPrefix("R1")
+    }
+
+    /// Whether Choose my ring lists a device iOS holds connected, which has no advertisement to check: the names
+    /// above, also with the brand first, and "COLMI Ring" alone or with more words. A new R09 names itself
+    /// "COLMI Ring 2". Being listed connects nothing: the person taps, and the services are checked first.
+    public static func canBeListed(name: String?) -> Bool {
+        if looksLikeRing(name: name) { return true }
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return name == "COLMI Ring" || ["COLMI Ring ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
+    }
+
+    /// A name iOS gives as blank is no name: what the ring advertised then counts.
+    private static func given(_ name: String?) -> String? {
+        name?.contains { !$0.isWhitespace } == true ? name : nil
+    }
+
+    /// The rings iOS holds connected to this phone, for Choose my ring: the pinned ring whatever its name, those
+    /// `canBeListed` by name, and those whose ring advertisement (`advertising`) was seen in the same search. Without
+    /// the last, a ring iOS took over during the search under another name would be listed as not paired. They carry no address: iOS doesn't give it.
+    public static func paired(held: [HeldPeripheral], advertising: [RingCandidate], pinID: UUID?) -> [RingCandidate] {
+        held.compactMap { ring in
+            let seen = advertising.first { $0.peripheralID == ring.id }
+            let name = given(ring.name) ?? seen?.name
+            guard ring.id == pinID || seen != nil || canBeListed(name: name) else { return nil }
+            return RingCandidate(peripheralID: ring.id, address: nil, name: name, rssi: 0, pairedToThisPhone: true)
+        }
     }
 
     /// The list Choose my ring shows: the rings paired to this phone first (by name), then the rings seen
@@ -102,7 +129,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
             seen.insert(ring.peripheralID)
             let advertised = advertising.first { $0.peripheralID == ring.peripheralID }
             out.append(RingCandidate(peripheralID: ring.peripheralID, address: advertised?.address ?? ring.address,
-                                     name: ring.name ?? advertised?.name, rssi: advertised?.rssi ?? ring.rssi,
+                                     name: given(ring.name) ?? advertised?.name, rssi: advertised?.rssi ?? ring.rssi,
                                      pairedToThisPhone: true))
         }
         // CoreBluetooth reports 127 (or non-negative values) when scan RSSI is unavailable: sort those
@@ -120,7 +147,7 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
 public enum RingChoice: Equatable, Sendable {
     /// Keep this pin.
     case pin(RingPin)
-    /// A ring paired to this phone that cannot be shown to be the ring chosen before: keep this pin only
+    /// A ring that cannot be shown to be the ring chosen before: keep this pin only
     /// once the person confirms it is the ring they wear.
     case confirm(RingPin)
     /// The ring cannot be pinned (an advertisement without an address that is not a paired ring).
@@ -221,25 +248,35 @@ public struct RingPin: Hashable, Sendable, Codable {
         return false
     }
 
+    /// Whether `other` is surely this ring for this phone: the same identifier, and no two known addresses that differ.
+    /// Stricter than `isSameRing`: any device can advertise an address, so an equal one alone shows nothing (as in
+    /// `sighting`). Decides only whether choosing a ring asks first and how its row is marked. The sync state goes by
+    /// `isSameRing`: starting over makes the next sync read all days again, which after a flight can move more of
+    /// them to a wrong date (raavu issue 206).
+    public func isSurely(_ other: RingPin) -> Bool {
+        if let a = address, let b = other.address, a != b { return false }
+        guard let a = peripheralID, let b = other.peripheralID else { return false }
+        return a == b
+    }
+
     /// What picking `candidate` from the list does, given the pin kept now.
     ///
     /// - Choosing the ring that is already pinned, now paired to this phone (no address seen), keeps the
     ///   address known from its advertisement, so the ring is still recognised if it advertises again.
-    /// - A ring paired to this phone that is not the pinned ring, while the pin has an address, cannot be
-    ///   shown to be the ring chosen before: it may be someone else's ring paired to this phone. Its pin
-    ///   would replace an address-checked pin with an identifier-only one, so the app asks first
-    ///   (`.confirm`) and never does that silently.
+    /// - Any ring that can't be shown to be the pinned one (`isSurely`) may be someone else's, and two rings can
+    ///   have the same name. The app asks first (`.confirm`) and marks the row. It doesn't depend on the row being
+    ///   paired: iOS can take a ring over between the search and the tap.
     public static func choice(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
         guard var pin = candidate.pin else { return .cannotPin }
-        if pin.address == nil, let current, let known = current.address {
-            guard current.peripheralID == candidate.peripheralID else { return .confirm(pin) }
-            pin.address = known
+        if let current {
+            guard current.isSurely(pin) else { return .confirm(pin) }
+            if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)
     }
 
     /// Whether picking `candidate` needs the person to confirm first (`choice` gives `.confirm`): Choose my
-    /// ring marks such a ring "not the ring you chose before".
+    /// ring says that such a ring may not be the one chosen before.
     public static func needsConfirmation(_ candidate: RingCandidate, current: RingPin?) -> Bool {
         if case .confirm = choice(candidate, current: current) { return true }
         return false

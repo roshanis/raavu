@@ -1562,14 +1562,32 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
     }
 
+    func testChoosingARingSaysWhatItChangesAndWhatStayed() {
+        let usual = RingWording.tapYourRing(.standard)
+        for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
+                      "If the ring was set differently before, that changes.",
+                      "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.", "40 seconds"] {
+            XCTAssertTrue(usual.contains(words), words)
+        }
+        // What the person picked in Raavu, not always the usual settings.
+        let own = RingWording.tapYourRing(RingLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: false))
+        XCTAssertTrue(own.contains("heart rate every 5 minutes, daytime stress off, blood oxygen off, HRV on"), own)
+        XCTAssertTrue(RingWording.connecting(to: nil).hasPrefix("Connecting to Ring without a name…"))
+        let first = RingWording.couldNotConnect(to: "R09 one", keeping: nil)
+        XCTAssertTrue(first.hasPrefix("Raavu couldn't connect to R09 one, so it wasn't saved. Keep the ring close"))
+        XCTAssertFalse(first.contains("still"))
+        XCTAssertTrue(RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two").contains("Your ring is still R09 two."))
+    }
+
     func testRingWordingIsWellnessOnly() {
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, MorningReminder.body, RingWording.pairedToThisPhone,
-               RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.pairedNotChosenBefore,
+            + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
+               RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), MorningReminder.body, RingWording.pairedToThisPhone,
+               RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.candidateNote(paired: true, chosen: false)!,
                RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing, RingWording.useThisRing]
-        XCTAssertEqual(texts.count, problems.count + 8)
+        XCTAssertEqual(texts.count, problems.count + 11)
         for text in texts {
             for word in ["diagnos", "disease", "illness", "treat", "symptom", "medical advice"] {
                 XCTAssertFalse(text.lowercased().contains(word), text)
@@ -1585,14 +1603,19 @@ final class TodaySourceTests: XCTestCase {
         let other = RingWording.text(for: .anotherRingPaired) ?? ""
         XCTAssertTrue(other.hasPrefix("Another ring is paired to this iPhone"))
         XCTAssertTrue(other.contains("Choose my ring"))
-        XCTAssertTrue(other.contains("Settings > Bluetooth"))
+        XCTAssertTrue(other.contains("iPhone Settings > Bluetooth"))
         XCTAssertTrue(other.contains("Forget"))
         XCTAssertFalse(other.contains("Mac"))
         // The paired ring may be someone else's: the line never says it is the person's ring.
         XCTAssertTrue(other.contains("may not be yours"))
         XCTAssertFalse(other.contains("that's the one"))
         // Choose my ring marks such a ring, and asks before it replaces the chosen one.
-        XCTAssertTrue(RingWording.pairedNotChosenBefore.contains("not the ring you chose before"))
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: false), "Paired to this iPhone · may not be the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: false, chosen: false), "May not be the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: true), "Paired to this iPhone · the ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: false, chosen: true), "The ring you chose before")
+        XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: nil), "Paired to this iPhone")
+        XCTAssertNil(RingWording.candidateNote(paired: false, chosen: nil))
         XCTAssertTrue(RingWording.confirmOtherRing.contains("someone else's ring"))
         XCTAssertTrue(RingWording.confirmOtherRing.contains("only if it's the ring you wear"))
         XCTAssertEqual(RingWording.pairedToThisPhone, "Paired to this iPhone")
@@ -1607,7 +1630,7 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertFalse(notFound.contains("Mac"))
         XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
         // App permission lives under the app's own page in Settings, not under Bluetooth.
-        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("Settings > Raavu > Bluetooth"))
+        XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Privacy & Security > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
     }
 
@@ -1643,12 +1666,13 @@ final class TodaySourceTests: XCTestCase {
         // only screen about where the ring is, and no line says "Find my" (that is Apple's Find My).
         XCTAssertEqual(RingWording.noRingChosen, "Choose your ring first: tap Choose my ring.")
         XCTAssertEqual(RingWording.anotherRingPaired,
-                       "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap \u{24D8} next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again.")
+                       "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap \u{24D8} next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again.")
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen,
                                        .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion]
         let texts = problems.compactMap { RingWording.text(for: $0) }
-            + [RingWording.nothingFound, RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
-               RingWording.pairedNotChosenBefore, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
+            + [RingWording.nothingFound, RingWording.tapYourRing(.standard), RingWording.connecting(to: "R09 one"),
+               RingWording.couldNotConnect(to: "R09 one", keeping: "R09 two"), RingWording.pairedToThisPhone, RingWording.severalRingsMatch(["R09 one", "R09 two"]),
+               RingWording.candidateNote(paired: true, chosen: false)!, RingWording.confirmOtherRingTitle, RingWording.confirmOtherRing,
                RingWording.useThisRing, RingWording.candidateName(nil)]
         for text in texts {
             XCTAssertFalse(text.lowercased().contains("find my"), text)

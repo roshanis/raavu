@@ -317,7 +317,7 @@ def _default(path: Path, pattern: str) -> str:
 def test_P4_every_optional_extra_starts_off():
     app = IOS / "RingDiary" / "RingDiary"
     # Switches kept with @AppStorage start at false.
-    for name, key in (("TodayView.swift", "CheckInFirst.enabledKey"), ("RingScreen.swift", "CheckInFirst.enabledKey")):
+    for name, key in (("TodayView.swift", "CheckInFirst.enabledKey"), ("SettingsPage.swift", "CheckInFirst.enabledKey")):
         assert _default(app / name, rf"@AppStorage\({re.escape(key)}\) private var \w+ = (\w+)") == "false"
     # Ask Raavu's Apple Intelligence switch.
     assert _default(app / "AskSheet.swift", r"@AppStorage\(AskSheet\.appleKey\) private var useApple = (\w+)") == "false"

@@ -185,6 +185,100 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(result.failure, .incomplete(failedRequests: 1))
     }
 
+    /// The first sync with a new ring: its settings are changed and read back, the time is sent, and then the
+    /// connection drops at the closing battery read. The settings and the time are reported as done, the sync
+    /// is not complete, and a second one is.
+    func testADropAtTheLastRequestKeepsTheSettingsAndTheTimeButIsNotComplete() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 5)])
+        let options = SyncOptions(settingsProfile: profile)
+        h.fake.script(.battery, [.uart(SyntheticRing.battery(BatteryStatus(percent: 76, charging: false)))])
+        h.fake.script(.battery, [.disconnect("gone")])
+        let stopped = await h.run(options)
+        XCTAssertNotEqual(stopped.outcome, .complete)
+        XCTAssertNotNil(stopped.failure)
+        XCTAssertEqual(h.fake.commands.last, .battery)
+        XCTAssertNotNil(stopped.clockSetTo)
+        XCTAssertTrue(profile.settings.allSatisfy(stopped.settings.contains))
+
+        let retried = await h.run(options)
+        XCTAssertEqual(retried.outcome, .complete)
+        XCTAssertNil(retried.failure)
+    }
+
+    /// The settings were confirmed. A later sync reads one of them and then the connection drops: they stay confirmed,
+    /// and the sync after it gets the profile again. If the setting that wasn't read had changed, that sync puts it
+    /// back and reads it; if nothing had, it writes nothing. A setting read with another value takes the confirmation back.
+    func testAfterASettingsReadCutShortTheNextSyncPutsBackWhatChanged() async throws {
+        enum Change: CaseIterable { case none, unread, read }
+        for change in Change.allCases {
+            let h = try SyncHarness(build: .owner, marker: .owner)
+            let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true),
+                                               .stress(enabled: true)])
+            /// A whole sync as the app runs it, with what it kept saved and loaded again.
+            func sync(_ kept: SettingsKnown) async -> (result: SyncResult, known: SettingsKnown, writes: [RingCommand]) {
+                let from = h.fake.commands.count
+                let result = await h.run(SyncOptions(settingsProfile: kept.toPass(profile)))
+                var known = kept
+                known.take(result.settings, for: profile)
+                let writes = h.fake.commands[from...].filter { if case .settingsWrite = $0 { return true }; return false }
+                return (result, SettingsKnown(confirmed: known.confirmed, unread: known.unread), writes)
+            }
+            let first = await sync(SettingsKnown())
+            XCTAssertEqual(first.result.outcome, .complete)
+            XCTAssertEqual(first.known, SettingsKnown(confirmed: true))
+            XCTAssertNil(first.known.toPass(profile))
+
+            h.fake.settings = h.fake.settings.map { setting in
+                switch (change, setting.kind) {
+                case (.unread, .spo2): return .spo2(enabled: false)
+                case (.read, .heartRate): return .heartRate(enabled: false, intervalMinutes: 30)
+                default: return setting
+                }
+            }
+            h.fake.script(.settingsRead(.spo2), [.disconnect("gone")])
+            let cut = await sync(first.known)
+            XCTAssertNotNil(cut.result.failure)
+            XCTAssertEqual(cut.result.settings.map(\.kind), [.heartRate])
+            XCTAssertEqual(cut.writes, [])
+            XCTAssertEqual(cut.known, SettingsKnown(confirmed: change != .read, unread: true))
+
+            let retry = await sync(cut.known)
+            XCTAssertEqual(retry.result.outcome, .complete)
+            switch change {
+            case .none: XCTAssertEqual(retry.writes, [])
+            case .unread: XCTAssertEqual(retry.writes, [.settingsWrite(.spo2(enabled: true))])
+            case .read: XCTAssertEqual(retry.writes, [.settingsWrite(.heartRate(enabled: true, intervalMinutes: 30))])
+            }
+            XCTAssertEqual(profile.unconfirmed(by: retry.result.settings), [], "read back")
+            XCTAssertEqual(retry.known, SettingsKnown(confirmed: true))
+        }
+    }
+
+    /// One reading that isn't whole can't confirm the profile, and a sync that read no setting changes nothing.
+    func testAPartOfTheSettingsIsNoFirstConfirmation() throws {
+        let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true)])
+        var known = SettingsKnown()
+        known.take([], for: profile)
+        XCTAssertEqual(known, SettingsKnown())
+        known.take([.heartRate(enabled: true, intervalMinutes: 30)], for: profile)
+        XCTAssertEqual(known, SettingsKnown(confirmed: false, unread: true))
+        XCTAssertEqual(known.toPass(profile), profile)
+    }
+
+    /// The connection drops, or the ring answers with an error, right after the time was sent: the ring may have
+    /// it, and the result doesn't say that it was set.
+    func testATimeThatWentOutWithoutAGoodEndIsNotReportedAsSet() async throws {
+        for ending in [FakeRing.Reply.disconnect("gone"), .uart(SyntheticRing.errorReply(0x01))] {
+            let h = try SyncHarness(build: .owner, marker: .owner)
+            h.fake.script(where: { if case .setTime = $0 { return true }; return false }, [ending])
+            let result = await h.run()
+            XCTAssertEqual(h.fake.commands.filter(isSetTime).count, 1, "\(ending)")
+            XCTAssertNil(result.clockSetTo, "\(ending)")
+            XCTAssertNotEqual(result.outcome, .complete, "\(ending)")
+        }
+    }
+
     func testTheMarkerLowersAnOwnerBuildToReadOnly() async throws {
         let h = try SyncHarness(build: .owner, marker: .readOnly)
         let result = await h.run()
@@ -1057,6 +1151,47 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertTrue(result.settings.contains(wanted))
         XCTAssertTrue(h.fake.settings.contains(wanted))
         XCTAssertEqual(result.outcome, .complete)
+    }
+
+    /// The first sync with a ring that records already, set differently: each differing setting is changed, as
+    /// the text before the tap says, and read back.
+    func testARingThatRecordsAlreadyGetsTheAppsSettings() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.settings = [.heartRate(enabled: true, intervalMinutes: 5), .spo2(enabled: true), .stress(enabled: false),
+                           .hrv(enabled: true), .temperature(enabled: true)]
+        let profile = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true),
+                                           .stress(enabled: true), .hrv(enabled: true), .temperature(enabled: true)])
+        let result = await h.run(SyncOptions(settingsProfile: profile, setClock: true))
+        let writes = h.fake.commands.compactMap { command -> RingSetting? in
+            if case .settingsWrite(let setting) = command { return setting }
+            return nil
+        }
+        XCTAssertEqual(writes, [.heartRate(enabled: true, intervalMinutes: 30), .stress(enabled: true)])
+        XCTAssertEqual(profile.unconfirmed(by: result.settings), [])
+        // The time goes out last, after the history; this ring gives no answer to it.
+        let commands = h.fake.commands
+        let time = try XCTUnwrap(commands.firstIndex { if case .setTime = $0 { return true }; return false })
+        XCTAssertGreaterThan(time, try XCTUnwrap(commands.lastIndex(where: isHistory)))
+        XCTAssertNotNil(result.clockSetTo)
+    }
+
+    /// The ring reads back another setting than the one it was sent: no sync error, and not confirmed.
+    func testAMismatchedReadBackIsNotASyncError() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        let wanted = RingSetting.heartRate(enabled: true, intervalMinutes: 5)
+        h.fake.script(.settingsWrite(wanted), [])
+        let profile = try SettingsProfile([wanted])
+        let result = await h.run(SyncOptions(settingsProfile: profile))
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(profile.unconfirmed(by: result.settings), [wanted])
+    }
+
+    func testTheTimeIsNotSentWhenAPartOfTheHistoryIsMissing() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.script(.hrLog(day: SyncFixture.day(3)), [])
+        let result = await h.run(SyncOptions(setClock: true))
+        XCTAssertNil(result.clockSetTo)
+        XCTAssertNil(h.fake.clockSetTo)
     }
 
     /// The phone's setup: owner mode with settings writes off. The clock is set after the history, and

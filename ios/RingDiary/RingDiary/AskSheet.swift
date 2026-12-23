@@ -27,7 +27,6 @@ struct AskSheet: View {
     @State private var sample = false
     @FocusState private var typing: Bool
     @Environment(\.scenePhase) private var scenePhase
-    @State private var clock = ClockText.style
 
     struct Answer: Equatable {
         var question: String
@@ -113,8 +112,9 @@ struct AskSheet: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             ClockText.followPhone()
-            guard clock != ClockText.style else { return }
-            clock = ClockText.style
+        }
+        // The locale notification can arrive after activation or while this answer stays on screen.
+        .onChange(of: ClockText.style) { _, _ in
             if let query = answer?.query {
                 answer?.facts = facts(for: query, sample: answer?.sample ?? false)
             }

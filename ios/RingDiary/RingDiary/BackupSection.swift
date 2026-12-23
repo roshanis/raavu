@@ -1,17 +1,17 @@
 import RingDiaryCore
 import SwiftUI
 
-/// Ring tab > Your backups: off, one button that first explains what happens (with the copy's size), then
+/// Ring tab > Settings > Your backups: off, one button that first explains what happens (with the copy's size), then
 /// opens the folder picker; on, the folder, the last backup, a problem line when there is one, Back up now,
 /// Choose another folder and Stop backups. Every text is in `PhoneBackupWording`. No status colour: a
-/// problem is plain text with a small symbol. The folder picker itself is the Ring tab's one
-/// `.fileImporter` (`RingScreen`), opened through `choosing`.
+/// problem is plain text with a small symbol. The folder picker itself is the page's one
+/// `.fileImporter` (`SettingsPage`), opened through `choosing`.
 struct BackupSection: View {
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var backups: PhoneBackupModel
-    /// Opens the Ring tab's folder picker for this section.
+    /// Opens the Settings page's folder picker for this section.
     @Binding var choosing: Bool
-    /// Opens the Ring tab's file picker to restore from an existing phone backup.
+    /// Opens the Settings page's file picker to restore from an existing phone backup.
     @Binding var restoring: Bool
     @State private var explaining = false
     @State private var confirmingRestore = false

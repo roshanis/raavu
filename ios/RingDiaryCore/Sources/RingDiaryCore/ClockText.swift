@@ -73,11 +73,12 @@ public enum ClockText {
         return minute(h * 60 + m, style: style)
     }
 
+    private static let storedTimes = try? NSRegularExpression(pattern: #"(?<![\d:.])([01]\d|2[0-3]):[0-5]\d(?![\d:])"#)
+
     /// A text that arrives with stored times in it ("from 22:59 to 05:35"), with each one as shown. A longer
     /// time ("21:40:05") or a number with a colon in it ("1:22:41") is not one and stays.
     public static func inText(_ text: String, style: Style = ClockText.style) -> String {
-        guard style == .hours12,
-              let times = try? NSRegularExpression(pattern: #"(?<![\d:.])([01]\d|2[0-3]):[0-5]\d(?![\d:])"#) else { return text }
+        guard style == .hours12, let times = storedTimes else { return text }
         var out = text
         for match in times.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let range = Range(match.range, in: out) else { continue }

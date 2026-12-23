@@ -10,7 +10,7 @@
 //                         a separate dated batch contains the resolved bytes.
 //
 // A nonzero @ring±N suffix projects the phone receipt time onto the ring day for V2
-// and the 24-hour cutoff. N is in minutes, a multiple of 15 up to 26 hours.
+// and the 30-day past and 24-hour future cutoffs. N is in minutes, a multiple of 15 up to 26 hours.
 // See reference/ingest.py and Tests/Golden/ring-label-endings.json.
 import RingTime
 

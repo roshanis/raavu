@@ -861,8 +861,9 @@ final class ChaosLoopTests: XCTestCase {
     }
 
     /// An activity reply with one slot of an odd date, through the real engine: the odd packet must reach
-    /// raw storage (so the test really exercises ingest). Returns the stored steps rows of that date.
-    private func syncWithOddDate(_ date: [UInt8], prefix: String) async throws -> (raw: Bool, rows: Int, result: SyncResult) {
+    /// raw storage (so the test really exercises ingest). Returns the stored steps rows of that date and
+    /// any quarantined `past_samples` steps rows of that date.
+    private func syncWithOddDate(_ date: [UInt8], prefix: String) async throws -> (raw: Bool, rows: Int, quarantined: Int, result: SyncResult) {
         let h = try SyncHarness(build: .owner, marker: .owner, settingsWrites: false)
         let command = RingCommand.activity(daysAgo: 0)
         h.fake.script(command, ChaosWorld.withOddDate(date, command: command, good: ChaosWorld.healthy(command)))
@@ -871,24 +872,28 @@ final class ChaosLoopTests: XCTestCase {
         let raw = try h.rawBatches(label: "steps:0").contains { $0.contains(odd) }
         let rows = try h.history.database.connection.scalar(
             "SELECT COUNT(*) FROM samples WHERE kind = 'steps' AND substr(ts, 1, 4) = ?", [.text(prefix)])?.int ?? -1
-        return (raw, rows, result)
+        let quarantined = try h.history.database.connection.scalar(
+            "SELECT COUNT(*) FROM past_samples WHERE kind = 'steps' AND why = 'stale' AND substr(ts, 1, 4) = ?",
+            [.text(prefix)])?.int ?? -1
+        return (raw, rows, quarantined, result)
     }
 
     func test_futureDateSlot_reachesRawStorage_andIsNotSaved() async throws {
-        let (raw, rows, result) = try await syncWithOddDate(ChaosWorld.futureDateBCD, prefix: "2099")
+        let (raw, rows, quarantined, result) = try await syncWithOddDate(ChaosWorld.futureDateBCD, prefix: "2099")
         XCTAssertEqual(result.outcome, .complete)
         XCTAssertTrue(raw, "the odd packet never reached raw storage")
         XCTAssertEqual(rows, 0, "a slot dated 2099 was saved")
+        XCTAssertEqual(quarantined, 0, "a future slot is dropped, not quarantined as stale")
     }
 
-    /// Known gap (docs/CHAOS.md): a slot dated years back is saved today. Ingest bounds only future dates;
-    /// PR 136 adds a past-date limit. Until then this test checks the packet reaches raw storage and skips.
-    func test_pastDateSlot_reachesRawStorage_knownGap() async throws {
-        let (raw, rows, result) = try await syncWithOddDate(ChaosWorld.pastDateBCD, prefix: "2001")
+    /// Stale-clock guard (docs/CHAOS.md, PR 136): a slot dated years back reaches raw storage, is excluded
+    /// from `samples`, and is quarantined in `past_samples` (`why = 'stale'`).
+    func test_pastDateSlot_reachesRawStorage_andIsQuarantined() async throws {
+        let (raw, rows, quarantined, result) = try await syncWithOddDate(ChaosWorld.pastDateBCD, prefix: "2001")
         XCTAssertEqual(result.outcome, .complete)
         XCTAssertTrue(raw, "the odd packet never reached raw storage")
-        try XCTSkipIf(rows > 0, "known gap: a slot dated 2001 is saved; PR 136 adds the past-date limit")
-        XCTAssertEqual(rows, 0)
+        XCTAssertEqual(rows, 0, "a slot dated 2001 was saved into samples")
+        XCTAssertEqual(quarantined, 1, "a slot dated 2001 was not quarantined in past_samples")
     }
 
     /// Finding 2 (docs/CHAOS.md): readings no body can give were saved. They are left out now, and the
@@ -933,13 +938,13 @@ struct ChaosTrouble {
              slowButFine, brokenV2Frame
         // Round 2: packets that pass every check but carry nonsense (a ring firmware glitch).
         case impossibleValues, futureDate
-        /// A slot dated 2001-01-01. Not in `activeFaults`: today it is saved (a known gap, fixed by PR 136's
-        /// past-date limit); `test_pastDateSlot_reachesRawStorage_knownGap` tracks it.
+        /// A slot dated 2001-01-01: quarantined into `past_samples` (`why = 'stale'`) by the 30-day
+        /// past-date limit (`RingIngestor.pastLimitMinutes`), never written to `samples`.
         case pastDate
     }
 
     /// The faults the loop picks from: all of them.
-    static let activeFaults = RingFault.allCases.filter { $0 != .pastDate }
+    static let activeFaults = RingFault.allCases
 
     /// Faults on chosen requests (history requests and the battery read).
     var faults: [(match: RingCommand, fault: RingFault)] = []

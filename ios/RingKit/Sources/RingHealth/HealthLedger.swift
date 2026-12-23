@@ -3,6 +3,7 @@
 // last, or a mark (value -1) left by a group plan that was marked and not recorded. Values always go in as
 // bound parameters through RingStore's SQLiteConnection.
 // Source of truth: the health_samples table below and `HealthGroupPlan`.
+import Foundation
 import RingStore
 import RingTime
 
@@ -54,14 +55,6 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
     /// Whether the ledger holds no row at all.
     public func isEmpty() throws -> Bool {
         try connection.scalar("SELECT EXISTS (SELECT 1 FROM health_samples)")?.int != 1
-    }
-
-    /// Whether every row of the ledger is a mark (value `markValue`), of any kind and day; true when it holds no
-    /// row. An export run sweeps when it is (`HealthExporter.run`), so a first run that stopped before it
-    /// recorded a group with a write still sweeps the next time.
-    public func holdsOnlyMarks() throws -> Bool {
-        try connection.scalar("SELECT EXISTS (SELECT 1 FROM health_samples WHERE value <> ?)",
-                              [.integer(Int64(Self.markValue))])?.int != 1
     }
 
     /// Every identifier in the ledger, or only those of `kind`, in identifier order.
@@ -120,6 +113,45 @@ CREATE INDEX IF NOT EXISTS idx_health_kind_day ON health_samples(kind, day);
             let deleteRows = plan.deletes.map { [SQLValue.text($0)] }
             try connection.executeBatch("DELETE FROM health_samples WHERE sync_id = ?", rows: deleteRows)
         }
+    }
+
+    struct NotALedger: Error {}
+
+    /// The latest day in the ledger file at `path`, of any kind and marks included; rows whose day makes no sense are
+    /// left out. A link is not followed, and nothing is made. Nil for anything that is no whole ledger: no later try would
+    /// read it. Throws when the ledger may well be whole but can't be read now: then it must stay.
+    static func lastDay(inFile path: String) throws -> RingDay? {
+        guard try FileType.of(path) == S_IFREG else { return nil }
+        func read(_ file: SQLiteConnection) throws -> RingDay? {
+            // Not through the index, which holds the days too: it can be damaged or behind while the rows are whole.
+            try file.query("SELECT DISTINCT day FROM health_samples NOT INDEXED")
+                .compactMap { $0.first?.string.flatMap(RingDay.init(iso:)) }.max()
+        }
+        do {
+            do {
+                return try read(SQLiteConnection.openConcurrentReader(path: path))
+            } catch let error as SQLiteError where error.asksForAWriter {
+                // Stopped in the middle of a write: only a connection that may write can put that right.
+                return try read(SQLiteConnection(path: path))
+            }
+        } catch let error as SQLiteError where error.saysNoLaterTryHelps {
+            return nil
+        }
+    }
+
+    /// The ledger at `url`, made when missing. Throws, and opens nothing, when the file or the folder it is in is a link
+    /// or anything else than a file in a folder: what a link leads to is not this app's to change.
+    public static func open(at url: URL) throws -> HealthLedger {
+        guard try FileType.of(url.deletingLastPathComponent().path) == S_IFDIR else { throw NotALedger() }
+        if let type = try FileType.of(url.path), type != S_IFREG { throw NotALedger() }
+        return try HealthLedger(path: url.path)
+    }
+
+    /// Marks every row of `kind`, before its entries are deleted from Health: whatever becomes of that delete, the
+    /// next export writes those still wanted again, and a later removal still knows that some were sent.
+    public func markAll(of kind: HealthKind) throws {
+        try connection.execute("UPDATE health_samples SET value = ? WHERE kind = ?",
+                               [.integer(Int64(Self.markValue)), .text(kind.rawValue)])
     }
 
     /// Removes every row.

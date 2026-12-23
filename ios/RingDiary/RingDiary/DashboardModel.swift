@@ -140,17 +140,10 @@ final class DashboardModel: ObservableObject {
         return String(Int(date.timeIntervalSince1970))
     }()
 
-    private static func revisionFileURL() throws -> URL {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        return dir.appendingPathComponent(ScoreRevisionFile.name)
-    }
+    private static func revisionFileURL() throws -> URL { try RingFolder.file(ScoreRevisionFile.name) }
 
     private func recordRevision(for page: DayPage) {
-        guard !RingSyncModel.shared.isDemo else { return }
+        guard !RingSyncModel.shared.isDemo, !DeleteAllRun.shared.blocksWork else { return }
         // A page read while a sync runs may be the morning's early look at today (`todayStored`): the
         // older days are still coming in, so its scores are not the sync's last word. The page read when
         // the sync ends is the one that counts.

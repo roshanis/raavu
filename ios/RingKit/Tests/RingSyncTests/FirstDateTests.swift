@@ -33,7 +33,10 @@ final class FirstDateTests: XCTestCase {
                 fake.passMidnight()
             }
         })
-        let result = await engine.run(SyncOptions(scope: scope, setClock: true))
+        let result = await engine.run(SyncOptions(scope: scope, setClock: true, trigger: .manual))
+        let notes = try XCTUnwrap(history.database.connection.scalar("SELECT notes FROM sync_runs")?.string)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: notes))
+        XCTAssertEqual(telemetry.packets, result.steps.reduce(0) { $0 + $1.packets })
         fake.onWrite = nil
         return (result, history, fake)
     }

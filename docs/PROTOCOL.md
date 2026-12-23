@@ -253,7 +253,8 @@ Commands this project never sends: 0x08 (power off) and 0xFF (factory reset).
 
 - **Advertising:** service UUID 0xFEE7, plus manufacturer data under company
   id 0x1234 whose bytes are FE E7 followed by the device's MAC address. The
-  name has the form `R09_XXXX`.
+  name has the form `R09_XXXX`. A new R09 (December 2026, box marked "Ring 2")
+  names itself `COLMI Ring 2`; its name doesn't tell the model.
 - **macOS HID bond:** if a host discovers every GATT service, macOS may bond
   the ring as a HID mouse and keep reconnecting it. While held this way, the
   ring stops advertising. A host app can still use the link by asking the OS

@@ -873,6 +873,86 @@ def test_ask_sample_nights_switch_is_debug_only():
     check(not problems, "\n".join(problems))
 
 
+def test_the_pretend_rings_are_in_simulator_debug_builds_only():
+    """The Simulator's pretend rings (`PretendRingLink`) never reach an iPhone or a Release build: the class is
+    compiled only in Debug and never for a device, and the app names it in one place, under the same
+    condition, with the real Bluetooth link in the `#else`."""
+    link = (IOS / "RingKit" / "Sources" / "RingSync" / "PretendRingLink.swift").read_text(encoding="utf-8")
+    code = [line.strip() for line in code_only(link).splitlines() if line.strip()]
+    check(code[0] == "#if DEBUG && (targetEnvironment(simulator) || !os(iOS))" and code[-1] == "#endif",
+          "PretendRingLink.swift is not wholly inside its #if")
+    check(sum(line.startswith("#") for line in code) == 2, "PretendRingLink.swift has another directive")
+    named = {}
+    for path in app_swift_files():
+        text = path.read_text(encoding="utf-8")
+        if IOS / "RingDiary" not in path.parents:   # RingKit itself: only its own file names them
+            check(path.name == "PretendRingLink.swift" or "PretendRing" not in code_only(text),
+                  f"{path.name} names the pretend rings")
+            continue
+        check(not any("PretendRing" in line or "FakeRing" in line for _, line in lines_outside_debug(text)),
+              f"{path.name}: a pretend ring outside #if DEBUG")
+        if "PretendRing" in code_only(text) or "FakeRing" in code_only(text):
+            named[path.name] = code_only(text)
+    model = named.pop("RingSyncModel.swift", "")
+    check(not named, "a pretend ring is named outside RingSyncModel.swift")
+    check(model.count("PretendRing") == 1 and "FakeRing" not in model, "named more than once")
+    check(re.search(r"#if DEBUG && targetEnvironment\(simulator\)\n\s*\n?typealias PhoneLink = PretendRingLink\n"
+                    r"#else\ntypealias PhoneLink = CoreBluetoothLink\n#endif\n", model) is not None,
+          "PhoneLink is not the Bluetooth link outside Debug Simulator builds")
+
+
+def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out():
+    """The Debug Simulator app is an app of its own (Shared.xcconfig, checked by CI with Xcode's own answer). In it no
+    import, restore or backup starts, no folder is read, and nothing goes to Apple Health, the widget or a report. That
+    holds for every launch of it, whatever its launch settings: what one launch stores, the next one reads."""
+    app = IOS / "RingDiary" / "RingDiary"
+    model = code_only((app / "RingSyncModel.swift").read_text(encoding="utf-8"))
+    flag = model[model.index("static var pretendsRings: Bool"):]
+    check(re.match(r"static var pretendsRings: Bool \{\n#if DEBUG && targetEnvironment\(simulator\)\n\s*true\n#else\n\s*false\n#endif\n", flag)
+          is not None, "pretendsRings is not exactly: a Debug Simulator build")
+    own = model[model.index("static func requireOwnBundleID()"):]
+    check(re.match(r"static func requireOwnBundleID\(\) \{\n#if DEBUG && targetEnvironment\(simulator\)\n\s*guard Bundle\.main\.bundleIdentifier"
+                   r"\?\.hasSuffix\([^)]*\) == true else \{\n\s*fatalError\([^\n]*\n\s*\}\n#endif", own) is not None, "requireOwnBundleID")
+    start = code_only((app / "RingDiaryApp.swift").read_text(encoding="utf-8"))
+    start = start[start.index("init() {"):]
+    check(start.index("RingSyncModel.requireOwnBundleID()") < start.index("DeleteAllRun.shared"), "the id is checked after something opened")
+    for opener, work in (("func importFromMac()", "store.importBackup("), ("func restorePhoneBackup(", "store.importPhoneBackup("),
+                         ("func chooseBackupFolder(", "backups.chooseFolder("), ("func backUpNow()", "backups.backUpNow(")):
+        body = model[model.index(opener):]
+        check(body.index("guard !Self.pretendsRings else {") < body.index("start()") < body.index(work), opener)
+    for name, line in (("HealthExport.swift", "writer = available && !RingSyncModel.pretendsRings ? HealthKitWriter() : nil"),
+                       ("WidgetPublisher.swift", "guard !RingSyncModel.pretendsRings || RingSyncModel.demoFile != nil else { return .unchanged }"),
+                       ("DoctorReportPage.swift", "if RingSyncModel.pretendsRings { return false }")):
+        check(line in (app / name).read_text(encoding="utf-8"), f"{name}: {line}")
+    report = code_only((app / "DoctorReportPage.swift").read_text(encoding="utf-8"))
+    for opener in ("func makeFiles()", "func makeDataFiles()"):
+        body = report[report.index(opener):]
+        check(body.index("guard !RingSyncModel.pretendsRings,") < body.index("Self.writing += 1"), opener)
+    # Sample mode publishes its fixed example and nothing else.
+    check("guard !isDemo else { return }" in model[model.index("private func publishWidget()"):][:400], "publishWidget")
+    # The Mac's folder: not picked, not read, and what an earlier build kept is not shown.
+    summary = code_only((app / "SummaryModel.swift").read_text(encoding="utf-8"))
+    made = summary[summary.index("init() {"):summary.index("func usePickedFolder(")]
+    check(made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("bookmarkKey") < made.index("SummaryCache.read()"),
+          "a kept folder or summary is read")
+    picked = summary[summary.index("func usePickedFolder("):]
+    check(picked.index("guard !RingSyncModel.pretendsRings else {") < picked.index("startAccessingSecurityScopedResource"), "a folder is kept")
+    check("guard !isDemo, !RingSyncModel.pretendsRings," in summary[summary.index("func reload("):][:200], "reload")
+    # Pictures start without the pretend ring of another launch.
+    shown = model[model.index("|| Self.demoFile != nil {"):model.index("loadDemoSetup(screen)")]
+    for name in ("ringName", "setupStep", "loggingIsOn", "loggingSummary"):
+        check(f"{name} = nil" in shown, name)
+    keychain = next((IOS / "RingDiary").glob("*/WidgetKeychain.swift")).read_text(encoding="utf-8")
+    check('#if DEBUG && targetEnvironment(simulator)\n        WidgetShare.pretendKeychainService\n#else\n        WidgetShare.keychainService\n#endif' in keychain,
+          "the pretend app's widget reads the ordinary app's entry")
+    steps = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    for name, ids in (("RingDiary Debug", "local.example.ringdiary.pretend group local.example.ringdiary.pretend "),
+                      ("RingWidget Debug", "local.example.ringdiary.pretend.widget group local.example.ringdiary.pretend "),
+                      ("RingDiary Release", "local.example.ringdiary group local.example.ringdiary "),
+                      ("RingWidget Release", "local.example.ringdiary.widget group local.example.ringdiary ")):
+        check(f'test "$(id {name} iphonesimulator)" = "{ids}"\n' in steps, f"ci.yml doesn't ask Xcode for {name}")
+
+
 def _ask_positions(sheet: str):
     """The lines of `sheet`, and the indexes (found in `code_only`, so a commented or quoted copy never
     counts) of the `sample` declaration, the switch, the `#if` that guards it and that `#if`'s `#endif`.

@@ -4,7 +4,7 @@ import Foundation
 /// night and Readiness first, the day puts steps against the person's own pace first, the evening puts the
 /// day's recap and tonight's bedtime first, and the night shows a dim page with no numbers. Every card is
 /// still on the page in every moment, only further down; a past day keeps the one fixed order. Display only:
-/// no score, sync or stored reading changes. Ring tab > Display > "Same order all day" turns it off, on this
+/// no score, sync or stored reading changes. Ring tab > Settings > Display > "Same order all day" turns it off, on this
 /// iPhone only. Rules in docs/SCORES.md "Four moments on Today".
 public enum TodayMoment {
     public enum Moment: String, CaseIterable, Equatable, Sendable {
@@ -14,7 +14,7 @@ public enum TodayMoment {
     /// The switch: on means the page keeps one order all day (as before). Off unless turned on.
     public static let sameOrderKey = "display.same-order-all-day"
     public static let switchTitle = "Same order all day"
-    public static let switchNote = "keeps Today in one order all day. Off, what comes first follows the time of day: last night in the morning, your steps in the day, tonight's bedtime in the evening and a dim page at night."
+    public static let switchNote = "Keeps Today in one order all day. Off, what comes first follows the time of day: last night in the morning, your steps in the day, tonight's bedtime in the evening and a dim page at night."
 
     /// The day starts at 11:00 (the owner asked for it: at 11:15 the page still said "Good morning"; the
     /// wake-up time is never later than 10:00, so the morning is at least an hour long), and the evening at 18:00, the same minute the

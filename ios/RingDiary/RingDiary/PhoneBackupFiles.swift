@@ -2,7 +2,7 @@ import Foundation
 import RingDiaryCore
 import RingKit
 
-/// The folder the person chose for this phone's backups (Ring tab > Your backups), as RingStore's
+/// The folder the person chose for this phone's backups (Ring tab > Settings > Your backups), as RingStore's
 /// `PhoneBackupSave` sees it. Every rule (the folder check, the marker, whose file today's is, the
 /// temporary name and the rename) is in RingStore and tested there; this file only does the file work,
 /// each change through `NSFileCoordinator`, off the main thread. There is no call that removes or

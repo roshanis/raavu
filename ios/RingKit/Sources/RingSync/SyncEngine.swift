@@ -142,6 +142,19 @@ public actor SyncEngine {
         do {
             try await history.syncSessionAsync(at: startedAtWall.minute) { (session: RingSyncSession) async throws -> Void in
                 state.session = session
+                defer {
+                    if let trigger = options.trigger {
+                        let elapsed = self.clock.elapsed - started
+                        let (secs, attos) = elapsed.components
+                        let ms = Int(max(0, secs * 1000 + attos / 1_000_000_000_000_000))
+                        session.telemetry = SyncRunTelemetry(
+                            durationMs: ms,
+                            trigger: trigger,
+                            scope: options.scope.label,
+                            packets: state.packetsReceived
+                        )
+                    }
+                }
                 try await self.connectAndDiscover(state)
                 // An unbound phone may have changed zones while connecting. Do not
                 // project the clock until the link is ready to read the history.
@@ -149,6 +162,9 @@ public actor SyncEngine {
                 do {
                     try await self.requests(options, today: today, state: state, session: session)
                 } catch {
+                    // Even a cancelled closing read can leave a clock rejection
+                    // queued. Count it before the session writes its failure log.
+                    if state.clockWrite != nil { await self.closeLink(state) }
                     // A disconnect must not strand replies already safe to place.
                     try self.flush(state, session: session)
                     throw error
@@ -417,6 +433,9 @@ public actor SyncEngine {
     private func lateClockRejection(_ packet: RingPacket, state: RunState) -> Bool {
         guard packet.isErrorReply, packet.commandID == RingCommandID.setTime,
               state.clockWrite?.outcome == .silent || state.clockWrite?.outcome == .acknowledgedOpen else { return false }
+        // The current request did not accept this packet. Count it with
+        // the clock step even when it was waiting at disconnect.
+        state.packetsReceived += 1
         settleClockWrite(.rejectedLate, state: state)
         invalidate(state)
         if let i = state.steps.lastIndex(where: { if case .setTime = $0.command { return true } else { return false } }) {
@@ -631,6 +650,7 @@ public actor SyncEngine {
             }
         }
 
+        state.packetsReceived += wait.packets.count   // also those of a reply that can't be stored
         // Raw first: whatever arrived is stored before the next request (or before the sync ends).
         let rows = try store(command, packets: wait.packets, sent: stamp.value ?? now, times: times,
                              state: state, session: session, acceptDate: !dateCheck || status == .complete)
@@ -757,7 +777,13 @@ public actor SyncEngine {
             let days = PullDates.activityDays(decoded, ago: ago, receipt: receipt, hint: runRingOffset)
             if acceptDate { try observe(days, ago: ago, reply: reply, state: state, session: session) }
             guard hold else { return recorded?.rows ?? [:] }
-            let at = days.count == 1 ? historyTime(receipt, state) : receipt.wall
+            // An old slot cannot establish today's date, even when its end
+            // is right on the 30-day limit. Use the ring minute for any
+            // batch that can reach that limit, including mixed dates.
+            let couldBeStale = decoded.contains {
+                receipt.wall.minute.minutes(since: $0.start) >= RingIngestor.pastLimitMinutes - RingLabel.maxRingMinutes
+            }
+            let at = days.count == 1 || couldBeStale ? historyTime(receipt, state) : receipt.wall
             return try resolve(reply, at: at, state: state, session: session)
         case .hrLog:
             let minutes = state.dates.observed == nil ? 0 :
@@ -1027,12 +1053,16 @@ public actor SyncEngine {
     }
 }
 
-/// What one sync has gathered so far. Used only inside the engine's actor.
-final class RunState {
+/// What one sync has gathered so far. Thread-safety comes exclusively from `SyncEngine` actor
+/// isolation (`syncSessionAsync` inherits `#isolation`), not from `NSLock` or internal locking;
+/// `@unchecked Sendable` only lets the actor pass `state` into its own `#isolation`-bound closure.
+final class RunState: @unchecked Sendable {
     let mode: GuardMode
     var session: RingSyncSession?
     var steps: [SyncStepReport] = []
     var planned = 0
+    /// Packets that came as replies, for the sync log.
+    var packetsReceived = 0
     var battery: BatteryStatus?
     var settings: [RingSetting] = []
     var settingsDrift: [RingSetting] = []

@@ -10,7 +10,6 @@
 set -euo pipefail
 OUT="${1:-screenshots}"
 mkdir -p "$OUT"
-BUNDLE=local.example.ringdiary   # the Simulator bundle id in ios/RingDiary/Config/Shared.xcconfig
 WORK_TMP=""
 if [ -n "${RUNNER_TEMP:-}" ]; then
   WORK="$RUNNER_TEMP/ring-diary-shots"
@@ -53,6 +52,7 @@ echo "simulator: $UDID"
 xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Debug \
   -destination "id=$UDID" -derivedDataPath "$WORK/dd" CODE_SIGNING_ALLOWED=NO -quiet build
 APP="$WORK/dd/Build/Products/Debug-iphonesimulator/RingDiary.app"
+BUNDLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"   # as this Mac's settings make it
 # The embedded widget first, then the app that holds it, so no nested code is left unsigned.
 codesign --force --sign - "$APP/PlugIns/RingWidget.appex"
 codesign --force --sign - "$APP"
@@ -188,6 +188,20 @@ fi
 # First start, no folder picked yet: the setup screen.
 xcrun simctl ui "$UDID" appearance light
 DEMO="" shot 01-setup
+# Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
+for look in light dark; do
+  xcrun simctl ui "$UDID" appearance "$look"
+  for page in ring lookalikes connecting failed syncing unfinished clock-pending settings-pending synced next-unfinished next-clock-pending next-settings-pending next; do
+    DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
+  done
+done
+xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+for page in ring unfinished synced next-clock-pending next; do
+  DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
+done
+DEMO="" shot 01b-setup-largest
+xcrun simctl ui "$UDID" content_size large
+xcrun simctl ui "$UDID" appearance light
 
 # Sample data for today, inside the app's own container: the Mac's summary (today's, and one from
 # 3 days ago for the "your Mac stopped syncing" note) and a synthetic phone database.
@@ -253,9 +267,18 @@ for look in light dark; do
   # Ring tab
   shot "09-battery-$look" battery           # the ring's status, battery level, drain and time left
   shot "09b-battery-nights-$look" battery-nights   # the battery history: level, the Nights list, drain details
-  shot "11-settings-$look" settings         # the Ring section, filled with made-up values
-  shot "11b-ring-mac-$look" ring-mac        # the Your Mac and About sections of the Ring tab
+  shot "11-ring-section-$look" ring-section  # the Ring section, filled with made-up values
+  shot "11-settings-$look" settings         # the Settings page: Mornings and Notifications
+  shot "11a-settings-display-$look" settings-display   # its Display section, with a note under a switch
+  shot "11g-settings-about-$look" settings-about   # About: the version, its date and what's new
+  xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+  shot "11e-settings-largest-$look" settings
+  shot "11f-ring-section-largest-$look" ring-section
+  shot "11h-settings-about-largest-$look" settings-about
+  xcrun simctl ui "$UDID" content_size large
+  shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
+  shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
   DEMO="$DATA/sample-old.json"
   shot "12-your-mac-$look" mac              # the Mac's summary as a fallback, 3 days old
   # The widget: every state, drawn in the app from made-up samples (WidgetSamples in RingDiaryCore), small

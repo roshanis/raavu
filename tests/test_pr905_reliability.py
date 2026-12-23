@@ -148,7 +148,7 @@ def test_ios_reliability_invariants_in_source():
     assert "if ring.phoneHasData { ring.preferredSource = .ring }" in today
     # Switching or forgetting rings resets device-specific sync state without deleting history.
     assert "resetDeviceSyncState()" in sync_model
-    assert "isSameRing(as: nextPin)" in sync_model
+    assert "trialPins.triesAnotherRing()" in sync_model
     # Battery measurement timestamp is tracked independently and rendered via BatteryReadingDisplay.
     assert "var batteryAt: Date?" in sync_model
     assert "BatteryReadingDisplay.choose(" in ring_screen

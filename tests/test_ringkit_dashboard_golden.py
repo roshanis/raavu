@@ -157,14 +157,14 @@ BATTERY_OVERVIEW_EDGES = {
         {"label": "80%", "rates": [[D + "07:30:00", 3.33]], "estimate": (3.33, 24.0), "warn": False},
     "a pair one second apart: 3600% an hour at its first second":
         {"chart": [[D + "09:00", 79.0], [D + "11:00", 70.0]], "rates": [[D + "09:00:00", 3600.0], [D + "10:00:01", 4.5]],
-         "estimate": (5.0, 14.0), "warn": False},
-    "a midpoint on a half second drops it": {"rates": [[D + "09:30:07", 4.98]], "estimate": (4.98, 17.1)},
+         **NO_ESTIMATE},
+    "a midpoint on a half second drops it": {"rates": [[D + "09:30:07", 4.98]], **NO_ESTIMATE},
     "a midpoint half a second before a new minute stays in the old one":
         {"chart": [[D + "09:00", 90.0], [D + "09:59", 85.0]], "rates": [[D + "09:29:59", 5.0]]},
     "29 min 59 s after a charging reading with an unknown level: no rate":
         {"chart": [[D + "06:30", 99.0], [D + "09:30", 90.0]], "rates": [], **NO_ESTIMATE},
     "30 min 0 s after a charging reading with an unknown level: a rate":
-        {"rates": [[D + "08:00:05", 3.0]], "estimate": (3.0, 30.0), "warn": False},
+        {"rates": [[D + "08:00:05", 3.0]], **NO_ESTIMATE},
     "a reading one second before the window is no chart point, and its drain still counts":
         {"chart": [["2026-04-11T06:00", 84.0]], "label": "84%", "rates": [["2026-04-11T02:59:59", 1.0]], "nights": []},
     "a reading on the window's first second, written to the second, is a chart point":
@@ -210,7 +210,7 @@ BATTERY_OVERVIEW_EDGES = {
     "a known level, then an unknown one to the second, then a sync run: the known level": {"label": "64%"},
     "a known level of 3% in the window: very low on both pages": {"label": "very low", "estimate": None, "warn": True},
     "a one-day window: a reading one second before it and one on its first second":
-        {"chart": [["2026-04-13T00:00", 69.0]], "label": "69%", "rates": [], "estimate": (3600.0, 0.0), "warn": True},
+        {"chart": [["2026-04-13T00:00", 69.0]], "label": "69%", "rates": [], **NO_ESTIMATE},
     "a thirty-day window reaches a recovered row of four weeks ago":
         {"chart": [["2026-03-17T08:15", 91.0], [D + "08:00", 55.0]], "rates": [["2026-03-31T08:07:51", 0.05]], **NO_ESTIMATE},
 }
@@ -306,7 +306,7 @@ def test_battery_overview_cases_with_seconds_show_another_page_by_the_minute():
         else:
             seeded_other += differs
     assert same == make_dashboard_golden.BATTERY_SAME_BY_THE_MINUTE
-    assert len(other) >= 28 and seeded_other >= 40, (len(other), seeded_other)
+    assert len(other) >= 27 and seeded_other >= 40, (len(other), seeded_other)
 
 
 def test_battery_overview_golden_covers_what_the_e2e_database_cannot():
@@ -321,7 +321,7 @@ def test_battery_overview_golden_covers_what_the_e2e_database_cannot():
     # each kind of answer is there more than once
     assert sum(bool(p["battery_rates_s"]) for p in stored) >= 50
     assert sum(any(t[17:] != "00" for t, _ in p["battery_rates_s"]) for p in stored) >= 40
-    assert sum(p["battery_proj"]["rate_pct_per_h"] is not None for p in stored) >= 40
+    assert sum(p["battery_proj"]["rate_pct_per_h"] is not None for p in stored) >= 35
     assert sum(p["battery_proj"]["warn"] for p in stored) >= 30
     assert {n["reason"] for p in stored for n in p["nights"]} == {None, "charging", "rose", "after-charge", "low", "short"}
     assert sum(bool(p["battery"]) and not _rows_in_window(p) for p in stored) >= 10      # the chart from stored samples

@@ -53,20 +53,16 @@ final class HealthKitWriter: HealthWriting, @unchecked Sendable {
 
     /// Deletes every sample of `kind` that this app saved: chosen by their source, this app
     /// (`HKSource.default()`). If that delete fails or finds nothing, the samples are chosen by `knownIDs`
-    /// instead (every identifier in the ledger and every one the window's groups can have).
+    /// instead (every identifier in the ledger and every one the window's groups can have):
+    /// `HealthRemovedByIDOnly.deleteAll`.
     func deleteAllFromThisApp(_ kind: HealthKind, knownIDs: [String]) async throws -> Int {
-        let bySource: Int
-        do {
-            bySource = try await deleteMatching(kind, HKQuery.predicateForObjects(from: HKSource.default()))
-        } catch {
-            return try await delete(syncIDs: knownIDs, kind: kind)
-        }
-        if bySource > 0 { return bySource }
-        return try await delete(syncIDs: knownIDs, kind: kind)
+        try await HealthRemovedByIDOnly.deleteAll(
+            bySource: { try await deleteMatching(kind, HKQuery.predicateForObjects(from: HKSource.default())) },
+            byID: { try await delete(syncIDs: knownIDs, kind: kind) })
     }
 
     /// One delete. Apple does not say what a delete that matches nothing returns; if it is Health's "no
-    /// data" error (`HKError.Code.errorNoData`), it counts as nothing deleted, not as a failure, so a sweep
+    /// data" error (`HKError.Code.errorNoData`), it counts as nothing deleted, not as a failure, so a delete
     /// of identifiers that are not in Health cannot stop every run (check M4).
     private func deleteMatching(_ kind: HealthKind, _ predicate: NSPredicate) async throws -> Int {
         do {

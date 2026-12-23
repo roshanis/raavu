@@ -196,7 +196,7 @@ def test_the_other_charts_have_largest_text_screenshots():
     assert 'screen == "activity" || screen == "day" || screen == "chart-steps"' in scroll
     assert 'if screen.hasPrefix("chart-") {' in scroll   # a second scroll once the cards above are measured
     assert "default: proxy.scrollTo(screen, anchor: .top)" in scroll
-    start = shots.index('content_size accessibility-extra-extra-extra-large')
+    start = shots.rindex('content_size accessibility-extra-extra-extra-large', 0, shots.index('shot "08f-'))
     assert start < shots.index('shot "08f-') < shots.index('content_size large', start)
 
 

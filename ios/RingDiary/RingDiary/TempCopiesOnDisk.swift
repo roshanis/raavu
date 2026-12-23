@@ -16,6 +16,13 @@ enum TempCopiesOnDisk {
         DoctorReportFiles.removeAll()
     }
 
+    /// A name in the temporary folder that holds the person's data: a leftover copy, or the doctor report's
+    /// share folder. Delete all my data checks that none is left.
+    static func isOurs(_ name: String) -> Bool {
+        name == DoctorReportFiles.folder.lastPathComponent
+            || !TempCopies.leftovers(in: [name], prefixes: allPrefixes).isEmpty
+    }
+
     static func removeLeftovers(prefixes: [String]) {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory

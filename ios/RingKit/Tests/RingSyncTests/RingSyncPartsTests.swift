@@ -405,12 +405,32 @@ final class PairedRingPinTests: XCTestCase {
         XCTAssertFalse(RingPin(address: address).isRing(address: nil, peripheralID: id))
     }
 
+    /// A new R09, named as a real one was, is listed when iOS holds it, next to another ring that is paired. Its
+    /// name alone never makes a missed sync count as "another ring held", which would put off the next try.
+    func testANewRingWithTheBrandInItsNameIsListedBesideAPairedOne() {
+        let pairedID = UUID(), unknownID = UUID()
+        let own = RingCandidate(peripheralID: pairedID, address: nil, name: "R09 sample", rssi: 0, pairedToThisPhone: true)
+        let new = RingCandidate(peripheralID: unknownID, address: address, name: "COLMI Ring 2", rssi: -60)
+        XCTAssertEqual(RingCandidate.merged(advertising: [new], paired: [own]), [own, new])
+        for name in ["COLMI Ring 2", "COLMI Ringlight"] {
+            let held = HeldPeripheral(id: unknownID, name: name)
+            XCTAssertEqual(SystemHold.classify(pinID: pairedID, held: [held]), .none, name)
+            XCTAssertEqual(SystemHold.classify(pinID: unknownID, held: [held]), .pinned(unknownID), name)
+        }
+    }
+
     func testOnlyRingNamesAreListedFromTheSystemsLinks() {
         for name in ["R09 sample", "R02", "R10 sample", " R06"] {
             XCTAssertTrue(RingCandidate.looksLikeRing(name: name), name)
+            XCTAssertTrue(RingCandidate.canBeListed(name: name), name)
         }
-        for name in [nil, "", "Headphones", "r09", "R2", "Ring R09"] as [String?] {
+        for name in ["COLMI Ring 2", "COLMI Ring", " COLMI Ring 3 ", "COLMI R10 sample", "COLMI R09"] {
+            XCTAssertFalse(RingCandidate.looksLikeRing(name: name), name)
+            XCTAssertTrue(RingCandidate.canBeListed(name: name), name)
+        }
+        for name in [nil, "", "Headphones", "r09", "R2", "Ring R09", "COLMI", "COLMI P80", "COLMI Watch", "COLMI Ringlight"] as [String?] {
             XCTAssertFalse(RingCandidate.looksLikeRing(name: name), name ?? "nil")
+            XCTAssertFalse(RingCandidate.canBeListed(name: name), name ?? "nil")
         }
     }
 
@@ -448,12 +468,11 @@ final class PairedRingPinTests: XCTestCase {
         XCTAssertEqual(RingPin.choice(paired, current: RingPin(address: address, peripheralID: id)),
                        .pin(RingPin(address: address, peripheralID: id)))
         XCTAssertEqual(RingPin.choice(paired, current: nil), .pin(RingPin(address: nil, peripheralID: id)))
-        // A pin without an address has nothing to lose: no question asked.
-        XCTAssertEqual(RingPin.choice(paired, current: RingPin(address: nil, peripheralID: UUID())),
+        XCTAssertEqual(RingPin.choice(paired, current: RingPin(address: nil, peripheralID: id)),
                        .pin(RingPin(address: nil, peripheralID: id)))
         let advertised = RingCandidate(peripheralID: id, address: otherAddress, name: nil, rssi: -50)
         XCTAssertEqual(RingPin.choice(advertised, current: RingPin(address: address, peripheralID: id)),
-                       .pin(RingPin(address: otherAddress, peripheralID: id)))
+                       .confirm(RingPin(address: otherAddress, peripheralID: id)))
         XCTAssertEqual(RingPin.choice(RingCandidate(peripheralID: id, address: nil, name: nil, rssi: -50), current: nil),
                        .cannotPin)
     }
@@ -466,13 +485,83 @@ final class PairedRingPinTests: XCTestCase {
         let other = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 other", rssi: 0, pairedToThisPhone: true)
         XCTAssertEqual(RingPin.choice(other, current: pinned), .confirm(RingPin(address: nil, peripheralID: other.peripheralID)))
         XCTAssertTrue(RingPin.needsConfirmation(other, current: pinned))
-        // The pinned ring itself, or a ring that advertises its address, needs no question.
+        // The pinned ring itself needs no question; another one does, also when it only advertises.
         let same = RingCandidate(peripheralID: pinned.peripheralID!, address: nil, name: "R09 sample", rssi: 0,
                                  pairedToThisPhone: true)
         XCTAssertFalse(RingPin.needsConfirmation(same, current: pinned))
         let advertising = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "R02", rssi: -50)
-        XCTAssertFalse(RingPin.needsConfirmation(advertising, current: pinned))
+        XCTAssertTrue(RingPin.needsConfirmation(advertising, current: pinned))
+        XCTAssertFalse(RingPin.needsConfirmation(advertising, current: nil))
         XCTAssertFalse(RingPin.needsConfirmation(other, current: nil))
+    }
+
+    /// Two rings with the same name, both paired to this phone, and the chosen one known by its identifier only.
+    func testAnotherPairedRingWithTheSameNameIsMarkedAndAskedAbout() {
+        let mine = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        let other = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        for pin in [RingPin(address: nil, peripheralID: mine.peripheralID), RingPin(address: address, peripheralID: mine.peripheralID)] {
+            for held in [[other], [mine, other], [other, mine]] {
+                let list = RingCandidate.merged(advertising: [], paired: held)
+                XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: pin) }.map(\.peripheralID), [other.peripheralID])
+            }
+            // Also when its advertisement was seen in the same search, so the row has an address.
+            let seen = RingCandidate(peripheralID: other.peripheralID, address: otherAddress, name: nil, rssi: -40)
+            let both = RingCandidate.merged(advertising: [seen], paired: [other])
+            XCTAssertEqual(both.count, 1)
+            XCTAssertEqual(RingPin.choice(both[0], current: pin),
+                           .confirm(RingPin(address: otherAddress, peripheralID: other.peripheralID)))
+        }
+    }
+
+    /// Another paired ring that advertises the chosen ring's address is still another ring for this phone.
+    func testAPairedRingWithTheChosenRingsAddressIsAskedAbout() {
+        let mine = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        let other = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        let seen = RingCandidate(peripheralID: other.peripheralID, address: address, name: nil, rssi: -40)
+        for held in [[other], [mine, other], [other, mine]] {
+            let list = RingCandidate.merged(advertising: [seen], paired: held)
+            let pin = RingPin(address: address, peripheralID: mine.peripheralID)
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: pin) }.map(\.peripheralID), [other.peripheralID])
+            // A pin from an early version, with the address only, shows no paired ring to be the chosen one.
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: RingPin(address: address)) }.count, held.count)
+        }
+        // The chosen ring itself, seen with its own address, needs no question; with another address it does.
+        for (known, asks) in [(address, false), (otherAddress, true)] {
+            let row = RingCandidate(peripheralID: mine.peripheralID, address: address, name: nil, rssi: 0, pairedToThisPhone: true)
+            XCTAssertEqual(RingPin.needsConfirmation(row, current: RingPin(address: known, peripheralID: mine.peripheralID)), asks)
+        }
+    }
+
+    /// Two rings nearby with the same name, neither held by iOS when the list was made. iOS may take one over before
+    /// the tap, so the question can't depend on the paired mark.
+    func testAnotherRingNearbyWithTheSameNameIsAskedAbout() {
+        let mine = RingCandidate(peripheralID: UUID(), address: address, name: "COLMI Ring 2", rssi: -60)
+        let other = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "COLMI Ring 2", rssi: -40)
+        for list in [[mine, other], [other, mine]].map({ RingCandidate.merged(advertising: $0, paired: []) }) {
+            for pin in [RingPin(address: nil, peripheralID: mine.peripheralID), RingPin(address: address, peripheralID: mine.peripheralID)] {
+                XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: pin) }, [other])
+            }
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: RingPin(address: address)) }.count, 2)
+        }
+    }
+
+    /// A ring seen advertising that iOS holds when the list is built stays marked as paired, whatever iOS calls it.
+    func testARingTakenOverDuringTheSearchIsListedAsPaired() {
+        let seen = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "COLMI Ring 2", rssi: -40)
+        let unnamed = RingCandidate(peripheralID: UUID(), address: otherAddress, name: nil, rssi: -40)
+        let pin = RingPin(address: nil, peripheralID: UUID())
+        for (ring, name) in [(seen, "COLMI RING 2"), (seen, nil), (seen, ""), (seen, "  "), (unnamed, nil), (unnamed, "Other")] as [(RingCandidate, String?)] {
+            let paired = RingCandidate.paired(held: [HeldPeripheral(id: ring.peripheralID, name: name)], advertising: [ring], pinID: pin.peripheralID)
+            let list = RingCandidate.merged(advertising: [ring], paired: paired)
+            XCTAssertEqual(list.count, 1)
+            XCTAssertTrue(list[0].pairedToThisPhone)
+            if name?.trimmingCharacters(in: .whitespaces).isEmpty != false { XCTAssertEqual(list[0].name, ring.name) }
+            XCTAssertEqual(RingPin.choice(list[0], current: pin), .confirm(RingPin(address: otherAddress, peripheralID: ring.peripheralID)))
+        }
+        // Not seen advertising: by name, or because it is the chosen ring.
+        let ids = [UUID(), UUID(), pin.peripheralID!]
+        let held = zip(ids, ["Headphones", "R09 one", "Renamed"]).map { HeldPeripheral(id: $0, name: $1) }
+        XCTAssertEqual(RingCandidate.paired(held: held, advertising: [seen], pinID: pin.peripheralID).map(\.peripheralID), Array(ids[1...]))
     }
 
     func testTwoMatchingRingsAreNeverGuessedBetween() {
@@ -573,6 +662,101 @@ final class AsyncSyncSessionTests: XCTestCase {
         XCTAssertFalse(history.database.deletesBlocked)
         XCTAssertEqual(try history.database.rawPackets().count, 6)
         XCTAssertEqual(try history.database.connection.query("SELECT status FROM sync_runs"), [[.text("failed")]])
+    }
+
+    func testEachSyncTriggerFlowsThroughSyncOptionsIntoVersionedNotesJSONWithoutLocationHints() async throws {
+        let cases: [(SyncOptions, SyncTrigger, String)] = [
+            (SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual), .manual, "today"),
+            (SyncOptions.stepsOnly(yesterday: true, trigger: .appOpen), .appOpen, "steps_and_yesterday"),
+            (SyncOptions(scope: .full, readSettings: false, setClock: false, trigger: .background), .background, "full"),
+            (SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .automatic), .automatic, "today"),
+        ]
+        for (options, expectedTrigger, expectedScope) in cases {
+            let h = try SyncHarness(build: .readOnly)
+            let result = await h.run(options)
+            XCTAssertEqual(result.outcome, .complete)
+            let runs = try h.runs()
+            XCTAssertEqual(runs.count, 1)
+            XCTAssertEqual(runs[0].status, "ok")
+            let rawJSON = runs[0].notes
+            XCTAssertFalse(rawJSON.contains("tz_offset"), rawJSON)
+            let obj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+            )
+            XCTAssertEqual(obj["v"] as? Int, 1)
+            XCTAssertEqual(obj["trigger"] as? String, expectedTrigger.rawValue)
+            XCTAssertEqual(obj["scope"] as? String, expectedScope)
+            let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: rawJSON))
+            XCTAssertEqual(telemetry.version, 1)
+            XCTAssertEqual(telemetry.trigger, expectedTrigger)
+            XCTAssertEqual(telemetry.scope, expectedScope)
+            XCTAssertGreaterThan(telemetry.packets, 0)
+            XCTAssertGreaterThanOrEqual(telemetry.durationMs, 0)
+        }
+    }
+
+    func testLegacyOrUnversionedSyncRunNotesDecodeToNil() {
+        for legacy in [
+            "",
+            "plain text error before JSON notes",
+            #"{"hrv": 48, "steps": 12}"#,
+            #"{"duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+            #"{"v": 2, "duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+        ] {
+            XCTAssertNil(SyncRunTelemetry.decode(notesJSON: legacy), legacy)
+        }
+    }
+
+    func testFailedSyncRunPreservesBothErrorAndVersionedTelemetryCleanly() async throws {
+        let h = try SyncHarness(build: .readOnly)
+        h.fake.script(.stress, [])
+        let options = SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual)
+        let result = await h.run(options)
+        XCTAssertEqual(result.outcome, .partial)
+        let runs = try h.runs()
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs[0].status, "failed")
+        let rawJSON = runs[0].notes
+        XCTAssertFalse(rawJSON.contains("tz_offset"), rawJSON)
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(obj["v"] as? Int, 1)
+        let errorText = try XCTUnwrap(obj["error"] as? String)
+        XCTAssertFalse(errorText.isEmpty)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: rawJSON))
+        XCTAssertEqual(telemetry.version, 1)
+        XCTAssertEqual(telemetry.trigger, .manual)
+        XCTAssertEqual(telemetry.scope, "today")
+        XCTAssertGreaterThan(telemetry.packets, 0)
+        // The wait for the reply that never came is in it.
+        XCTAssertGreaterThanOrEqual(telemetry.durationMs, 5_000)
+        XCTAssertLessThanOrEqual(.milliseconds(telemetry.durationMs), h.fake.clock.elapsed)
+    }
+
+    /// No reply at all: the time spent waiting is still said.
+    func testTheDurationOfASyncWithoutAnyReplyIsItsWaiting() async throws {
+        let h = try SyncHarness(build: .readOnly)
+        for _ in 0..<20 { h.fake.script(where: { _ in true }, []) }
+        _ = await h.run(SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual))
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: try h.runs()[0].notes))
+        XCTAssertEqual(telemetry.packets, 0)
+        // Every wait is in it, not only the first: all the time that passed on the fake ring's clock.
+        XCTAssertGreaterThan(telemetry.durationMs, 5_000)
+        XCTAssertEqual(.milliseconds(telemetry.durationMs), h.fake.clock.elapsed)
+    }
+
+    /// A reply that came but could not be stored counts in the log all the same.
+    func testTheLogCountsTheReplyThatCouldNotBeStored() async throws {
+        let options = SyncOptions(scope: .todayOnly, readSettings: false, setClock: false, trigger: .manual)
+        let h = try SyncHarness(build: .readOnly)
+        try h.history.database.connection.execute("""
+            CREATE TRIGGER full BEFORE INSERT ON raw_packets BEGIN SELECT RAISE(ABORT, 'disk full'); END
+            """)
+        let result = await h.run(options)
+        XCTAssertEqual(result.outcome, .failed)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: try h.runs()[0].notes))
+        XCTAssertGreaterThan(telemetry.packets, result.steps.reduce(0) { $0 + $1.packets })
     }
 
     func testNestedNoDeletesCallsKeepTheOuterGuard() async throws {

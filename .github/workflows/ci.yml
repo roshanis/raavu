@@ -119,6 +119,19 @@ jobs:
           unset XCODE_XCCONFIG_FILE
           xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -scheme RingDiary -configuration Release \
             -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: The app with pretend rings is one of its own
+        run: |
+          unset XCODE_XCCONFIG_FILE
+          id() {
+            xcodebuild -project ios/RingDiary/RingDiary.xcodeproj -target "$1" -configuration "$2" -sdk "$3" \
+              -showBuildSettings > "$RUNNER_TEMP/settings"
+            # The id, and the app id the widget's keychain group is made of (RingWidget.entitlements).
+            sed -n 's/^ *PRODUCT_BUNDLE_IDENTIFIER = //p; s/^ *RING_APP_ID = /group /p' "$RUNNER_TEMP/settings" | sort -r | tr '\n' ' '
+          }
+          test "$(id RingDiary Debug iphonesimulator)" = "local.example.ringdiary.pretend group local.example.ringdiary.pretend "
+          test "$(id RingWidget Debug iphonesimulator)" = "local.example.ringdiary.pretend.widget group local.example.ringdiary.pretend "
+          test "$(id RingDiary Release iphonesimulator)" = "local.example.ringdiary group local.example.ringdiary "
+          test "$(id RingWidget Release iphonesimulator)" = "local.example.ringdiary.widget group local.example.ringdiary "
 
   # Screenshots of the iPhone app in the Simulator, with sample data only (never a real ring).
   # Manual only: start the workflow by hand with "screenshots" ticked. The pictures go to a new
@@ -126,7 +139,8 @@ jobs:
   screenshots:
     if: github.event_name == 'workflow_dispatch' && inputs.screenshots
     runs-on: macos-latest
-    timeout-minutes: 30
+    # About 150 pictures. Run 717 ran out of its 30 minutes and saved none.
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -139,8 +153,12 @@ jobs:
             requirements.txt
             requirements-dev.txt
       - run: python -m pip install -r requirements.txt
-      - run: tools/ios_screenshots.sh "$RUNNER_TEMP/shots"
+      - name: Take the pictures
+        timeout-minutes: 50
+        run: tools/ios_screenshots.sh "$RUNNER_TEMP/shots"
+      # Also when some are missing: the step above is red then, and the ones taken can still be looked at.
       - name: Save the pictures on a branch
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/shots"
           git init -q -b shots

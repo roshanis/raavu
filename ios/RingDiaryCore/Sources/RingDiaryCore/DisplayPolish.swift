@@ -22,8 +22,9 @@ public enum UnitSystem: String, CaseIterable, Codable, Sendable {
         system == .us ? .imperial : .metric
     }
 
-    /// What the app shows until the person picks under Ring, Display, Units.
-    public static var phoneDefault: UnitSystem { phone(Locale.current.measurementSystem) }
+    /// What the app shows until the person picks under Ring tab > Settings > Display, Units.
+    /// The updating locale: it is right as soon as the phone's setting has changed, also while the app is open.
+    public static var phoneDefault: UnitSystem { phone(Locale.autoupdatingCurrent.measurementSystem) }
 
     /// The person's pick, or the phone's units when there is none (or it can't be read).
     public static func from(raw: String?, phone: UnitSystem = .phoneDefault) -> UnitSystem {
@@ -46,7 +47,7 @@ public enum DisplayPreferences {
 /// The cover shown in place of the readings while Privacy mode is on.
 public struct PrivacyCover: Equatable, Sendable {
     public let title = "Readings hidden"
-    public let detail = "Privacy mode is on. Turn it off in Ring > Display to see your readings."
+    public let detail = "Privacy mode is on. Turn it off in Ring tab > Settings > Display to see your readings."
     public let symbol = "eye.slash"
     public init() {}
 }

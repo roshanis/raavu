@@ -12,6 +12,14 @@ def test_the_units_are_worked_out_in_one_place_and_no_screen_is_made_again_for_t
     app = texts["RingDiaryApp.swift"]
     assert ".environment(\\.units, UnitSystem.from(raw: pickedUnits, phone: phoneUnits))" in app
     assert "if phoneUnits != .phoneDefault { phoneUnits = .phoneDefault }" in app
+    # Looked at on coming to the front and when the phone says its locale changed, whichever is last.
+    assert app.count("followPhoneUnits()") == 3 and "NSLocale.currentLocaleDidChangeNotification)" in app
+    told = app[app.index("NSLocale.currentLocaleDidChangeNotification)"):]
+    assert (told.index("guard !DeleteAllRun.shared.blocksWork else { return }")
+            < told.index("ClockText.followPhone()") < told.index("ring.refreshWidgetClock(foreground: false)")
+            < told.index("followPhoneUnits()") < told.index("private func"))
+    core = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/DisplayPolish.swift").read_text(encoding="utf-8")
+    assert "phone(Locale.autoupdatingCurrent.measurementSystem)" in core and "Locale.current." not in core
     assert ".id(" not in app
     # An optional: a default kept from the first look would outlive a change on the phone.
     stored = [line.strip() for text in texts.values() for line in text.splitlines() if "AppStorage(UnitSystem.storageKey)" in line]
@@ -19,7 +27,7 @@ def test_the_units_are_worked_out_in_one_place_and_no_screen_is_made_again_for_t
     assert sum(text.count("UnitSystem.from(") for text in texts.values()) == 1
     assert sum(text.count("UnitSystem.phoneDefault") for text in texts.values()) == 1
     readers = {name: text.count("@Environment(\\.units)") for name, text in texts.items() if "@Environment(\\.units)" in text}
-    assert readers == {"DashboardCards.swift": 4, "MetricExplainers.swift": 1, "RingScreen.swift": 1, "TrendsScreen.swift": 2}
+    assert readers == {"DashboardCards.swift": 4, "MetricExplainers.swift": 1, "SettingsPage.swift": 1, "TrendsScreen.swift": 2}
     coverage = texts["TrendsScreen.swift"]
     coverage = coverage[coverage.index("struct DataCoverageCard"):]
     assert "units: unitSystem)" in coverage and "g.cell(id: selectedID)" in coverage
@@ -44,4 +52,6 @@ def test_no_explainer_is_in_celsius_only():
 def test_the_ring_tab_leaves_the_same_room_as_trends_under_its_last_card():
     room = "Space.xxl + Space.xl"
     assert f".padding(.bottom, {room})" in (APP / "TrendsScreen.swift").read_text(encoding="utf-8")
-    assert f".contentMargins(.bottom, {room}, for: .scrollContent)" in (APP / "RingScreen.swift").read_text(encoding="utf-8")
+    assert f".contentMargins(.bottom, {room}, for: .scrollContent)" in (APP / "SettingsPage.swift").read_text(encoding="utf-8")
+    for name in ("RingScreen.swift", "SettingsPage.swift"):
+        assert ".groupedPage()" in (APP / name).read_text(encoding="utf-8"), name

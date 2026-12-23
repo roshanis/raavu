@@ -10,7 +10,12 @@ RING_BUNDLE_ID[sdk=iphonesimulator*] = local.example.ringdiary
 RING_BUNDLE_ID[sdk=iphoneos*] =
 // The widget's target sets RING_BUNDLE_SUFFIX = .widget; the app's stays empty, so its id never changes.
 RING_BUNDLE_SUFFIX =
-PRODUCT_BUNDLE_IDENTIFIER = $(RING_BUNDLE_ID)$(RING_BUNDLE_SUFFIX)
+// A Debug build for the Simulator has pretend rings with made-up readings (PretendRingLink), so it is an app of its
+// own there: its history, settings and ring are never those of a Release build. Empty for every other build.
+RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend
+// The app's id in this build, for the app and for the keychain group that its widget joins (RingWidget.entitlements).
+RING_APP_ID = $(RING_BUNDLE_ID)$(RING_PRETEND_$(CONFIGURATION))
+PRODUCT_BUNDLE_IDENTIFIER = $(RING_APP_ID)$(RING_BUNDLE_SUFFIX)
 DEVELOPMENT_TEAM =
 
 #include? "Local.xcconfig"

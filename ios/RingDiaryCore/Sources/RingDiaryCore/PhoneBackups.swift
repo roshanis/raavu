@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the phone remembers about its backups in the folder its owner chose (Ring tab > Your backups):
+/// What the phone remembers about its backups in the folder its owner chose (Ring tab > Settings > Your backups):
 /// when the last one was saved, when the last try failed, when the folder was chosen, and each copy this
 /// install wrote. Kept as JSON in the app's settings storage. Every field may be missing, so `{}` (or
 /// anything that does not decode) is the state before the first backup.
@@ -159,7 +159,7 @@ public enum PhoneBackupPolicy {
     }
 }
 
-/// Every text of Ring tab > Your backups. Wellness wording only.
+/// Every text of Ring tab > Settings > Your backups. Wellness wording only.
 public enum PhoneBackupWording {
     public static let sectionHeader = "Your backups"
 

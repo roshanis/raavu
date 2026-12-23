@@ -60,7 +60,7 @@ actor PhoneRingStore {
     private var pageCache: [String: DayPage] = [:]
     /// The own sleep need the cached pages were worked out with (`ownNeed`).
     private var pageCacheNeed: Int?
-    /// The sleep need the person set (Ring tab > Your sleep need), or nil for Automatic. `RingSyncModel` sets
+    /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic. `RingSyncModel` sets
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
@@ -93,12 +93,8 @@ actor PhoneRingStore {
     /// sync can write while the phone is locked; SQLite makes its -wal and -shm files in that folder, as
     /// it made its journal file before.
     static func open() throws -> PhoneRingStore {
-        let fm = FileManager.default
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let dir = base.appendingPathComponent("Ring", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                               attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        let file = dir.appendingPathComponent("ring.db")
+        let file = try RingFolder.file("ring.db")
+        if !FileManager.default.fileExists(atPath: file.path) { HealthExportRunner.noteInstall() }
         let history = try RingHistory(path: file.path)
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
@@ -136,6 +132,7 @@ actor PhoneRingStore {
     /// confirmed on (`RingSyncModel.runSync`): then, and only then, the engine may write the settings that
     /// differ from it and reads each back.
     func sync(link: any RingLink, scope: SyncScope, rereadNight: Bool = false, profile: SettingsProfile? = nil,
+              trigger: SyncTrigger,
               progress: @escaping @Sendable (SyncProgress) -> Void) async -> SyncResult? {
         guard !syncing else { return nil }
         syncing = true
@@ -167,10 +164,11 @@ actor PhoneRingStore {
         defer { running.set(nil) }
         let options: SyncOptions
         if case .steps(let yesterday) = scope {
-            options = SyncOptions.stepsOnly(yesterday: yesterday)
+            options = SyncOptions.stepsOnly(yesterday: yesterday, trigger: trigger)
         } else {
             options = SyncOptions(scope: scope, liveOpen: false, readSettings: true, settingsProfile: profile,
-                                  setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight)
+                                  setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight,
+                                  trigger: trigger)
         }
         return await engine.run(options)
     }
@@ -210,10 +208,21 @@ actor PhoneRingStore {
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
 
+    /// True from choosing another ring until its clock has been set.
+    static let clockOtherRingKey = "ringsync.clock-other-ring"
+
+    /// Another ring was chosen: its clock is not known to be set, so the next full sync sets it. The two keys
+    /// above stay: until the clock-set log has an entry, they are all that says which UTC offset the readings
+    /// stored so far were taken in (`ClockSetLog.recording`).
+    static func forgetClockSet() {
+        UserDefaults.standard.set(true, forKey: clockOtherRingKey)
+    }
+
     static func clockPolicy() -> RingClockPolicy {
         let d = UserDefaults.standard
         return RingClockPolicy(lastSetDay: d.string(forKey: clockDayKey),
-                               lastSetOffset: d.object(forKey: clockOffsetKey) as? Int)
+                               lastSetOffset: d.object(forKey: clockOffsetKey) as? Int,
+                               anotherRing: d.bool(forKey: clockOtherRingKey))
     }
 
     /// The zone the ring's clock keeps: the phone's UTC offset at the last clock set written to this ring
@@ -229,7 +238,8 @@ actor PhoneRingStore {
         let d = UserDefaults.standard
         return RingClockMemory(log: d.stringArray(forKey: ClockSetLog.key) ?? [],
                                day: d.string(forKey: clockDayKey), offsetSeconds: d.object(forKey: clockOffsetKey) as? Int,
-                               zoneOpen: RingZoneBinding.isOpen(for: pin, defaults: d))
+                               zoneOpen: RingZoneBinding.isOpen(for: pin, defaults: d),
+                               anotherRing: d.bool(forKey: clockOtherRingKey))
     }
 
     static func saveClockMemory(_ memory: RingClockMemory, pin: RingPin?) {
@@ -238,6 +248,9 @@ actor PhoneRingStore {
         if let day = memory.day { d.set(day, forKey: clockDayKey) } else { d.removeObject(forKey: clockDayKey) }
         if let offset = memory.offsetSeconds { d.set(offset, forKey: clockOffsetKey) }
         else { d.removeObject(forKey: clockOffsetKey) }
+        // A late rejection restores the pre-sync flag along with the old log.
+        if memory.anotherRing { d.set(true, forKey: clockOtherRingKey) }
+        else { d.removeObject(forKey: clockOtherRingKey) }
         RingZoneBinding.save(open: memory.zoneOpen, for: pin, defaults: d)
     }
 
@@ -459,7 +472,7 @@ actor PhoneRingStore {
 
     // MARK: the dashboard
 
-    /// The sleep need kept in the app's settings (Ring tab > Your sleep need), or nil for Automatic.
+    /// The sleep need kept in the app's settings (Ring tab > Settings > Your sleep need), or nil for Automatic.
     nonisolated static func ownSleepNeed(_ defaults: UserDefaults = .standard) -> Int? {
         SleepBalance.ownNeed(defaults.integer(forKey: SleepBalanceWording.ownNeedKey))
     }

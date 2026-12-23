@@ -1,7 +1,7 @@
 import Foundation
 
 // TonightBedtime: the "Tonight's bedtime" line on the Last night card, under Sleep debt and regularity, on
-// today's page only. It is the wake-up time chosen in the Ring tab minus the sleep need that Sleep debt is
+// today's page only. It is the wake-up time chosen in Settings minus the sleep need that Sleep debt is
 // measured against, rounded down to 5 minutes, so the night it leaves on the clock is never shorter than
 // the need. Like every time in the app it is clock time: on the night the clocks go forward an hour, the
 // night it leaves is an hour shorter, in the ring's record and in Sleep debt too (an hour longer when they
@@ -72,7 +72,7 @@ public enum TonightBedtime {
             guard fromNoon(bed) < fromNoon(last) else { return nil }
         }
         let caption = "The \(DashboardWording.shortDuration(needMinutes)) sleep need, counted back from the "
-            + "\(AutoSyncPolicy.clock(wake)) wake-up time in the Ring tab."
+            + "\(AutoSyncPolicy.clock(wake)) wake-up time in Ring tab > Settings."
         return Line(minute: bed, value: AutoSyncPolicy.clock(bed), caption: caption)
     }
 

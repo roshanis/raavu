@@ -252,7 +252,7 @@ public enum OpenSync: Equatable, Sendable {
 ///   22:30 when the 6 hours would carry the next one past 23:30 (`eveningMinute`): the ring hands
 ///   over stress for the current day only, so the evening's stress would otherwise be lost.
 /// - Mornings come first: no automatic sync starts between midnight and the wake time (07:30, or the
-///   wake time the person chose on the Ring tab); one
+///   wake time the person chose in Settings); one
 ///   that would fall in those hours waits for the wake time, so last night is read once it is over.
 /// - A failed try waits `retryAfterFailure` before the next automatic try, and another ring paired to
 ///   this phone waits `retryAfterHold` (the person chooses the right ring first), so the phone never
@@ -751,19 +751,23 @@ extension RingWording {
     /// The ring section's line for the chosen ring when iOS has it paired to this phone: the normal state
     /// once the ring has paired with the phone, as it did with the Mac.
     public static let pairedToThisPhone = "Paired to this iPhone"
-    /// Choose my ring's line for a ring paired to this phone that can't be shown to be the ring chosen
-    /// before (it may be someone else's ring).
-    public static let pairedNotChosenBefore = "Paired to this iPhone · not the ring you chose before"
-    /// The question before such a ring replaces the chosen one.
+    /// Choose my ring's line under a ring: whether it is paired, and whether it is known to be the ring chosen before
+    /// (`chosen`, nil when none was). One that isn't may still be it, so the line doesn't rule that out.
+    public static func candidateNote(paired: Bool, chosen: Bool?) -> String? {
+        let known = chosen.map { $0 ? "the ring you chose before" : "may not be the ring you chose before" }
+        guard paired else { return known.map { $0.prefix(1).uppercased() + $0.dropFirst() } }
+        return [pairedToThisPhone, known].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// The question before a ring that isn't known to be the chosen one replaces it.
     public static let confirmOtherRingTitle = "Use this ring?"
     public static let confirmOtherRing =
-        "This ring is paired to this iPhone, but Raavu can't tell whether it's the ring you chose before. It may be someone else's ring. Choose it only if it's the ring you wear."
+        "Raavu can't tell whether this is the ring you chose before. It may be someone else's ring. Choose it only if it's the ring you wear."
     public static let useThisRing = "Use this ring"
     /// Shown when another ring is paired to this phone and the chosen ring was not reached. The only sync
     /// problem line that mentions Forget: the ring the person chose, paired to this phone, is normal. It
     /// never tells the person to pick the paired ring: that ring may be someone else's.
     public static let anotherRingPaired =
-        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
+        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
     public static let ringNotRecognised =
         "Raavu saw a ring that looks like yours, but this iPhone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then open the Ring tab, tap Choose my ring again and pick yours."
     /// After "Apply logging settings to ring", when the ring's settings did not come back. Nil when the ring
@@ -782,9 +786,9 @@ extension RingWording {
     /// so this is what the phone sees then; the line says so.
     public static let notFound =
         "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
-    public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or Settings > Bluetooth."
+    public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth."
     public static let bluetoothNotAllowed =
-        "Raavu isn't allowed to use Bluetooth. Turn it on in Settings > Raavu > Bluetooth."
+        "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some readings are missing. The rest are saved. The next sync may recover more."
     public static let interrupted = "The sync stopped early. What arrived is saved."
@@ -810,6 +814,33 @@ extension RingWording {
     }
     public static let nothingFound =
         "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
+
+    /// What a tap on a ring changes on it, in the order it happens. Said before the first ring in the list.
+    public static func firstSyncChanges(_ prefs: RingLoggingPreferences) -> [String] {
+        func isOn(_ on: Bool) -> String { on ? "on" : "off" }
+        return [
+            "It sets what the ring records, also overnight: heart rate every \(prefs.hrIntervalMinutes) minutes, daytime stress \(isOn(prefs.stressEnabled)), blood oxygen \(isOn(prefs.spo2Enabled)), HRV on, skin temperature on. If the ring was set differently before, that changes.",
+            "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.",
+        ]
+    }
+    public static let firstConnection = "The first connection can take about 40 seconds."
+
+    /// The Ring tab's text above the rings that were found.
+    public static func tapYourRing(_ prefs: RingLoggingPreferences) -> String {
+        (["When you tap your ring, Raavu connects to it."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
+    }
+
+    /// While the ring that was tapped is being connected to.
+    public static func connecting(to name: String?) -> String {
+        "Connecting to \(candidateName(name))… This can take about 40 seconds. Keep the ring close to the phone."
+    }
+
+    /// The ring that was tapped could not be connected to: it was not saved, and a ring chosen before stays.
+    public static func couldNotConnect(to name: String?, keeping current: String?) -> String {
+        let stays = current.map { " Your ring is still \($0)." } ?? ""
+        return "Raavu couldn't connect to \(candidateName(name)), so it wasn't saved." + stays
+            + " Keep the ring close to the phone, make sure no other phone or computer is connected to it, then look for rings again."
+    }
 
     /// Choose my ring found more than one ring that could be the chosen one: the app does not guess, and
     /// names them all.

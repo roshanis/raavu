@@ -28,11 +28,11 @@ def test_the_cross_review_rule_is_in_both_rule_files():
     assert "only\n  the repository owner may waive a missing review" in agents or "waive a missing review" in agents
 
 
-def test_the_readme_names_what_the_ring_tab_offers():
+def test_the_readme_names_what_settings_offers():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    ring_screen = (ROOT / "ios" / "RingDiary" / "RingDiary" / "RingScreen.swift").read_text(encoding="utf-8")
-    # A section in the Ring tab and its line in the README go together.
+    page = (ROOT / "ios" / "RingDiary" / "RingDiary" / "SettingsPage.swift").read_text(encoding="utf-8")
+    # A section on the Settings page and its line in the README go together.
     for section, words in [("DoctorReportSection()", "report for your doctor"),
                            ("BackupSection(", "phone backups")]:
-        assert section in ring_screen, section
+        assert section in page, section
         assert words in readme, words

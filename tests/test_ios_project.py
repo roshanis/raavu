@@ -29,7 +29,7 @@ WIDGET_ENTITLEMENTS = CONFIG / "RingWidget.entitlements"
 WIDGET_CORE = HERE / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Widget.swift"
 # The widget joins the app's own keychain group: the team id, a dot and the app's bundle id, filled in at build
 # time when a team is set.
-KEYCHAIN_GROUP = {"keychain-access-groups": ["$(AppIdentifierPrefix)$(RING_BUNDLE_ID)"]}
+KEYCHAIN_GROUP = {"keychain-access-groups": ["$(AppIdentifierPrefix)$(RING_APP_ID)"]}
 # Every key the app's entitlements may hold, for every feature. Each feature's own test checks its keys and values.
 APP_ENTITLEMENT_KEYS = {"com.apple.developer.healthkit", "com.apple.developer.healthkit.access"}
 
@@ -132,12 +132,13 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     # the project's INFOPLIST_KEY settings.
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
-                         "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"}
+                         "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
+                         "NSFaceIDUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
-        "only after you turn this on in the Ring tab.")
+        "only after you turn this on in Raavu's settings.")
 
 
 def test_app_entitlements_hold_healthkit():
@@ -200,7 +201,7 @@ def test_widget_entitlements_are_exact():
         **KEYCHAIN_GROUP, "com.apple.developer.default-data-protection": "NSFileProtectionComplete"}
     body = WIDGET_ENTITLEMENTS.read_text()
     assert not re.search(r"\b[A-Z0-9]{10}\b", body), "looks like a team id"
-    assert re.findall(r"\$\([^)]*\)", body) == ["$(AppIdentifierPrefix)", "$(RING_BUNDLE_ID)"]
+    assert re.findall(r"\$\([^)]*\)", body) == ["$(AppIdentifierPrefix)", "$(RING_APP_ID)"]
     assert body.count("$(") == 2
     assert "DEVELOPMENT_TEAM" not in body and "PRODUCT_BUNDLE_IDENTIFIER" not in body
     assert "application-groups" not in body
@@ -250,7 +251,7 @@ def test_widget_target_is_an_embedded_app_extension():
                                                                 ("7A000000000000000000002A", "RingWidget")]
     # The versions match the app's, or Xcode warns that they differ.
     for config in [*_configurations(text, "RingDiary").values(), *_configurations(text, "RingWidget").values()]:
-        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.5.2;" in config
+        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.6.0;" in config
     for config in _configurations(text, "RingWidget").values():
         assert "APPLICATION_EXTENSION_API_ONLY = YES;" in config and "SKIP_INSTALL = YES;" in config
         assert 'INFOPLIST_FILE = "Config/RingWidget-Info.plist";' in config
@@ -301,7 +302,10 @@ def test_widget_bundle_id_is_derived_not_written():
         assert "RING_BUNDLE_SUFFIX" not in config
     shared = SHARED.read_text()
     assert re.search(r"^RING_BUNDLE_SUFFIX =\s*$", shared, re.M)
-    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_BUNDLE_ID\)\$\(RING_BUNDLE_SUFFIX\)\s*$", shared, re.M)
+    assert re.search(r"^RING_APP_ID = \$\(RING_BUNDLE_ID\)\$\(RING_PRETEND_\$\(CONFIGURATION\)\)$", shared, re.M)
+    assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_APP_ID\)\$\(RING_BUNDLE_SUFFIX\)$", shared, re.M)
+    # Only a Debug build for the Simulator gets another id, so its pretend rings never share a real app's data.
+    assert re.findall(r"^RING_PRETEND.*$", shared, re.M) == ["RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend"]
     # The suffix RingDiaryCore names for the widget's id is the one the project adds.
     assert 'public static let extensionSuffix = ".widget"' in WIDGET_CORE.read_text()
 
@@ -487,14 +491,14 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "func choose(_ candidate: RingCandidate, confirmed: Bool = false)",
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)",
                  "func forgetRing()"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head
     # Only these four, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
     # the Simulator's debug file publish.
     assert model.count("publishWidget()") == 7
-    assert "if WidgetPublisher.hiddenWritePending { publishWidget() }" in model
+    assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in model
     assert "func privacyModeChanged() { publishWidget() }" in model
     publisher = _code(APP / "WidgetPublisher.swift")
     # The entry is updated in place and added only when there is none; its protection (readable after the first
@@ -595,7 +599,9 @@ def test_the_debug_widget_file_and_gallery_are_simulator_only():
     assert 'if screen == "widget-file" {' in debug
     assert "WidgetPublisher.publish(WidgetSnapshot.example(now: Date(), calendar: calendar))" in debug
     for path in sorted(APP.glob("*.swift")):
-        if path.name not in ("RingSyncModel.swift", "WidgetPublisher.swift"):
+        if path.name == "DeleteAllRun.swift":   # Delete all my data only removes the entry
+            assert _code(path).count("WidgetPublisher") == _code(path).count("WidgetPublisher.removeForDeletion()") == 1
+        elif path.name not in ("RingSyncModel.swift", "WidgetPublisher.swift"):
             assert "WidgetPublisher" not in _code(path), path.name
     gallery = (APP / "WidgetGallery.swift").read_text()
     code = gallery[gallery.index("#if DEBUG && targetEnvironment(simulator)\n"):]
@@ -654,8 +660,9 @@ def test_the_widget_shares_one_keychain_entry_and_names_no_group():
 
 
 def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
-    # Only the app writes the widget's entry, and only in WidgetPublisher; only WidgetKeychain reads it. Only one
-    # path deletes it: a Privacy mode entry the keychain refused (P2, WidgetWrite), so the old scores never stay.
+    # Only the app writes the widget's entry, and only in WidgetPublisher; only WidgetKeychain reads it. Only two
+    # paths delete it: a Privacy mode entry the keychain refused (P2, WidgetWrite), so the old scores never stay,
+    # and Delete all my data.
     # Nothing puts it in iCloud Keychain, and no query carries its protection. The one other keychain
     # user is BackupKeychain (#128): the backup keys, the only items marked for iCloud Keychain (Roshan's choice,
     # 2026-12-07), added and read there, never updated or deleted.
@@ -667,7 +674,8 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
             assert code.count("SecItemDelete") == 1
             remove = _body(code, "private static func removeEntry() -> Bool")
             assert "SecItemDelete(WidgetKeychain.query as CFDictionary)" in remove
-            assert code.count("removeEntry()") == 2   # its definition and the one Privacy mode use
+            assert code.count("removeEntry()") == 3   # its definition, the Privacy mode use and the deletion
+            assert "removeEntry()" in _body(code, "static func removeForDeletion() -> Bool")
         else:
             assert "SecItemDelete" not in code, name
         assert ("kSecAttrSynchronizable" not in code) == (name != "RingDiary/BackupKeychain.swift"), name
@@ -688,7 +696,7 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
             assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
     keychain = swift["Shared/WidgetKeychain.swift"]
     query = _body(keychain, "static var query: [CFString: Any]")
-    assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: WidgetShare.keychainService,\n"
+    assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: service,\n"
             "         kSecAttrAccount: WidgetShare.keychainAccount]") in query
     read = _body(keychain, "static func read() -> (status: OSStatus, data: Data?)")
     assert "SecItemCopyMatching(match as CFDictionary, &found)" in read
@@ -699,20 +707,39 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
 
 
 def test_the_widget_reloads_once_after_a_launch():
-    # A widget left on the placeholder (its read refused before the first unlock after a restart) catches up the
-    # first time the app comes to the front after a launch, once.
+    # The first unlock and a clock change share a request. A failed hide must be retried before
+    # any request, even on a background launch. PromiseDisplayTests exercises both event orders.
     publisher = _code(APP / "WidgetPublisher.swift")
-    once = _body(publisher, "static func reloadOnceAfterLaunch()")
-    lines = [ln.strip() for ln in once.strip("{}").splitlines() if ln.strip()]
-    assert lines == ["guard !reloadedThisLaunch else { return }", "reloadedThisLaunch = true",
-                     "WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)"]
-    assert "private static var reloadedThisLaunch = false" in publisher
+    assert "private static var refresh = WidgetRefresh()" in publisher
+    update = _body(publisher, "static func update(foreground: Bool")
+    lines = [ln.strip() for ln in update.strip("{}").splitlines() if ln.strip()]
+    assert lines == [
+        "let action = refresh.update(foreground: foreground, hidden: hidden, clockReload: clockReload)",
+        "if action.publish { publish() }",
+        "if action.reload { WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind) }",
+    ]
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("WidgetPublisher.reloadOnceAfterLaunch()") == 1
     active = _body(model, "func appBecameActive()")
-    assert active.index("start()") < active.index("WidgetPublisher.reloadOnceAfterLaunch()") < active.index("Task {")
-    # Plus once after a write, and once after a Privacy mode removal (P2).
+    assert model.count("refreshWidgetClock(foreground: true)") == 1
+    assert active.index("start()") < active.index("refreshWidgetClock(foreground: true)") < active.index("Task {")
+    assert "private var widgetClock = WidgetClock(ClockText.style)" in model
+    follow = _body(model, "func refreshWidgetClock(foreground: Bool)")
+    assert (follow.index("guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }")
+            < follow.index("UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)")
+            < follow.index("let change = widgetClock.now(ClockText.style, hidden: hidden)")
+            < follow.index("WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }")
+            < follow.index("if change.changed { objectWillChange.send() }"))
+    assert model.count("WidgetPublisher.update(") == 1
+    publish = _body(publisher, "static func publish(_ snapshot: WidgetSnapshot)")
+    assert (publish.index("UserDefaults.standard.set(false, forKey: WidgetShare.writtenKey)")
+            < publish.index("if refresh.published(outcome, hidden: snapshot.readingsHidden == true) {")
+            < publish.index("WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)"))
+    # Only update, publish and Delete all my data can request a timeline.
     assert publisher.count("reloadTimelines(") == 3
+    # A deletion that couldn't remove the entry must not have the widget draw it anew.
+    gone = [ln.strip() for ln in _body(publisher, "static func removeForDeletion()").strip("{}").splitlines() if ln.strip()]
+    assert gone == ["guard removeEntry() else { return false }",
+                    "WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)", "return true"]
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():
@@ -826,9 +853,9 @@ def test_no_app_text_reads_like_a_medical_device():
     # Every tab that shows scores or night readings ends with the wellness line.
     for name in ("TodayView.swift", "TrendsScreen.swift"):
         assert "Text(Wording.notMedical)" in (APP / name).read_text(), name
-    # The Ring tab's About card shows RingTabLayout.about, whose last paragraph is the wellness line.
-    assert "ForEach(RingTabLayout.about" in (APP / "RingScreen.swift").read_text()
-    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "RingTabLayout.swift").read_text()
+    # The Settings page's About card shows SettingsLayout.about, whose last paragraph is the wellness line.
+    assert "ForEach(SettingsLayout.about" in (APP / "SettingsPage.swift").read_text()
+    layout = (APP.parents[1] / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "SettingsLayout.swift").read_text()
     assert layout.rstrip().endswith("Wording.notMedical,\n    ]\n}")
 
 
@@ -1041,6 +1068,7 @@ def test_worded_texts_are_shown_with_the_gap():
     owners = {"DashboardCards.swift": {"note", "line", "c"}, "DesignSystem.swift": {"self"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
+              "SetupView.swift": {"self"},
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []
     for folder in (APP, WIDGET_DIR, SHARED_DIR):
@@ -1096,6 +1124,8 @@ def test_trends_says_why_a_sync_did_not_finish():
     assert {name: n for name, n in shown.items() if n} == {
         "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
     assert "if let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
+    # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
+    assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():
@@ -1409,7 +1439,7 @@ def test_the_screenshot_script_picks_the_newest_runtimes_largest_iphone():
         assert _simulator_pick(none) == (1, None, "no available iPhone simulator found")
 
 
-# ---------------------------------------------------------------- the phone's own backups (Ring tab > Your backups)
+# ---------------------------------------------------------------- the phone's own backups (Ring tab > Settings > Your backups)
 
 BACKUP_APP_FILES = ["PhoneBackupFiles.swift", "PhoneBackupModel.swift", "BackupSection.swift"]
 RINGSTORE = HERE / "ios" / "RingKit" / "Sources" / "RingStore"
@@ -1503,9 +1533,9 @@ def test_no_backup_from_the_background():
     assert model.count("PhoneBackupPolicy.backUpNow(") == 1
     assert model.count("backUpNow(store:") == 2
     assert _function(model, "chooseFolder").count("backUpNow(store:") == 1
-    # The folder choice comes only from the Ring tab's folder picker.
+    # The folder choice comes only from the Settings page's folder picker.
     choose = {p.name: _code(p).count("chooseBackupFolder(") for p in sorted(APP.glob("*.swift"))}
-    assert {name: n for name, n in choose.items() if n} == {"RingScreen.swift": 1, "RingSyncModel.swift": 1}
+    assert {name: n for name, n in choose.items() if n} == {"SettingsPage.swift": 1, "RingSyncModel.swift": 1}
     assert "UIApplication.shared.applicationState == .active" in _code(APP / "PhoneBackupModel.swift")
     # A history that can't be used (newer version, can't open): the buttons are off and a backup that can't
     # run says why instead of doing nothing (rules and tests in StoreAvailability, RingDiaryCore).
@@ -1599,7 +1629,7 @@ def test_the_early_warning_notice_is_off_by_default_and_shows_no_numbers():
     assert post.count("defaults.set(") == 1 and "driftSending.finish(added: added)" in post
     refresh = _body(model, "func refreshPhoneSummary() async")
     assert refresh.index("postDriftNoticeIfDue(snap)") < refresh.index("lastPhoneSnapshot = snap")
-    settings = _code(APP / "RingSettingsSection.swift")
+    settings = _code(APP / "SettingsPage.swift")
     assert "Toggle(DriftNotice.switchLabel" in settings and "DriftNotice.footer" in settings
 # ---------------------------------------------------------------- privacy manifests, temporary copies, capped reads
 
@@ -1674,15 +1704,21 @@ def test_small_files_are_read_with_a_size_limit():
 
 
 def test_ring_folder_is_made_in_one_place_for_these_files():
-    # Application Support/Ring and its protection: RingFolder, as PhoneRingStore.open makes it. The Health ledger,
-    # the gesture test's log and the cached summary use it and make no folder of their own.
+    # Application Support/Ring and its protection come from RingFolder alone, so its gate (`DataGate`, shut while
+    # everything is deleted) stops every file the app keeps, ring.db included.
     folder = _code(APP / "RingFolder.swift")
     assert ".applicationSupportDirectory" in folder and 'appendingPathComponent("Ring", isDirectory: true)' in folder
     assert "attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]" in folder
-    for name in ("HealthExportRunner.swift", "GestureTestPage.swift", "SummaryModel.swift"):
-        code = _code(APP / name)
-        assert "RingFolder." in code, name
-        assert "applicationSupportDirectory" not in code and "createDirectory(" not in code, name
+    made = folder[folder.index("static func url() throws"):]
+    assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
+    users = {"HealthExportRunner.swift", "GestureTestPage.swift", "SummaryModel.swift", "PhoneRingStore.swift",
+             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"}
+    for path in APP.rglob("*.swift"):
+        code = _code(path)
+        if path.name in users:
+            assert "RingFolder.file(" in code or "RingFolder.url()" in code, path.name
+        if path.name != "RingFolder.swift":
+            assert "applicationSupportDirectory" not in code and 'Component("Ring"' not in code, path.name
 
 
 def test_the_cached_summary_moves_only_once_a_good_copy_is_in_the_file():
@@ -1703,3 +1739,43 @@ def test_last_night_says_when_its_stages_could_not_be_read():
     assert cards.count("SleepStagesState.of(totals: night.totals).line") == 2
     assert "ForEach(Self.drawnSpans(night.spans))" in cards and "ForEach(night.spans)" not in cards
     assert "SleepStagesState.connectors(spans.map(\\.stage))" in cards
+
+
+def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_timezone_offset():
+    model = _code(APP / "RingSyncModel.swift")
+    store = _code(APP / "PhoneRingStore.swift")
+
+    # Neither RingSyncModel.runSync nor PhoneRingStore.sync may silently default to .unknown.
+    assert "trigger: SyncTrigger)" in model and "trigger: SyncTrigger = .unknown" not in model
+    assert "trigger: SyncTrigger," in store and "trigger: SyncTrigger = .unknown" not in store
+
+    # Manual entry points: Sync now / pull-to-refresh, Apply settings to ring, and deferred Sync now.
+    assert "runSync(userActive: true, trigger: .manual)" in _body(model, "func syncNow()")
+    assert "runSync(userActive: true, profile: desiredLoggingProfile, trigger: .manual)" in _body(
+        model, "func turnOnLogging()"
+    )
+    assert "runSync(userActive: true, trigger: .manual)" in _body(model, "private func endExclusiveUse()")
+
+    # Foreground / app-open entry points.
+    assert "private func syncAsOnOpening(trigger: SyncTrigger = .appOpen)" in model
+    assert "syncAsOnOpening()" in _body(model, "func appBecameActive()")
+    assert "syncAsOnOpening(trigger: .automatic)" in _body(model, "private func endExclusiveUse()")
+    opening = _body(model, "private func syncAsOnOpening(")
+    assert "case .sync: runSync(userActive: true, onOpening: true, trigger: trigger)" in opening
+    assert "case .stepsOnly: runSync(stepsOnly: true, trigger: trigger)" in opening
+    assert "backgroundRefreshArmed = false" in _body(model, "func appBecameActive()")
+
+    # Background app-refresh & pending-connect entry points.
+    assert "backgroundRefreshArmed = true" in _body(model, "func backgroundRefresh() async")
+    helper = _body(model, "static func pendingConnectTrigger(")
+    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .automatic" in helper
+    came_in = _body(model, "func ringCameIntoRange()")
+    assert "Self.pendingConnectTrigger(" in came_in and "runSync(trigger: trigger)" in came_in
+
+    # PhoneRingStore forwards trigger into both SyncOptions paths and stores no timezone offset.
+    run_sync = _body(model, "private func runSync(")
+    assert "trigger: trigger)" in run_sync
+    store_sync = _body(store, "func sync(link: any RingLink")
+    assert "SyncOptions.stepsOnly(yesterday: yesterday, trigger: trigger)" in store_sync
+    assert "trigger: trigger)" in store_sync
+    assert "tzOffsetMinutes" not in store_sync and "secondsFromGMT" not in store_sync

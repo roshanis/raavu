@@ -37,17 +37,17 @@ final class TonightBedtimeTests: XCTestCase {
         let usual = line(need: 457, debt: 95)
         XCTAssertEqual(usual, TonightBedtime.Line(
             minute: 23 * 60 + 50, value: "23:50",
-            caption: "The \(gapped("7 h 37 m")) sleep need, counted back from the 07:30 wake-up time in the Ring tab."))
+            caption: "The \(gapped("7 h 37 m")) sleep need, counted back from the 07:30 wake-up time in Ring tab > Settings."))
         // What VoiceOver reads after the title.
         XCTAssertEqual(usual?.accessibilityValue,
-                       "23:50. The \(gapped("7 h 37 m")) sleep need, counted back from the 07:30 wake-up time in the Ring tab.")
+                       "23:50. The \(gapped("7 h 37 m")) sleep need, counted back from the 07:30 wake-up time in Ring tab > Settings.")
         // The 8 h default reads the same way: the need is the one Sleep debt above it uses.
         let start = line(wake: 390, need: 480, debt: 0)
         XCTAssertEqual(start?.value, "22:30")
-        XCTAssertEqual(start?.caption, "The \(gapped("8 h")) sleep need, counted back from the 06:30 wake-up time in the Ring tab.")
+        XCTAssertEqual(start?.caption, "The \(gapped("8 h")) sleep need, counted back from the 06:30 wake-up time in Ring tab > Settings.")
         // A need held at the 7 h floor: no word about anyone's usual night.
         XCTAssertEqual(line(need: 420)?.caption,
-                       "The \(gapped("7 h")) sleep need, counted back from the 07:30 wake-up time in the Ring tab.")
+                       "The \(gapped("7 h")) sleep need, counted back from the 07:30 wake-up time in Ring tab > Settings.")
     }
 
     /// Debt does not move it: long nights do not pay debt back, so there is no "payback" to add.
@@ -71,7 +71,7 @@ final class TonightBedtimeTests: XCTestCase {
         // A wake minute outside the day is read on the clock (the app passes 05:00 to 10:00 only).
         XCTAssertEqual(line(wake: 450 + 1440), line())
         XCTAssertEqual(line(wake: -30)?.caption,
-                       "The \(gapped("8 h")) sleep need, counted back from the 23:30 wake-up time in the Ring tab.")
+                       "The \(gapped("8 h")) sleep need, counted back from the 23:30 wake-up time in Ring tab > Settings.")
     }
 
     /// Never a second bedtime that points another way from the note, the Sleep card or Sleep debt.

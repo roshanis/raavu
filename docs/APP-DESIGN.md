@@ -502,7 +502,8 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
 - Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
-  (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac` and `ring-backups` select the Ring tab
+  (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
+  (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page)
   (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
 ### P3. Today, above the fold (02)
@@ -517,7 +518,7 @@ In order, from the top:
    app expiry moves (4.8).
 
 **App expiry:** when `AppExpiry` reports 2 days or fewer left, show a `Banner` at the top of Today with
-`clock.badge.exclamationmark` and the existing `AppExpiry.message` text. Otherwise the message appears only in the Ring tab.
+`clock.badge.exclamationmark` and the existing `AppExpiry.message` text. Otherwise the message appears only in Settings > About.
 
 ### P4. Through the day (07): keep it, make it better
 Keep: one card, three modules (Stress, HRV, Skin temperature), a shared 00:00–24:00 axis, "latest …" values on the right, one
@@ -617,6 +618,8 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
 PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair (3.7) runs per chart.
 
 ### P8. Ring tab (09, 10, 11)
+**Since 0.6.0** items 4 to 6 below, and Apple Health, Display and the backups, are on the Settings page (`SettingsPage`), opened by a "Settings" button with a gear at the top of the tab. Its order is `SettingsLayout.Part`; a note sits under the switch it is about (`settingNote`).
+
 `RingScreen`: an inset-grouped `List` with `.scrollContentBackground(.hidden)` on `Surface.page`. Change only view code: every
 `Button` keeps its existing action call (`findRing`, `choose`, `syncNow`, `importFromMac` and the rest).
 
@@ -644,7 +647,7 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
 4. **Reminders**: the toggle label becomes "Morning reminder", with the footer "At 08:30 if last night hasn't synced." (wording only).
 5. **Your Mac**: import history, the backups folder, and the Mac's summary source. The import result's row counts move into a "Details"
    disclosure. The visible line is the existing first line, without the file name, if `RingWording` already has a short form. Otherwise leave it.
-6. **About**: app expiry (`AppExpiry.message`), the "simple documented estimates" line, `Wording.notMedical`.
+6. **About**: since 0.6.0 first the version and build, the release date and "What's new" (`ReleaseRows`, words in `ReleaseNotes`); then app expiry (`AppExpiry.message`), the "simple documented estimates" line, `Wording.notMedical`.
 
 ### P9. Your Mac (12)
 - Score cards: `ScoreHero` from the Mac summary's three scores (the same component, so both sources look the same). Then one compact card

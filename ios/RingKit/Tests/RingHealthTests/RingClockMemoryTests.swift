@@ -36,6 +36,17 @@ final class RingClockMemoryTests: XCTestCase {
         XCTAssertNil(after(unanswered).applying(wall: later, offset: west, kept: unanswered).ringOffsetSeconds)
     }
 
+    func testAnotherRingIsClearedOnlyByAKeptSet() {
+        let before = RingClockMemory(log: ["old"], day: "2026-11-11", offsetSeconds: west, anotherRing: true)
+        XCTAssertNil(before.ringOffsetSeconds)
+        for outcome in [unanswered, rejected, silent, taken] {
+            let after = before.applying(wall: wall, offset: west, kept: outcome)
+            XCTAssertEqual(after.anotherRing, !outcome.took)
+            XCTAssertEqual(after.ringOffsetSeconds, outcome.took && outcome.sure ? west : nil)
+            if !outcome.took { XCTAssertEqual(after.log, before.log) }
+        }
+    }
+
     /// Even a same-zone write is uncertain until the closing read succeeds.
     func testAnUnansweredSetInTheSameZoneLeavesItOpen() {
         let before = RingClockMemory(day: "2026-11-09", offsetSeconds: west)

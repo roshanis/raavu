@@ -308,6 +308,7 @@ BATTERY_CASES = [
 # a level, or an order that the database fixes anyway. Every other hand-made case with seconds must
 # change then (tests/test_ringkit_dashboard_golden.py), so it fails for a reader that drops the seconds.
 BATTERY_SAME_BY_THE_MINUTE = {
+    "a one-day window: a reading one second before it and one on its first second",
     "the first second of now's minute is kept",
     "the same instant written to the minute and to the second",
     "the last reading in the window has an unknown level: the label keeps the last known level",

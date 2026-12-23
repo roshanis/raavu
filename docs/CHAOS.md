@@ -159,13 +159,14 @@ and an afternoon retry. The interrupted closing read test checks the noon slot t
 Health clock map. `PhoneSyncTests` checks that a due clock still leaves a missing night on the
 45-minute gap and three-try limit. No test connects to a ring or writes to Apple Health.
 
-**Known gap: a slot dated years back is saved.** A slot dated 2099 is left out (ingest already drops
-anything more than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage
-first). A slot dated 2001 is saved: ingest has no past-date limit yet. PR 136 adds one (30 days);
-until it lands, `test_pastDateSlot_…_knownGap` checks the packet reaches raw storage and then skips,
-and the loop does not send past dates. An earlier version of this page said neither date was saved:
-the test then put both odd packets where the first one ended the reply, so the 2001 packet never
-reached ingest (found in Codex's review).
+**Stale past dates are quarantined too.** A slot dated 2099 is left out (ingest drops anything more
+than a day in the future, and `test_futureDateSlot_…` checks it reaches raw storage first). A slot
+dated 2001 (or any reading or night ending more than 30 days before the reply arrived) is excluded
+from `samples` and `sleep_sessions` and quarantined in `past_samples` and `past_sleep` (`why = 'stale'`),
+while the raw reply is kept verbatim (`test_pastDateSlot_reachesRawStorage_andIsQuarantined`, and
+`.pastDate` runs in `ChaosTrouble.activeFaults`). An earlier version of this page said neither date
+was saved before the 30-day limit existed: the test had put both odd packets where the first one
+ended the reply, so the 2001 packet never reached ingest (found in Codex's review).
 
 After the fixes, runs of 40 rounds (seed 20261215), 400 rounds (seed 7) and 2,000 rounds (seed 99),
 2,440 rounds in all, each with 2 to 6 troubled syncs, then 300 rounds (seed 11) and 2,000 rounds

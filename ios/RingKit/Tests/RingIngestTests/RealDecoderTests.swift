@@ -49,6 +49,140 @@ final class RealDecoderTests: XCTestCase {
                                               at: at) { $0 }, [at, at.adding(minutes: 1440)!])
     }
 
+    func testDelayedSyncAfterTenDaysKeepsReadingsAndOvernightSleepOnScreen() throws {
+        let store = try RingDatabase.inMemory()
+        let ingestor = RingIngestor(store: store)
+        // Steps 10 days before `at` (2026-06-04T08:00) and today (2026-06-14T08:00).
+        let steps = [uart(0x43, 0xF0, 1, 0),
+                     uart(0x43, 0x26, 0x06, 0x04, 32, 0, 2, 7, 0, 0x2C, 0x01, 0xFA, 0x00),
+                     uart(0x43, 0x26, 0x06, 0x14, 32, 1, 2, 7, 0, 0x2C, 0x01, 0xFA, 0x00)]
+        XCTAssertEqual(try ingestor.record(label: "steps:0", packets: steps, at: at).rows, ["steps": 2])
+        XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'steps' ORDER BY ts"),
+                       [[.text("2026-06-04T08:00")], [.text("2026-06-14T08:00")]])
+        // Overnight V2 sleep 10 days ago crossing midnight (2026-06-03T23:30 -> 2026-06-04T07:30).
+        let sleep10d = frame(0x27, [1, 10, 8, 0x82, 0x05, 0xC2, 0x01, 2, 240, 3, 240])
+        XCTAssertEqual(try ingestor.record(label: "big:sleep", packets: [sleep10d], at: at).rows, ["sleep_sessions": 1])
+        XCTAssertEqual(try store.connection.query("SELECT start, end FROM sleep_sessions"),
+                       [[.text("2026-06-03T23:30"), .text("2026-06-04T07:30")]])
+        XCTAssertEqual(try store.connection.query("SELECT COUNT(*) FROM past_samples"), [[.integer(0)]])
+        XCTAssertEqual(try store.connection.query("SELECT COUNT(*) FROM past_sleep"), [[.integer(0)]])
+    }
+
+    func testOvernightSleepCrossingThirtyDayCutoffStaysWholeWhenEndIsInsideWindow() throws {
+        let store = try RingDatabase.inMemory()
+        let ingestor = RingIngestor(store: store)
+        // `at` is 2026-06-14T07:45, so `at - 30d` is 2026-05-15T07:45.
+        // Session 1 (daysAgo = 30): 2026-05-14T23:30 -> 2026-05-15T08:00 (start < cutoff, end >= cutoff -> kept).
+        let crossing = frame(0x27, [1, 30, 10, 0x82, 0x05, 0xE0, 0x01, 2, 250, 3, 250, 2, 10])
+        XCTAssertEqual(try ingestor.record(label: "big:sleep", packets: [crossing], at: at).rows, ["sleep_sessions": 1])
+        XCTAssertEqual(try store.connection.query("SELECT start, end FROM sleep_sessions"),
+                       [[.text("2026-05-14T23:30"), .text("2026-05-15T08:00")]])
+        XCTAssertEqual(try store.connection.query("SELECT COUNT(*) FROM past_sleep"), [[.integer(0)]])
+
+        // Session 2 (daysAgo = 31): 2026-05-13T23:30 -> 2026-05-14T07:30 (end < cutoff -> quarantined in past_sleep).
+        let older = frame(0x27, [1, 31, 8, 0x82, 0x05, 0xC2, 0x01, 2, 240, 3, 240])
+        XCTAssertEqual(try ingestor.record(label: "big:sleep", packets: [older], at: at).rows, ["sleep_sessions": 0])
+        XCTAssertEqual(try store.connection.query("SELECT start, end FROM sleep_sessions"),
+                       [[.text("2026-05-14T23:30"), .text("2026-05-15T08:00")]])
+        XCTAssertEqual(try store.connection.query("SELECT start, end, why FROM past_sleep"),
+                       [[.text("2026-05-13T23:30"), .text("2026-05-14T07:30"), .text("stale")]])
+    }
+
+    /// The 07:45 slot of 15 May ends at 08:00, against 30 days before a reply of 14 June.
+    func testASlotIsTooOldOnlyOnceItsEndIs() throws {
+        for (late, kept) in [(-14, true), (0, true), (1, false)] {
+            let store = try RingDatabase.inMemory()
+            let ingestor = RingIngestor(store: store)
+            let packets = [uart(0x43, 0xF0, 1, 0), uart(0x43, 0x26, 0x05, 0x15, 31, 0, 1, 7, 0, 0x2C, 0x01, 0xFA, 0x00)]
+            XCTAssertEqual(try ingestor.record(label: "steps:0", packets: packets, at: at.adding(minutes: 15 + late)!).rows,
+                           ["steps": kept ? 1 : 0], "\(late)")
+            for _ in 0..<2 {
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'steps'").count, kept ? 1 : 0)
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM past_samples WHERE kind = 'steps'").count, kept ? 0 : 1)
+                _ = try ingestor.reparse()
+            }
+        }
+    }
+
+    /// 0 steps is a reading, also from a ring with a wrong clock. Calories are missing, not zero, without the header.
+    func testAStaleSlotWithNoStepsIsSetAsideToo() throws {
+        let slot = uart(0x43, 0x00, 0x01, 0x01, 32, 0, 1, 0, 0, 0, 0, 0, 0)
+        for (packets, kinds) in [([uart(0x43, 0xF0, 1, 0), slot], ["calories", "distance", "steps"]),
+                                 ([slot], ["distance", "steps"])] {
+            let store = try RingDatabase.inMemory()
+            let ingestor = RingIngestor(store: store)
+            XCTAssertEqual(try ingestor.record(label: "steps:0", packets: packets, at: at).rows, ["steps": 0])
+            let expected = kinds.map { [SQLValue.text($0), .text("2000-01-01T08:00"), .real(0), .text("stale")] }
+            for _ in 0..<2 {
+                XCTAssertEqual(try store.connection.query("SELECT kind, ts, value, why FROM past_samples ORDER BY kind"),
+                               expected)
+                XCTAssertEqual(try store.connection.query("SELECT ts FROM samples").count, 0)
+                _ = try ingestor.reparse()
+            }
+        }
+    }
+
+    func testStaleYear2000And255DayReadingsAreQuarantinedToPastTablesAndPreservedAcrossReparse() throws {
+        let store = try RingDatabase.inMemory()
+        let ingestor = RingIngestor(store: store)
+        // 2026-06-14T08:00 (valid), 2000-01-01T08:00 (dead-battery clock reset), and 2026-05-15T07:45 (it starts exactly 30 days before).
+        let steps = [uart(0x43, 0xF0, 1, 0),
+                     uart(0x43, 0x26, 0x06, 0x14, 32, 0, 3, 7, 0, 0x2C, 0x01, 0xFA, 0x00),
+                     uart(0x43, 0x00, 0x01, 0x01, 32, 1, 3, 7, 0, 0x2C, 0x01, 0xFA, 0x00),
+                     uart(0x43, 0x26, 0x05, 0x15, 31, 2, 3, 7, 0, 0x2C, 0x01, 0xFA, 0x00)]
+        XCTAssertEqual(try ingestor.record(label: "steps:0", packets: steps, at: at).rows, ["steps": 2])
+        let expectedSteps: [[SQLValue]] = [[.text("2026-05-15T07:45")], [.text("2026-06-14T08:00")]]
+        XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'steps' ORDER BY ts"),
+                       expectedSteps)
+
+        // Corrupt 0xFF (255-day) SpO2 and sleep frames: excluded from active tables, quarantined in past tables.
+        var spo2Payload: [UInt8] = [0xFF] + [UInt8](repeating: 0, count: 48)
+        spo2Payload[1] = 98; spo2Payload[2] = 98
+        let spo2 = frame(0x2A, spo2Payload)
+        XCTAssertEqual(try ingestor.record(label: "big:spo2", packets: [spo2], at: at).rows, ["spo2": 0])
+        XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'spo2'").count, 0)
+
+        let staleSleep = frame(0x27, [1, 0xFF, 8, 0x82, 0x05, 0xC2, 0x01, 2, 240, 3, 240])
+        XCTAssertEqual(try ingestor.record(label: "big:sleep", packets: [staleSleep], at: at).rows, ["sleep_sessions": 0])
+        XCTAssertEqual(try store.connection.query("SELECT start FROM sleep_sessions").count, 0)
+
+        let expectedPastSamples: [[SQLValue]] = [
+            [.text("calories"), .text("2000-01-01T08:00"), .real(7), .text("stale")],
+            [.text("distance"), .text("2000-01-01T08:00"), .real(250), .text("stale")],
+            [.text("spo2"), .text("2025-10-02T00:00"), .real(98), .text("stale")],
+            [.text("steps"), .text("2000-01-01T08:00"), .real(300), .text("stale")],
+        ]
+        let expectedPastSleep: [[SQLValue]] = [
+            [.text("2025-10-01T23:30"), .text("2025-10-02T07:30"), .text("stale")],
+        ]
+        XCTAssertEqual(try store.connection.query("SELECT kind, ts, value, why FROM past_samples ORDER BY kind, ts"),
+                       expectedPastSamples)
+        XCTAssertEqual(try store.connection.query("SELECT start, end, why FROM past_sleep ORDER BY start"),
+                       expectedPastSleep)
+        let expectedRawCount = steps.count + 2
+        XCTAssertEqual(try store.connection.query("SELECT id FROM raw_packets").count, expectedRawCount)
+
+        // Re-parse preserves active tables, past tables, and raw_packets identically.
+        let result = try ingestor.reparse()
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(try store.connection.query("SELECT ts FROM samples WHERE kind = 'steps' ORDER BY ts"),
+                       expectedSteps)
+        XCTAssertEqual(try store.connection.query("SELECT start FROM sleep_sessions").count, 0)
+        XCTAssertEqual(try store.connection.query("SELECT kind, ts, value, why FROM past_samples ORDER BY kind, ts"),
+                       expectedPastSamples)
+        XCTAssertEqual(try store.connection.query("SELECT start, end, why FROM past_sleep ORDER BY start"),
+                       expectedPastSleep)
+        XCTAssertEqual(try store.connection.query("SELECT id FROM raw_packets").count, expectedRawCount)
+
+        // Exact boundary checks for inClockWindow: -30d and +1d stay; -30d-1m and +1d+1m drop.
+        let exactPast = at.adding(minutes: -RingIngestor.pastLimitMinutes)!
+        let tooOld = exactPast.adding(minutes: -1)!
+        let exactFuture = at.adding(minutes: RingIngestor.futureLimitMinutes)!
+        let tooNew = exactFuture.adding(minutes: 1)!
+        XCTAssertEqual(RingIngestor.inClockWindow([tooOld, exactPast, at, exactFuture, tooNew], at: at) { $0 },
+                       [exactPast, at, exactFuture])
+    }
+
     func testDefaultIngestorUsesTheRealDecoders() throws {
         let store = try RingDatabase.inMemory()
         let ingestor = RingIngestor(store: store)

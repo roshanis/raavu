@@ -61,7 +61,7 @@ final class LinkWaits: @unchecked Sendable {
 
     /// Takes the waiter out of `slot`, for the callback that resumes it. Nil when the slot is empty or holds
     /// a waiter of another type.
-    func take<T>(_ slot: LinkWaitSlot) -> OneShot<T>? {
+    func take<T: Sendable>(_ slot: LinkWaitSlot) -> OneShot<T>? {
         guard let waiter = slots.removeValue(forKey: slot) else { return nil }
         return waiter as? OneShot<T>
     }
@@ -86,18 +86,20 @@ final class LinkWaits: @unchecked Sendable {
     ///
     /// With `cancellable: false` the wait ignores task cancellation: `start` runs even when the task is
     /// already cancelled, and only the callback or the timeout ends the wait. Letting the ring go uses it.
-    func perform<T>(timeout: Duration, onTimeout: Result<T, Error>, cancellable: Bool = true,
-                    _ start: @escaping (OneShot<T>) -> Void,
-                    cleanup: @escaping () -> Void = {}) async throws -> T {
+    func perform<T: Sendable>(timeout: Duration, onTimeout: Result<T, Error>, cancellable: Bool = true,
+                              _ start: @escaping @Sendable (OneShot<T>) -> Void,
+                              cleanup: @escaping @Sendable () -> Void = {}) async throws -> T {
         let shot = OneShot<T>()
-        let wait = { () async throws -> T in
+        let wait: @Sendable () async throws -> T = {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
                 self.queue.async {
                     shot.install(continuation)
                     if shot.isDone { return }
-                    self.queue.asyncAfter(deadline: .now() + LinkWaits.interval(timeout)) {
-                        self.end(shot, with: onTimeout, cleanup: cleanup)
-                    }
+                    let deadline = DispatchTime.now() + LinkWaits.interval(timeout)
+                    let action = TimeoutAction { self.end(shot, with: onTimeout, cleanup: cleanup) }
+                    let timer = DispatchWorkItem { action.run() }
+                    shot.attachTimer(timer, action: action)
+                    self.queue.asyncAfter(deadline: deadline, execute: timer)
                     start(shot)
                 }
             }
@@ -111,7 +113,7 @@ final class LinkWaits: @unchecked Sendable {
     }
 
     /// Ends a wait that its callback has not ended: cleanup, empty its slot, resume it. On the queue.
-    private func end<T>(_ shot: OneShot<T>, with result: Result<T, Error>, cleanup: () -> Void) {
+    private func end<T: Sendable>(_ shot: OneShot<T>, with result: Result<T, Error>, cleanup: () -> Void) {
         guard !shot.isDone else { return }
         cleanup()
         release(shot)
@@ -125,12 +127,33 @@ final class LinkWaits: @unchecked Sendable {
     }
 }
 
+/// What a wait does when its time is up. Dispatch keeps a cancelled work item, and all it holds, until its
+/// deadline; so the item holds only this, and ending the wait early empties it. Used on the link's queue only.
+final class TimeoutAction: @unchecked Sendable {
+    private var body: (() -> Void)?
+    init(_ body: @escaping () -> Void) { self.body = body }
+    func run() { body?() }
+    func forget() { body = nil }
+}
+
 /// A continuation that is resumed at most once, from the link's queue. A result that comes before the
 /// continuation is installed (a cancel racing the start) is kept and delivered on install.
-final class OneShot<T>: LinkWaiter, @unchecked Sendable {
+final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
     private var continuation: CheckedContinuation<T, Error>?
     private var stored: Result<T, Error>?
+    private var timer: DispatchWorkItem?
+    private var timeout: TimeoutAction?
     private(set) var isDone = false
+
+    func attachTimer(_ workItem: DispatchWorkItem, action: TimeoutAction? = nil) {
+        if isDone {
+            workItem.cancel()
+            action?.forget()
+        } else {
+            timer = workItem
+            timeout = action
+        }
+    }
 
     func install(_ continuation: CheckedContinuation<T, Error>) {
         if let stored {
@@ -144,6 +167,10 @@ final class OneShot<T>: LinkWaiter, @unchecked Sendable {
     func resume(_ result: Result<T, Error>) {
         guard !isDone else { return }
         isDone = true
+        timer?.cancel()
+        timer = nil
+        timeout?.forget()
+        timeout = nil
         if let continuation {
             self.continuation = nil
             continuation.resume(with: result)

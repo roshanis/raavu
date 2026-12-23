@@ -3,10 +3,30 @@ import RingKit
 import RingSync
 import SwiftUI
 
-/// The Ring tab's settings: choosing the ring (Choose my ring), Ring nearby, the wake time, the morning reminder and the Monday notification of
-/// the weekly summary. Rings are listed by name only; a
-/// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal, unless it can't
-/// be shown to be the ring chosen before: then it is marked so, and choosing it asks first. Only the
+/// A ring in the list, by name: on the Ring tab and in the first setup.
+struct RingCandidateLabel: View {
+    @EnvironmentObject var ring: RingSyncModel
+    let candidate: RingCandidate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
+                .foregroundStyle(ring.mustBeAlone(candidate) ? Ink.secondary : Ink.primary)
+            if let line = RingWording.candidateNote(paired: candidate.pairedToThisPhone, chosen: ring.isChosenRing(candidate)) { note(line) }
+            if ring.mustBeAlone(candidate) { note(FirstSetup.looksTheSame) }
+            if let line = FirstSetup.modelNote(candidate.name) { note(line) }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(Ink.secondary)
+    }
+}
+
+/// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
+/// Rings are listed by name only; a
+/// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal. Once a ring is chosen,
+/// each row says whether it is that ring; one that may not be is asked about first. Only the
 /// views changed in the design pass: every button calls the same RingSyncModel action as before.
 struct RingSettingsSection: View {
     @EnvironmentObject var ring: RingSyncModel
@@ -61,25 +81,39 @@ struct RingSettingsSection: View {
             if ring.isFinding {
                 HStack(spacing: Space.s) {
                     ProgressView()
-                    Text("Looking for rings…").foregroundStyle(Ink.secondary)
+                    if let tapped = ring.connectingTo {
+                        Text(RingWording.connecting(to: tapped.name)).foregroundStyle(Ink.secondary)
+                    } else {
+                        Text("Looking for rings…").foregroundStyle(Ink.secondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            // Above the first ring, so it is read before one can be tapped, by eye and with VoiceOver.
+            if !ring.candidates.isEmpty && ring.connectingTo == nil {
+                Text(RingWording.tapYourRing(ring.loggingPrefs))
+                    .font(.footnote)
+                    .foregroundStyle(Ink.secondary)
+                if ring.candidates.contains(where: { ring.mustBeAlone($0) }) {
+                    Text(FirstSetup.sameNamesNote)
+                        .font(.footnote)
+                        .foregroundStyle(Ink.primary)
                 }
             }
             ForEach(ring.candidates) { candidate in
                 Button {
                     ring.choose(candidate)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
-                            .foregroundStyle(Ink.primary)
-                        if candidate.pairedToThisPhone {
-                            Text(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore
-                                                                    : RingWording.pairedToThisPhone)
-                                .font(.footnote)
-                                .foregroundStyle(Ink.secondary)
-                        }
-                    }
+                    RingCandidateLabel(candidate: candidate)
                 }
-                .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
+                .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse || ring.mustBeAlone(candidate))
+            }
+            if let message = ring.choiceMessage {
+                Label {
+                    Text(message).foregroundStyle(Status.fairInk)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Status.fair)
+                }
             }
             if ring.searched && ring.candidates.isEmpty {
                 Text(RingWording.nothingFound)
@@ -175,40 +209,7 @@ struct RingSettingsSection: View {
         } header: {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
-            Text("This phone reads the ring at each sync and, if overnight logging is off, turns it on (heart rate every 30 minutes, plus blood oxygen, stress, HRV and skin temperature estimates), changing no other setting. Once a day, after reading your data, it sets the ring's clock to this phone's time. The ring pairs with this iPhone, and Raavu syncs through that link.")
-                .foregroundStyle(Ink.secondary)
-        }
-        .listRowBackground(Surface.card)
-
-        Section {
-            Picker("Wake-up time", selection: Binding(get: { ring.wakeMinute }, set: { ring.setWakeMinute($0) })) {
-                ForEach(AutoSyncPolicy.wakeChoices, id: \.self) { minute in
-                    Text(AutoSyncPolicy.clock(minute)).monospacedDigit().tag(minute)
-                }
-            }
-            .tint(Ink.secondary)
-            Picker(SleepBalanceWording.ownNeedTitle,
-                   selection: Binding(get: { ring.ownSleepNeed ?? 0 },
-                                      set: { ring.setOwnSleepNeed($0 == 0 ? nil : $0) })) {
-                Text(SleepBalanceWording.automatic).tag(0)
-                ForEach(SleepBalance.ownNeedChoices, id: \.self) { minute in
-                    Text(SleepBalanceWording.needChoice(minute)).monospacedDigit().tag(minute)
-                }
-            }
-            .tint(Ink.secondary)
-            Toggle("Morning reminder", isOn: Binding(get: { ring.remindersOn }, set: { ring.setReminders($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-            Toggle("Weekly summary", isOn: Binding(get: { ring.weekReminderOn }, set: { ring.setWeekReminder($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-            Toggle(DriftNotice.switchLabel, isOn: Binding(get: { ring.driftNoticeOn }, set: { ring.setDriftNotice($0) }))
-                .tint(Status.good)
-                .disabled(!ring.hasRing)
-        } header: {
-            Text("Mornings").foregroundStyle(Ink.secondary)
-        } footer: {
-            Text("The phone reads last night at \(AutoSyncPolicy.clock(ring.wakeMinute)), or sooner if you open the app from \(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) on. In case you were still asleep then, it reads the night again later in the day, when you open the app or at the next sync, until the night stops changing (at most \(AutoSyncPolicy.forWake(ring.wakeMinute).maxNightRereads) times, and only before \(AutoSyncPolicy.clock(AutoSyncPolicy.forWake(ring.wakeMinute).nightRereadEndMinute))). The reminder comes at \(AutoSyncPolicy.clock(ring.wakeMinute + 60)) if last night hasn't synced. \(WeekReminder.footer(wakeMinute: ring.wakeMinute)) \(DriftNotice.footer) \(SleepBalanceWording.ownNeedFooter)")
+            Text("Raavu syncs with the ring paired to this iPhone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time once a day and again if travel or daylight saving changes it.")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

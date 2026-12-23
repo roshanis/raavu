@@ -96,6 +96,13 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   256 KB; a missing value is left empty, never zero.
 - **D7** Restoring a backup only adds history: it never overwrites or deletes, and a locked backup
   without its key is refused with "nothing was changed".
+- **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone, or says
+  what is left. Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
+  so it never deletes anything you added later. If removing from Apple Health does not finish, none of
+  your data on the phone is deleted until you choose; sending to Health is off from then on. What is
+  in Health then is not changed or removed by a later export, also what Raavu has no record of. If you
+  delete the app itself and install it again, it leaves everything in Health up to the day of the new
+  install as it is. (Both go by the phone's date, so they hold while that is right.)
 
 ## Privacy
 
@@ -135,6 +142,7 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 | N10 | — | `DriftNoticeTests` (waking hours, date changes, failed submissions and capped runs) |
 | R1 to R3 | `tests/test_promises_safety.py` (random packets, a stand-in ring, the pin) | `PromiseGuardTests` (random packets), `PromiseSyncTests` (FakeRing, the pin) |
 | D1 to D7 | `tests/test_promises_safety.py` (D1) | `PromiseIngestTests` (D1), `PromiseRestoreTests` (D2, D7), `PhoneBackupSaveTests.test_D3_…`, `PromiseDataTests` (D4 incl. the read-back, D5 incl. a restore's copies, D7 wording), `PromiseExportTests` (D6, incl. 0 and below left empty) |
+| D8 | `tests/test_delete_all.py` (every storage place is covered, every start and save is stopped) | `DeleteAllFlowTests` (a stop at each step, late writes, unknown marks, failures), `HealthExporterTests.test_D8_…` (entries left in Health) |
 | P1, P3, P4 | `tests/test_promises_safety.py`, `test_repo_privacy.py` (P3 text patterns and exact binary assets) and `test_release_safety.py` (P1 local packages only; P3 no logging outside `#if DEBUG`, nothing logged as public; Release builds carry no test flags) | `HealthExporterTests.test_P1_…` (production writer, mid-run changes, correction retries and explicit removal) |
 | P2 | `tests/test_privacy_mode_switch.py` (Today, Trends and the report preview draw the cover, not the readings) | `PromiseDisplayTests.test_P2_…` (the cover has no number; the widget's entry holds no score; a refused write removes the old scores) |
 | V1, V2, V4, V5 | Display wiring tests | `PromiseDisplayTests` (comparison words, skip during loading and day changes, all nine card keys) |
@@ -159,6 +167,9 @@ Use a clean test installation and synthetic data. Record the build, OS version a
    and spoken words against W1. The automated vocabulary checks can miss new wording.
    Open Ask Raavu with its Apple Intelligence suggestions on and then off: Today's morning note is the
    same plain note both times, and Ask's answers are Raavu's own.
+7. Delete all my data, with Apple Health on and then off: stop the app from the switcher during the Health step
+   and during the deletion, and open it again. Check the widget, Notification Centre and, after a new sync with
+   Health sending on, that entries you left in Health are still there.
 
 ## Internal checks (not promises)
 

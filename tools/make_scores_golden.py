@@ -568,6 +568,8 @@ BATTERY_DRAIN_CASES = [
     ("minutes only", _D + timedelta(hours=4), [(_D, 90, False), (_D + timedelta(hours=3), 80, False)]),
     ("seconds in the length: 10% over 3 h 0 min 30 s",
      _D + timedelta(hours=4), [(_D, 90, False), (_D + timedelta(hours=3) + _S30, 80, False)]),
+    ("2 h 59 min 59 s of readings: a rate, no estimate",
+     _D + timedelta(hours=4), [(_D + timedelta(seconds=1), 90, False), (_D + timedelta(hours=3), 80, False)]),
     ("an odd number of seconds: the midpoint drops the half second",
      _D + timedelta(hours=2), [(_D, 90, False), (_D + timedelta(hours=1, seconds=15), 85, False)]),
     ("29 min 30 s after a charging reading: no rate",

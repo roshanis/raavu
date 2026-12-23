@@ -41,6 +41,8 @@ final class HealthExportModel: ObservableObject {
     @Published private(set) var queue = HealthWorkQueue()
     /// How the last removal ended, shown until the switch is turned on again.
     @Published private(set) var removal: HealthRemoval? = nil
+    /// The last day ("2026-12-21") that sending leaves alone since Delete all my data.
+    @Published private(set) var leftAlone: String?
     /// The note about steps, before Apple's sheet until Continue was tapped once. Afterwards the card keeps
     /// the same text behind "About steps in Health".
     @Published var showingStepsNote = false
@@ -52,8 +54,9 @@ final class HealthExportModel: ObservableObject {
     private var runner: HealthExportRunner?
 
     private init() {
-        available = HealthKitWriter.isAvailable
-        writer = available ? HealthKitWriter() : nil
+        // Sample mode shows the card as a phone does. An app with pretend rings has no way to write either way.
+        available = HealthKitWriter.isAvailable && (!RingSyncModel.pretendsRings || RingSyncModel.demoFile != nil)
+        writer = available && !RingSyncModel.pretendsRings ? HealthKitWriter() : nil
         healthSwitch = HealthSwitch.stored(UserDefaults.standard.data(forKey: Key.healthSwitch))
         exportSleep = (UserDefaults.standard.object(forKey: Key.exportSleep) as? Bool) ?? true
         exportSteps = (UserDefaults.standard.object(forKey: Key.exportSteps) as? Bool) ?? true
@@ -64,7 +67,8 @@ final class HealthExportModel: ObservableObject {
     /// What the card shows now.
     func card(now: Date = Date()) -> HealthCard {
         HealthCard.make(available: available, healthSwitch: healthSwitch, sleep: sleepShare, steps: stepsShare,
-                        lastRun: lastRun, work: queue.current, removal: removal, now: now, calendar: .current)
+                        lastRun: lastRun, work: queue.current, removal: removal, leftAlone: leftAlone, now: now,
+                        calendar: .current)
     }
 
     /// Reads again whether Health allows each kind (the person can change it in the Health app at any time).
@@ -72,6 +76,7 @@ final class HealthExportModel: ObservableObject {
         guard let writer else { return }
         sleepShare = Self.share(writer.status(.sleep))
         stepsShare = Self.share(writer.status(.steps))
+        leftAlone = RingSyncModel.demoFile == nil ? HealthExportRunner.leftAloneThrough() : nil
     }
 
     private static func share(_ status: HealthShareStatus) -> HealthShare {
@@ -149,6 +154,14 @@ final class HealthExportModel: ObservableObject {
         saveSwitch()
     }
 
+    /// Delete all my data, before it touches Health and before it lets the person keep the data: sending is off, and
+    /// that is on the disk when this returns true. Also where Health isn't available now.
+    func turnOffForDeletion() -> Bool {
+        healthSwitch.turnedOff()
+        saveSwitch()
+        return CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+    }
+
     private func saveSwitch() {
         if let data = try? JSONEncoder().encode(healthSwitch) { defaults.set(data, forKey: Key.healthSwitch) }
     }
@@ -158,7 +171,7 @@ final class HealthExportModel: ObservableObject {
     /// the switch goes back off and nothing runs (debug builds print the error, for check M2). The note was
     /// already seen, so the next switch-on goes straight to Apple's sheet.
     private func askThenRun() {
-        guard let writer else { return }
+        guard let writer, !DeleteAllRun.shared.blocksWork else { return }
         Task {
             do {
                 try await writer.requestPermission()
@@ -166,6 +179,7 @@ final class HealthExportModel: ObservableObject {
                 #if DEBUG
                 print("Health permission request failed: \(error)")
                 #endif
+                guard !DeleteAllRun.shared.blocksWork else { return }   // answered during a deletion: saves nothing
                 healthSwitch.turnedOff()
                 saveSwitch()
                 return
@@ -181,7 +195,7 @@ final class HealthExportModel: ObservableObject {
     /// ended, or the switch was turned on. `HealthExportPolicy.mayRun` decides; while a job is in progress
     /// the trigger is kept for later (`HealthWorkQueue`).
     func trigger(_ trigger: HealthTrigger) {
-        guard available else { return }
+        guard available, !DeleteAllRun.shared.blocksWork else { return }
         refreshStatuses()
         if queue.trigger(trigger, mayRun: mayRun) { startRun() }
     }
@@ -216,7 +230,7 @@ final class HealthExportModel: ObservableObject {
 
     private func makeRunner() -> HealthExportRunner? {
         if let runner { return runner }
-        guard let writer, let url = try? HealthExportRunner.ledgerURL(sample: RingSyncModel.shared.isDemo) else {
+        guard let writer, let url = try? HealthExportRunner.ledgerURL(sample: RingSyncModel.demoFile != nil) else {
             return nil
         }
         let gated = ForegroundOnlyWriter(base: writer,
@@ -239,6 +253,7 @@ final class HealthExportModel: ObservableObject {
             if case .ran(let report)? = await runner.run(store: store, now: Date()) {
                 saveReport(report)
             }
+            refreshStatuses()   // the run may have repaired the note with the day
             workEnded()
         }
     }
@@ -263,29 +278,42 @@ final class HealthExportModel: ObservableObject {
     /// "Remove" in the confirmation: the switch goes off at once, then everything this app sent is deleted
     /// from Health, as soon as no run is in progress.
     func remove() {
-        guard available else { return }
+        guard available, !DeleteAllRun.shared.blocksWork else { return }
         healthSwitch.removed()
         saveSwitch()
         removal = nil
         if queue.removeRequested() { startRemove() }
     }
 
+    /// Delete all my data with "Also remove from Apple Health": the same removal, awaited. Nil when nothing Raavu sent
+    /// is left there as far as it can tell. Nothing is removed when another job is in progress.
+    func removeForDeletion() async -> DeleteAllState.HealthLeft? {
+        let notStarted = HealthRemoval(removed: 0, failed: true)
+        guard available, queue.current == nil else { return .removal(notStarted) }
+        healthSwitch.removed()
+        saveSwitch()
+        removal = nil
+        guard queue.removeRequested() else { return .removal(notStarted) }
+        let result = await removeNow(keepingLastRun: true)
+        return result.nothingLeft ? nil : .removal(result)
+    }
+
     private func startRemove() {
-        guard let runner = makeRunner() else {
-            removal = HealthRemoval(removed: 0, failed: true)
-            workEnded()
-            return
+        Task { await removeNow() }
+    }
+
+    /// `keepingLastRun`: a deletion can still end with Keep my data, and then nothing seen in Raavu may be gone.
+    @discardableResult
+    private func removeNow(keepingLastRun: Bool = false) async -> HealthRemoval {
+        let result = await makeRunner()?.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
+        // After a removal, the last run's time says nothing any more.
+        if !result.failed && !result.olderMayRemain && !keepingLastRun {
+            defaults.removeObject(forKey: Key.lastReport)
+            lastRun = nil
         }
-        Task {
-            let result = await runner.remove(now: Date()) ?? HealthRemoval(removed: 0, failed: true)
-            // After a removal without a failure nothing sent is left, so neither is the last run's time.
-            if !result.failed {
-                defaults.removeObject(forKey: Key.lastReport)
-                lastRun = nil
-            }
-            removal = result
-            refreshStatuses()
-            workEnded()
-        }
+        removal = result
+        refreshStatuses()
+        workEnded()
+        return result
     }
 }
