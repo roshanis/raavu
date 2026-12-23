@@ -250,6 +250,7 @@ final class AskQuestionsTests: XCTestCase {
             for v in variants(q) { XCTAssertNil(AskQuestions.answer(v), v) }
         }
         XCTAssertEqual(AskQuestions.answer("What\u{2019}s"), nil)
+        XCTAssertEqual(AskQuestions.normalized("What\u{2018}s my sleep"), "whats my sleep")
         XCTAssertEqual(AskQuestions.normalized("  What\u{2019}s  my SLEEP, last-week?! "), "whats my sleep last week")
     }
 
@@ -399,5 +400,25 @@ final class AskQuestionsTests: XCTestCase {
         XCTAssertEqual(always, "1,000 steps. The Activity score's steps part is full at 10,000.")
         let new = "5,816 steps. The Activity score's steps part is full at 10,000."
         XCTAssertEqual(DashboardWording.activityInsight(new), new)
+    }
+
+    /// #183: "take" is a plain word, but what to take, or how much, never gets a button, whatever the model says.
+    func testWhatToTakeNeverGetsASuggestion() {
+        for q in ["What should I take to sleep better?", "How much magnesium should I take to sleep?",
+                  "Can I take magnesium during the week?", "Could I take magnesium before bed?",
+                  "Should I be taking magnesium?", "When should I take magnesium?", "What do I take to sleep better?",
+                  "What can I take at night?", "How much magnesium before bed?", "How much alcohol is ok at night?",
+                  "Is taking anything at night good for my sleep?"] {
+            XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
+            XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
+            XCTAssertEqual(AskQuestions.outcome(for: q, tapped: nil, model: .query(.tag(.magnesium))),
+                           .notOnList(suggestion: nil), q)
+        }
+        for q in ["Do I sleep better when I take a morning walk?", "Do I sleep better when I take magnesium?",
+                  "Is my sleep worse after I take a trip?", "How much better do I sleep after a rest day?"] {
+            XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
+        }
+        // Questions on the list that name taking something are still answered.
+        XCTAssertEqual(AskQuestions.answer("Does taking magnesium change my sleep?"), .tag(.magnesium))
     }
 }

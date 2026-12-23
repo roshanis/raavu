@@ -61,5 +61,8 @@ print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSu
       + "\(score.modelFailed) failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
 let pass = score.gatePassed(total: questions.count)
+if !score.modelWorked {
+    print("Too many of the \(score.modelAsked) model replies failed, came late or could not be read.")
+}
 print(pass ? "GATE PASSED" : "GATE NOT PASSED")
 exit(pass ? 0 : 1)

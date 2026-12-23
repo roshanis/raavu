@@ -144,7 +144,14 @@ final class AskRaavuTests: XCTestCase {
                                        lastNightIn: false, locale: en)
             XCTAssertTrue(empty.plain.contains(AskRaavu.pendingLine), "\(period) \(empty.plain)")
             XCTAssertFalse(empty.plain.contains("no nights were recorded"), "\(period)")
+            // #183: a period with earlier nights says they are missing too. Last night alone has none.
+            XCTAssertEqual(empty.plain.contains("no earlier nights were recorded"), period != .lastNight, empty.plain)
         }
+        // On a Monday, this week is last night only.
+        let monday = AskRaavu.facts(for: .sleep(.thisWeek), nights: [], tags: DayTagLog(), today: "2026-12-14",
+                                    lastNightIn: false, locale: en)
+        XCTAssertFalse(monday.plain.contains("earlier nights"), monday.plain)
+        XCTAssertTrue(monday.plain.contains(AskRaavu.pendingLine), monday.plain)
         let week = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
                                   lastNightIn: false, locale: en)
         XCTAssertFalse(week.plain.contains(AskRaavu.pendingLine))
@@ -256,6 +263,41 @@ final class AskRaavuTests: XCTestCase {
                                lastNightIn: true, locale: en)
         XCTAssertTrue(f.lines.contains(AskTips.weekendWake), f.plain)
         XCTAssertTrue(sp(f.plain).contains("woke at 09:30 on average, against 07:00"), f.plain)
+    }
+
+    /// All four findings at once: bedtimes as `bedtime` says, short nights, Late meal before each weekend night
+    /// with less time in bed, and late weekend wake-ups.
+    func allFour(bedtime: @escaping (Int) -> Int) -> AskFacts {
+        func isWeekend(_ k: Int) -> Bool { IsoDay.weekday(days: IsoDay.days(day(k))!) >= 5 }
+        let ns = nights { k, n in
+            n.bedtimeMinute = bedtime(k)
+            n.asleepMinutes = 330
+            if isWeekend(k) { n.wakeMinute = 10 * 60; n.inBedMinutes = 360 }
+        }
+        var log = DayTagLog()
+        for k in -30...(-1) {
+            if isWeekend(k + 1) { log.toggle(.lateMeal, on: day(k)) } else { log.toggleNothing(on: day(k)) }
+        }
+        return AskRaavu.facts(for: .improveSleep, nights: ns, tags: log, today: today, lastNightIn: true, locale: en)
+    }
+
+    /// #183: six lines at most, and a finding never without its tip.
+    func testAFindingIsNeverShownWithoutItsTip() {
+        let tips = [("Your bedtime moves around", AskTips.regularBedtime), ("nights had under", AskTips.earlierBedtime),
+                    ("After days you tagged", AskTips.tagWeek(.lateMeal)), ("On weekends", AskTips.weekendWake)]
+        // Bedtimes right round the clock (a finding of one line, with no tip), and bedtimes that move around.
+        let spread = allFour { (($0 + 30) % 4) * 360 }
+        let moving = allFour { $0 % 2 == 0 ? 22 * 60 : 60 }
+        XCTAssertTrue(spread.plain.contains("too widely around the clock"), spread.plain)
+        XCTAssertEqual(spread.lines.count, 5, spread.plain)
+        XCTAssertEqual(moving.lines.count, 6, moving.plain)
+        for f in [spread, moving] {
+            XCTAssertTrue(f.lines.contains(AskTips.tagWeek(.lateMeal)), f.plain)
+            for (finding, tip) in tips {
+                let at = f.lines.firstIndex { sp($0).contains(finding) }
+                XCTAssertEqual(at.map { $0 + 1 }, f.lines.firstIndex(of: tip), "\(finding): \(f.plain)")
+            }
+        }
     }
 
     func testFewNightsWaitForSeven() {

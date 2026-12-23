@@ -49,3 +49,19 @@ def test_only_a_question_on_the_list_is_answered():
     assert "AskRaavu.understand" not in sheet and "AskRaavu.match" not in sheet
     # A suggestion is a button that asks the written question; it is never answered on its own.
     assert "questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)" in sheet
+
+
+def test_question_buttons_share_one_look_and_are_pictured_at_the_largest_text():
+    """Issue 183: a wrapped question touched the ends of its pill. The ready questions and the suggestions use one
+    label, with room above and below, and both are in the largest-text screenshots."""
+    sheet = (APP / "AskSheet.swift").read_text()
+    assert "Capsule()" not in sheet
+    assert "questionLabel(item.question, on: Surface.card)" in sheet and "questionLabel(title, on: Surface.page)" in sheet
+    label = sheet[sheet.index("private func questionLabel("):]
+    assert ".padding(.vertical, Space.s)" in label[:label.index("\n    }\n")]
+    shots = (APP.parents[2] / "tools" / "ios_screenshots.sh").read_text()
+    for name in ('shot "13c-ask-largest-$look" ask ', 'shot "13d-ask-declined-largest-$look" ask-declined '):
+        sizes = shots[:shots.index(name)].split("content_size ")
+        assert sizes[-1].startswith("accessibility-extra-extra-extra-large"), name
+    today = (APP / "TodayView.swift").read_text()
+    assert 'demoDeclined: model.isDemo && model.demoScreen == "ask-declined"' in today

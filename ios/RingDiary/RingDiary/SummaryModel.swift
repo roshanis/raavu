@@ -66,7 +66,7 @@ final class SummaryModel: ObservableObject {
     /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more", "trends-scores" and "trends-scores-low" open the Trends tab ("trends-scores-low" at the Activity row with made-up low days, "trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "ring-section" (the ring's own section), "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab or its Settings page
     /// ("battery-nights" scrolls it to the battery history and its Nights list);
     /// "mac" shows the Mac's summary; "moment-morning", "moment-day", "moment-evening" and "moment-night" show
-    /// today's page at 08:15, 14:10, 20:30 and 03:00 in the order of that moment of the day (TodayMoment); "card-readiness" and "card-hrv" open that explainer card over the
+    /// today's page at 08:15, 14:10, 20:30 and 03:00 in the order of that moment of the day (TodayMoment); "ask" opens Ask Raavu and "ask-declined" also shows a question it doesn't answer, with a made-up suggestion; "card-readiness" and "card-hrv" open that explainer card over the
     /// top of Today (sample mode only).
     private(set) var demoScreen: String?
 

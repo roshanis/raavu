@@ -311,7 +311,8 @@ struct TodayView: View {
                              bedtimeMinute: $0.bedtimeMinute, wakeMinute: $0.wakeMinute, restingHR: $0.restingHR)
                  },
                  tags: tags, today: DashboardDates.wallDay(now) ?? dash.index?.today ?? "",
-                 lastNightIn: ring.lastNightIn(at: now))
+                 lastNightIn: ring.lastNightIn(at: now),
+                 demoDeclined: model.isDemo && model.demoScreen == "ask-declined")
     }
 
     // MARK: this phone
@@ -820,6 +821,12 @@ struct TodayView: View {
 
     /// Sample mode only: scroll to one part of Today for a screenshot.
     func demoScroll(_ proxy: ScrollViewProxy) async {
+        if model.isDemo, model.demoScreen == "ask" || model.demoScreen == "ask-declined" {
+            for _ in 0..<30 where dash.index == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            asking = true
+        }
         guard model.isDemo, let screen = model.demoScreen,
               ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]

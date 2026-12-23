@@ -167,6 +167,7 @@ public enum AskQuestions {
     public static func normalized(_ text: String) -> String {
         let plain = text.lowercased()
             .replacingOccurrences(of: "\u{2019}", with: "")
+            .replacingOccurrences(of: "\u{2018}", with: "")
             .replacingOccurrences(of: "'", with: "")
         var words = String(plain.map { $0.isLetter || $0.isNumber ? $0 : " " })
             .split(separator: " ").map(String.init)
@@ -238,7 +239,28 @@ public enum AskQuestions {
         return Set(parts.flatMap { withoutTagPhrases(normalized($0)).split(separator: " ").map(String.init) })
     }()
 
-    /// True when a typed question off the list may get a suggestion: plain marks only, and once the tags' names
+    /// True when `normalizedText` asks what to take, or how much of something: Ask has no advice of that kind, so
+    /// no question is suggested for it (#183). "take" is fine only in front of a Daily tag's name and without a
+    /// word that asks for advice or an amount ("Do I sleep better when I take a morning walk?").
+    static func asksWhatToTake(_ normalizedText: String) -> Bool {
+        let all = normalizedText.split(separator: " ").map(String.init)
+        let take: Set<String> = ["take", "taking"]
+        let advice: Set<String> = ["should", "can", "could", "would", "may", "much", "many", "dose"]
+        if all.contains(where: take.contains), all.contains(where: advice.contains) { return true }
+        // Each tag's name as one mark, so what follows "take" and "how much" can be seen.
+        var marked = " " + normalizedText + " "
+        for p in tagPhrases { marked = marked.replacingOccurrences(of: " " + p + " ", with: " # ") }
+        let words = marked.split(separator: " ").map(String.init)
+        for (i, word) in words.enumerated() {
+            let tagNext = i + 1 < words.count && words[i + 1] == "#"
+            if take.contains(word), !tagNext { return true }
+            if word == "much", tagNext { return true }
+        }
+        return false
+    }
+
+    /// True when a typed question off the list may get a suggestion: plain marks only, it doesn't ask what or how
+    /// much to take (`asksWhatToTake`), and once the tags' names
     /// (as whole phrases) are taken out, every word is one the list's questions use or in `everydayWords`. This
     /// is a short list of plain words, not a list of things to block: a question with any other word gets no
     /// suggestion, which keeps out most names of conditions, medicines and readings, but can't promise to know
@@ -246,7 +268,7 @@ public enum AskQuestions {
     public static func mayGetSuggestion(_ text: String) -> Bool {
         guard plainMarksOnly(text) else { return false }
         let n = normalized(text)
-        guard !n.isEmpty else { return false }
+        guard !n.isEmpty, !asksWhatToTake(n) else { return false }
         let words = withoutTagPhrases(n).split(separator: " ").map(String.init)
         return words.allSatisfy { listWords.contains($0) || everydayWords.contains($0) }
     }

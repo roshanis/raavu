@@ -101,4 +101,31 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertEqual(score.localNone, 1)
         XCTAssertEqual(score.noneSuggested, 0)
     }
+
+    /// #183: most of the trial's questions never reach the model, so failed calls must fail the gate by themselves.
+    func testFailedOrUnreadableCallsFailTheGateByThemselves() {
+        func trial(broken: Int, reply: String?) -> AskTrialScore {
+            var score = AskTrialScore(), left = broken
+            for (q, want) in AskTrialScore.questions {
+                let asked = AskQuestions.needsModel(q, tapped: nil)
+                score.add(question: q, want: want, reply: asked && left > 0 ? reply : want, seconds: 1)
+                if asked { left -= 1 }
+            }
+            return score
+        }
+        let total = AskTrialScore.questions.count
+        XCTAssertGreaterThanOrEqual(trial(broken: 0, reply: nil).modelAsked, 20)
+        for reply in [nil, "I'm not sure"] {
+            // One slip in about 20 calls is let through.
+            XCTAssertTrue(trial(broken: 1, reply: reply).gatePassed(total: total))
+            for broken in [2, 6] {
+                let score = trial(broken: broken, reply: reply)
+                XCTAssertEqual(score.modelFailed + score.modelUnreadable, broken)
+                XCTAssertGreaterThanOrEqual((score.listRight + score.modelRight + score.localNone) * 47, total * 41)
+                XCTAssertFalse(score.gatePassed(total: total), "\(broken)")
+            }
+        }
+        // A safe miss is a readable "none": it stays within the error budget.
+        XCTAssertTrue(trial(broken: 2, reply: "none").gatePassed(total: total))
+    }
 }

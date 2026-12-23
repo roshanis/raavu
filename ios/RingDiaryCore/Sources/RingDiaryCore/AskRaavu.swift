@@ -234,8 +234,10 @@ public enum AskRaavu {
         // Every period but last week ends with last night.
         let pending = !lastNightIn && period != .lastWeek
         guard !these.isEmpty else {
-            return AskFacts(title: title, lines: [pending ? "\(r.name): " + pendingLine
-                                                          : "\(r.name): no nights were recorded."])
+            guard pending else { return AskFacts(title: title, lines: ["\(r.name): no nights were recorded."]) }
+            // A period of more than last night says that its earlier nights are missing too (#183).
+            let earlier = r.days.count > 1 ? "no earlier nights were recorded. " : ""
+            return AskFacts(title: title, lines: ["\(r.name): " + earlier + pendingLine])
         }
         let asleep = average(these.compactMap(\.asleepMinutes))
         let inBed = average(these.compactMap(\.inBedMinutes))
@@ -314,7 +316,12 @@ public enum AskRaavu {
     /// The tags that may line up with shorter nights, checked for "How can I sleep better?".
     static let eveningTags: [TagKind] = [.lateCaffeine, .alcohol, .lateMeal, .lateScreen, .highStress]
 
-    /// Up to three findings from the person's own nights, each with one fixed tip, the largest first.
+    /// The most lines an answer with ideas has.
+    static let improveLines = 6
+
+    /// What stands out in the person's own nights, each finding with its one fixed tip, in a fixed order. A
+    /// finding that no longer fits in `improveLines` is left out together with its tip (#183: a plain cut at six
+    /// lines once kept the weekend finding and dropped its tip).
     static func improveFacts(nights: [AskNight], tags: DayTagLog, today: String, lastNightIn: Bool) -> AskFacts {
         let title = "Ideas from your own nights"
         let all = usable(nights, today: today, lastNightIn: lastNightIn).sorted { $0.key < $1.key }
@@ -326,6 +333,9 @@ public enum AskRaavu {
             ])
         }
         var lines: [String] = []
+        func add(_ finding: String...) {
+            if lines.count + finding.count <= improveLines { lines += finding }
+        }
         let asleep = all.compactMap(\.value.asleepMinutes)
         let short = asleep.filter { $0 < 420 }.count
         let avg = average(asleep)
@@ -336,22 +346,20 @@ public enum AskRaavu {
         // (spread right round the clock) they are said to be too spread out to measure (Codex).
         let bedsRegular = beds.count >= 7 && (clockSpread(beds).map { $0 < 45 } ?? false)
         if beds.count >= 7, meanClock(beds) == nil {
-            lines.append("Your bedtimes over \(beds.count) nights were spread too widely around the clock to say "
-                         + "how regular they are.")
+            add("Your bedtimes over \(beds.count) nights were spread too widely around the clock to say "
+                + "how regular they are.")
         }
         if beds.count >= 7, let center = meanClock(beds), let spread = clockSpread(beds), spread >= 45,
            let lo = offsets(beds, from: center).min(), let hi = offsets(beds, from: center).max() {
             let earliest = ((center + lo) % 1440 + 1440) % 1440, latest = ((center + hi) % 1440 + 1440) % 1440
-            lines.append("Your bedtime moves around: it ranged from \(clock(earliest)) to "
-                         + "\(clock(latest)) over \(beds.count) nights, about \(spread) minutes either side "
-                         + "of your average.")
-            lines.append(AskTips.regularBedtime)
+            add("Your bedtime moves around: it ranged from \(clock(earliest)) to "
+                + "\(clock(latest)) over \(beds.count) nights, about \(spread) minutes either side "
+                + "of your average.", AskTips.regularBedtime)
         }
         // 2. Short nights.
         if short * 3 >= asleep.count {
-            lines.append("\(short) of your \(asleep.count) nights had under 7\(Wording.unitGap)h asleep; your average was "
-                         + DashboardWording.shortDuration(avg) + ".")
-            lines.append(AskTips.earlierBedtime)
+            add("\(short) of your \(asleep.count) nights had under 7\(Wording.unitGap)h asleep; your average was "
+                + DashboardWording.shortDuration(avg) + ".", AskTips.earlierBedtime)
         }
         // 3. An evening tag that lines up with shorter time in bed.
         let tagNights = nights.map { TagComparison.Night(day: $0.day, inBedMinutes: $0.inBedMinutes,
@@ -362,20 +370,19 @@ public enum AskRaavu {
                   c.direction == .lower else { return nil }
             return (tag, c)
         }).first {
-            lines.append("After days you tagged \(hit.0.label), time in bed was "
-                         + DashboardWording.shortDuration(hit.1.tagged) + ", against "
-                         + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days.")
-            lines.append(AskTips.tagWeek(hit.0))
+            add("After days you tagged \(hit.0.label), time in bed was "
+                + DashboardWording.shortDuration(hit.1.tagged) + ", against "
+                + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days.", AskTips.tagWeek(hit.0))
         }
         // 4. Weekend wake-ups much later than weekdays.
         let weekday = all.filter { IsoDay.weekday(days: $0.key) < 5 }.compactMap(\.value.wakeMinute)
         let weekend = all.filter { IsoDay.weekday(days: $0.key) >= 5 }.compactMap(\.value.wakeMinute)
-        if lines.count < 6, weekday.count >= 4, weekend.count >= 2,
+        if weekday.count >= 4, weekend.count >= 2,
            let a = meanClock(weekday), let b = meanClock(weekend) {
             let shift = ((b - a) + 1440) % 1440
             if shift >= 60, shift < 720 {
-                lines.append("On weekends you woke at \(clock(b)) on average, against \(clock(a)) on weekdays.")
-                lines.append(AskTips.weekendWake)
+                add("On weekends you woke at \(clock(b)) on average, against \(clock(a)) on weekdays.",
+                    AskTips.weekendWake)
             }
         }
         if lines.isEmpty {
@@ -384,7 +391,7 @@ public enum AskRaavu {
                          + (bedsRegular ? ", with regular bedtimes." : "."))
             lines.append(AskTips.steady)
         }
-        return AskFacts(title: title, lines: Array(lines.prefix(6)))
+        return AskFacts(title: title, lines: lines)
     }
 
     // MARK: reading the model's reply (a suggestion only, see AskQuestions)
