@@ -512,6 +512,43 @@ final class PairedRingPinTests: XCTestCase {
         }
     }
 
+    /// Another paired ring that advertises the chosen ring's address is still another ring for this phone.
+    func testAPairedRingWithTheChosenRingsAddressIsAskedAbout() {
+        let mine = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        let other = RingCandidate(peripheralID: UUID(), address: nil, name: "COLMI Ring 2", rssi: 0, pairedToThisPhone: true)
+        let seen = RingCandidate(peripheralID: other.peripheralID, address: address, name: nil, rssi: -40)
+        for held in [[other], [mine, other], [other, mine]] {
+            let list = RingCandidate.merged(advertising: [seen], paired: held)
+            let pin = RingPin(address: address, peripheralID: mine.peripheralID)
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: pin) }.map(\.peripheralID), [other.peripheralID])
+            // A pin from an early version, with the address only, shows no paired ring to be the chosen one.
+            XCTAssertEqual(list.filter { RingPin.needsConfirmation($0, current: RingPin(address: address)) }.count, held.count)
+        }
+        // The chosen ring itself, seen with its own address, needs no question; with another address it does.
+        for (known, asks) in [(address, false), (otherAddress, true)] {
+            let row = RingCandidate(peripheralID: mine.peripheralID, address: address, name: nil, rssi: 0, pairedToThisPhone: true)
+            XCTAssertEqual(RingPin.needsConfirmation(row, current: RingPin(address: known, peripheralID: mine.peripheralID)), asks)
+        }
+    }
+
+    /// A ring seen advertising that iOS holds when the list is built stays marked as paired, whatever iOS calls it.
+    func testARingTakenOverDuringTheSearchIsListedAsPaired() {
+        let seen = RingCandidate(peripheralID: UUID(), address: otherAddress, name: "COLMI Ring 2", rssi: -40)
+        let unnamed = RingCandidate(peripheralID: UUID(), address: otherAddress, name: nil, rssi: -40)
+        let pin = RingPin(address: nil, peripheralID: UUID())
+        for (ring, name) in [(seen, "COLMI RING 2"), (seen, nil), (unnamed, nil), (unnamed, "Other")] as [(RingCandidate, String?)] {
+            let paired = RingCandidate.paired(held: [HeldPeripheral(id: ring.peripheralID, name: name)], advertising: [ring], pinID: pin.peripheralID)
+            let list = RingCandidate.merged(advertising: [ring], paired: paired)
+            XCTAssertEqual(list.count, 1)
+            XCTAssertTrue(list[0].pairedToThisPhone)
+            XCTAssertEqual(RingPin.choice(list[0], current: pin), .confirm(RingPin(address: otherAddress, peripheralID: ring.peripheralID)))
+        }
+        // Not seen advertising: by name, or because it is the chosen ring.
+        let ids = [UUID(), UUID(), pin.peripheralID!]
+        let held = zip(ids, ["Headphones", "R09 one", "Renamed"]).map { HeldPeripheral(id: $0, name: $1) }
+        XCTAssertEqual(RingCandidate.paired(held: held, advertising: [seen], pinID: pin.peripheralID).map(\.peripheralID), Array(ids[1...]))
+    }
+
     func testTwoMatchingRingsAreNeverGuessedBetween() {
         let id = UUID()
         let pin = RingPin(address: address, peripheralID: id)

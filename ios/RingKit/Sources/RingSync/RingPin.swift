@@ -101,6 +101,19 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
         return name == "COLMI Ring" || ["COLMI Ring ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
     }
 
+    /// The rings iOS holds connected to this phone, for Choose my ring: the pinned ring whatever its name, those
+    /// `canBeListed` by name, and those whose ring advertisement (`advertising`) was seen in the same search. Without
+    /// the last, a ring iOS took over during the search under another name would be listed as not paired, and
+    /// choosing it would not ask. They carry no address: iOS doesn't give it.
+    public static func paired(held: [HeldPeripheral], advertising: [RingCandidate], pinID: UUID?) -> [RingCandidate] {
+        held.compactMap { ring in
+            let seen = advertising.first { $0.peripheralID == ring.id }
+            let name = ring.name ?? seen?.name
+            guard ring.id == pinID || seen != nil || canBeListed(name: name) else { return nil }
+            return RingCandidate(peripheralID: ring.id, address: nil, name: name, rssi: 0, pairedToThisPhone: true)
+        }
+    }
+
     /// The list Choose my ring shows: the rings paired to this phone first (by name), then the rings seen
     /// advertising, nearest first. A ring in both lists is shown once, as paired, keeping the address its
     /// advertisement carried.
@@ -236,12 +249,15 @@ public struct RingPin: Hashable, Sendable, Codable {
     /// - Choosing the ring that is already pinned, now paired to this phone (no address seen), keeps the
     ///   address known from its advertisement, so the ring is still recognised if it advertises again.
     /// - A ring paired to this phone that can't be shown to be the pinned ring may be someone else's, and two
-    ///   rings can have the same name. The app asks first (`.confirm`), whatever the pin and the ring's row
-    ///   hold, and marks the row.
+    ///   rings can have the same name. The app asks first (`.confirm`) and marks the row. Only this phone's
+    ///   identifier for the pinned ring shows it, with no other address known: any device can advertise the
+    ///   pinned ring's address, so the address alone is not enough (as in `sighting`).
     public static func choice(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
         guard var pin = candidate.pin else { return .cannotPin }
         if let current {
-            if candidate.pairedToThisPhone, !current.isSameRing(as: pin) { return .confirm(pin) }
+            let sameID = current.peripheralID == candidate.peripheralID
+            let otherAddress = current.address != nil && pin.address != nil && current.address != pin.address
+            if candidate.pairedToThisPhone, !sameID || otherAddress { return .confirm(pin) }
             if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)

@@ -130,7 +130,7 @@ final class FirstSetupTests: XCTestCase {
 
     func testARingThatIsNotKnownToBeAnR09IsMarked() {
         for name in ["R09_TEST", " r09_test", "COLMI R09_TEST"] { XCTAssertNil(FirstSetup.modelNote(name), name) }
-        for name in ["R02_TEST", "R10_TEST", "Ring"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.otherModel, name) }
+        for name in ["R02_TEST", "R10_TEST", "Ring", "COLMI Ringlight"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.otherModel, name) }
         for name in [nil, "", "  "] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.unknownModel) }
         // The name of a new R09, seen on a real ring; its model isn't in it.
         for name in ["COLMI Ring 2", " COLMI Ring"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.brandName, name) }
@@ -142,9 +142,19 @@ final class FirstSetupTests: XCTestCase {
         for names in [[], ["R09 one"], ["R09 one", nil, "R09 two"]] as [[String?]] { XCTAssertFalse(FirstSetup.sameNames(names)) }
     }
 
+    /// With no ring chosen, only the rings that read the same wait; the others can be tapped.
+    func testRingsThatReadTheSameCantBeChosenBeforeOneIsAlone() {
+        let names: [String?] = ["COLMI Ring 2", "R09 one", " COLMI RING 2", nil, ""]
+        XCTAssertEqual(names.map { FirstSetup.mustBeAlone($0, among: names, ringChosen: false) }, [true, false, true, true, true])
+        for name in names {
+            XCTAssertFalse(FirstSetup.mustBeAlone(name, among: names, ringChosen: true))   // the chosen ring is known by its identifier
+            XCTAssertFalse(FirstSetup.mustBeAlone(name, among: [name], ringChosen: false))
+        }
+    }
+
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
-                     FirstSetup.syncRunning, FirstSetup.laterSyncRunning, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote]
+                     FirstSetup.syncRunning, FirstSetup.laterSyncRunning, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard)
         for logging in [Bool?.none, false, true] {

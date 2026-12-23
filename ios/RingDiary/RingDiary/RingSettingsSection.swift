@@ -11,10 +11,11 @@ struct RingCandidateLabel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
-                .foregroundStyle(Ink.primary)
+                .foregroundStyle(ring.mustBeAlone(candidate) ? Ink.secondary : Ink.primary)
             if candidate.pairedToThisPhone {
                 note(ring.isNotTheChosenRing(candidate) ? RingWording.pairedNotChosenBefore : RingWording.pairedToThisPhone)
             }
+            if ring.mustBeAlone(candidate) { note(FirstSetup.looksTheSame) }
             if let line = FirstSetup.modelNote(candidate.name) { note(line) }
         }
     }
@@ -107,7 +108,7 @@ struct RingSettingsSection: View {
                 } label: {
                     RingCandidateLabel(candidate: candidate)
                 }
-                .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
+                .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse || ring.mustBeAlone(candidate))
             }
             if let message = ring.choiceMessage {
                 Label {
