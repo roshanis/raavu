@@ -82,7 +82,7 @@ struct AskSheet: View {
                                     .foregroundStyle(Ink.secondary)
                             }
                         } else if let answer {
-                            answerCard(answer).id("answer")
+                            answerCard(answer)
                         }
                         appleSwitch
 #if DEBUG
@@ -103,7 +103,7 @@ struct AskSheet: View {
                     guard demoDeclined else { return }
                     answer = Answer(question: "Did coffee ruin my night?", suggestion: .tag(.lateCaffeine))
                     try? await Task.sleep(for: .milliseconds(600))
-                    proxy.scrollTo("answer", anchor: .top)
+                    proxy.scrollTo("suggestion", anchor: .top)
                 }
             }
             .navigationTitle("Ask Raavu")
@@ -147,7 +147,7 @@ struct AskSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let s = a.suggestion {
                         // A suggestion, never an answer: tapping it asks the question as written on the button.
-                        questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)
+                        questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s).id("suggestion")
                         ChartCaption(AskTexts.byApple)
                     }
                     ForEach(AskQuestions.examples.filter { $0 != a.suggestion }, id: \.label) { q in

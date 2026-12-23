@@ -46,6 +46,7 @@ for (q, want) in questions {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
         score.add(question: q, want: want, reply: reply, seconds: s)
+        if AskRaavu.sorted(of: reply) == .unreadable { print("  unreadable: \(q) -> \(reply.debugDescription)") }
     } catch {
         // A failed call: counted apart, never right.
         score.add(question: q, want: want, reply: nil)
