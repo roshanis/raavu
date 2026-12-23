@@ -160,20 +160,30 @@ def utc_offset_min(now: datetime | None = None) -> int:
     return int(off.total_seconds() // 60) if off is not None else 0
 
 
+def _clock_note(path: Path | None = None) -> dict:
+    path = CLOCK_FILE if path is None else path
+    if path.is_symlink():  # never read through a link
+        return {}
+    try:
+        note = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return note if isinstance(note, dict) else {}
+
+
 def clock_moved_back(offset_min: int, path: Path | None = None) -> int:
     """Minutes the ring's clock goes back compared with the last time the sync set it, because this
     Mac's time zone moved west or daylight saving ended; 0 when it does not go back or nothing is known."""
-    path = CLOCK_FILE if path is None else path
-    if path.is_symlink():  # never read through a link
-        return 0
-    try:
-        before = json.loads(path.read_text(encoding="utf-8")).get("utc_offset_min")
-    except (OSError, ValueError, AttributeError):
-        return 0
+    before = _clock_note(path).get("utc_offset_min")
     return before - offset_min if type(before) is int and before > offset_min else 0
 
 
-def remember_clock(offset_min: int, path: Path | None = None) -> None:
+def clock_is_due(path: Path | None = None) -> bool:
+    """Whether an earlier sync got as far as the clock but did not set it."""
+    return _clock_note(path).get("due") is True
+
+
+def _write_clock_note(note: dict, path: Path | None = None) -> None:
     """Through a temp file of its own (mode 0600) and a rename, so a link put in its place is replaced,
     never followed."""
     path = CLOCK_FILE if path is None else path
@@ -181,13 +191,23 @@ def remember_clock(offset_min: int, path: Path | None = None) -> None:
     try:
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-clock-", suffix=".local.json")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"utc_offset_min": offset_min, "set_at": datetime.now().isoformat(timespec="seconds")}))
+            f.write(json.dumps(note))
         os.replace(tmp, path)
-    except OSError as e:  # only the note above depends on it; the sync goes on
+    except OSError as e:  # only the notes above depend on it; the sync goes on
         if tmp:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
-        print(f"[{ts()}] could not note the clock's time zone ({e})")
+        print(f"[{ts()}] could not write the note about the ring's clock ({e})")
+
+
+def remember_clock_due(path: Path | None = None) -> None:
+    """Noted before the last requests ahead of the clock, so it holds even if the link drops or the sync is
+    stopped there. Setting the clock takes it away."""
+    _write_clock_note({**_clock_note(path), "due": True}, path)
+
+
+def remember_clock(offset_min: int, path: Path | None = None) -> None:
+    _write_clock_note({"utc_offset_min": offset_min, "set_at": datetime.now().isoformat(timespec="seconds")}, path)
 
 
 async def set_clock(client) -> None:
@@ -254,16 +274,6 @@ async def activity_at_risk_is_stored(client, tap, db, errors, seen_today: set[da
     return False
 
 
-def clock_was_left(db) -> bool:
-    """Whether the last sync that ran to its end left the ring's clock as it was."""
-    row = db.execute("SELECT notes FROM sync_runs WHERE COALESCE(status, 'ok') IN ('ok', 'incomplete') "
-                     "ORDER BY synced_at DESC LIMIT 1").fetchone()
-    try:
-        return bool(json.loads(row[0]).get("clock_left")) if row else False
-    except (TypeError, ValueError, AttributeError):
-        return False
-
-
 async def sync(db, started: datetime) -> dict:
     counts, errors = {}, []
     dev = await connected_ring()
@@ -285,10 +295,10 @@ async def sync(db, started: datetime) -> dict:
         activity_missing: dict[int, set[date]] = {}
         seen: set[date] = set()
         recent: list[set[date]] = []  # the dates in the first answers about today and yesterday
-        # After a sync that left the clock alone, the ring can still be on another date than the Mac. HRV,
-        # stress, SpO2, sleep and temperature come as "days ago", so unless today's activity has the Mac's
-        # date they are only kept raw. This sync sets the clock, and the next one reads them again.
-        relative, clock_left = "", clock_was_left(db)
+        # After a sync that did not get to set the clock, the ring can still be on another date than the Mac.
+        # HRV, stress, SpO2, sleep and temperature come as "days ago", so they are only kept raw. This sync
+        # sets the clock, and the next one reads again what the ring still has.
+        relative = "held:" if clock_is_due() else ""
         for n in range(DAYS):
             # Each day is computed at request time, so crossing midnight mid-sync is safe.
             day = ingest.day_for(n, datetime.now())
@@ -298,8 +308,6 @@ async def sync(db, started: datetime) -> dict:
             seen |= dates
             if n < 2:
                 recent.append(dates)
-            if n == 0 and clock_left and dates != {day.date()}:
-                relative = "held:"
             day = ingest.day_for(n, datetime.now())
             _keep(db, counts, errors, f"hr:{day.date()}",
                   await uart(client, tap, 0x15, list(struct.pack("<L", calendar.timegm(day.timetuple())))))
@@ -344,25 +352,24 @@ async def sync(db, started: datetime) -> dict:
         # readings on the wrong day.
         # Today is left to the last read: it is one of the two days there even when midnight has passed.
         activity_missing.pop(0, None)
+        remember_clock_due()
         still_missing = await ask_missing_again(client, tap, db, counts, errors, activity_missing)
         gap = None
-        clock_left = not await activity_at_risk_is_stored(client, tap, db, errors, *recent)
-        if not clock_left:
+        if await activity_at_risk_is_stored(client, tap, db, errors, *recent):
             await set_clock(client)
             if still_missing:
                 days = ", ".join("yesterday" if n == 1 else f"{n} days ago" for n in still_missing)
                 gap = f"activity did not arrive in full for {days}"
             elif relative:
                 gap = ("the ring's clock may have been on another date, so sleep, HRV, stress, SpO2 and temperature "
-                       "are not in your history yet. The clock is set now, and the next sync reads them again")
+                       "are not in your history yet. The clock is set now, and the next sync reads again what the ring "
+                       "still has")
         else:
             gap = "today's and yesterday's activity did not arrive in full, so the ring's clock was not set"
         bat_end = await _battery(client, db, "sync-end")
     notes = {**counts, "errors": errors}
     if gap is not None:
         notes["incomplete"] = gap
-    if clock_left:
-        notes["clock_left"] = True
     store.record_run(db, started, "ok" if gap is None else "incomplete", bat_end.battery_level, notes)
     if errors:
         print(f"[{ts()}] parse errors (raw packets kept in ring.db; fix parser then --reparse): {errors}")

@@ -153,6 +153,7 @@ def test_R2_the_mac_reads_the_whole_history_before_it_sets_the_clock(tmp_path, m
     async def no_wait(*_a):
         return None
 
+    monkeypatch.setattr(ring_sync, "CLOCK_FILE", tmp_path / ".ring-clock.local.json")
     monkeypatch.setattr(ring_sync, "connected_ring", fake_ring)
     monkeypatch.setattr(ring_sync, "make_client", lambda _dev: Client())
     monkeypatch.setattr(ring_sync, "Tap", lambda _client: None)
@@ -170,8 +171,7 @@ def test_R2_the_mac_reads_the_whole_history_before_it_sets_the_clock(tmp_path, m
             asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 7, 0)))
         assert "uart:43" in events and "clock" not in events
         events.clear()
-        db.close()
-        db = store.connect(tmp_path / "another.db")  # a ring whose clock wasn't left alone before
+        ring_sync.CLOCK_FILE.unlink()  # start again with a ring whose clock wasn't left alone before
         activity = [bytes([0x43, 0xFF]) + bytes(13) + bytes([0x42])]  # the ring's whole "no data" answer
         asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 8, 0)))
     finally:

@@ -95,7 +95,7 @@ def test_a_reply_with_something_missing_is_not_whole(packets):
 def ring(monkeypatch, tmp_path):
     """A stand-in ring: `ring.activity[n]` is the 0x43 reply for n days ago. `ring.events` has the
     requests, the clock writes and the battery reads in order; `ring.now` is the Mac's clock."""
-    state = SimpleNamespace(now=NOW, events=[], db=tmp_path / "ring.db", replies={},
+    state = SimpleNamespace(now=NOW, events=[], db=tmp_path / "ring.db", replies={}, drop_at_end=None,
                             activity={n: whole(NOW - timedelta(days=n)) for n in range(S.DAYS)},
                             on_activity=lambda days_ago, nth: None)
 
@@ -128,6 +128,8 @@ def ring(monkeypatch, tmp_path):
         return SimpleNamespace(name="stand-in")
 
     async def battery(_client, _db, source):
+        if source == "sync-end" and state.drop_at_end:
+            raise state.drop_at_end
         state.events.append(("battery", source))
         return SimpleNamespace(battery_level=80, charging=False)
 
@@ -148,7 +150,7 @@ def ring(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "_battery", battery)
     monkeypatch.setattr(S, "keep_profile", nothing)
     monkeypatch.setattr(S, "uart", uart)
-    monkeypatch.setattr(S, "remember_clock", lambda *_a: None)
+    monkeypatch.setattr(S, "CLOCK_FILE", tmp_path / ".ring-clock.local.json")
     monkeypatch.setattr(S.asyncio, "sleep", nothing)
     monkeypatch.setattr(S, "DB", state.db)
     monkeypatch.setattr("sys.argv", ["ring_sync.py"])
@@ -417,36 +419,46 @@ def test_yesterday_cut_short_and_then_no_data_leaves_the_clock_alone(ring):
 HRV = [pkt(0x39, 0, 5, 30), pkt(0x39, 1, 0, 41, *[0] * 11), pkt(0x39, 2), pkt(0x39, 3), pkt(0x39, 4, *[0] * 12)]
 
 
-def test_after_the_clock_was_left_alone_undated_readings_wait_for_the_ring_date(ring):
+def hrv(ring):
+    return rows(ring, "SELECT * FROM samples WHERE kind = 'hrv' ORDER BY ts")
+
+
+@pytest.mark.parametrize("end", [None, RuntimeError("disconnected"), KeyboardInterrupt()])
+@pytest.mark.parametrize("today_on_the_ring", [whole(NOW), [NO_DATA]])
+def test_after_the_clock_was_left_alone_undated_readings_wait_for_the_clock(ring, end, today_on_the_ring):
     """Codex on PR 217: one hour east, the clock was left alone at 23:20. At 00:40 the ring was still on the
-    day before, and its HRV was saved a day late."""
+    day before, and its HRV was saved a day late. That holds too when the first sync broke off at its end."""
     ring.replies = {0x39: HRV}
     ring.now = datetime(2026, 11, 30, 23, 20)
-    good, ring.activity[0] = ring.activity[0], []
-    assert_incomplete(ring, run(ring))
-    ring.activity[0] = good  # the ring's day is still Nov 30
+    ring.activity[0], ring.drop_at_end = [], end
+    if isinstance(end, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            S.main()
+    else:
+        assert run(ring) == (S.INCOMPLETE_EXIT if end is None else 1)
+    assert clocks(ring) == 0
+    before = hrv(ring)
+    ring.activity[0], ring.drop_at_end = today_on_the_ring, None  # the ring's day is still Nov 30
     ring.now = datetime(2026, 12, 1, 0, 40)
-    before = rows(ring, "SELECT * FROM samples WHERE kind = 'hrv' ORDER BY ts")
     assert run(ring) == S.INCOMPLETE_EXIT and clocks(ring) == 1  # the clock is right from here on
     with contextlib.closing(store.connect(ring.db)) as db:
         S.ingest.reparse(db)
-    assert before and rows(ring, "SELECT * FROM samples WHERE kind = 'hrv' ORDER BY ts") == before
+    assert before and hrv(ring) == before
     assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label = 'held:hrv:2026-12-01'") == [(len(HRV),)]
-    # The next sync, with the clock right, files them.
+    # The next sync, with the clock right, files them. The Mac's own clock may have gone back meanwhile.
     ring.activity = {n: whole(ring.now - timedelta(days=n)) for n in range(S.DAYS)}
-    ring.now += timedelta(minutes=5)
+    ring.now -= timedelta(minutes=30)
     assert run(ring) == 0
-    assert len(rows(ring, "SELECT * FROM samples WHERE kind = 'hrv'")) > len(before)
+    assert len(hrv(ring)) > len(before)
 
 
-def test_after_the_clock_was_left_alone_the_same_date_files_everything(ring):
-    ring.replies = {0x39: HRV}
-    good, ring.activity[0] = ring.activity[0], []
-    assert_incomplete(ring, run(ring))
-    ring.activity[0] = good
-    ring.now += timedelta(minutes=5)
+def test_the_note_about_the_clock_keeps_the_time_zone(ring):
     assert run(ring) == 0
-    assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label LIKE 'held:hrv%'") == [(0,)]
+    offset = S._clock_note()["utc_offset_min"]
+    ring.activity[0] = []
+    ring.now += timedelta(minutes=5)
+    run(ring)
+    assert S.clock_is_due() and S.clock_moved_back(offset - 60) == 60
 
 
 @pytest.mark.parametrize("worn", list(itertools.product([True, False], repeat=S.DAYS)))
@@ -466,6 +478,7 @@ def test_an_incomplete_run_does_not_count_as_a_sync(ring):
     finally:
         db.close()
     ring.activity[0] = whole(NOW)
-    ring.now = NOW + timedelta(minutes=5)
-    assert run(ring) == 0
-    assert rows(ring, "SELECT status FROM sync_runs ORDER BY synced_at") == [("incomplete",), ("ok",)]
+    for minutes, code in [(5, S.INCOMPLETE_EXIT), (10, 0)]:  # the first sets the clock, the second reads the rest
+        ring.now = NOW + timedelta(minutes=minutes)
+        assert run(ring) == code
+    assert rows(ring, "SELECT status FROM sync_runs ORDER BY synced_at") == [("incomplete",), ("incomplete",), ("ok",)]
