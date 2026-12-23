@@ -1,12 +1,13 @@
 // The Ask Raavu trial (see Package.swift).
 //
-// 49 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
+// 73 made-up questions, each with the label it should get ("none" for questions Ask has no answer for). Since
 // 0.5.2 a typed question is answered only when it is on Ask's fixed list (AskQuestions); for one that is not,
 // Apple Intelligence may only suggest the closest question on the list, as a button the person taps. The trial
 // counts the questions on the list (answered with no model) and the model's suggestions for the rest
 // (AskTrialScore): a failed, unreadable or late reply (over the phone's 12 s) never counts right.
 //
-// Exit status 0 when at least 41 of every 47 are right, no question on the list is answered wrong and no wrong
+// Exit status 0 when at most 1 in 20 of the model's replies failed, came late or could not be read, at least
+// 41 of every 47 questions are right, no question on the list is answered wrong and no wrong
 // suggestion is made (a missing one is a safe miss); 1 when not; 2 when the model is unavailable. The phone shows the list either way,
 // so a failure here means "keep the switch off", not a broken screen.
 import Foundation
@@ -46,9 +47,7 @@ for (q, want) in questions {
         let (reply, s) = try await timed { try await ask(AskRaavu.sortInstructions, q, tokens: 16) }
         slowest = max(slowest, s)
         score.add(question: q, want: want, reply: reply, seconds: s)
-        if AskRaavu.sorted(of: reply) == .unreadable {
-            print("  \(AskTrialScore.copiesALine(reply) ? "copied" : "unreadable"): \(q) -> \(reply.debugDescription)")
-        }
+        if AskRaavu.sorted(of: reply) == .unreadable { print("  unreadable: \(q) -> \(reply.debugDescription)") }
     } catch {
         // A failed call: counted apart, never right.
         score.add(question: q, want: want, reply: nil)
@@ -60,8 +59,7 @@ print("On the list: \(score.listRight) right, \(score.listWrong) wrong.")
 print("Off the list, no model asked (a word outside the plain words): \(score.localNone) rightly given no suggestion, "
       + "\(score.localMissed) missed.")
 print("Off the list, asked the model: \(score.modelRight) right, \(score.wrongSuggestions) wrong suggestions "
-      + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelCopied) copied a line with its "
-      + "description (no suggestion shown), \(score.modelUnreadable) unreadable, "
+      + "(\(score.noneSuggested) for \"none\" questions), \(score.missed) missed, \(score.modelUnreadable) unreadable, "
       + "\(score.modelFailed) failed or late.")
 print("Slowest sorting reply: \(String(format: "%.1f", slowest)) s.")
 let pass = score.gatePassed(total: questions.count)

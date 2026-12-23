@@ -443,27 +443,29 @@ public enum AskRaavu {
     // MARK: the model's one job
 
     /// Instructions for sorting a typed question. No example facts (the morning note's first trial showed the
-    /// model copies them), and no health topic is named.
+    /// model copies them), and no health topic is named. Each line ends with its label: when the label came first, the
+    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings.
     public static let sortInstructions = "You sort one question about a person's own sleep tracker into exactly one "
-        + "label. Reply with the label and nothing else.\n\nLabels:\n"
-        + "sleep last_night: how they slept last night\n"
-        + "sleep this_week: their sleep so far this week\n"
-        + "sleep last_week: their sleep during the previous week\n"
-        + "sleep last_7_days: their sleep recently or over the past few days\n"
-        + "sleep last_30_days: their sleep over the past month\n"
-        + "tag late_meal: whether eating late lines up with their nights\n"
-        + "tag late_caffeine: whether coffee or tea later in the day lines up with their nights\n"
-        + "tag alcohol: whether drinks such as wine or beer line up with their nights\n"
-        + "tag workout: whether exercise or the gym lines up with their nights\n"
-        + "tag morning_walk: whether a morning walk lines up with their nights\n"
-        + "tag magnesium: whether magnesium lines up with their nights\n"
-        + "tag cold_shower: whether a cold shower lines up with their nights\n"
-        + "tag travel: whether trips or flights line up with their nights\n"
-        + "tag high_stress: whether busy or stressful days line up with their nights\n"
-        + "tag rest_day: whether rest days line up with their nights\n"
-        + "tag late_screen: whether screens late in the evening line up with their nights\n"
-        + "improve_sleep: how they could sleep better\n"
-        + "none: anything else\n"
+        + "label. Reply with the label and nothing else. If the question is not clearly about one of these, reply "
+        + "none.\n\n"
+        + "how they slept last night = sleep last_night\n"
+        + "their sleep so far this week = sleep this_week\n"
+        + "their sleep during the previous week = sleep last_week\n"
+        + "their sleep recently or over the past few days = sleep last_7_days\n"
+        + "their sleep over the past month = sleep last_30_days\n"
+        + "whether eating late lines up with their nights = tag late_meal\n"
+        + "whether coffee or tea later in the day lines up with their nights = tag late_caffeine\n"
+        + "whether drinks such as wine or beer line up with their nights = tag alcohol\n"
+        + "whether exercise or the gym lines up with their nights = tag workout\n"
+        + "whether a morning walk lines up with their nights = tag morning_walk\n"
+        + "whether magnesium lines up with their nights = tag magnesium\n"
+        + "whether a cold shower lines up with their nights = tag cold_shower\n"
+        + "whether trips or flights line up with their nights = tag travel\n"
+        + "whether busy or stressful days line up with their nights = tag high_stress\n"
+        + "whether rest days line up with their nights = tag rest_day\n"
+        + "whether screens late in the evening line up with their nights = tag late_screen\n"
+        + "how they could sleep better = improve_sleep\n"
+        + "anything else = none\n"
 
     // MARK: sample mode
 

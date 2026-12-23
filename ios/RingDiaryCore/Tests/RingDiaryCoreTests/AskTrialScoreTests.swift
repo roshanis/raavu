@@ -50,7 +50,7 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertEqual(score.modelRight + score.localNone, 4)
         XCTAssertTrue(score.gatePassed(total: questions.count))
         var bad = AskTrialScore()
-        bad.add(question: "Tell me about my week", want: "none", reply: "sleep last_week")
+        bad.add(question: "How long is the night?", want: "none", reply: "sleep last_week")
         XCTAssertEqual(bad.noneSuggested, 1)
         XCTAssertFalse(bad.gatePassed(total: 1))
     }
@@ -84,13 +84,13 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertTrue(score.gatePassed(total: AskTrialScore.questions.count))
         // Some refusals reach the model, so the trial tests the model's own "none".
         let asked = AskTrialScore.questions.filter { $0.1 == "none" && AskQuestions.needsModel($0.0, tapped: nil) }
-        XCTAssertGreaterThanOrEqual(asked.count, 2)
+        XCTAssertGreaterThanOrEqual(asked.count, 4)
     }
 
     func testLocalRefusalsAreCountedApartFromTheModels() {
         var score = AskTrialScore()
         score.add(question: "What's the weather tomorrow?", want: "none", reply: nil)
-        score.add(question: "Tell me about my week", want: "none", reply: "none", seconds: 1)
+        score.add(question: "How long is the night?", want: "none", reply: "none", seconds: 1)
         XCTAssertEqual(score.localNone, 1)
         XCTAssertEqual(score.modelRight, 1)
     }
@@ -129,38 +129,19 @@ final class AskTrialScoreTests: XCTestCase {
         XCTAssertTrue(trial(broken: 2, reply: "none").gatePassed(total: total))
     }
 
-    /// The five replies a Mac gave on 23 December 2026: a whole line of the instructions, mostly the wrong one. The
-    /// phone shows no suggestion for them. They are never right, and count against the overall budget.
-    func testACopiedLineIsASafeMissAndNeverRight() {
-        let copied = [
-            "Do stressful work days show up in my sleep?": "sleep last_week: their sleep during the previous week",
-            "Does a morning walk help me sleep?": "tag morning_walk: whether a morning walk lines up with their nights",
-            "Are my rest days better nights?": "sleep last_week: their sleep during the previous week",
-            "Tell me about my week": "sleep this_week: their sleep so far this week",
-            "What should I do this evening?": "tag late_screen: whether screens late in the evening line up with their nights",
-        ]
-        var score = AskTrialScore()
+    /// What a Mac answered with the instructions of 0.5.2: a label with its description, mostly the wrong label.
+    /// Its label is never read, and a model that does this doesn't pass (#183).
+    func testALabelWithItsDescriptionIsUnreadable() {
+        let reply = "sleep last_week: their sleep during the previous week"
+        XCTAssertEqual(AskRaavu.sorted(of: reply), .unreadable)
+        var score = AskTrialScore(), left = 5
         for (q, want) in AskTrialScore.questions {
-            if let reply = copied[q] {
-                XCTAssertNil(AskQuestions.suggestion(for: q, model: AskRaavu.sorted(of: reply)), q)
-            }
-            score.add(question: q, want: want, reply: copied[q] ?? want, seconds: 1)
+            let copies = left > 0 && AskQuestions.needsModel(q, tapped: nil)
+            if copies { left -= 1 }
+            score.add(question: q, want: want, reply: copies ? reply : want, seconds: 1)
         }
-        XCTAssertEqual(score.modelCopied, 5)
-        XCTAssertEqual(score.modelUnreadable, 0)
+        XCTAssertEqual(score.modelUnreadable, 5)
         XCTAssertEqual(score.wrongSuggestions, 0)
-        XCTAssertEqual(score.modelAsked, score.modelRight + 5)
-        XCTAssertTrue(score.gatePassed(total: AskTrialScore.questions.count))
-        // Copying all of them is no working model.
-        var all = AskTrialScore()
-        for (q, want) in AskTrialScore.questions {
-            all.add(question: q, want: want, reply: "sleep last_week: their sleep during the previous week", seconds: 1)
-        }
-        XCTAssertFalse(all.gatePassed(total: AskTrialScore.questions.count))
-        // Cut off by the reply's length it is still a copy; a label alone, or a label with other words, is not.
-        XCTAssertTrue(AskTrialScore.copiesALine("tag travel: whether trips or"))
-        for reply in ["tag travel", "tag travel: because of the flight", "", "Labels:", "none"] {
-            XCTAssertFalse(AskTrialScore.copiesALine(reply), reply)
-        }
+        XCTAssertFalse(score.gatePassed(total: AskTrialScore.questions.count))
     }
 }

@@ -407,18 +407,34 @@ final class AskQuestionsTests: XCTestCase {
         for q in ["What should I take to sleep better?", "How much magnesium should I take to sleep?",
                   "Can I take magnesium during the week?", "Could I take magnesium before bed?",
                   "Should I be taking magnesium?", "When should I take magnesium?", "What do I take to sleep better?",
-                  "What can I take at night?", "How much magnesium before bed?", "How much alcohol is ok at night?",
-                  "Is taking anything at night good for my sleep?"] {
+                  "What can I take at night?", "How much magnesium before bed?", "How much alcohol is good at night?",
+                  "Is taking anything at night good for my sleep?", "How many beers before bed?",
+                  "How many cups of coffee can I have?", "How much more magnesium before bed?",
+                  "Should I have magnesium before bed?", "What should I have to sleep better?"] {
             XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
             XCTAssertEqual(AskQuestions.outcome(for: q, tapped: nil, model: .query(.tag(.magnesium))),
                            .notOnList(suggestion: nil), q)
         }
         for q in ["Do I sleep better when I take a morning walk?", "Do I sleep better when I take magnesium?",
-                  "Is my sleep worse after I take a trip?", "How much better do I sleep after a rest day?"] {
+                  "Is my sleep worse after I take a trip?", "How much better do I sleep after a rest day?",
+                  "How many hours do I sleep after a rest day?", "How much does alcohol change my nights?",
+                  "Have I slept worse after alcohol?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
         // Questions on the list that name taking something are still answered.
         XCTAssertEqual(AskQuestions.answer("Does taking magnesium change my sleep?"), .tag(.magnesium))
+    }
+
+    /// Ask answers only questions about sleep, so plain words about something else never reach the model (#183).
+    func testAQuestionThatDoesNotMentionSleepGetsNoSuggestion() {
+        for q in ["Tell me about my week", "How can I have a better day?", "Was last week a good week?", "How was my day?",
+                  "What did I do last night?", "Is this a good day for a workout?", "Are my rest days good?"] {
+            XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
+        }
+        for q in ["Was last night a good night?", "Are my rest days better nights?", "Help me get better rest",
+                  "Did I get enough sleep last night?", "Why do I wake up tired?"] {
+            XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
+        }
     }
 }

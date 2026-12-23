@@ -348,8 +348,8 @@ final class AskRaavuTests: XCTestCase {
     func testEveryLabelIsInTheInstructions() {
         let all: [AskQuery] = AskPeriod.allCases.map { .sleep($0) } + TagKind.allCases.map { .tag($0) }
             + [.improveSleep]
-        for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(q.label + ":"), q.label) }
-        XCTAssertTrue(AskRaavu.sortInstructions.contains("none:"))
+        for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(" = " + q.label + "\n"), q.label) }
+        XCTAssertTrue(AskRaavu.sortInstructions.contains(" = none\n"))
     }
 
     // MARK: which nights Ask answers from

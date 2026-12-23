@@ -230,6 +230,15 @@ public enum AskQuestions {
         return t
     }
 
+    /// Whether `text` (normalized, without the tags' names) is about sleep: Ask answers nothing else, and the model
+    /// finds a sleep question even for "Tell me about my week" (#183). "last night" alone only says when.
+    static func mentionsSleep(_ text: String) -> Bool {
+        let sleepWords: Set<String> = ["sleep", "sleeping", "slept", "asleep", "awake", "wake", "woke", "night", "nights",
+                                       "bed", "bedtime", "rest", "rested", "tired"]
+        return text.replacingOccurrences(of: "last night", with: " ").split(separator: " ")
+            .contains { sleepWords.contains(String($0)) }
+    }
+
     /// Every word the questions on the list use outside the tags' names, from the templates themselves (fast:
     /// the first question off the list builds this, Codex measured the old way at about 70 ms).
     static let listWords: Set<String> = {
@@ -247,6 +256,9 @@ public enum AskQuestions {
         let take: Set<String> = ["take", "taking"]
         let advice: Set<String> = ["should", "can", "could", "would", "may", "much", "many", "dose"]
         if all.contains(where: take.contains), all.contains(where: advice.contains) { return true }
+        // "Should I have magnesium before bed?", "How many cups can I have?"
+        if all.contains("have"), all.contains(where: ["should", "can", "may"].contains) { return true }
+        let amountWords: Set<String> = ["more", "less", "of", "cup", "cups", "glass"]
         // Each tag's name as one mark, so what follows "take" and "how much" can be seen.
         var marked = " " + normalizedText + " "
         for p in tagPhrases { marked = marked.replacingOccurrences(of: " " + p + " ", with: " # ") }
@@ -254,12 +266,14 @@ public enum AskQuestions {
         for (i, word) in words.enumerated() {
             let tagNext = i + 1 < words.count && words[i + 1] == "#"
             if take.contains(word), !tagNext { return true }
-            if word == "much", tagNext { return true }
+            // An amount of it: "how much magnesium", "how many cups of coffee", "how much more magnesium".
+            if word == "much" || word == "many",
+               words[(i + 1)...].first(where: { !amountWords.contains($0) }) == "#" { return true }
         }
         return false
     }
 
-    /// True when a typed question off the list may get a suggestion: plain marks only, it doesn't ask what or how
+    /// True when a typed question off the list may get a suggestion: plain marks only, it is about sleep (`mentionsSleep`), it doesn't ask what or how
     /// much to take (`asksWhatToTake`), and once the tags' names
     /// (as whole phrases) are taken out, every word is one the list's questions use or in `everydayWords`. This
     /// is a short list of plain words, not a list of things to block: a question with any other word gets no
@@ -269,7 +283,9 @@ public enum AskQuestions {
         guard plainMarksOnly(text) else { return false }
         let n = normalized(text)
         guard !n.isEmpty, !asksWhatToTake(n) else { return false }
-        let words = withoutTagPhrases(n).split(separator: " ").map(String.init)
+        let plain = withoutTagPhrases(n)
+        guard mentionsSleep(plain) else { return false }
+        let words = plain.split(separator: " ").map(String.init)
         return words.allSatisfy { listWords.contains($0) || everydayWords.contains($0) }
     }
 
