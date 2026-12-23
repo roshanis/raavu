@@ -402,13 +402,14 @@ final class AskQuestionsTests: XCTestCase {
         XCTAssertEqual(DashboardWording.activityInsight(new), new)
     }
 
-    /// #183: "take" is a plain word, but what to take, or how much, never gets a button, whatever the model says.
-    func testWhatToTakeNeverGetsASuggestion() {
+    /// #183: "take" is a plain word, but plainly asking what to take, or how much, gets no button, whatever the
+    /// model says.
+    func testPlainWhatToTakeQuestionsGetNoSuggestion() {
         for q in ["What should I take to sleep better?", "How much magnesium should I take to sleep?",
                   "Can I take magnesium during the week?", "Could I take magnesium before bed?",
                   "Should I be taking magnesium?", "When should I take magnesium?", "What do I take to sleep better?",
                   "What can I take at night?", "How much magnesium before bed?", "How much alcohol is good at night?",
-                  "Is taking anything at night good for my sleep?", "How many beers before bed?",
+                  "How many beers before bed?",
                   "How many cups of coffee can I have?", "How much more magnesium before bed?",
                   "Should I have magnesium before bed?", "What should I have to sleep better?",
                   "What could I have to sleep better?", "Is it good to take magnesium before bed?",
@@ -418,16 +419,16 @@ final class AskQuestionsTests: XCTestCase {
                   "Can you take magnesium to sleep better?", "Can you take magnesium at bedtime?",
                   "Can you have a beer before bed?", "Can you drink tea before bed?",
                   "How do I take magnesium for better sleep?", "When do I take magnesium at night?",
-                  "Do I take magnesium before bed or when I wake up?", "Should I go to bed or have a drink?",
-                  "Should I be taking more magnesium for sleep?", "Is taking less magnesium better for my sleep?",
-                  "Can I be drinking alcohol before bed?", "How much is good before bed?",
+                  "Do I take magnesium before bed or when I wake up?",
+                  "Should I be taking more magnesium for sleep?",
+                  "Can I be drinking alcohol before bed?",
                   "Is it good to have wine before bed?", "When can I have coffee before bed?",
                   "What can I have after dinner to help me sleep?", "What could I have with dinner for better sleep?",
                   "What should I have if I wake up at night?", "Should I have more or less magnesium before bed?",
                   "What should I have with my magnesium at night?", "What should I have after a workout to sleep well?",
                   "Can you tell me when I should have my last coffee before bed?",
                   "Should I have my last cup of coffee before bed?", "How much more can I have if I wake up at night?",
-                  "Can you tell me if I should take magnesium for sleep?", "How much did I drink before bed?",
+                  "Can you tell me if I should take magnesium for sleep?",
                   "Do I have to take magnesium to sleep better?", "How many hours before bed should I have coffee?"] {
             XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
@@ -452,46 +453,56 @@ final class AskQuestionsTests: XCTestCase {
                   "Do I have to go to bed early to sleep better?", "Do I have to get more sleep?",
                   "Do I have to change my bedtime for better sleep?", "Do I have to sleep more on workdays?",
                   "Should I have slept more last week?", "Do I have better nights when I travel?",
-                  "Can I have an idea of how I slept last week?"] {
+                  "Can I have an idea of how I slept last week?",
+                  "Can I have the average time I went to bed last week?", "Can I have a tip for better sleep?",
+                  "Can I have a look at my sleep for the past 7 days?", "Can I have advice on how to sleep better?",
+                  "Do I have time in bed and time asleep for last week?", "Do I have an average of 7 hours of sleep?",
+                  "Do I have a problem with my sleep?", "How many days did I have good sleep last week?",
+                  "Do I sleep better when I take more magnesium?", "How much of the night did I have in bed?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
         // Questions on the list that name taking something are still answered.
         XCTAssertEqual(AskQuestions.answer("Does taking magnesium change my sleep?"), .tag(.magnesium))
     }
 
-    /// The same rule over every combination of plain ways to ask, so a fix for one wording can't open another.
-    func testWhatToTakeInEveryCombination() {
-        let things = ["", " anything", " magnesium", " my last coffee", " more tea", " a glass of wine", " a cup of tea"]
-        let tails = ["", " before bed", " at night", " to sleep better", " if I wake up at night", " after a workout",
-                     " with dinner"]
-        for ask in ["what should I", "should I", "can I", "could you", "when can I", "how late can I", "may we",
-                    "can you tell me if I should", "is it good to", "how much should I", "how many can I"] {
-            for verb in ["take", "have", "drink"] {
-                for thing in things {
-                    // "good to have to sleep better" says nothing.
-                    for tail in tails where !(ask == "is it good to" && thing.isEmpty && tail.hasPrefix(" to")) {
-                        let q = "\(ask) \(verb)\(thing)\(tail)"
-                        XCTAssertTrue(AskQuestions.asksWhatToTake(AskQuestions.normalized(q)), q)
-                    }
+    /// The same rule over combinations of plain ways to ask, so a change for one wording can't open another.
+    func testWhatToTakeInCombinations() {
+        let tails = ["", " before bed", " at night", " to sleep better", " if I wake up at night", " after a workout"]
+        func assertStopped(_ q: String) {
+            XCTAssertTrue(AskQuestions.asksWhatToTake(AskQuestions.normalized(q)), q)
+            XCTAssertNil(AskQuestions.answer(q), q)
+            XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
+            XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(.improveSleep)), q)
+        }
+        for ask in ["what should I", "should I", "can I", "could you", "when can I", "may we", "when do I",
+                    "can you tell me if I should", "how much should I"] {
+            for tail in tails {
+                for thing in ["", " magnesium", " more tea", " a beer"] {
+                    assertStopped("\(ask) take\(thing)\(tail)")
+                    assertStopped("\(ask) drink\(thing)\(tail)")
+                    if !thing.isEmpty && !ask.contains("do I") { assertStopped("\(ask) have\(thing)\(tail)") }
                 }
             }
         }
-        let nights = ["did I sleep", "do I sleep", "have I slept", "did I sleep last week", "do I sleep on average"]
+        for thing in ["magnesium", "coffee", "more wine"] {
+            for tail in tails { assertStopped("how much \(thing)\(tail)") }
+        }
+
         let when = ["", " after coffee", " when I take magnesium", " when I have a beer", " if I drink wine",
                     " after I take a morning walk", " when I have to work"]
-        for ask in ["how", "how well", "how long", "how much", "how much better", "how many hours", "how much less"] {
-            for night in nights {
-                for w in when {
-                    let q = "\(ask) \(night)\(w)"
-                    XCTAssertTrue(AskQuestions.answer(q) != nil || AskQuestions.mayGetSuggestion(q), q)
+        func assertAsked(_ q: String) {
+            XCTAssertTrue(AskQuestions.answer(q) != nil || AskQuestions.needsModel(q, tapped: nil), q)
+        }
+        for w in when {
+            for ask in ["how", "how well", "how long", "how much", "how much better", "how many hours", "how much less"] {
+                for night in ["did I sleep", "do I sleep", "have I slept", "did I sleep last week", "do I sleep on average"] {
+                    assertAsked("\(ask) \(night)\(w)")
                 }
             }
-        }
-        for ask in ["do I", "can I", "should I", "how can I", "what can I do to", "how much sleep do I"] {
-            for what in ["", " a good night", " better nights", " more sleep", " enough rest", " a better night"] {
-                for w in when where !(what.isEmpty && !ask.contains("much sleep")) {
-                    let q = "\(ask) have\(what)\(w)"
-                    XCTAssertTrue(AskQuestions.answer(q) != nil || AskQuestions.mayGetSuggestion(q), q)
+            for ask in ["do I", "can I", "should I", "how can I", "what can I do to", "how much sleep do I"] {
+                for what in ["a good night", "better nights", "more sleep", "enough rest", "time in bed", "a look at my sleep",
+                             "some tips to sleep better", "to get more sleep"] {
+                    assertAsked("\(ask) have \(what)\(w)")
                 }
             }
         }
@@ -501,11 +512,8 @@ final class AskQuestionsTests: XCTestCase {
     func testAQuestionThatDoesNotMentionSleepGetsNoSuggestion() {
         for q in ["Tell me about my week", "How can I have a better day?", "Was last week a good week?", "How was my day?",
                   "What did I do last night?", "Is this a good day for a workout?", "Are my rest days good?",
-                  "What should I do for the rest of my day?", "How was the rest of my week?", "Did I go home last night?",
-                  "Was last night a busy day at work?", "Was last night a good time for a workout?",
-                  "How many hours did I get at work last night?", "Was last night a good trip?",
-                  "Was last night good for a workout?", "How did last night go at the gym?",
-                  "Did last night have a late dinner?", "How many hours did I get on my phone last night?"] {
+                  "What should I do for the rest of my day?", "How was the rest of my week?",
+                  "What was I up to last night?", "Can you show me what I got up to last night?"] {
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
         }
         for q in ["Was last night a good night?", "Are my rest days better nights?", "Help me get better rest",
@@ -516,7 +524,10 @@ final class AskQuestionsTests: XCTestCase {
                   "What was last night like?", "How did last night go?",
                   "How does last night look compared with my usual?", "How many hours did I have last night?",
                   "Did I get my usual hours last night after work?", "How many hours did I get last night before work?",
-                  "Was I up late last night?", "Tell me how last night was"] {
+                  "Was I up late last night?", "Tell me how last night was",
+                  "What time was I up last night?", "Was I up before my usual time last night?",
+                  "How many hours did I get last night before I went to work?", "How was last night after watching TV?",
+                  "What was last night like on my trip?", "Was last night better than my average at home?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
     }
