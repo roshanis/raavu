@@ -264,18 +264,22 @@ public enum AskQuestions {
     /// rule kept stopping plain questions about sleep ("Do I have to get more sleep?"). What an unusual wording can
     /// get is a button for a question about the person's own nights, never advice.
     static func asksWhatToTake(_ normalizedText: String) -> Bool {
-        let words = withMarkedTagPhrases(normalizedText).split(separator: " ").map(String.init)
-        /// Whether a tag's name comes next, past "more", "a cup of" and the like.
+        // "Can you take a look at my sleep?" takes nothing.
+        let marked = withMarkedTagPhrases(normalizedText).replacingOccurrences(of: " take a look ", with: " look ")
+        let adverbs: Set<String> = ["really", "usually", "still", "also", "just", "ever", "always"]
+        let words = marked.split(separator: " ").map(String.init).filter { !adverbs.contains($0) }
+        /// Whether a tag's name (or "anything") comes next, past "more", "a cup of" and the like.
         func namesTag(_ rest: ArraySlice<String>) -> Bool {
-            let small: Set<String> = ["a", "an", "my", "more", "less", "or", "any", "of", "last", "cup", "cups", "glass"]
-            return rest.first { !small.contains($0) } == "#"
+            let small: Set<String> = ["a", "an", "the", "my", "some", "more", "less", "than", "or", "any", "of", "last",
+                                      "usual", "cup", "cups", "glass"]
+            return ["#", "anything"].contains(rest.first { !small.contains($0) })
         }
         for (i, w) in words.enumerated() {
             var next = words[(i + 1)...]
             if w == "how", ["much", "many"].contains(next.first), next.count == 1 || namesTag(next.dropFirst()) {
                 return true
             }
-            guard ["should", "can", "could", "may", "do", "to"].contains(w) else { continue }
+            guard ["should", "can", "could", "would", "may", "do", "to"].contains(w) else { continue }
             if ["i", "you", "we"].contains(next.first) { next = next.dropFirst() }
             if next.first == "be" {   // "should I be taking magnesium", "can I be drinking"
                 next = next.dropFirst()

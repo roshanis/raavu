@@ -429,6 +429,13 @@ final class AskQuestionsTests: XCTestCase {
                   "Can you tell me when I should have my last coffee before bed?",
                   "Should I have my last cup of coffee before bed?", "How much more can I have if I wake up at night?",
                   "Can you tell me if I should take magnesium for sleep?",
+                  "Should I really take magnesium to sleep better?", "Should I usually take magnesium before bed?",
+                  "How much would you take to help you sleep?", "What would you take to get better sleep?",
+                  "Would you take more magnesium for sleep?", "What would you have if you wake up at night?",
+                  "Can I have some magnesium before bed?", "Can I have anything to help me sleep?",
+                  "Should I have more than a cup of tea before bed?", "Can I really drink coffee before bed?",
+                  "How much of the magnesium is good for sleep?", "How late can I have my last coffee before bed?",
+                  "Can you take a look at my sleep and tell me if I should take magnesium?",
                   "Do I have to take magnesium to sleep better?", "How many hours before bed should I have coffee?"] {
             XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
@@ -457,6 +464,9 @@ final class AskQuestionsTests: XCTestCase {
                   "Can I have the average time I went to bed last week?", "Can I have a tip for better sleep?",
                   "Can I have a look at my sleep for the past 7 days?", "Can I have advice on how to sleep better?",
                   "Do I have time in bed and time asleep for last week?", "Do I have an average of 7 hours of sleep?",
+                  "Can you take a look at my sleep this week?", "Could you take a look at my bedtime over the past week?",
+                  "Can you take a look at how much I slept this week?", "Can you take a look at my sleep after coffee?",
+                  "Would I sleep better after a workout?", "Do I have coffee before bed or in the morning?",
                   "Do I have a problem with my sleep?", "How many days did I have good sleep last week?",
                   "Do I sleep better when I take more magnesium?", "How much of the night did I have in bed?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
@@ -474,7 +484,7 @@ final class AskQuestionsTests: XCTestCase {
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
             XCTAssertNil(AskQuestions.suggestion(for: q, model: .query(.improveSleep)), q)
         }
-        for ask in ["what should I", "should I", "can I", "could you", "when can I", "may we", "when do I",
+        for ask in ["what should I", "should I", "can I", "could you", "would you", "when can I", "how late can I", "should I really", "may we", "when do I",
                     "can you tell me if I should", "how much should I"] {
             for tail in tails {
                 for thing in ["", " magnesium", " more tea", " a beer"] {
