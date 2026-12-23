@@ -68,7 +68,7 @@ def test_question_buttons_share_one_look_and_are_pictured_at_the_largest_text():
     # The pictures open the sheet by themselves, and the second one scrolls to the suggestion.
     assert '.id("suggestion")' in sheet and 'proxy.scrollTo("suggestion", anchor: .top)' in sheet
     staged = sheet[sheet.index("guard demoDeclined else { return }"):sheet.index('proxy.scrollTo("suggestion"')]
-    assert "question: AskQuestions.sampleOffTheList" in staged   # tested in Swift: it could really get a suggestion
+    assert "question: AskQuestions.sampleOffTheList, suggestion: .tag(.lateCaffeine)" in staged   # tested in Swift: it could really get a suggestion
     today = (APP / "TodayView.swift").read_text()
     opens = today[today.index("func demoScroll("):today.index("guard model.isDemo, let screen = model.demoScreen,")]
     assert 'model.demoScreen == "ask" || model.demoScreen == "ask-declined"' in opens and "asking = true" in opens
