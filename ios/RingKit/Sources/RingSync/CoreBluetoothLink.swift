@@ -636,7 +636,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         let pinID = pinStore.load()?.peripheralID
         return systemConnectedPeripherals().compactMap { ring -> RingCandidate? in
             let name = ring.name ?? candidates[ring.identifier]?.name
-            guard ring.identifier == pinID || RingCandidate.looksLikeRing(name: name) else { return nil }
+            guard ring.identifier == pinID || RingCandidate.canBeListed(name: name) else { return nil }
             return RingCandidate(peripheralID: ring.identifier, address: nil, name: name, rssi: 0,
                                  pairedToThisPhone: true)
         }
