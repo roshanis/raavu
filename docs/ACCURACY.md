@@ -8,7 +8,7 @@ The decoder (`reference/parsers.py`, mirrored in `ios/RingKit/Sources/RingDecode
 
 ## What each number is
 
-All times are the ring's own clock, which the iPhone app sets to the phone's local time (once a day or when the UTC offset changes) and the spare Mac sync sets to the Mac's local time, in both cases after reading history. The ring keeps about 7 days of history. The default recording intervals below come from the default logging profile (configurable in the iPhone Ring tab or with `./raavu settings` on Mac) and from [PROTOCOL.md](PROTOCOL.md).
+All times are the ring's own clock, which the iPhone app sets to the phone's local time (once a day or when the UTC offset changes) and the spare Mac sync sets to the Mac's local time, in both cases after reading history. The Mac sync leaves the clock alone when any of the activity history did not arrive in full. The ring keeps about 7 days of history. The default recording intervals below come from the default logging profile (configurable in the iPhone Ring tab or with `./raavu settings` on Mac) and from [PROTOCOL.md](PROTOCOL.md).
 
 | Number | Where it comes from | How often |
 |---|---|---|

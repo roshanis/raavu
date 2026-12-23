@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Fixed
+
+- The spare Mac sync no longer sets the ring's clock when activity is missing. Before, it set the clock and recorded the sync as good even when the ring had sent nothing, and setting the clock back was seen to make a ring drop that day's activity. Now the clock is set only when all seven days of activity arrived in full (the ring's "no data" answer counts) and are stored, and midnight did not pass during the sync. Otherwise what arrived is kept and backed up, the run is recorded as "incomplete", and `./raavu sync` says to sync again and ends with an error. The requests and their bytes are unchanged, and the iPhone app is not affected. (`parsers.steps_reply_complete`, `ring_sync.activity_gap`, `tests/test_ring_sync_incomplete.py`; issue 210)
+
 ## 0.6.0 - 2026-12-23
 
 The ninth tagged release, made for the first invited testers. It has a new first setup, one Settings page, times in the iPhone's own clock format, default units from its measurement system, Delete all my data, and a setup check you can send when asking for help. Newly read data dated more than 30 days back, such as after the ring's clock was reset, stays out of your history. Known limit: the first sync after a flight to another date can save sleep, HRV, stress, SpO2 and temperature a day off, some of them can stay on the wrong day, and a day of heart rate can stay unread at that sync (`docs/IPHONE.md`). App version 0.6.0 (`MARKETING_VERSION`).

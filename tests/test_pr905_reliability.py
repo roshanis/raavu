@@ -63,7 +63,7 @@ def test_mac_sync_pulls_all_history_before_setting_ring_clock(monkeypatch, tmp_p
 
     async def fake_uart(client, tap, cmd, sub, settle=1.5, max_wait=6.0):
         events.append(("uart", cmd))
-        return []
+        return [bytes([0x43, 0xFF]) + bytes(13) + bytes([0x42])] if cmd == 0x43 else []  # "no data", a whole answer
 
     async def fast_sleep(_sec):
         return None

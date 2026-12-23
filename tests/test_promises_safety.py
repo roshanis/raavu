@@ -145,7 +145,7 @@ def test_R2_the_mac_reads_the_whole_history_before_it_sets_the_clock(tmp_path, m
 
     async def uart(_client, _tap, cmd, _payload):
         events.append(f"uart:{cmd:02x}")
-        return []
+        return activity if cmd == 0x43 else []
 
     async def set_clock(_client):
         events.append("clock")
@@ -163,6 +163,14 @@ def test_R2_the_mac_reads_the_whole_history_before_it_sets_the_clock(tmp_path, m
     monkeypatch.setattr(ring_sync.asyncio, "sleep", no_wait)
     db = store.connect(tmp_path / "ring.db")
     try:
+        # No reply is not a history that was read: the clock is left alone
+        # (every other way a reply can fall short: tests/test_ring_sync_incomplete.py).
+        activity = []
+        with pytest.raises(ring_sync.IncompleteSync):
+            asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 7, 0)))
+        assert "uart:43" in events and "clock" not in events
+        events.clear()
+        activity = [bytes([0x43, 0xFF]) + bytes(13) + bytes([0x42])]  # the ring's whole "no data" answer
         asyncio.run(ring_sync.sync(db, datetime(2026, 11, 30, 8, 0)))
     finally:
         db.close()

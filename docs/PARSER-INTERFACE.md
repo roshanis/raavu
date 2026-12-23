@@ -22,6 +22,7 @@ module must be **pure**: no I/O, no Bluetooth, no database, no global state.
 | Function | Arguments | Returns |
 |---|---|---|
 | `parse_steps(packets)` | iterable of 0x43 reply packets | `list[tuple[datetime, int steps, int calories, int distance_m]]`, one per 15-minute slot |
+| `steps_reply_complete(packets)` | the 0x43 replies to one request | `bool`: nothing is missing |
 | `parse_hr_log(packets, day)` | 0x15 replies; `day`: any datetime on the requested day | `list[tuple[datetime, int bpm]]` |
 | `parse_stress(packets, day)` | 0x37 replies; `day` as above | `list[tuple[datetime, int]]`, 30-minute slots |
 | `parse_hrv(packets, day)` | 0x39 replies; `day` as above | `list[tuple[datetime, int ms]]`, 30-minute slots |
@@ -36,6 +37,12 @@ Required behaviour:
     set.
   - A packet with a non-BCD date or a slot ≥ 96 is skipped.
   - A 0xFF "no data" reply gives `[]`.
+- **steps_reply_complete:**
+  - True for a 0xFF "no data" reply on its own, and for a header with every data
+    packet from 0 to total − 1 (PROTOCOL.md §6.1), in any order.
+  - False for no reply, an error reply (0xC3), a header alone, or a missing or
+    damaged packet. Unlike the other functions, it checks length and checksum,
+    and a foreign packet makes it False.
 - **parse_hr_log:**
   - Slot length comes from the header (default 5 if absent).
   - Each value's slot is fixed by its packet's sub-index, so a missing packet
@@ -98,7 +105,7 @@ packet that isn't a settings reply. It is used only by tests and diagnostics.
 | Caller | Uses |
 |---|---|
 | `ingest.py` (live sync and `ring_sync.py --reparse`) | all `parse_*` except `parse_pref`, plus `reassemble_bigdata` |
-| `ring_sync.py` | `reassemble_bigdata`, to detect when a V2 reply is complete |
+| `ring_sync.py` | `reassemble_bigdata`, to detect when a V2 reply is complete, and `steps_reply_complete`, before it sets the ring's clock |
 | `tests/test_parsers.py`, `tests/test_adversarial_*.py`, `tests/test_vectors.py` | every function |
 
 `tests/vectors/*.json` hold synthetic input/expected-output pairs for every

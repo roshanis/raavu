@@ -240,6 +240,18 @@ def test_a_failed_sync_makes_no_backup(tmp_path):
 
 
 @needs_zsh
+def test_an_incomplete_sync_backs_up_what_arrived_and_says_to_sync_again(tmp_path):
+    """ring_sync.py's incomplete exit (4): what arrived is in ring.db, so it is backed up, but it is no success."""
+    proj, cloud, env = _project(tmp_path, sync_exit=4)
+    r = _run(proj, env, "ring_sync.sh")
+    assert r.returncode == 1
+    assert "SYNC INCOMPLETE" in r.stdout and "SYNC FAILED" not in r.stdout
+    assert list((proj / "backups" / "daily").glob("ring-*.db.gz"))
+    assert r.stdout.rstrip().endswith("sync again.")  # the last line says what to do
+    assert list(cloud.iterdir()) == []
+
+
+@needs_zsh
 def test_a_newer_format_says_to_update_not_to_wear_the_ring(tmp_path):
     """Codex on PR 185: ring_sync.py's newer-format exit (3) gets the update line, no Bluetooth advice."""
     proj, cloud, env = _project(tmp_path, sync_exit=3)
