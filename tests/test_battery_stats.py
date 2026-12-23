@@ -50,11 +50,11 @@ def test_a_full_ring_that_drains_fast_does_not_warn():
 
 def test_projection_warns_under_12_hours_left():
     # 60 % at 6 %/h: 10 hours left, warns although the level is well above 25 %
-    p = B.projection([r(0, 72), r(2, 60)], now=T + timedelta(hours=2))
+    p = B.projection([r(0, 78), r(3, 60)], now=T + timedelta(hours=3))
     assert p["hours_left"] == 10.0 and p["warn"] is True
     # 12 hours exactly does not
-    assert B.projection([r(0, 70), r(2, 60)], now=T + timedelta(hours=2))["hours_left"] == 12.0
-    assert B.projection([r(0, 70), r(2, 60)], now=T + timedelta(hours=2))["warn"] is False
+    assert B.projection([r(0, 75), r(3, 60)], now=T + timedelta(hours=3))["hours_left"] == 12.0
+    assert B.projection([r(0, 75), r(3, 60)], now=T + timedelta(hours=3))["warn"] is False
 
 
 def test_low_level_warns_without_an_estimate():
@@ -64,6 +64,19 @@ def test_low_level_warns_without_an_estimate():
     assert B.projection([r(0, 40), r(5, 20), r(6, 90, True)], now=T + timedelta(hours=6))["warn"] is False
     assert B.projection([], now=T)["warn"] is False
     assert B.projection([r(0, None)], now=T)["warn"] is False
+
+
+def test_projection_needs_three_hours_of_readings():
+    # A new ring's first two syncs, as seen on a real one: 2 % less in 2 minutes is not 60 % an hour.
+    two = [(T, 93, False), (T + timedelta(minutes=2), 91, False)]
+    none = {"rate_pct_per_h": None, "hours_left": None, "days_left": None, "warn": False}
+    assert B.projection(two, now=T + timedelta(minutes=2)) == none
+    assert B.projection([r(0, 90), r(2.99, 80)], now=T + timedelta(hours=3)) == none
+    assert B.projection([r(0, 90), r(3, 84)], now=T + timedelta(hours=3))["rate_pct_per_h"] == 2.0
+    # The hours add up over several stretches, and a low level warns without them.
+    parts = [r(0, 90), r(1.5, 88), r(2, 95), r(3.5, 93)]
+    assert B.projection(parts, now=T + timedelta(hours=4))["rate_pct_per_h"] == 1.33
+    assert B.projection([r(0, 27), r(0.1, 25)], now=T + timedelta(hours=1))["warn"] is True
 
 
 def test_projection_none_without_rates():
@@ -111,9 +124,9 @@ def test_projection_weights_intervals_by_hours():
 
 def test_projection_keeps_exclusions():
     # charging, the 30 minutes after charging and readings under 10% stay out
-    hist = [r(0, 100, True), r(0.25, 99), r(1, 98), r(3, 96), r(4, 9), r(6, 5)]
-    p = B.projection(hist, now=T + timedelta(hours=6))
-    assert p["rate_pct_per_h"] == 1.0  # only 1h -> 3h counts: 2% over 2 hours
+    hist = [r(0, 100, True), r(0.25, 99), r(1, 98), r(4, 95), r(5, 9), r(7, 5)]
+    p = B.projection(hist, now=T + timedelta(hours=7))
+    assert p["rate_pct_per_h"] == 1.0  # only 1h -> 4h counts: 3% over 3 hours
 
 
 # ---------------------------------------------------------------- nights

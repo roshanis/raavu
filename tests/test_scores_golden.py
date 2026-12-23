@@ -190,12 +190,14 @@ BATTERY_NIGHT_EDGES = {
 }
 BATTERY_DRAIN_EDGES = {
     "a pair one second apart: 3600% an hour, at its first second":
-        ([["2026-04-14T10:00:00", 3600.0], ["2026-04-14T11:00:01", 4.5]], 5.0, False),
-    "an odd number of seconds: the midpoint drops the half second": ([["2026-04-14T10:30:07", 4.98]], 4.98, False),
+        ([["2026-04-14T10:00:00", 3600.0], ["2026-04-14T11:00:01", 4.5]], None, False),
+    "an odd number of seconds: the midpoint drops the half second": ([["2026-04-14T10:30:07", 4.98]], None, False),
     "29 min 30 s after a charging reading: no rate": ([], None, False),
     "29 min 59 s after a charging reading: no rate": ([], None, False),
-    "30 min 0 s after a charging reading with seconds: a rate": ([["2026-04-14T11:00:15", 4.52]], 4.52, False),
-    "30 min 1 s after a charging reading: a rate": ([["2026-04-14T11:00:00", 4.5]], 4.5, False),
+    "30 min 0 s after a charging reading with seconds: a rate": ([["2026-04-14T11:00:15", 4.52]], None, False),
+    "30 min 1 s after a charging reading: a rate": ([["2026-04-14T11:00:00", 4.5]], None, False),
+    # the estimate needs 3 hours of rates in all
+    "2 h 59 min 59 s of readings: a rate, no estimate": ([["2026-04-14T11:30:00", 3.33]], None, False),
     # "now" is a whole minute: a reading later in that minute has not happened yet
     "a reading 30 s after now is left out": ([["2026-04-14T11:30:15", 23.27]], None, False),
     "a reading 30 s before now is kept": ([["2026-04-14T11:30:15", 23.27]], 23.27, True),
