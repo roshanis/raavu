@@ -133,7 +133,16 @@ struct TimedReply {
     /// The same answer after midnight: this one can be the new day's already.
     func sameAnswer(as later: TimedReply) -> Bool {
         guard let before = dayBlocks, let after = later.dayBlocks else { return false }
-        return before.allSatisfy { Self.kept($0.value, in: after[$0.key]) }
+        return before.allSatisfy { ago, block in
+            guard let current = after[ago] else { return false }
+            // Before today's first steps, both reads may already be on the new day. A night
+            // can be revised (PROTOCOL.md 7.3), and an occupied slot can change in place.
+            if command == .v2(.sleep) { return true }
+            if ago == 0, command == .stress || command == .v2(.spo2) {
+                return zip(block, current).allSatisfy { $0 == 0 || $1 != 0 }
+            }
+            return Self.kept(block, in: current)
+        }
     }
 
     /// Does the same request, sent again after the ring's midnight, show that this reply was made before it?

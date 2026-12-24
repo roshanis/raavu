@@ -502,6 +502,49 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// Just after midnight, yesterday's steps are the first date. Both reads are already on the new day.
+    /// A revised night and updates to the open stress and oxygen slots must not create an earlier copy.
+    func testRevisionsAfterMidnightDoNotAddAnEarlierDay() async throws {
+        func answer(_ fake: FakeRing, revised: Bool) {
+            var night = Array(SyntheticRing.sleepFrame(midnights: 1).dropFirst(BigDataFrame.headerLength))
+            if revised {
+                night[3] -= 3    // start three minutes earlier
+                night[8] += 3    // extend the first stage
+            }
+            let oxygen: [UInt8] = [0, revised ? 93 : 95, 97] + Array(repeating: 0, count: 46)
+            for (type, payload) in [(BigDataType.sleep, night), (.spo2, oxygen)] {
+                let frame = SyntheticRing.frame(type: type.rawValue, payload: payload)
+                fake.script(.v2(type), SyntheticRing.chunks(frame).map { .bigData($0) })
+            }
+            let stress: [[UInt8]] = [[0, 4], [1, 30, revised ? 35 : 33], [2], [3], [4], [0xFF]]
+            fake.script(.stress, stress.map { .uart(SyntheticRing.packet(RingCommandID.stress, $0)) })
+        }
+        for hint in [west, nil] as [Int?] {
+            let history = try RingHistory.inMemory()
+            for later in [false, true] {
+                let fake = FakeRing(today: nov11)
+                fake.emptyActivityDays = [0]
+                if !later { answer(fake, revised: false) }
+                answer(fake, revised: true)
+                let time = nov11.iso + (later ? "T00:31:00" : "T00:01:00")
+                _ = await pull(fake, history, wall: time, phone: west, hint: hint).run()
+                for command in [RingCommand.stress, .v2(.sleep), .v2(.spo2)] {
+                    XCTAssertEqual(fake.commands.filter { $0 == command }.count, later ? 1 : 2)
+                }
+                for replay in [false, true] {
+                    if replay { XCTAssertEqual(try history.reparse().errors, []) }
+                    let saved = try ChaosState.read(history.database)
+                    XCTAssertEqual(saved.nights.map(\.start), ["2026-11-09T22:57"])
+                    XCTAssertEqual(saved.nights.map(\.end), ["2026-11-10T07:00"])
+                    XCTAssertEqual(saved.samples.filter { $0.kind == "stress" || $0.kind == "spo2" }, [
+                        .init(kind: "stress", ts: nov11.iso + "T00:00", value: 35),
+                        .init(kind: "spo2", ts: nov11.iso + "T00:00", value: 95)
+                    ])
+                }
+            }
+        }
+    }
+
     /// Midnight falls inside one reply, before or after its first packet. What the ring can't give again (today's stress,
     /// its oldest day) is still filed under its own day, once the same request after midnight shows which day that was.
     /// The same answer twice is only kept raw. Without a sure second answer, what came before midnight stays, as before.
