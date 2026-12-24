@@ -259,7 +259,7 @@ struct ScoreHero: View {
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
               let lead = scores.first, !lead.inProgress else { return false }
-        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, parts: parts(for: lead), points: points(for: lead))
+        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, basis: basis(for: lead), points: points(for: lead))
     }
 
     /// The sentence under the scores: what changed overnight, or from 18:00 on today's page in the
@@ -417,19 +417,19 @@ struct ScoreHero: View {
     /// still in progress, too few earlier days, or a Readiness that rests on readings that too few of them counted.
     private func usual(for s: HeroScore) -> UsualComparison? {
         guard let dayISO, !s.inProgress, usualWindowLoaded else { return nil }
-        return UsualComparison.compute(day: dayISO, score: s.score, parts: parts(for: s), points: points(for: s))
+        return UsualComparison.compute(day: dayISO, score: s.score, basis: basis(for: s), points: points(for: s))
     }
 
-    /// What counted in Readiness, nil for the other scores. Those of the score on the page: right after a sync the
+    /// What Readiness rests on, nil for the other scores. That of the score on the page: right after a sync the
     /// day's trend row can already be a newer one.
-    private func parts(for s: HeroScore) -> Set<String>? {
-        s.title == "Readiness" ? leadBlock?.counted : nil
+    private func basis(for s: HeroScore) -> ScoreBasis? {
+        s.title == "Readiness" ? leadBlock?.basis : nil
     }
 
     /// Set when Readiness can't be put next to a usual because too few days counted the same parts.
     private func unlike(for s: HeroScore) -> UsualComparison.Unlike? {
         guard s.score != nil, let dayISO, usualWindowLoaded else { return nil }
-        return UsualComparison.unlike(day: dayISO, parts: parts(for: s), points: points(for: s))
+        return UsualComparison.unlike(day: dayISO, basis: basis(for: s), points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days
@@ -448,7 +448,7 @@ struct ScoreHero: View {
             case "Activity": value = d.activity
             default: value = nil
             }
-            return TrendScorePoint(iso: d.iso, score: value, parts: s.title == "Readiness" ? d.readinessParts : nil)
+            return TrendScorePoint(iso: d.iso, score: value, basis: s.title == "Readiness" ? d.readinessBasis : nil)
         }
     }
 

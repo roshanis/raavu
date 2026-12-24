@@ -143,10 +143,10 @@ final class UsualComparisonTests: XCTestCase {
         let noSleep = all.subtracting(["sleep"])
         let lost = try XCTUnwrap(unlike(noSleep, scored(Array(repeating: (88, all), count: 10))))
         XCTAssertEqual(lost.line, "Not compared: different readings counted this time")
-        XCTAssertEqual(lost.detail, "Previous night doesn't count in this score, unlike on 10 of your last 10 scored days. "
+        XCTAssertEqual(lost.detail, "Previous night doesn't count in this score, as it did on 10 of your last 10 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
         let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (100, noSleep), count: 10))))
-        XCTAssertTrue(back.detail.hasPrefix("Previous night counts in this score, unlike on 10 of"), back.detail)
+        XCTAssertTrue(back.detail.hasPrefix("Previous night counts in this score, which it didn't on 10 of"), back.detail)
         // Two parts of the same weight that change places.
         let swap = try XCTUnwrap(unlike(all.subtracting(["hrv"]), scored(Array(repeating: (88, noSleep), count: 10))))
         XCTAssertTrue(swap.detail.contains("HRV balance doesn't count") && swap.detail.contains("Previous night counts"))
@@ -175,7 +175,8 @@ final class UsualComparisonTests: XCTestCase {
             XCTAssertNil(unlike(parts, split))
             let own = try XCTUnwrap(usual(score, parts, split))
             XCTAssertEqual([own.usual, own.delta, own.days, own.scoredDays], [score, 0, 14, 28])
-            XCTAssertEqual(own.detail, "Your usual is \(score), the middle of the 14 of your last 28 scored days that were scored like this one.")
+            XCTAssertEqual(own.detail, "Your usual is \(score), the middle of the 14 of your last 28 scored days that were scored like this one. "
+                + "Previous night \(score == 88 ? "counts in this score, which it didn't" : "doesn't count in this score, as it did") on 14 of your last 28 scored days.")
         }
         XCTAssertEqual(usual(88, nil, split)?.usual, 94)   // the parts aren't known (Sleep, Activity)
         // One part missing in turn: no day counted all five, whatever each part did on its own (Codex, PR 221).
@@ -205,13 +206,13 @@ final class UsualComparisonTests: XCTestCase {
 
     /// From day 28 on, HRV and resting heart rate are scored against the normal range: the same nights go from 92 to 99.
     func testANewWayOfScoringIsNoGain() throws {
-        let ranged = Set(all.map { ["hrv", "resting_hr"].contains($0) ? UsualComparison.rangePart($0) : $0 })
+        let ranged = Set(all.map { ["hrv", "resting_hr"].contains($0) ? ScoreBasis.rangePart($0) : $0 })
         let first = try XCTUnwrap(unlike(ranged, scored(Array(repeating: (92, all), count: 27))))
         XCTAssertEqual(first.line, "Not compared: scored in another way than before")
         XCTAssertEqual(unlike(ranged, scored(Array(repeating: (92, all), count: 25) + Array(repeating: (99, ranged), count: 3)))?.line,
                        "Learning your usual again: 3 of 7 days")
-        XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now, unlike on 27 of your last 27 scored days. "
-                       + "Resting heart rate is scored against your usual range now, unlike on 27 of your last 27 scored days. "
+        XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now. It was scored another way on 27 of your last 27 scored days. "
+                       + "Resting heart rate is scored against your usual range now. It was scored another way on 27 of your last 27 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
         // Seven days later the days scored the new way make the usual: no gain, and no best until they are half.
         for n in 7...27 {
@@ -223,31 +224,50 @@ final class UsualComparisonTests: XCTestCase {
         }
         XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 99, parts: ranged, points: scored(Array(repeating: (92, all), count: 27))))
         // Back to the 14 days before, after nights without HRV.
-        let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (99, all.subtracting(["hrv"]).union([UsualComparison.rangePart("hrv")])), count: 20))))
-        XCTAssertTrue(back.detail.hasPrefix("HRV balance is scored against your last 14 days now, unlike on 20 of"), back.detail)
+        let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (99, all.subtracting(["hrv"]).union([ScoreBasis.rangePart("hrv")])), count: 20))))
+        XCTAssertTrue(back.detail.hasPrefix("HRV balance is scored against your last 14 days now. It was scored another way on 20 of"), back.detail)
         // A part that is gone is said as before, whichever way it was scored.
         let lost = try XCTUnwrap(unlike(ranged.subtracting(["sleep"]), scored(Array(repeating: (92, ranged), count: 9))))
         XCTAssertEqual(lost.line, "Not compared: different readings counted this time")
-        XCTAssertTrue(lost.detail.hasPrefix("Previous night doesn't count in this score, unlike on 9 of"), lost.detail)
+        XCTAssertTrue(lost.detail.hasPrefix("Previous night doesn't count in this score, as it did on 9 of"), lost.detail)
     }
 
-    /// Codex's late sleeper on PR 225: 03:30 to 10:30 every night loses points until the person's own hours are known on
-    /// day 15, and then 89 becomes 92 with the same night.
-    func testOwnHoursAreNoGain() throws {
-        let rest = all.subtracting(["sleep"]), lost = rest.union([UsualComparison.fixedHoursLoss])
-        let first = scored(Array(repeating: (89, lost), count: 14))
-        let now = try XCTUnwrap(unlike(all, first))
-        XCTAssertEqual(now.line, "Not compared: scored in another way than before")
-        XCTAssertTrue(now.detail.hasPrefix("Previous night's times are scored against your own usual hours now, unlike on 14 of"), now.detail)
-        XCTAssertNil(usual(92, all, first))
-        XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 92, parts: all, points: first))
-        // Someone who lost nothing doesn't wait, and nights scored the same way stay together.
-        let fine = rest.union([UsualComparison.fixedHours])
-        XCTAssertEqual(usual(92, all, scored(Array(repeating: (92, fine), count: 14)))?.days, 14)
-        for parts in [fine, lost] {
-            XCTAssertEqual(usual(90, parts, scored((0..<14).map { $0 % 3 == 0 ? (89, lost) : (92, fine) }))?.days, 14)
+    /// Codex's cases on PR 225: from day 15 the night's times are scored against the person's own hours, and the
+    /// temperature against their own swing. Only a morning whose score hangs on that waits for days that had it too.
+    func testAnOwnYardstickIsNoGain() throws {
+        let fixed = ScoreBasis(parts: all), own: Set<String> = ["sleep_hours", "temperature"]
+        func days(_ rows: [(Int, ScoreBasis)]) -> [TrendScorePoint] {
+            rows.enumerated().map { TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - rows.count + $0), score: $1.0, basis: $1.1) }
         }
-        XCTAssertNotNil(unlike(rest, first))
+        let first = days(Array(repeating: (89, fixed), count: 14))
+        for (rule, text) in [("sleep_hours", "Previous night's times are scored against your own usual hours now. They were scored against fixed hours"),
+                             ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")] {
+            let now = ScoreBasis(parts: all, own: own, decisive: [rule])
+            let unlike = try XCTUnwrap(UsualComparison.unlike(day: "2026-11-29", basis: now, points: first))
+            XCTAssertEqual(unlike.line, "Not compared: scored in another way than before")
+            XCTAssertTrue(unlike.detail.hasPrefix(text + " on 14 of your last 14 scored days."), unlike.detail)
+            XCTAssertNil(UsualComparison.compute(day: "2026-11-29", score: 92, basis: now, points: first))
+            XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 92, basis: now, points: first))
+        }
+        // The same score either way: compared at once, with every day.
+        let same = ScoreBasis(parts: all, own: own)
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 83, basis: same, points: first)?.delta, -6)
+        XCTAssertNil(UsualComparison.unlike(day: "2026-11-29", basis: same, points: first))
+        // The count only goes up, whichever mornings hang on it.
+        let late = ScoreBasis(parts: all, own: own, decisive: ["sleep_hours"])
+        for n in 1...7 {
+            let later = days(Array(repeating: (89, fixed), count: 14) + (0..<n).map { (92, $0 % 2 == 0 ? late : same) })
+            XCTAssertEqual(UsualComparison.unlike(day: "2026-11-29", basis: late, points: later)?.line,
+                           n < 7 ? "Learning your usual again: \(n) of 7 days" : nil)
+        }
+    }
+
+    /// When the days that make the usual change, the sheet says what set the others apart.
+    func testTheSheetSaysWhatTheOtherDaysHad() throws {
+        let noSleep = all.subtracting(["sleep"])
+        let mixed = scored(Array(repeating: (90, all), count: 20) + Array(repeating: (100, noSleep), count: 7))
+        XCTAssertEqual(usual(95, noSleep, mixed)?.detail, "Your usual is 100, the middle of the 7 of your last 27 scored days that were "
+            + "scored like this one. Previous night doesn't count in this score, as it did on 20 of your last 27 scored days.")
     }
 
     /// Days outside the window, without a score, and the day itself never count.
@@ -258,5 +278,26 @@ final class UsualComparisonTests: XCTestCase {
             XCTAssertEqual(unlike(all, six + [extra])?.line, "Learning your usual again: 6 of 7 days", extra.iso)
         }
         XCTAssertNil(unlike(all, six + [TrendScorePoint(iso: "2026-11-01", score: 88, parts: all)]))
+    }
+}
+
+/// Most tests only need the parts.
+extension TrendScorePoint {
+    init(iso: String, score: Int?, parts: Set<String>?) { self.init(iso: iso, score: score, basis: parts.map { ScoreBasis(parts: $0) }) }
+}
+
+extension UsualComparison {
+    static func compute(day: String, score: Int?, parts: Set<String>?, points: [TrendScorePoint]) -> UsualComparison? {
+        compute(day: day, score: score, basis: parts.map { ScoreBasis(parts: $0) }, points: points)
+    }
+
+    static func unlike(day: String, parts: Set<String>?, points: [TrendScorePoint]) -> Unlike? {
+        unlike(day: day, basis: parts.map { ScoreBasis(parts: $0) }, points: points)
+    }
+}
+
+extension AmbientLook {
+    static func isPersonalBest(day: String, score: Int?, parts: Set<String>?, points: [TrendScorePoint]) -> Bool {
+        isPersonalBest(day: day, score: score, basis: parts.map { ScoreBasis(parts: $0) }, points: points)
     }
 }

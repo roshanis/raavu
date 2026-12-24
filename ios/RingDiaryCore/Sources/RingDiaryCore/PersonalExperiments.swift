@@ -387,7 +387,7 @@ public enum ExperimentEvaluator {
         if taggedCount < minNightsPerGroup || otherCount < minNightsPerGroup {
             confidence = .early
         } else if taggedCount < clearNightsPerGroup || otherCount < clearNightsPerGroup
-                    || [inBedResult, rhrResult].compactMap({ $0 }).contains(where: { $0.likePairs < clearNightsPerGroup || $0.dayType?.note != nil }) {
+                    || [inBedResult, rhrResult].contains(where: { ($0?.likePairs ?? 0) < clearNightsPerGroup || $0?.dayType?.note != nil }) {
             confidence = .moderate
         } else {
             confidence = .clear

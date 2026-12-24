@@ -69,21 +69,23 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "UsualComparison.windowIsLoaded(day: dayISO, today: todayISO, loadedDays: DashboardDay.defaultDays)" in HERO
     assert "todayISO: today," in _code(APP / "TodayView.swift")
     assert "static let defaultDays = 30" in (HERE / "ios/RingKit/Sources/RingScores/Dashboard.swift").read_text()
-    assert "UsualComparison.compute(day: dayISO, score: s.score, parts: parts(for: s), points: points(for: s))" in usual
+    assert "UsualComparison.compute(day: dayISO, score: s.score, basis: basis(for: s), points: points(for: s))" in usual
     # Readiness is compared, tinted and praised only among days that counted the same readings (issue 147).
     # Its parts are those of the score on the page, not of the trend row, which a sync can renew first.
-    assert "parts: parts(for: lead)" in _body(HERO, "private var isBest: Bool")
-    assert "parts: parts(for: s)" in _body(HERO, "func unlike(for s: HeroScore)")
-    parts = _body(HERO, "func parts(for s: HeroScore)")
-    assert 's.title == "Readiness" ? leadBlock?.counted : nil' in parts and "trends" not in parts
+    assert "basis: basis(for: lead)" in _body(HERO, "private var isBest: Bool")
+    assert "basis: basis(for: s)" in _body(HERO, "func unlike(for s: HeroScore)")
+    parts = _body(HERO, "func basis(for s: HeroScore)")
+    assert 's.title == "Readiness" ? leadBlock?.basis : nil' in parts and "trends" not in parts
     # A part scored against the normal range is named so, on the page and in the trend rows alike.
-    counted = _code(APP / "DashboardData.swift").split("var readinessParts: Set<String>")[1][:800]
-    assert "== ContributorMethod.normalRange { return UsualComparison.rangePart(part.name) }" in counted
-    assert 'guard part.name == "sleep", timedByFixedHours else { return part.name }' in counted
-    assert "return timing < 100 ? UsualComparison.fixedHoursLoss : UsualComparison.fixedHours" in counted
-    assert 'parts: s.title == "Readiness" ? d.readinessParts : nil' in _body(HERO, "func points(for s: HeroScore)")
-    assert "readinessParts = d.scores.readinessParts" in _code(APP / "DashboardData.swift")
-    assert "counted: s.readinessParts" in _code(APP / "DashboardData.swift")
+    basis = _code(APP / "DashboardData.swift").split("var readinessBasis: ScoreBasis")[1][:800]
+    assert "== ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name" in basis
+    assert "own: Set(ownYardsticks.map(" in basis and "decisive: Set(decisiveYardsticks.map(" in basis
+    # The names the sentences look for are the scorer's.
+    scorer = (HERE / "ios" / "RingKit" / "Sources" / "RingScores" / "Scores.swift").read_text()
+    assert 'case sleepHours = "sleep_hours"' in scorer and 'own == "sleep_hours"' in USUAL
+    assert 'basis: s.title == "Readiness" ? d.readinessBasis : nil' in _body(HERO, "func points(for s: HeroScore)")
+    assert "readinessBasis = d.scores.readinessBasis" in _code(APP / "DashboardData.swift")
+    assert "basis: s.readinessBasis" in _code(APP / "DashboardData.swift")
     assert "notCompared: unlike(for: lead)?.detail" in _body(HERO, "var leadPoints: ScorePointsRequest?")
     assert "?? request.notCompared" in _code(APP / "ScorePointsSheet.swift")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")

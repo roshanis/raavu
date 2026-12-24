@@ -225,14 +225,14 @@ final class DayTypeCheckTests: XCTestCase {
 
     /// Six pairs of like nights are not a clear sample, for either reading.
     func testAClearSampleNeedsSevenPairsForBoth() throws {
-        for (minutes, bpm, clear) in [(7, 7, true), (6, 6, false), (7, 6, false)] {
+        for (minutes, bpm, clear) in [(7, 7, true), (6, 6, false), (7, 6, false), (7, 3, false), (7, 0, false)] {
             let s = try screens { weekend, n in
                 guard !weekend, n <= 7 + minutes else { return nil }
                 return Night(tagged: n <= 7, minutes: 450, bpm: n <= 7 + bpm ? 60 : nil)
             }
-            XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [minutes, bpm])
+            XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [minutes, bpm < 4 ? nil : bpm])
             XCTAssertEqual(s.experiment.confidence, clear ? .clear : .moderate)
-            XCTAssertEqual(s.experiment.detailNote.contains("It was read on 7 of the nights after and 6 without."), minutes != bpm)
+            XCTAssertEqual(s.experiment.detailNote.contains("It was read on 7 of the nights after and 6 without."), minutes == 7 && bpm == 6)
         }
     }
 

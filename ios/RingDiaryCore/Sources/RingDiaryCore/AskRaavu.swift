@@ -373,7 +373,7 @@ public enum AskRaavu {
         }).first {
             add("After days you tagged \(hit.0.label), time in bed was "
                 + DashboardWording.shortDuration(hit.1.tagged) + ", against "
-                + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days.", AskTips.tagWeek(hit.0))
+                + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days." + (hit.1.dayType?.basis.map { " " + $0 } ?? ""), AskTips.tagWeek(hit.0))
         }
         // 4. Weekend wake-ups much later than weekdays.
         let weekday = all.filter { IsoDay.weekday(days: $0.key) < 5 }.compactMap(\.value.wakeMinute)

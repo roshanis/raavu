@@ -172,9 +172,11 @@ public struct DailyScores: Equatable, Sendable {
     public var readiness: ReadinessScore
     /// The night's stages, for the sleep chart.
     public var hypnogram: [SleepStage]
-    /// The night's times were scored against midnight to 04:00, because there is no usual midpoint yet
-    /// (`Scores.usualSleepMidpoint`). For comparing days; the score itself doesn't read it.
-    public var timedByFixedHours = false
+    /// The person's own yardsticks that are known by now and take the place of a fixed one. For comparing days; no
+    /// score reads this.
+    public var ownYardsticks: Set<OwnYardstick> = []
+    /// Those without which this day's Readiness would be another number.
+    public var decisiveYardsticks: Set<OwnYardstick> = []
 
     public init(date: RingDay, metrics: DayMetrics, sleep: Score, activity: Score,
                 readiness: ReadinessScore, hypnogram: [SleepStage]) {
@@ -185,6 +187,14 @@ public struct DailyScores: Equatable, Sendable {
         self.readiness = readiness
         self.hypnogram = hypnogram
     }
+}
+
+/// What a score measures a night against once 14 nights are known, in place of a fixed value.
+public enum OwnYardstick: String, CaseIterable, Sendable {
+    /// `Scores.usualSleepMidpoint` in place of midnight to 04:00, in the Sleep score's timing.
+    case sleepHours = "sleep_hours"
+    /// `Scores.tempTolerance` in place of `Scores.tempTolDefault`.
+    case temperature
 }
 
 public enum Scores {
@@ -561,13 +571,29 @@ public enum Scores {
         let usualMid = usualSleepMidpoint(Array(older.prefix(sleepTimingWindowDays)).map(\.sleep))
         let tTol = tempTolerance(Array(older.prefix(tempRangeWindowDays)).map(\.tempNight))
         let sl = sleepScore(m.sleep, usualMidpoint: usualMid)
-        let prev = used.first?.steps
+        let base = baseline(used)
+        func readiness(sleep: Int?, tolerance: Double) -> ReadinessScore {
+            readinessScore(today: m, baseline: base, sleep: sleep, previousSteps: used.first?.steps,
+                           ranges: ranges, tempTolerance: tolerance)
+        }
         var out = DailyScores(
             date: m.date, metrics: m, sleep: sl, activity: activityScore(m),
-            readiness: readinessScore(today: m, baseline: baseline(used), sleep: sl.score, previousSteps: prev,
-                                      ranges: ranges, tempTolerance: tTol),
-            hypnogram: m.sleep?.stages ?? [])
-        out.timedByFixedHours = usualMid == nil
+            readiness: readiness(sleep: sl.score, tolerance: tTol), hypnogram: m.sleep?.stages ?? [])
+
+        // Which of the person's own yardsticks are in use, and whether this Readiness hangs on them.
+        if usualMid != nil { out.ownYardsticks.insert(.sleepHours) }
+        if older.prefix(tempRangeWindowDays).compactMap({ bodyValue($0.tempNight) }).count >= tempRangeMinNights {
+            out.ownYardsticks.insert(.temperature)
+        }
+        func without(_ gone: Set<OwnYardstick>) -> Int? {
+            readiness(sleep: gone.contains(.sleepHours) ? sleepScore(m.sleep).score : sl.score,
+                      tolerance: gone.contains(.temperature) ? tempTolDefault : tTol).score
+        }
+        out.decisiveYardsticks = out.ownYardsticks.filter { without([$0]) != out.readiness.score }
+        // Each alone may not show in a whole number, and both together may.
+        if out.decisiveYardsticks.isEmpty, out.ownYardsticks.count > 1, without(out.ownYardsticks) != out.readiness.score {
+            out.decisiveYardsticks = out.ownYardsticks
+        }
         return out
     }
 

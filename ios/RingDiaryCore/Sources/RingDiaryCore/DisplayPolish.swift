@@ -156,17 +156,56 @@ public enum UnitFormatting {
     }
 }
 
+/// What a day's Readiness rests on, so that days are only compared when they were scored alike.
+public struct ScoreBasis: Equatable, Sendable {
+    /// The parts that counted, by name; `rangePart` for one scored against the normal range.
+    public var parts: Set<String>
+    /// The person's own yardsticks in use that day ("sleep_hours", "temperature"), in place of fixed ones.
+    public var own: Set<String>
+    /// Those without which the score would be another number.
+    public var decisive: Set<String>
+
+    public init(parts: Set<String>, own: Set<String> = [], decisive: Set<String> = []) {
+        self.parts = parts
+        self.own = own
+        self.decisive = decisive
+    }
+
+    /// Whether an earlier day can stand next to this one: the same parts, scored in the same way. A yardstick of the
+    /// person's own asks for days that had it too, but only where it changes this score, so nobody waits for a
+    /// change that did nothing.
+    public func fits(_ earlier: ScoreBasis) -> Bool {
+        parts == earlier.parts && decisive.isSubset(of: earlier.own)
+    }
+
+    private static let rangeSuffix = "/range"
+
+    /// How a part is named in `parts` when it was scored against the normal range.
+    public static func rangePart(_ name: String) -> String { name + rangeSuffix }
+
+    static func isRange(_ part: String) -> Bool { part.hasSuffix(rangeSuffix) }
+
+    static func name(_ part: String) -> String {
+        isRange(part) ? String(part.dropLast(rangeSuffix.count)) : part
+    }
+
+    var names: Set<String> { Set(parts.map(Self.name)) }
+
+    /// The part called `name` as it was scored ("hrv/range"), nil when it didn't count.
+    func part(_ name: String) -> String? { parts.first { Self.name($0) == name } }
+}
+
 /// One day's score point for quick long-press comparisons against yesterday, last week, and last month.
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
-    /// The parts that counted in the score, by name. Only Readiness gives them (`UsualComparison.unlike`).
-    public let parts: Set<String>?
+    /// What the score rests on. Only Readiness gives it (`UsualComparison.unlike`).
+    public let basis: ScoreBasis?
 
-    public init(iso: String, score: Int?, parts: Set<String>? = nil) {
+    public init(iso: String, score: Int?, basis: ScoreBasis? = nil) {
         self.iso = iso
         self.score = score
-        self.parts = parts
+        self.basis = basis
     }
 }
 

@@ -97,7 +97,7 @@ WEEK_DAY_COPY = {
     # Learning when either range was learning that day, and on a day without ranges (scored on version 1).
     "readinessLearning": "d.scores.readiness.ranges.map { $0.hrv.state == .learning "
                          "|| $0.restingHR.state == .learning } ?? true",
-    "readinessParts": "d.scores.readinessParts",
+    "readinessParts": "d.scores.readinessBasis.parts",
     "activity": "d.scores.activity.score",
     "steps": "m.steps",
     "restingHR": "m.restingHR",

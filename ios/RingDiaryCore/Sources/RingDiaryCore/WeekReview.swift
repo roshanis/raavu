@@ -235,11 +235,12 @@ public struct WeekReview: Equatable, Sendable {
     static func holdsBetweenLikeDays(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
         guard let direction = shown.direction else { return true }
         let week = week.filter { value(.readiness, $0) != nil }, before = before.filter { value(.readiness, $0) != nil }
-        func like(_ parts: Set<String>, _ days: [WeekDay]) -> [WeekDay] { days.filter { UsualComparison.alike($0.readinessParts, parts) } }
-        // At least 4 of 7 days, so no other group can have as many.
-        guard let parts = week.map(\.readinessParts).first(where: { like($0, week).count >= minWeekDays }) else { return false }
-        if like(parts, week + before).count == week.count + before.count { return true }
-        func values(_ days: [WeekDay]) -> [Double] { like(parts, days).compactMap { value(.readiness, $0) } }
+        // At least 4 of 7 days, so no other parts can have as many. The person's own sleep hours and temperature swing
+        // (`ScoreBasis`) are known after 14 nights, before the ranges that every day here has, so they aren't asked for.
+        let counts = Dictionary(grouping: week, by: \.readinessParts).mapValues(\.count)
+        guard let parts = counts.first(where: { $0.value >= minWeekDays })?.key else { return false }
+        if (week + before).allSatisfy({ $0.readinessParts == parts }) { return true }
+        func values(_ days: [WeekDay]) -> [Double] { days.filter { $0.readinessParts == parts }.compactMap { value(.readiness, $0) } }
         let fair = fact(.readiness, week: values(week), before: values(before))
         return fair.direction == direction && (direction == .same || 2 * (fair.difference ?? 0) >= shown.difference ?? 0)
     }
