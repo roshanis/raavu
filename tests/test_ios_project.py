@@ -1146,17 +1146,19 @@ def test_the_battery_card_starts_with_the_ring_chosen_last():
     store = " ".join(_code(APP / "PhoneRingStore.swift").split())
     assert "defaults.set(true, forKey: PhoneRingStore.ringChangedKey) giveBatteryRing() phoneDataVersion += 1" in model
     assert "$0 = ownSleepNeed } giveBatteryRing() } }" in model      # also when the store opens, after a restart
-    assert "let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)" in model
-    assert "store?.batteryRing.withLock { $0 = (number, changed) }" in model
-    assert "let ring = batteryRing.withLock { $0.changed ? Int.max : $0.number }" in store
-    assert "now: minute, ring: ring)" in store
-    # Numbered before the engine can store the new ring's first reading.
+    assert ("BatteryRing(number: defaults.object(forKey: PhoneRingStore.batteryRingKey) as? Int, "
+            "changed: defaults.bool(forKey: PhoneRingStore.ringChangedKey)) "
+            "store?.batteryRing.withLock { $0 = ring }") in model
+    assert "now: minute, ring: batteryRing.withLock { $0 })" in store
+    # The number is given to the history before the engine can store the new ring's first reading, and is this phone's own
+    # once a reading is stored.
     sync = store[store.index("func sync(link: any RingLink"):]
-    assert sync.index("numberBatteryRing()") < sync.index("engine.run(options)")
+    assert ("let ringNumber = numberBatteryRing() history.batteryRing = ringNumber" in sync
+            and sync.index("history.batteryRing = ringNumber") < sync.index("engine.run(options)")
+            < sync.index("if result.battery != nil { keepBatteryRing(ringNumber) }"))
     number = store[store.index("private func numberBatteryRing()"):]
-    assert (number.index("latestBatteryRing()") < number.index("ring = (ring.number + 1, false)")
-            < number.index("set(ring.number, forKey: Self.batteryRingKey)")
-            < number.index("removeObject(forKey: Self.ringChangedKey)"))
+    assert ("if isNew { UserDefaults.standard.set(number, forKey: Self.batteryRingKey) "
+            "UserDefaults.standard.removeObject(forKey: Self.ringChangedKey) }") in number
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():
