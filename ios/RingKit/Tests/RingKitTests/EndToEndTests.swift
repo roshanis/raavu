@@ -11,6 +11,7 @@ import RingKit
 import RingScores
 import RingStore
 import RingTime
+@testable import RingTestSupport
 
 final class EndToEndTests: XCTestCase {
     static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

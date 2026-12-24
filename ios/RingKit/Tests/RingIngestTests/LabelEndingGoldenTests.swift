@@ -6,6 +6,7 @@ import XCTest
 import RingTime
 @testable import RingIngest
 @testable import RingStore
+@testable import RingTestSupport
 
 final class LabelEndingGoldenTests: XCTestCase {
     private func hex(_ text: String) -> [UInt8] {

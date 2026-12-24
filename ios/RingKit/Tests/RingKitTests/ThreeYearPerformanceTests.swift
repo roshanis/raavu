@@ -9,6 +9,7 @@ import RingKit
 import RingScores
 import RingStore
 import RingTime
+@testable import RingTestSupport
 
 /// Deterministic stand-in sealer so the full backup + lock pipeline runs identically on Linux and macOS CI.
 private struct PerfStandInSealer: BackupSealer {

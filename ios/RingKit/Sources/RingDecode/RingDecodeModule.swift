@@ -5,7 +5,3 @@
 // `RingDecoder.pref`, no function fails on bad input: short, corrupt or unrelated packets are skipped and
 // whatever valid data remains is returned. All times are naive wall-clock minutes of the ring's clock.
 import RingTime
-
-public enum RingDecodeModule {
-    public static let sourceOfTruth = "parsers.py"
-}

@@ -6,6 +6,7 @@ import Foundation
 import RingTime
 import XCTest
 @testable import RingScores
+@testable import RingTestSupport
 
 final class PromiseGoldenTests: XCTestCase {
     private func loadGolden() throws -> GoldenJSON {

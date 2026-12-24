@@ -3,7 +3,3 @@
 // tools/make_guard_golden.py) plus the tightened payload shapes of the iPhone plan ("The guard"),
 // with every packet layout from docs/PROTOCOL.md (clean-room).
 import RingTime
-
-public enum RingGuardModule {
-    public static let sourceOfTruth = "ring_guard.py (tightened)"
-}

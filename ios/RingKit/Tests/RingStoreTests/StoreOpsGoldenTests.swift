@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 import RingTime
 @testable import RingStore
+@testable import RingTestSupport
 
 final class StoreOpsGoldenTests: XCTestCase {
     private func minute(_ value: JSON) throws -> WallMinute {

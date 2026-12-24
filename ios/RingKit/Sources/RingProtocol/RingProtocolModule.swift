@@ -12,7 +12,3 @@
 // - ReplyTracker / CompletionRule: how the app knows a (multi-packet) reply is complete.
 // - BatteryStatus / LiveReading / DeviceEvent: small replies and unsolicited packets (§5, §8).
 import RingTime
-
-public enum RingProtocolModule {
-    public static let sourceOfTruth = "docs/PROTOCOL.md"
-}

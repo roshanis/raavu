@@ -1,4 +1,4 @@
-// RingScoresTests: a small JSON reader for the golden files. Numbers stay as their text and are
+// A small JSON reader for the golden files of RingScoresTests and RingKitTests. Numbers stay as their text and are
 // turned into Double with Swift's correctly rounded parser, so a comparison is exact on every
 // platform whatever the JSON library does with floats.
 import Foundation

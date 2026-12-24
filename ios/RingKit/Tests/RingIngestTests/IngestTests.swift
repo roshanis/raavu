@@ -10,10 +10,6 @@ final class IngestTests: XCTestCase {
     private let at = WallMinute(iso: "2026-11-10T08:00")!
     private let day = RingDay(iso: "2026-11-10")!
 
-    func testModuleNamesItsSourceOfTruth() {
-        XCTAssertEqual(RingIngestModule.sourceOfTruth, "ingest.py")
-    }
-
     func testLabelsRoundTrip() {
         let labels: [RingLabel] = [.steps(daysAgo: 3), .heartRate(day), .hrv(day), .stress(day), .big("sleep")]
         XCTAssertEqual(labels.map(\.text), ["steps:3", "hr:2026-11-10", "hrv:2026-11-10", "stress:2026-11-10", "big:sleep"])

@@ -4,6 +4,7 @@
 import Foundation
 import XCTest
 @testable import RingStore
+@testable import RingTestSupport
 
 final class SchemaGoldenTests: XCTestCase {
     private func master(_ db: SQLiteConnection) throws -> JSON {
@@ -86,7 +87,6 @@ final class SchemaGoldenTests: XCTestCase {
     }
 
     func testSQLiteIsLinked() {
-        XCTAssertEqual(RingStoreModule.sourceOfTruth, "store.py")
         XCTAssertEqual(RingStoreModule.sqliteVersion.split(separator: ".").first, "3")
     }
 }

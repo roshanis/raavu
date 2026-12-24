@@ -3,8 +3,6 @@
 import RingTime
 
 public enum RingStoreModule {
-    public static let sourceOfTruth = "store.py"
-
     /// The linked SQLite library's version, e.g. "3.45.1". Proves the SQLite link on every platform.
     public static var sqliteVersion: String { SQLiteConnection.libraryVersion }
 }

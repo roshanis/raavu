@@ -5,6 +5,7 @@ import Foundation
 import XCTest
 import RingTime
 @testable import RingStore
+@testable import RingTestSupport
 
 /// Builds synthetic SQLite files and folders for the import tests.
 enum ImportFixtures {

@@ -46,12 +46,11 @@ def tracked_files():
     return [name for name in out.stdout.decode("utf-8").split("\0") if name]
 
 
-# Only the two existing image assets may bypass the text scan. Review the pixels and
+# Only the one existing image asset may bypass the text scan. Review the pixels and
 # metadata before updating a digest. A path or extension alone cannot identify the file.
+ICON = "ios/RingDiary/RingDiary/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
 BINARY_ASSETS = {
-    "docs/img/dashboard-demo.png": "462981a313362c4788103b7410cf92b2f73bc76a0c9ed58d082185e271669720",
-    "ios/RingDiary/RingDiary/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png":
-        "11082421d22031bb3f2169fa86b2d8f55e6b946aa4ed7078f4f20f25652be707",
+    ICON: "11082421d22031bb3f2169fa86b2d8f55e6b946aa4ed7078f4f20f25652be707",
 }
 
 
@@ -71,7 +70,7 @@ def scan_input(name, data):
 def test_P3_only_exact_image_assets_can_bypass_the_text_scan():
     assert scan_input("synthetic.txt", b"hello") == "hello"
     for name, data in [("another.png", b"\x89PNG\0"), ("body.txt", b"a" * 9000 + b"\0"),
-                       ("body.txt", b"\xff"), ("docs/img/dashboard-demo.png", b"changed")]:
+                       ("body.txt", b"\xff"), (ICON, b"changed")]:
         with pytest.raises(ValueError):
             scan_input(name, data)
 

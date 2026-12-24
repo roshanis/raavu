@@ -1,8 +1,7 @@
 // Loads the synthetic golden files in ios/RingKit/Tests/Golden (written by tools/make_*_golden.py).
 // Paths are relative to this source file, so no resources declaration is needed.
 import Foundation
-import XCTest
-@testable import RingStore
+import RingStore
 
 /// A JSON value. Numbers are kept as Double: the goldens hold only small integers and short decimals.
 enum JSON: Decodable, Equatable, CustomStringConvertible {
@@ -67,7 +66,7 @@ enum JSON: Decodable, Equatable, CustomStringConvertible {
 enum Golden {
     static func load(_ name: String) throws -> JSON {
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()          // RingStoreTests or RingIngestTests
+            .deletingLastPathComponent()          // RingTestSupport
             .deletingLastPathComponent()          // Tests
             .appendingPathComponent("Golden")
             .appendingPathComponent(name)

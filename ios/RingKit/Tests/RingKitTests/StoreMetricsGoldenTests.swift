@@ -6,6 +6,7 @@ import Foundation
 import XCTest
 import RingKit
 import RingStore
+@testable import RingTestSupport
 
 final class StoreMetricsGoldenTests: XCTestCase {
     static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

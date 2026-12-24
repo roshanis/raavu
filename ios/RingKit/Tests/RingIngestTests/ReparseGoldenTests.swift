@@ -5,6 +5,7 @@ import XCTest
 import RingTime
 @testable import RingIngest
 @testable import RingStore
+@testable import RingTestSupport
 
 final class ReparseGoldenTests: XCTestCase {
     private func loadStore(_ golden: JSON) throws -> RingDatabase {
