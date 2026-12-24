@@ -132,41 +132,74 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
-    func testAScoreWithoutItsSleepReadingIsNotCompared() throws {
+    private func change(_ inputs: Set<String>?, _ points: [TrendScorePoint], day: String = "2026-11-29") -> UsualComparison.InputChange? {
+        UsualComparison.inputChange(day: day, inputs: inputs, points: points)
+    }
+
+    func testAScoreWithoutItsSleepIsNotCompared() throws {
         let points = days(Array(repeating: all, count: 10))
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: points))
-        let change = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["sleep"]), points: points))
-        XCTAssertEqual(change.line, "Not compared: no sleep reading")
-        XCTAssertEqual(change.detail, "This score has no reading for sleep, unlike most of your last scored days. That "
-            + "alone can move it, so it is not compared with your usual.")
-        let two = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["hrv", "temperature"]), points: points))
-        XCTAssertEqual(two.missing, ["HRV", "skin temperature"])
-        XCTAssertEqual(two.line, "Not compared: other readings than usual")
+        XCTAssertNil(change(all, points))
+        let one = try XCTUnwrap(change(all.subtracting(["sleep"]), points))
+        XCTAssertEqual(one.line, "Not compared: sleep not counted")
+        XCTAssertEqual(one.detail, "Sleep isn't counted in this score. It counted on 10 of your last 10 scored days. That "
+            + "alone can move the score, so it is not compared with your usual.")
+        let two = try XCTUnwrap(change(all.subtracting(["hrv", "temperature"]), points))
+        XCTAssertEqual(two.missing.map(\.name), ["HRV", "skin temperature"])
+        XCTAssertEqual(two.line, "Not compared: different readings counted")
+        XCTAssertTrue(two.detail.contains(" Skin temperature isn't counted in this score."))
     }
 
     /// The reverse, and two readings of equal weight that change places: the covered weight alone would hide it.
     func testAReadingThatComesBackAndASwapAreNotCompared() throws {
-        let noSleep = all.subtracting(["sleep"])
-        let back = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: days(Array(repeating: noSleep, count: 8))))
+        let noSleep = days(Array(repeating: all.subtracting(["sleep"]), count: 8))
+        let back = try XCTUnwrap(change(all, noSleep))
         XCTAssertEqual(back.missing, [])
-        XCTAssertEqual(back.added, ["sleep"])
-        XCTAssertTrue(back.detail.hasPrefix("This score also counts sleep, unlike"))
-        let swap = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["hrv"]), points: days(Array(repeating: noSleep, count: 8))))
-        XCTAssertEqual(swap.missing, ["HRV"])
-        XCTAssertEqual(swap.added, ["sleep"])
-        XCTAssertEqual(swap.line, "Not compared: other readings than usual")
+        XCTAssertEqual(back.line, "Not compared: different readings counted")
+        XCTAssertTrue(back.detail.hasPrefix("Sleep is counted in this score. It counted on only 0 of your last 8 scored days."))
+        let swap = try XCTUnwrap(change(all.subtracting(["hrv"]), noSleep))
+        XCTAssertEqual(swap.missing.map(\.name), ["HRV"])
+        XCTAssertEqual(swap.added.map(\.name), ["sleep"])
+    }
+
+    /// Four days at 88 with sleep and four at 100 without it: the usual is 94, true for neither kind of day.
+    func testAnEvenSplitIsNotComparedInEitherDirection() throws {
+        let noSleep = all.subtracting(["sleep"])
+        let split = days((0..<8).map { $0 % 2 == 0 ? all : noSleep })
+        XCTAssertEqual(try XCTUnwrap(change(noSleep, split)).missing, [.init(name: "sleep", days: 4)])
+        XCTAssertEqual(try XCTUnwrap(change(all, split)).added, [.init(name: "sleep", days: 4)])
+        let most = days((0..<9).map { $0 % 2 == 0 ? all : noSleep })   // 5 of 9 with sleep
+        XCTAssertNil(change(all, most))
+        XCTAssertNotNil(change(noSleep, most))
+    }
+
+    /// A new person wearing the ring every night: activity balance first counts on day 8, and the line shows then.
+    func testANewPersonIsComparedFromTheEighthDay() {
+        let noBalance = all.subtracting(["activity_balance"])
+        for day in 8...20 {
+            let earlier = days((1..<day).map { $0 < 8 ? noBalance : all })
+            XCTAssertNil(change(all, earlier), "day \(day)")
+        }
+    }
+
+    /// Right after a sync the trend rows can hold the day's new score while the page still shows the old one. The parts
+    /// of the score on the page decide, never the day's own row.
+    func testTheDaysOwnRowNeverDecides() {
+        let points = days(Array(repeating: all, count: 7)) + [TrendScorePoint(iso: "2026-11-29", score: 88, inputs: all)]
+        XCTAssertEqual(change(all.subtracting(["sleep"]), points)?.line, "Not compared: sleep not counted")
+        XCTAssertNil(change(all, points))
     }
 
     func testAReadingTheRingNeverGivesAndAFewOddDaysChangeNothing() {
         let noTemperature = all.subtracting(["temperature"])
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: noTemperature,
-                                                 points: days(Array(repeating: noTemperature, count: 9))))
-        let mixed = days([["sleep"], ["sleep"], ["sleep"]] + Array(repeating: all, count: 5))
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: mixed))
+        XCTAssertNil(change(noTemperature, days(Array(repeating: noTemperature, count: 9))))
+        XCTAssertNil(change(all, days([["sleep"], ["sleep"], ["sleep"]] + Array(repeating: all, count: 5))))
+        // Different odd nights: no day matches exactly, but each reading counted on most of them.
+        XCTAssertNil(change(all, days([all.subtracting(["hrv"]), all.subtracting(["hrv", "temperature"]), noTemperature,
+                                       all.subtracting(["resting_hr"]), all, all, all, all])))
         // Too few days for a usual, inputs not known, or days outside the window: nothing to say.
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: ["sleep"], points: days(Array(repeating: all, count: 6))))
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: nil, points: days(Array(repeating: all, count: 9))))
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-12-29", inputs: ["sleep"], points: days(Array(repeating: all, count: 9))))
-        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: ["sleep"], points: points(Array(repeating: 80, count: 9))))
+        XCTAssertNil(change(["sleep"], days(Array(repeating: all, count: 6))))
+        XCTAssertNil(change(nil, days(Array(repeating: all, count: 9))))
+        XCTAssertNil(change(["sleep"], days(Array(repeating: all, count: 9)), day: "2026-12-29"))
+        XCTAssertNil(change(["sleep"], points(Array(repeating: 80, count: 9))))
     }
 }

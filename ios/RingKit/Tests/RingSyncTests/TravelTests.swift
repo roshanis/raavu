@@ -81,6 +81,31 @@ final class TravelTests: XCTestCase {
         XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address), defaults: d))
     }
 
+    /// The address is first seen on the sync after a flight, with no steps yet that day. The kept zone asks for the
+    /// ring's own week and sets the clock after it; without it, the phone's date comes first and the clock is left alone.
+    func testAFlightRightAfterTheRingGetsItsAddress() async throws {
+        let name = "travel-tests-" + UUID().uuidString
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let id = UUID(), address = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 1]))
+        RingZoneBinding.save(open: false, for: RingPin(address: nil, peripheralID: id), defaults: d)
+        let hint = RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: id), defaults: d) ? nil : west
+        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+        fake.emptyActivityDays = [0]
+        let result = await pull(fake, history, wall: "2026-11-11T01:06:00", phone: east, hint: hint)
+            .run(SyncOptions(setClock: true))
+        XCTAssertEqual(result.outcome, .complete)
+        XCTAssertEqual(result.clockWrite?.outcome, .sent)
+        let set = try XCTUnwrap(fake.commands.firstIndex { if case .setTime = $0 { return true } else { return false } })
+        let lastHeart = try XCTUnwrap(fake.commands.lastIndex { if case .hrLog = $0 { return true } else { return false } })
+        XCTAssertLessThan(lastHeart, set)
+        let asked = fake.commands.compactMap { if case .hrLog(let day) = $0 { return day } else { return nil } }
+        XCTAssertEqual(asked.first, SyncFixture.today, "the ring's day, not the phone's")
+        XCTAssertEqual(Set(asked), Set((0...6).compactMap { SyncFixture.today.adding(days: -$0) }))
+        let hrv = try ChaosState.read(history.database).samples.filter { $0.kind == "hrv" }
+        XCTAssertEqual(hrv.map { String($0.ts.prefix(10)) }.max(), SyncFixture.today.iso)
+    }
+
     /// The limit in docs/ACCURACY.md: a saved zone that is wrong but gives the phone's date, and no dated activity.
     /// Nothing shows the ring's own day, so its readings go under the phone's.
     func testAWrongZoneWithThePhonesDateAndNoActivityFilesUnderThePhonesDate() async throws {

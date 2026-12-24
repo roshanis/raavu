@@ -421,11 +421,12 @@ struct ScoreHero: View {
         return UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))
     }
 
-    /// Readiness only: why the day's score is not set against the usual (`UsualComparison.InputChange`).
+    /// Readiness only: why the day's score is not set against the usual (`UsualComparison.InputChange`). The parts are
+    /// those of the score on the page: after a sync the trend rows can be newer than the page for a moment.
     private func inputChange(for s: HeroScore) -> UsualComparison.InputChange? {
         guard let dayISO, s.score != nil, !s.inProgress, usualWindowLoaded, s.title == "Readiness",
-              let day = trends.first(where: { $0.iso == dayISO }) else { return nil }
-        return UsualComparison.inputChange(day: dayISO, inputs: day.readinessInputs, points: points(for: s))
+              let leadBlock else { return nil }
+        return UsualComparison.inputChange(day: dayISO, inputs: Set(leadBlock.parts.map(\.name)), points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days
@@ -486,8 +487,8 @@ struct ScoreHero: View {
     }
 
     /// "Compared with you: 5 above your usual", or "Learning your usual: 3 of 7 days" while there are too
-    /// few earlier days, "Not compared: no sleep reading" when Readiness rests on other readings than usual, or one
-    /// space (the line keeps its height) when there is nothing to say.
+    /// few earlier days, "Not compared: sleep not counted" when Readiness rests on other readings than usual, or
+    /// one space (the line keeps its height) when there is nothing to say.
     private func leadLine(_ s: HeroScore) -> String {
         if let u = usual(for: s) { return u.line }
         if let change = inputChange(for: s) { return change.line }

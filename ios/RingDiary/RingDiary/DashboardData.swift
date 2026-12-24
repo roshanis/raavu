@@ -226,7 +226,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
-    /// The parts of Readiness that had a reading, to tell a day that rests on other readings (`UsualComparison`).
+    /// The parts that counted in Readiness, to tell a day that rests on other readings (`UsualComparison`).
     let readinessInputs: Set<String>
     var activity: Int?
     let restingHR: Double?

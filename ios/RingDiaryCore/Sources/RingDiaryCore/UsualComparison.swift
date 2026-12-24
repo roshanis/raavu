@@ -86,38 +86,47 @@ public struct UsualComparison: Equatable, Sendable {
         return "Learning your usual: \(have) of \(minimumDays) days"
     }
 
-    /// Why a day's score is not set against the usual: it rests on other readings than most of the days the usual
-    /// is made from. A part without a reading gives its weight to the others, so the same body can score 88 with
-    /// its sleep reading and 100 without it (issue 147). The score itself stays as it is.
+    /// Why a day's Readiness is not set against the usual: a reading counts in it that didn't count on at least half
+    /// of the days the usual is made from, or the other way round. A part that doesn't count gives its weight to the
+    /// others, so the same body can score 88 with its sleep and 100 without it (issue 147). The score stays as it is.
     public struct InputChange: Equatable, Sendable {
-        /// Parts most of those days had and this one lacks, and the other way round, in plain words, sorted.
-        public let missing: [String]
-        public let added: [String]
+        public struct Part: Equatable, Sendable {
+            /// In plain words: "sleep", "HRV".
+            public let name: String
+            /// On how many of the earlier scored days it counted.
+            public let days: Int
+        }
 
-        /// Under the big number, in place of "Compared with you".
+        /// Not counted in this score, though it counted on half or more of those days; and the other way round.
+        public let missing: [Part]
+        public let added: [Part]
+        /// How many earlier scored days there are.
+        public let days: Int
+
+        /// Under the big number, in place of "Compared with you". It says "not counted", never "no reading": the
+        /// phone can have tonight's HRV and still lack the earlier nights to compare it with.
         public var line: String {
-            if missing.count == 1, added.isEmpty { return "Not compared: no \(missing[0]) reading" }
-            return "Not compared: other readings than usual"
+            if missing.count == 1, added.isEmpty { return "Not compared: \(missing[0].name) not counted" }
+            return "Not compared: different readings counted"
         }
 
         /// In "Why this score?".
         public var detail: String {
-            var why: [String] = []
-            if !missing.isEmpty { why.append("has no reading for \(Self.joined(missing))") }
-            if !added.isEmpty { why.append("also counts \(Self.joined(added))") }
-            return "This score \(why.joined(separator: " and ")), unlike most of your last scored days. That alone can "
-                + "move it, so it is not compared with your usual."
-        }
-
-        static func joined(_ names: [String]) -> String {
-            guard let last = names.last, names.count > 1 else { return names.first ?? "" }
-            return names.dropLast().joined(separator: ", ") + " and " + last
+            func start(_ name: String) -> String { name.prefix(1).uppercased() + name.dropFirst() }
+            let why = missing.map { "\(start($0.name)) isn't counted in this score. It counted on \($0.days) of your last \(days) scored days." }
+                + added.map { "\(start($0.name)) is counted in this score. It counted on only \($0.days) of your last \(days) scored days." }
+            return why.joined(separator: " ") + " That alone can move the score, so it is not compared with your usual."
         }
     }
 
-    /// Whether `day`'s score rests on the same readings as the usual: nil when more than half of the earlier scored
-    /// days have exactly its `inputs`, when the inputs aren't known, or while there is no usual yet. A reading the
-    /// ring never gives is missing on those days too, so it changes nothing.
+    /// The parts that are readings of the night. Activity balance is left out: it starts to count on a new person's
+    /// eighth day, and with its 10 of 100 points it moves a score too little to hide the line for a week.
+    static let readings = ["hrv": "HRV", "resting_hr": "resting heart rate", "temperature": "skin temperature", "sleep": "sleep"]
+
+    /// Whether `day`'s score rests on other readings than the usual: `inputs` are the parts of the score on the page.
+    /// Nil when every reading counted, or didn't, on more than half of the earlier scored days as it does here, when
+    /// the inputs aren't known, or while there is no usual yet. An even split is a change in both directions: the
+    /// usual then lies between two kinds of days. A reading the ring never gives changes nothing.
     public static func inputChange(day: String, inputs: Set<String>?, points: [TrendScorePoint]) -> InputChange? {
         guard let inputs, let target = DayFormatters.parse(day) else { return nil }
         let earlier: [Set<String>] = points.compactMap { pt in
@@ -125,19 +134,18 @@ public struct UsualComparison: Equatable, Sendable {
                   (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded())) else { return nil }
             return had
         }
-        guard earlier.count >= minimumDays, earlier.filter({ $0 == inputs }).count * 2 <= earlier.count else { return nil }
-        // What most of those days had, part by part. When no single set of readings is usual, no part may stand out.
-        let usual = Set(earlier.flatMap { $0 }).filter { part in earlier.filter { $0.contains(part) }.count * 2 > earlier.count }
-        func names(_ parts: Set<String>) -> [String] {
-            parts.map(plainName).sorted()
+        guard earlier.count >= minimumDays else { return nil }
+        var missing: [InputChange.Part] = [], added: [InputChange.Part] = []
+        for (key, name) in readings.sorted(by: { $0.key < $1.key }) {
+            let part = InputChange.Part(name: name, days: earlier.filter { $0.contains(key) }.count)
+            if inputs.contains(key) {
+                if part.days * 2 <= earlier.count { added.append(part) }
+            } else if part.days * 2 >= earlier.count {
+                missing.append(part)
+            }
         }
-        let missing = names(usual.subtracting(inputs)), added = names(inputs.subtracting(usual))
         guard !missing.isEmpty || !added.isEmpty else { return nil }
-        return InputChange(missing: missing, added: added)
-    }
-
-    static func plainName(_ part: String) -> String {
-        part == "sleep" ? "sleep" : part == "hrv" ? "HRV" : ScorePoints.inSentence(DashboardWording.partLabel(part))
+        return InputChange(missing: missing, added: added, days: earlier.count)
     }
 
     static func median(_ values: [Int]) -> Int {

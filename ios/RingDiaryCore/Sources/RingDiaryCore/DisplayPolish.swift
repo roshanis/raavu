@@ -160,7 +160,7 @@ public enum UnitFormatting {
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
-    /// The names of the score's parts that had a reading that day ("sleep", "hrv"), where the caller compares
+    /// The names of the score's parts that counted that day ("sleep", "hrv"), where the caller compares
     /// days by them (`UsualComparison.inputChange`); nil where it does not.
     public let inputs: Set<String>?
 
