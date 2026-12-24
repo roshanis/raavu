@@ -342,7 +342,7 @@ public struct AutoSyncPolicy: Sendable {
 
     /// The wake time when the person has not chosen one: 07:30.
     public static let defaultWakeMinute = 7 * 60 + 30
-    /// The wake times the Ring tab offers: every 15 minutes from 05:00 to 10:00.
+    /// The wake times Ring tab > Settings offers: every 15 minutes from 05:00 to 10:00.
     public static let wakeChoices: [Int] = Array(stride(from: 5 * 60, through: 10 * 60, by: 15))
 
     /// The policy for a person who wakes at `wakeMinute` (minutes after midnight). The reminder comes an

@@ -44,7 +44,7 @@ struct RingDiaryApp: App {
 struct AppWithData: View {
     @StateObject private var model = SummaryModel()
     @StateObject private var ring = RingSyncModel.shared
-    /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
+    /// Sending sleep and steps to Apple Health, off until turned on (Ring tab > Settings > Apple Health).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
     /// The person's pick of units; nil until they pick.

@@ -81,15 +81,12 @@ private struct SetupRing: View {
 
     var body: some View {
         let saved = ring.hasRing
+        let choosing = FirstSetup.isChoosing(ringSaved: saved, finding: ring.isFinding, searched: ring.searched)
         let action = FirstSetup.action(ringSaved: saved, searched: ring.searched)
         SetupPage {
             SetupTitle(FirstSetup.ringTitle)
-            if saved {
-                SetupFirstSync(whileRunning: FirstSetup.canContinue)
-            } else {
-                chooser
-                if let problem = ring.choiceMessage { SetupProblem(problem) }
-            }
+            if choosing { chooser } else { SetupFirstSync(whileRunning: FirstSetup.canContinue) }
+            if let problem = ring.choiceMessage { SetupProblem(problem) }
         } buttons: {
             Button {
                 if action == .goOn { ring.finishRingStep() } else { ring.findRing() }
@@ -100,6 +97,11 @@ private struct SetupRing: View {
             .tint(Surface.prominent)
             .controlSize(.large)
             .disabled(ring.isFinding)
+            if saved {
+                // A sync has the ring until it ends; the search would not start before that.
+                Button(FirstSetup.chooseAnother) { ring.findRing() }
+                    .disabled(ring.isFinding || ring.isSyncing)
+            }
             if !saved {
                 Button(FirstSetup.later) { ring.finishSetup() }
                     .disabled(ring.connectingTo != nil)
@@ -131,6 +133,7 @@ private struct SetupRing: View {
         if ring.connectingTo == nil, !ring.candidates.isEmpty {
             VStack(alignment: .leading, spacing: Space.l) {
                 if ring.candidates.contains(where: { ring.mustBeAlone($0) }) { SetupText(FirstSetup.sameNamesNote) }
+                if ring.candidates.count > 1, ring.candidates[0].pairedToThisPhone { SetupText(FirstSetup.pairedFirst) }
                 ForEach(ring.candidates) { candidate in
                     Button {
                         ring.choose(candidate)
@@ -144,6 +147,7 @@ private struct SetupRing: View {
                 }
             }
             .dashCard()
+            .asksBeforeAnotherRing()
         }
     }
 }

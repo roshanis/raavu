@@ -23,6 +23,29 @@ struct RingCandidateLabel: View {
     }
 }
 
+/// The question before a ring that may not be the one chosen before is tried ("Use this ring?"): on the Ring tab, and in
+/// the first setup after "Choose another ring".
+private struct AnotherRingQuestion: ViewModifier {
+    @EnvironmentObject var ring: RingSyncModel
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(RingWording.confirmOtherRingTitle,
+                                isPresented: Binding(get: { ring.confirming != nil },
+                                                     set: { if !$0 { ring.cancelChoosing() } }),
+                                titleVisibility: .visible, presenting: ring.confirming) { candidate in
+                Button(RingWording.useThisRing) { ring.choose(candidate, confirmed: true) }
+                Button("Cancel", role: .cancel) { ring.cancelChoosing() }
+            } message: { _ in
+                Text(RingWording.confirmOtherRing)
+            }
+    }
+}
+
+extension View {
+    func asksBeforeAnotherRing() -> some View { modifier(AnotherRingQuestion()) }
+}
+
 /// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
 /// Rings are listed by name only; a
 /// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal. Once a ring is chosen,
@@ -61,15 +84,7 @@ struct RingSettingsSection: View {
             // Also while Ring nearby still holds the link (up to about 5 s after leaving it): the search would
             // not start then, and a tap that does nothing must not look possible.
             .disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)
-            .confirmationDialog(RingWording.confirmOtherRingTitle,
-                                isPresented: Binding(get: { ring.confirming != nil },
-                                                     set: { if !$0 { ring.cancelChoosing() } }),
-                                titleVisibility: .visible, presenting: ring.confirming) { candidate in
-                Button(RingWording.useThisRing) { ring.choose(candidate, confirmed: true) }
-                Button("Cancel", role: .cancel) { ring.cancelChoosing() }
-            } message: { _ in
-                Text(RingWording.confirmOtherRing)
-            }
+            .asksBeforeAnotherRing()
             if ring.ringName != nil {
                 // Ring nearby: whether this iPhone is connected to the ring now, and closer or further.
                 NavigationLink {

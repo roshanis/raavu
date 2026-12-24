@@ -156,7 +156,7 @@ final class RingSyncModel: ObservableObject {
     /// The tab a tap on a notification asked for (`NotificationRouter`). The tabs or the first screen,
     /// whichever shows, set it back to nil at once.
     @Published var requestedTab: AppTab? = nil
-    /// The person's wake time, minutes after midnight (Ring tab). Automatic syncs wait for it; the
+    /// The person's wake time, minutes after midnight (Ring tab > Settings). Automatic syncs wait for it; the
     /// morning reminder comes an hour later.
     @Published private(set) var wakeMinute: Int
     /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic.
@@ -877,10 +877,12 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// What started a sync over the pending connect, for the sync log. Opening the app starts its own sync
-    /// (`syncAsOnOpening`), so with the app in front it is a sync that came due by itself.
+    /// (`syncAsOnOpening`), so with the app in front it is a sync that came due by itself, also when a background
+    /// refresh armed it: that one can end after the app was opened.
     static func pendingConnectTrigger(backgroundRefreshArmed: Bool,
                                       applicationState: UIApplication.State) -> SyncTrigger {
-        (backgroundRefreshArmed || applicationState == .background) ? .background : .automatic
+        let refreshed = backgroundRefreshArmed && applicationState != .active
+        return refreshed || applicationState == .background ? .background : .automatic
     }
 
     /// Starts a sync. False, and nothing started, when one runs already, Choose my ring is searching, a page
@@ -1495,7 +1497,7 @@ final class RingSyncModel: ObservableObject {
     func privacyModeChanged() { publishWidget() }
 
     /// Privacy mode is on but the widget's entry could neither be replaced nor removed
-    /// (`WidgetWrite.widgetMayShowOldScores`): the Ring tab shows a warning under the switch until a later
+    /// (`WidgetWrite.widgetMayShowOldScores`): Settings shows a warning under the switch until a later
     /// publish confirms the hidden entry or the removal (P2).
     @Published private(set) var widgetMayShowOldScores = false
 
@@ -2129,6 +2131,11 @@ final class RingSyncModel: ObservableObject {
             searched = true
             candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: sample.name, rssi: -60),
                           RingCandidate(peripheralID: UUID(), address: nil, name: nil, rssi: -70)]
+        case "another":   // "Choose another ring" after a ring was saved
+            ringName = sample.name
+            searched = true
+            candidates = [RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: 0, pairedToThisPhone: true),
+                          sample]
         case "unfinished", "next-unfinished":
             ringName = sample.name
             syncProblem = .interrupted

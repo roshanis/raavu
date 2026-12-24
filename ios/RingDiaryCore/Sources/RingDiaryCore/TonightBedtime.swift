@@ -53,7 +53,7 @@ public enum TonightBedtime {
     }
 
     /// The line, or nil when it is not shown:
-    /// - `wakeMinute` is nil: not today's page (the app passes the Ring tab's wake-up time only for today);
+    /// - `wakeMinute` is nil: not today's page (the app passes the wake-up time from Settings only for today);
     /// - `debtMinutes` is nil: fewer than 4 of the last 7 nights, when Sleep debt above it says it needs more;
     /// - `bodySignals`: the day has the morning note's body-signals sentence, when the note leaves out its own
     ///   bedtime suggestion too;

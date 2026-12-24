@@ -1,4 +1,4 @@
-// RingDiaryCore: the texts of the Ring tab's "Report for your doctor" row and page (docs/IPHONE.md,
+// RingDiaryCore: the texts of Ring tab > Settings > "Report for your doctor" row and page (docs/IPHONE.md,
 // "Report for your doctor"). The report's own texts are in RingKit's RingReport (ReportWording).
 
 public enum DoctorReportWording {

@@ -720,6 +720,41 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(try noted().through?.iso, "2026-12-05")
     }
 
+    /// Stopped before the note got its name: the card already shows the date the next export goes by.
+    func test_D8_theCardShowsANoteThatWaitsForItsName() throws {
+        try remember(ledger: false)
+        try FileManager.default.moveItem(at: note, to: note.appendingPathExtension("new"))
+        XCTAssertEqual(HealthKept.peek(note)?.through?.iso, "2026-11-21")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "looking changes nothing")
+        XCTAssertEqual(try noted().through?.iso, "2026-11-21")
+    }
+
+    /// Closed after the deletion on the 19th and opened again a week later: the pass that finishes it keeps the date the
+    /// person was told. Anything that could still tell a later day, or a note that isn't from a deletion, counts as before.
+    func test_D8_finishingADeletionLaterKeepsItsDate() throws {
+        let later = try XCTUnwrap(E.d19.adding(days: 7))
+        func finish(ledger: Bool) throws -> String? {
+            try HealthKept.remember(ledgerPath: ledger ? ledgerPath : nil, note: note, today: later, finishing: true)
+            return try noted().through?.iso
+        }
+        try remember(ledger: false)
+        XCTAssertEqual(try finish(ledger: false), "2026-11-21")
+        // The same day again, but a deletion confirmed now: two days from now.
+        try remember(ledger: false, today: later)
+        XCTAssertEqual(try noted().through?.iso, "2026-11-28")
+        // Stopped before anything was noted, or with the ledger still there.
+        try FileManager.default.removeItem(at: note)
+        XCTAssertEqual(try finish(ledger: false), "2026-11-28")
+        try FileManager.default.removeItem(at: note)
+        try remember(ledger: false)
+        try add("a", "steps", "2026-12-05", value: 3)
+        XCTAssertEqual(try finish(ledger: true), "2026-12-05")
+        // An install from before the rule has only "everything is sent".
+        try FileManager.default.removeItem(at: note)
+        try HealthKept(through: HealthKept.beforeAll).write(note)
+        XCTAssertEqual(try finish(ledger: false), "2026-11-28")
+    }
+
     /// A ledger that is damaged, empty, without its table, a folder or a link changes nothing about the day, and is not
     /// changed itself.
     func test_D8_noLedgerShortensWhatIsLeftAlone() throws {

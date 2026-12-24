@@ -278,6 +278,8 @@ final class DeleteAllFlowTests: XCTestCase {
         /// The stored switch: while it is on, a working app sends.
         var sending = true
         var log: [String] = []
+        /// What each pass over the phone was told: whether it goes on with a deletion from before this run.
+        var finishing: [Bool] = []
         init(_ folder: URL) { self.folder = folder }
 
         func has(_ name: String) -> Bool {
@@ -342,7 +344,8 @@ final class DeleteAllFlowTests: XCTestCase {
             working = false
         }
 
-        func erase() async -> [DeleteAllData.Left] {
+        func erase(finishing: Bool) async -> [DeleteAllData.Left] {
+            phone.finishing.append(finishing)
             XCTAssertTrue(phone.has(DeleteAllMark.eraseName), "never without the mark")
             phone.log.append("erase")
             await at?("erase")
@@ -397,6 +400,7 @@ final class DeleteAllFlowTests: XCTestCase {
             XCTAssertEqual(next.flow.state, .finishing)
             XCTAssertFalse(next.working)
             await next.flow.retry()
+            XCTAssertEqual(phone.finishing.suffix(2), [false, true])
             XCTAssertEqual(phone.log, ["erase"], "nothing was open, so nothing is opened to be closed")
             XCTAssertEqual(phone.data, [])
             assertOpen(next)
@@ -582,6 +586,19 @@ final class DeleteAllFlowTests: XCTestCase {
         XCTAssertEqual(phone.data, [])
         XCTAssertEqual(phone.health, ["steps", "sleep"])
         XCTAssertFalse(phone.has(DeleteAllMark.healthName))
+    }
+
+    /// Closed during the Health part, and at the next start the person wants it gone on the phone only: this run never
+    /// opened the data, so there is nothing to close and the app starts like new at once.
+    func test_D8_deletingAfterAStopNeedsNoSecondStart() async {
+        XCTAssertTrue(DeleteAllMark(DeleteAllMark.healthName, in: phone.folder).set())
+        let app = App(phone)
+        XCTAssertEqual(app.flow.state, .healthLeft(.interrupted))
+        await app.flow.deleteOnPhoneOnly()
+        assertOpen(app)
+        XCTAssertEqual(phone.data, [])
+        XCTAssertEqual(phone.log, ["erase"])
+        XCTAssertEqual(phone.finishing, [false], "confirmed in this run, so its date is today's")
     }
 
     /// Stopped right after the Health mark, with the switch still on (or on again, because it never reached the disk).

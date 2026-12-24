@@ -1357,6 +1357,13 @@ private struct MorningCheckInCard: View {
     @State private var saveFailed = false
     /// Open again after an answer, to change it.
     @State private var changing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The four answers side by side; at the accessibility text sizes one under the other, where a word would not fit
+    /// a quarter of the card.
+    private var answers: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.s)) : AnyLayout(HStackLayout(spacing: Space.s))
+    }
 
     private var readinessByDay: [String: Int] {
         var out: [String: Int] = [:]
@@ -1369,11 +1376,11 @@ private struct MorningCheckInCard: View {
     var body: some View {
         DashCard(title: "Morning check-in") {
             if let contents, let log = contents.shownLog, let answered = log.feeling(on: day), !changing {
-                HStack(alignment: .firstTextBaseline) {
+                EndsRow {
                     Label("This morning: \(answered.label)", systemImage: answered.symbol)
                         .font(DashFont.body)
                         .foregroundStyle(Ink.primary)
-                    Spacer(minLength: Space.s)
+                } trailing: {
                     Button("Change") { changing = true }
                         .font(DashFont.caption.weight(.semibold))
                 }
@@ -1383,7 +1390,7 @@ private struct MorningCheckInCard: View {
                         ChartCaption(MorningCheckInFile.damagedNotice)
                     }
                     ChartCaption("How did you feel this morning?")
-                    HStack(spacing: Space.s) {
+                    answers {
                         ForEach(MorningFeeling.allCases) { feeling in
                             let selected = log.feeling(on: day) == feeling
                             Button {

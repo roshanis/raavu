@@ -226,8 +226,9 @@ public protocol DeleteAllWork: AnyObject {
     /// The erase mark is set, and this run of the app had its data open: closes it, and waits until nothing that was
     /// running can write any more.
     func closeData() async
-    /// Deletes everything on the phone, and says what is left.
-    func erase() async -> [DeleteAllData.Left]
+    /// Deletes everything on the phone, and says what is left. `finishing`: a deletion that an earlier run of the app
+    /// started, so its note for Apple Health may be written already.
+    func erase(finishing: Bool) async -> [DeleteAllData.Left]
     /// No deletion after all, or a finished one: the app syncs and plans as always again.
     func resume()
 }
@@ -254,6 +255,8 @@ public final class DeleteAllFlow {
     /// This run of the app may have had its data open: something still running could write once more, so the mark
     /// stays after the pass, and the next start goes over everything again.
     private var opened = false
+    /// The erase mark was there before this run of the app: it goes on with a deletion that was confirmed earlier.
+    private var finishing = false
 
     /// `folder` is the app's Application Support folder.
     public convenience init(folder: URL, work: any DeleteAllWork) {
@@ -269,6 +272,7 @@ public final class DeleteAllFlow {
         // The last run may have stopped right after it removed a mark, before the disk had that.
         if state == .none, !noMarkCanComeBack() { state = .unknown }
         opened = state == .none
+        finishing = state == .finishing
     }
 
     /// Neither mark is there, and a power cut brings neither back.
@@ -319,6 +323,7 @@ public final class DeleteAllFlow {
                 opened = true
                 work.resume()
             } else if state == .finishing {
+                finishing = true
                 await eraseAgain()
             }
         case .healthLeft(.couldNotGoOn):
@@ -372,7 +377,6 @@ public final class DeleteAllFlow {
     private func beginErase() async {
         message = nil
         guard marks.set(eraseMark) else { return couldNotStart(eraseMark) }
-        opened = true
         await erase()
     }
 
@@ -389,7 +393,7 @@ public final class DeleteAllFlow {
     private func erase() async {
         state = .erasing
         if opened { await work.closeData() }
-        var left = await work.erase()
+        var left = await work.erase(finishing: finishing)
         if left.isEmpty, !marks.clear(healthMark) { left = [.mark] }
         if !left.isEmpty {
             state = .failed(left)
@@ -398,6 +402,7 @@ public final class DeleteAllFlow {
         } else if marks.clear(eraseMark) {
             state = .none
             opened = true
+            finishing = false
             work.resume()
         } else {
             state = .failed([.mark])
@@ -507,7 +512,7 @@ public enum DeleteAllWording {
             if result.failed { why.append("Health didn't remove everything. Keep Raavu open while it tries again.") }
             if result.refusedSleep || result.refusedSteps {
                 let what = result.refusedSleep && result.refusedSteps ? "sleep and steps" : result.refusedSleep ? "sleep" : "steps"
-                why.append("Health doesn't let Raavu remove \(what), so anything it ever sent there is still there. To allow it, open the Health app, your profile, then Apps, Raavu.")
+                why.append("Health doesn't let Raavu remove \(what), so what is left of it stays there. To allow it, open the Health app, your profile, then Apps, Raavu.")
             }
             if result.olderMayRemain { why.append(HealthWording.olderMayRemain) }
             if let none = HealthWording.foundNone(result) {

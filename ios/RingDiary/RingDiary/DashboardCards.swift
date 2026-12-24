@@ -839,7 +839,7 @@ struct LastNightCard: View {
     /// The axis labels' text size and Bold Text, from this view's environment.
     private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }
     let page: DayPage
-    /// The Ring tab's wake-up time on today's page, nil on any other day: "Tonight's bedtime" shows only
+    /// The wake-up time from Ring tab > Settings on today's page, nil on any other day: "Tonight's bedtime" shows only
     /// with it.
     var wakeMinute: Int? = nil
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 160
@@ -944,7 +944,7 @@ struct LastNightCard: View {
         }
     }
 
-    /// The Ring tab's wake-up time minus the sleep need Sleep debt uses, on today's page only, with enough
+    /// The wake-up time from Ring tab > Settings minus the sleep need Sleep debt uses, on today's page only, with enough
     /// nights for Sleep debt, not on the note's body-signals day, and never a time that points another way
     /// from the page's other bedtime lines: none on a day the note suggests the usual bedtime, and when the
     /// note, the Sleep card (a short night, low REM or a late or irregular bedtime) or a Sleep debt of 2 hours

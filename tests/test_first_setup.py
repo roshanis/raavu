@@ -64,7 +64,7 @@ def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
 
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
-    assert "for page in ring lookalikes connecting failed syncing unfinished clock-pending settings-pending " \
+    assert "for page in ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending " \
            "synced next-unfinished next-clock-pending next-settings-pending next; do" in shots
     assert 'env["RING_DIARY_DEMO_SETUP"]' in MODEL
 

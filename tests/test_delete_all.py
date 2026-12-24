@@ -48,10 +48,10 @@ def test_every_place_the_app_stores_something_is_covered():
 
 def test_the_pass_covers_files_copies_settings_widget_and_notifications():
     worker = _code(APP / "DeleteAllRun.swift")
-    run = _function(worker, "func erase() async")
+    run = _function(worker, "func erase(finishing: Bool) async")
     # The gate first, then the note of what stays in Health before the ledger goes, and the settings last.
     steps = ["DataGate.shared.set(shut: true)", "DeleteAllData.removeRing(RingFolder.path, healthRecord: HealthExportRunner.ledgerFileName)",
-             "HealthExportRunner.noteWhatStaysInHealth(ledger: $0)", "FileManager.default.temporaryDirectory",
+             "HealthExportRunner.noteWhatStaysInHealth(ledger: $0, finishing: finishing)", "FileManager.default.temporaryDirectory",
              "WidgetPublisher.removeForDeletion()", "Self.removeNotifications()",
              "DeleteAllData.removeSettings(domain: domain)", "CFPreferencesAppSynchronize("]
     at = [run.index(step) for step in steps]

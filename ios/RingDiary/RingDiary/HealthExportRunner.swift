@@ -76,10 +76,10 @@ actor HealthExportRunner {
     private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
 
     /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes the day up to which
-    /// a later export leaves Health alone. False when that is not certain to be noted.
-    static func noteWhatStaysInHealth(ledger: String?, now: Date = Date()) -> Bool {
+    /// a later export leaves Health alone. False when that is not certain to be noted. `finishing`: `HealthKept.remember`.
+    static func noteWhatStaysInHealth(ledger: String?, finishing: Bool, now: Date = Date()) -> Bool {
         guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
-        return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
+        return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today, finishing: finishing)) != nil
     }
 
     /// The last day that sending leaves alone, as "2026-12-21", for the card. Only looks.

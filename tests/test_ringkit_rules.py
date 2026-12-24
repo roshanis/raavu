@@ -1050,7 +1050,7 @@ def test_every_ring_user_in_the_app_checks_exclusive_link_use():
             assert not re.search(r"\bexclusiveLinkUse\s*=|\bendExclusiveUse\(|\bsyncNowAsked\b", _swift(path)), path.name
     # Choose my ring's button is disabled while a page holds the link: findRing would return without a word.
     settings = _swift(APP_DIR / "RingSettingsSection.swift")
-    chooser = settings[settings.index("ring.findRing()"):settings.index(".confirmationDialog(")]
+    chooser = settings[settings.index("ring.findRing()"):settings.index(".asksBeforeAnotherRing()", settings.index("ring.findRing()"))]
     assert ".disabled(ring.isFinding || ring.isSyncing || ring.exclusiveLinkUse)" in chooser
 
 

@@ -105,9 +105,15 @@ public struct HealthKept: Equatable, Sendable {
     }
 
     /// The note at `url` for showing it: nil when there is none, or it makes no sense or can't be read. Changes nothing.
+    /// One that was stopped just before it got its name counts, as in `load`.
     public static func peek(_ url: URL) -> HealthKept? {
-        guard case .note(let kept)? = try? find(url) else { return nil }
-        return kept
+        switch try? find(url) {
+        case .note(let kept)?: return kept
+        case .nothing?:
+            guard case .note(let kept)? = try? find(staging(url)) else { return nil }
+            return kept
+        case .damage?, nil: return nil
+        }
     }
 
     /// Writes the note and has it on the disk before it returns: what comes next may be the deletion of the ledger. A
@@ -160,12 +166,18 @@ public struct HealthKept: Equatable, Sendable {
     /// day in the ledger or the day already noted when one is later (the phone's clock may have been set back since).
     /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger. Throws when a
     /// ledger that may be whole can't be read, or the note is not certain to be on the disk: then the ledger must stay.
-    public static func remember(ledgerPath: String?, note: URL, today: RingDay) throws {
-        try remember(ledgerPath: ledgerPath, note: note, today: today, lastDay: HealthLedger.lastDay)
+    ///
+    /// `finishing`: the app was closed after the deletion and goes over everything again, maybe days later. The ledger
+    /// goes only after the note is on the disk, so without one the day noted then stands, as the person was told. An
+    /// install that sent before this rule (`beforeAll`) has no such day yet.
+    public static func remember(ledgerPath: String?, note: URL, today: RingDay, finishing: Bool = false) throws {
+        try remember(ledgerPath: ledgerPath, note: note, today: today, finishing: finishing, lastDay: HealthLedger.lastDay)
     }
 
-    static func remember(ledgerPath: String?, note: URL, today: RingDay, lastDay: (String) throws -> RingDay?) throws {
+    static func remember(ledgerPath: String?, note: URL, today: RingDay, finishing: Bool = false,
+                         lastDay: (String) throws -> RingDay?) throws {
         let noted = try load(note, today: today).through
+        if finishing, ledgerPath == nil, let noted, noted != beforeAll { return }
         let sent = try ledgerPath.flatMap(lastDay)
         try HealthKept(through: [noted, sent, last(today)].compactMap { $0 }.max()).write(note)
     }

@@ -59,12 +59,12 @@ final class DeleteAllWorker: DeleteAllWork {
         await RingSyncModel.shared.closeForDeletion()
     }
 
-    func erase() async -> [DeleteAllData.Left] {
+    func erase(finishing: Bool) async -> [DeleteAllData.Left] {
         DataGate.shared.set(shut: true)
         var left: [DeleteAllData.Left] = []
         // The note comes before the ledger goes: after that nobody knows what stayed in Health.
         left += DeleteAllData.removeRing(RingFolder.path, healthRecord: HealthExportRunner.ledgerFileName) {
-            HealthExportRunner.noteWhatStaysInHealth(ledger: $0)
+            HealthExportRunner.noteWhatStaysInHealth(ledger: $0, finishing: finishing)
         }
         if !DeleteAllData.emptyTemporary(FileManager.default.temporaryDirectory, isOurs: TempCopiesOnDisk.isOurs) {
             left.append(.temporaryCopies)

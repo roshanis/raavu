@@ -93,7 +93,7 @@ public enum SleepBalanceWording {
 
     // MARK: your own sleep need and the 14-night picture
 
-    /// Where the Ring tab keeps the need the person set, in minutes (0 or missing = Automatic).
+    /// Where Settings keeps the need the person set, in minutes (0 or missing = Automatic).
     public static let ownNeedKey = "sleep.own-need-minutes"
     public static let ownNeedTitle = "Your sleep need"
     public static let automatic = "Automatic"

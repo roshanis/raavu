@@ -424,7 +424,7 @@ final class PairedRingPinTests: XCTestCase {
             XCTAssertTrue(RingCandidate.looksLikeRing(name: name), name)
             XCTAssertTrue(RingCandidate.canBeListed(name: name), name)
         }
-        for name in ["COLMI Ring 2", "COLMI Ring", " COLMI Ring 3 ", "COLMI R10 sample", "COLMI R09"] {
+        for name in ["COLMI Ring 2", "COLMI Ring", " COLMI Ring 3 ", "COLMI R10 sample", "COLMI R09", "COLMI RING 2", "Colmi ring"] {
             XCTAssertFalse(RingCandidate.looksLikeRing(name: name), name)
             XCTAssertTrue(RingCandidate.canBeListed(name: name), name)
         }
@@ -702,6 +702,9 @@ final class AsyncSyncSessionTests: XCTestCase {
             #"{"hrv": 48, "steps": 12}"#,
             #"{"duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
             #"{"v": 2, "duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+            #"{"v": true, "duration_ms": 20, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+            #"{"v": 1, "duration_ms": true, "packets": 5, "scope": "today", "trigger": "manual"}"#,
+            #"{"v": 1, "duration_ms": 20, "packets": false, "scope": "today", "trigger": "manual"}"#,
         ] {
             XCTAssertNil(SyncRunTelemetry.decode(notesJSON: legacy), legacy)
         }
