@@ -502,6 +502,78 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// Midnight falls inside one reply, before or after its first packet. What the ring can't give again (today's stress,
+    /// its oldest day) is still filed under its own day, once the same request after midnight shows which day that was.
+    /// The same answer twice is only kept raw. No second answer leaves what came before midnight, as before.
+    func testMidnightInsideAReplyKeepsWhatTheRingCannotGiveAgain() async throws {
+        let truth = try await ChaosWorld.referenceState(), later = WallSecond(iso: nov11.iso + "T00:30:00")!, zone = west
+        // One night and one SpO2 day, also six days back. After midnight that one is gone.
+        let night = Array(SyntheticRing.sleepFrame()[8...]), hours = [UInt8](repeating: 95, count: 47) + [96]
+        func v2(_ type: BigDataType, _ payload: [UInt8]) -> [FakeRing.Reply] {
+            SyntheticRing.chunks(SyntheticRing.frame(type: type.rawValue, payload: payload)).map { .bigData($0) }
+        }
+        let sleep = [v2(.sleep, [2, 6] + night + [0] + night), v2(.sleep, [1, 1] + night)]
+        let spo2 = [v2(.spo2, [6] + hours + [0] + hours), v2(.spo2, [1] + hours)]
+        let day6 = ChaosWorld.healthy(.hrv(daysAgo: 6))
+        let cases: [(String, RingCommand, [[FakeRing.Reply]], Bool)] = [
+            ("stress", .stress, [], true), ("hrv", .hrv(daysAgo: 6), [], true), ("temp", .v2(.temperature), [], true),
+            ("sleep", .v2(.sleep), sleep, true), ("spo2", .v2(.spo2), spo2, true),
+            // The same readings twice: the first reply was already the new day's.
+            ("hrv", .hrv(daysAgo: 6), [day6, day6], false),
+            // Nothing the second time.
+            ("hrv", .hrv(daysAgo: 6), [day6, []], false),
+            ("spo2", .v2(.spo2), [spo2[0], spo2[0]], false), ("sleep", .v2(.sleep), [sleep[0], sleep[0]], false),
+        ]
+        for (name, command, scripts, kept) in cases {
+            for (after, hint) in [(10, west), (50, west), (10, nil), (50, nil)] as [(Int, Int?)] {
+                // A short V2 reply comes in one piece.
+                if after == 50, name == "sleep" { continue }
+                let at = "\(name) \(after) \(hint ?? 0) \(scripts.count) \(kept)"
+                let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+                let clock = fake.clock, sent = ElapsedBox(), rolled = CancelFlag()
+                for replies in scripts { fake.script(command, replies) }
+                let wall: @Sendable () -> WallSecond = {
+                    let passed = sent.value.map { clock.elapsed >= $0 + .milliseconds(after) } ?? false
+                    return WallSecond(secondsSince1970: SyncFixture.day(-1).timegm - (passed ? 0 : 1))!
+                }
+                let result = await SyncEngine(link: fake, history: history, buildMode: .owner, markerMode: { .owner }, wallNow: wall,
+                                              ringClock: RingClockZone(ringOffsetSeconds: hint, phoneNow: {
+                                                  PhoneTime(wall: wall(), offsetSeconds: zone)
+                                              }), clock: clock, timeouts: SyncFixture.timeouts, onProgress: { progress in
+                    if progress.stage == .request(command), sent.value == nil { sent.set(clock.elapsed) }
+                    if !rolled.isSet, wall().secondsSince1970 >= SyncFixture.day(-1).timegm { rolled.set(); fake.passMidnight() }
+                }).run(SyncOptions(setClock: true))
+                XCTAssertEqual(result.outcome, .partial, at)
+                XCTAssertNil(result.clockWrite, at)
+                XCTAssertEqual(fake.commands.filter { $0 == command }.count, 2, at)
+                for step in ["live", "replay", "next sync", "replay again"] {
+                    if step == "next sync" {
+                        let next = FakeRing(today: SyncFixture.today)
+                        next.passMidnight()
+                        if name == "sleep" || name == "spo2" { next.script(command, scripts[1]) }
+                        _ = await pull(next, history, wall: later.iso, phone: west, hint: hint).run()
+                    } else if step != "live" { XCTAssertEqual(try history.reparse().errors, []) }
+                    let got = try ChaosState.read(history.database), oldest = SyncFixture.day(6).iso
+                    switch name {
+                    case "sleep": XCTAssertEqual(got.nights.contains { $0.end.hasPrefix(oldest) }, kept, "\(at) \(step)")
+                    case "spo2":
+                        XCTAssertEqual(got.samples.filter { $0.kind == name && $0.ts.hasPrefix(oldest) }.count, kept ? 24 : 0, "\(at) \(step)")
+                    default:
+                        let day = command == .stress ? SyncFixture.today.iso : name == "temp" ? SyncFixture.day(2).iso : oldest
+                        let expected = truth.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
+                        XCTAssertEqual(expected.count, 48)
+                        let saved = got.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
+                        if scripts.last?.isEmpty == true {
+                            XCTAssertEqual(saved.count, after == 50 ? 12 : 0, "\(at) \(step)")
+                            XCTAssertTrue(saved.isSubset(of: expected), "\(at) \(step)")
+                        } else { XCTAssertEqual(saved, kept ? expected : [], "\(at) \(step)") }
+                        if kept, name != "temp" { XCTAssertTrue(got.samples.filter { $0.kind == name }.isSubset(of: truth.samples), "\(at) \(step)") }
+                    }
+                }
+            }
+        }
+    }
+
     func testDueClockDoesNotPromoteANightRetryToAFullPull() async throws {
         let fake = FakeRing(today: SyncFixture.today)
         fake.script(where: isSetTime, [.uart(SyntheticRing.errorReply(RingCommandID.setTime))])

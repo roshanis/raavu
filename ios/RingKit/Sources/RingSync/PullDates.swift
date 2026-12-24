@@ -109,12 +109,86 @@ struct TimedReply {
         return days
     }
 
+    /// Sleep or SpO2 by days ago (docs/PROTOCOL.md 7), from one whole frame.
+    private var dayBlocks: [Int: [UInt8]]? {
+        guard case .v2(let type) = command, type == .sleep || type == .spo2 else { return nil }
+        var frames = BigDataReassembler(), found: [[UInt8]] = []
+        for chunk in packets {
+            for event in frames.append(chunk) {
+                guard case .frame(let frame) = event, frame.type == type else { return nil }
+                found.append([UInt8](frame.payload))
+            }
+        }
+        guard !frames.isMidFrame, found.count == 1, let payload = found.first else { return nil }
+        var days: [Int: [UInt8]] = [:]
+        var at = type == .sleep ? 1 : 0
+        while at < payload.count {
+            guard at + 1 < payload.count else { return nil }
+            let length = type == .sleep ? Int(payload[at + 1]) + 2 : 49
+            guard at + length <= payload.count else { return nil }
+            days[Int(payload[at]), default: []] += payload[(at + 1)..<(at + length)]
+            at += length
+        }
+        return days
+    }
+
+    private var isHRV: Bool {
+        if case .hrv = command { return true }
+        return false
+    }
+
+    /// Without the header and the end.
+    private var data: [[UInt8]] {
+        guard command == .stress || isHRV else { return packets }
+        return packets.filter { $0.count == 16 && $0[1] != 0 && $0[1] != 0xFF }
+    }
+
+    /// The 48 half hours of a whole HRV or stress reply (docs/PROTOCOL.md 6.3).
+    private var halfHours: [UInt8]? {
+        guard data.map({ $0[1] }) == [1, 2, 3, 4] else { return nil }
+        return Array(data.flatMap { $0[1] == 1 ? $0[3...14] : $0[2...14] }.prefix(48))
+    }
+
+    /// Does the same request, sent again after the ring's midnight, show that this reply was made before it?
+    /// Only what the ring can no longer give afterwards needs this.
+    func rolledForward(to later: TimedReply) -> Bool {
+        switch command {
+        case .stress:
+            // The new day is only minutes old: readings from 01:00 on that are gone now were the old day's.
+            guard let before = halfHours, before.dropFirst(2).contains(where: { $0 != 0 }) else { return false }
+            return later.data.isEmpty || later.halfHours?.dropFirst(2).allSatisfy { $0 == 0 } == true
+        case .hrv(let ago):
+            // "Six days ago" is a day later now. The same readings again would mean that the first reply was too.
+            guard ago == 6, let before = halfHours, let after = later.halfHours else { return false }
+            return before != after && Set(before).count > 1 && Set(after).count > 1
+        case .v2(.temperature): return temperatureRolledForward(to: later)
+        default:
+            // Each day is now a day older, byte for byte. Only the oldest may be gone, and only today be new.
+            guard let before = dayBlocks, let after = later.dayBlocks, before != after,
+                  let oldest = before.keys.max() else { return false }
+            let kept = before.filter { after[$0.key + 1] == $0.value && Set($0.value).count > 1 }
+            return !kept.isEmpty && Set(after.keys).isSubset(of: Set(before.keys.map { $0 + 1 } + [0])) &&
+                before.allSatisfy { after[$0.key + 1] == $0.value || ($0.key == oldest && after[$0.key + 1] == nil) }
+        }
+    }
+
     /// The ring's two overlapping blocks must have moved back exactly
     /// one slot, byte for byte, with distinct readings across both days.
-    func rolledForward(to later: TimedReply) -> Bool {
+    private func temperatureRolledForward(to later: TimedReply) -> Bool {
         guard let before = temperatureDays, let after = later.temperatureDays,
               before[1] == after[0], before[2] == after[1] else { return false }
         return before.suffix(2).allSatisfy { Set($0.dropFirst().filter { $0 != 0 }).count > 1 }
+    }
+
+    /// The same answer after midnight: this one can be the new day's already.
+    func sameAnswer(as later: TimedReply) -> Bool { !data.isEmpty && data == later.data }
+
+    /// Midnight fell inside this reply, and the next sync can't get all of it again.
+    func splitForGood(offset: Int?) -> Bool {
+        switch command {
+        case .stress, .v2, .hrv(daysAgo: 6): return safeCount(offset: offset) < packets.count
+        default: return false
+        }
     }
 
     /// A suffix whose date might differ stays raw. Ingest reassembles only complete
@@ -155,6 +229,8 @@ struct PullDates {
     /// The first of the two dates `confirmFirstDate` compares, once it may settle the date.
     var firstAgain: RingDay?
     var reread: [TimedReply] = []
+    /// The steps in `reread` that a midnight between two dated replies cut in two.
+    var split: Set<Int> = []
     var recovering = false
     var conflict = false
     var invalidated = false

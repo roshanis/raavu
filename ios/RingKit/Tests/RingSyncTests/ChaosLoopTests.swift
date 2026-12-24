@@ -393,7 +393,8 @@ final class ChaosLoopTests: XCTestCase {
     }
 
     /// Issue 206: preserve days 2 and 1, which finished before midnight.
-    /// The day 0 frame straddles it. A later pull cannot recover day 2.
+    /// The day 0 frame straddles it. A later pull cannot recover day 2. When the same request
+    /// after midnight shows that the reply was the old day's, day 0 is kept as well.
     func test_temperatureKeepsCompleteFramesBeforeMidnight() async throws {
         let probe = try ChaosWorld(round: 9550)
         defer { probe.removeFiles() }
@@ -403,32 +404,35 @@ final class ChaosLoopTests: XCTestCase {
         _ = await probe.engine().run()
         let t = try XCTUnwrap(sentAt.value).components.seconds
 
-        let world = try ChaosWorld(round: 9551)
-        defer { world.removeFiles() }
-        world.fake.script(.v2(.temperature),
-                          [.bigData(SyntheticRing.temperatureFrame(daysAgo: 2))]
-                          + SyntheticRing.chunks(SyntheticRing.temperatureFrame(daysAgo: 1)).map { .bigData($0) }
-                          + [.bigData(Array(SyntheticRing.temperatureFrame().prefix(14))), .pause(.seconds(2)),
-                             .bigData(Array(SyntheticRing.temperatureFrame().dropFirst(14)))])
-        world.phoneShift.reset()
-        world.phoneShift.seconds = 16 * 3600 - 2 - t   // the phone (and ring) at 23:59:58 when it goes out
-        let shift = Int((Double(16 * 3600 - 2 - t) / 900).rounded()) * 900
-        let fake = world.fake
-        fake.onWrite = { if $0 == .v2(.temperature) { fake.passMidnight() } }   // what it is asked next
-        let result = await world.engine(ringOffset: -6 * 3600, phoneBase: -6 * 3600 - shift).run()
-        fake.onWrite = nil
-        XCTAssertEqual(result.outcome, .partial)
-        XCTAssertEqual(result.failure, .ringDateChanged)
-        let labels = try world.history.database.connection.query("SELECT DISTINCT label FROM raw_packets WHERE label LIKE '%big:temp%'")
-            .compactMap { $0.first?.string }
-        XCTAssertEqual(Set(labels), ["held:big:temp", "big:temp"])
-        let expected = try await ChaosWorld.referenceState().samples.filter {
-            $0.kind == "temp" && !$0.ts.hasPrefix(SyncFixture.today.iso)
-        }
-        XCTAssertEqual(expected.count, 96)
-        for replay in [false, true] {
-            if replay { XCTAssertEqual(try world.history.reparse().errors, []) }
-            XCTAssertEqual(try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }, expected)
+        for answersAgain in [false, true] {
+            let world = try ChaosWorld(round: 9551)
+            defer { world.removeFiles() }
+            world.fake.script(.v2(.temperature),
+                              [.bigData(SyntheticRing.temperatureFrame(daysAgo: 2))]
+                              + SyntheticRing.chunks(SyntheticRing.temperatureFrame(daysAgo: 1)).map { .bigData($0) }
+                              + [.bigData(Array(SyntheticRing.temperatureFrame().prefix(14))), .pause(.seconds(2)),
+                                 .bigData(Array(SyntheticRing.temperatureFrame().dropFirst(14)))])
+            if !answersAgain { world.fake.script(.v2(.temperature), []) }
+            world.phoneShift.reset()
+            world.phoneShift.seconds = 16 * 3600 - 2 - t   // the phone (and ring) at 23:59:58 when it goes out
+            let shift = Int((Double(16 * 3600 - 2 - t) / 900).rounded()) * 900
+            let fake = world.fake, passed = CancelFlag()
+            fake.onWrite = { if $0 == .v2(.temperature), !passed.isSet { passed.set(); fake.passMidnight() } }   // what it is asked next
+            let result = await world.engine(ringOffset: -6 * 3600, phoneBase: -6 * 3600 - shift).run()
+            fake.onWrite = nil
+            XCTAssertEqual(result.outcome, .partial)
+            if answersAgain { XCTAssertEqual(result.failure, .ringDateChanged) }
+            let labels = try world.history.database.connection.query("SELECT DISTINCT label FROM raw_packets WHERE label LIKE '%big:temp%'")
+                .compactMap { $0.first?.string }
+            XCTAssertEqual(Set(labels), ["held:big:temp", "big:temp"])
+            let whole = try await ChaosWorld.referenceState().samples.filter { $0.kind == "temp" }
+            let expected = answersAgain ? whole.union(try Self.rolledTemperatures())
+                : whole.filter { !$0.ts.hasPrefix(SyncFixture.today.iso) }
+            XCTAssertEqual(expected.count, answersAgain ? 192 : 96)
+            for replay in [false, true] {
+                if replay { XCTAssertEqual(try world.history.reparse().errors, []) }
+                XCTAssertEqual(try ChaosState.read(world.history.database).samples.filter { $0.kind == "temp" }, expected)
+            }
         }
         let next = SyntheticRing.temperatureFrames(midnights: 1)
         XCTAssertEqual(next.map { $0[BigDataFrame.headerLength] }, [2, 1, 0])
@@ -629,9 +633,10 @@ final class ChaosLoopTests: XCTestCase {
         let t = try await sendTime { $0 == .stress }.components.seconds
         let world = try ChaosWorld(round: 9595)
         defer { world.removeFiles() }
-        let fake = world.fake
+        let fake = world.fake, passed = CancelFlag()
         fake.onWrite = { command in
-            guard command == .stress else { return }
+            guard command == .stress, !passed.isSet else { return }
+            passed.set()
             fake.clock.advance(by: .seconds(2))
             fake.passMidnight()
         }

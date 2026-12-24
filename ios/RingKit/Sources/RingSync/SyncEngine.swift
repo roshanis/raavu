@@ -347,8 +347,9 @@ public actor SyncEngine {
             }
             let repeats = state.dates.pending
             try await confirmTail(state, session: session)
-            if let day, day == state.dates.observed, state.dates.pending.isEmpty, state.dates.reread.isEmpty {
-                try recoverPreviousDay(originals, repeats: repeats, day: day, state: state, session: session)
+            if let day {
+                let sure = day == state.dates.observed && state.dates.pending.isEmpty && state.dates.reread.isEmpty
+                try recoverPreviousDay(originals, repeats: repeats, day: day, sure: sure, state: state, session: session)
             }
             try flush(state, session: session)
             state.dates.recovering = false
@@ -936,6 +937,9 @@ public actor SyncEngine {
             if previous == nil {
                 uncertain = now.spansMidnight(of: day, since: pending.sent, hint: runRingOffset,
                                               otherZones: thirdZone)
+            } else if changed, pending.splitForGood(offset: runRingOffset) {
+                uncertain = true
+                state.dates.split.insert(pending.step)
             } else if changed, case .hrv(let n) = pending.command, n > 0 {
                 // A slow ring may have answered n just after the projected
                 // midnight but before its own. It would overwrite day n-1.
@@ -959,22 +963,37 @@ public actor SyncEngine {
         try flush(state, session: session, confirmed: true)
     }
 
-    /// The ring can no longer return yesterday's stress or the oldest
-    /// temperature day. Restore those originals only when a confirmed
-    /// reread shows the two retained R09 blocks shifted back one day.
-    private func recoverPreviousDay(_ originals: [TimedReply], repeats: [TimedReply], day: RingDay,
+    /// The ring can no longer return yesterday's stress or its oldest day.
+    /// Restore those originals only when a confirmed reread shows that
+    /// they, or a later reply, were made before midnight.
+    private func recoverPreviousDay(_ originals: [TimedReply], repeats: [TimedReply], day: RingDay, sure: Bool,
                                     state: RunState, session: RingSyncSession) throws {
         let temp = RingCommand.v2(.temperature)
-        guard let yesterday = day.adding(days: -1),
-              let original = originals.first(where: { $0.command == temp }),
-              let current = repeats.last(where: { $0.command == temp }),
-              state.steps[original.step].status == .complete, state.steps[current.step].status == .complete,
-              original.rolledForward(to: current) else { return }
-        for reply in originals where reply.step <= original.step {
+        // After an HRV request that did not finish, a late reply could pass for another day's.
+        let hrvSure = state.steps.allSatisfy { step in
+            if case .hrv = step.command { return step.status == .complete }
+            return true
+        }
+        let proven = !sure ? [] : originals.filter { original in
+            if case .hrv = original.command, !hrvSure { return false }
+            guard state.steps[original.step].status == .complete,
+                  let current = repeats.last(where: { $0.command == original.command }),
+                  state.steps[current.step].status == .complete else { return false }
+            return original.rolledForward(to: current)
+        }.map(\.step)
+        let last = proven.max() ?? -1
+        // Where that shows nothing, what came before midnight by the clock counts as the old day's, unless the
+        // answer didn't change.
+        for reply in originals where reply.step > last && !state.dates.dateOnly && state.dates.split.contains(reply.step) {
+            if repeats.contains(where: { $0.command == reply.command && reply.sameAnswer(as: $0) }) { continue }
+            updateRows(try resolve(reply, at: historyTime(reply.receipt, state), state: state, session: session), for: reply, state: state)
+        }
+        guard let yesterday = day.adding(days: -1) else { return }
+        for reply in originals where reply.step <= last {
             // A short pull has no HRV(1) to cover the previous day.
             let onlyHRV = reply.command == .hrv(daysAgo: 0) &&
                 !state.steps.contains { $0.command == .hrv(daysAgo: 1) && ($0.rows["hrv"] ?? 0) > 0 }
-            guard reply.command == .stress || reply.command == temp || onlyHRV else { continue }
+            guard reply.command == .stress || reply.command == temp || onlyHRV || proven.contains(reply.step) else { continue }
             guard let time = reply.receipt.labelTime(for: yesterday, hint: runRingOffset) else { continue }
             let result = try session.record(reply.command, packets: reply.packets, requestedAt: time.minute,
                                             receivedAt: reply.receipt.wall.minute,
