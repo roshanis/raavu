@@ -16,6 +16,7 @@ struct TrendsScreen: View {
     @Environment(\.units) private var unitSystem
     @State var range = 7
     @State var scrolled = false
+    @State private var showDreams = false
 
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
@@ -133,6 +134,21 @@ struct TrendsScreen: View {
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
                 }
             }
+            .navigationDestination(isPresented: $showDreams) {
+                DreamDiaryPage(trends: dash.index?.trends ?? [], sample: model.isDemo)
+            }
+            .task {
+                // Sample mode only: the diary with two made-up dreams, for a screenshot.
+                guard model.isDemo, model.demoScreen == "dream-diary" else { return }
+                for _ in 0..<30 where dash.index == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let days = dash.index?.trends.suffix(2).map(\.iso), days.count == 2 else { return }
+                DreamDiaryModel.shared.showSample([
+                    Dream(id: "\(days[1])-074100", day: days[1], minute: 461,
+                          text: "A train that ran along the sea. Everyone on board knew the song.", recorded: false),
+                    Dream(id: "\(days[0])-073200", day: days[0], minute: 452, text: "", recorded: true),
+                ])
+                showDreams = true
+            }
             .navigationTitle(scrolled ? "Trends" : "")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -221,6 +237,7 @@ struct TrendsScreen: View {
                 readsFile: !model.isDemo
             )
             WeekendSleepCard(trends: index.trends)
+            DreamDiaryCard(sample: model.isDemo, forced: model.isDemo && model.demoScreen == "dream-diary") { showDreams = true }
             DataCoverageCard(trends: index.trends, throughISO: index.today)
             TreeRingCard()
         }

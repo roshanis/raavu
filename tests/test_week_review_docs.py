@@ -260,9 +260,10 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
         "Task { @MainActor in RingSyncModel.shared.requestedTab = .today } "
         "default: return } }")
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("categoryIdentifier") == 2
+    assert model.count("categoryIdentifier") == 3
     assert "content.categoryIdentifier = WeekReminder.category\n" in model
     assert "content.categoryIdentifier = DriftNotice.category\n" in model
+    assert "content.categoryIdentifier = DreamNotice.category\n" in model
     # The router is a stored property of RingSyncModel (the center's delegate is weak), the app's only router.
     cls = model[model.index("final class RingSyncModel: ObservableObject {"):]
     held = re.search(r"^    private let router = NotificationRouter\(\)$", cls, re.M)
@@ -272,7 +273,8 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     start = _braced(model, model.index("    func start() {"))
     assert _statements(start)[0] == "UNUserNotificationCenter.current().delegate = router"
     assert start.index(".delegate = router") < start.index("guard ")
-    assert sum(len(re.findall(r"\.delegate\s*=", _code(p))) for p in APP.glob("*.swift")) == 1
+    # (The dream diary's recorder and player have delegates of their own.)
+    assert sum(len(re.findall(r"(?<!recorder)(?<!player)\.delegate\s*=", _code(p))) for p in APP.glob("*.swift")) == 1
     assert "@Published var requestedTab: AppTab? = nil\n" in model
     # The tabs open the tab asked for and clear the request, also one made before they appeared. The first screen,
     # which has no tabs, clears it at once, so an old request never switches the tabs later. Nothing else sets it.
@@ -292,7 +294,7 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
                                         "{ _, requested in if requested != nil { ring.requestedTab = nil } }")
     sets = sorted((p.name, value) for p in APP.glob("*.swift")
                   for value in re.findall(r"\brequestedTab\s*=(?!=)\s*([^\s}]+)", _code(p)))
-    assert sets == [("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".trends"), ("RingDiaryApp.swift", "nil"), ("TodayView.swift", "nil")]
+    assert sets == [("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".trends"), ("RingDiaryApp.swift", "nil"), ("TodayView.swift", "nil")]
 
 
 def test_only_the_early_warning_notice_shows_while_the_app_is_open():

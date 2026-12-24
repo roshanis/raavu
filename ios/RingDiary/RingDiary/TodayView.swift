@@ -113,6 +113,11 @@ struct TodayView: View {
     @AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false
     @AppStorage(CheckInFirst.skippedDayKey) private var checkInSkippedDay = ""
     @State private var checkInAnswer = CheckInFirst.Answer.unknown
+    /// The dream diary (DreamDiary): its switches and the morning "I don't remember" was tapped for.
+    @AppStorage(DreamDiary.enabledKey) private var dreamDiary = false
+    @AppStorage(DreamDiary.nightKey) private var dreamsAtNight = false
+    @AppStorage(DreamDiary.skippedDayKey) private var dreamSkippedDay = ""
+    @ObservedObject private var dreams = DreamDiaryModel.shared
     /// The day `checkInAnswer` was reported for: it counts for that day only.
     @State private var checkInAnswerDay: String? = nil
     /// "Same order all day" (TodayMoment): on keeps one order; off lets the moment of the day choose.
@@ -337,6 +342,7 @@ struct TodayView: View {
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }
             banners
+            dreamQuestion
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)
                     .privacyCover(privacyMode)
@@ -369,6 +375,7 @@ struct TodayView: View {
             PageHeader(title: "Today", subtitle: ring.lastSync.map { RingWording.fromRing(syncedAt: $0.at) },
                        updating: ring.isSyncing)
             banners
+            dreamQuestion
             // The same check-in decision as the dashboard, so this page never shows the morning's numbers
             // first. It is today's page by its title; Privacy mode covers it as well.
             let day = String(WallClock.isoMinute(DashboardDates.fixedNow ?? Date()).prefix(10))
@@ -387,15 +394,18 @@ struct TodayView: View {
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
+            dreamQuestion
             dayNotice(Self.readFailed, spinning: false)
         } else if ring.syncProblem == .dataFromNewerVersion {
             // The store was not opened, so nothing will load: no spinner. The banner says why and what to do.
             PageHeader(title: "Today", subtitle: nil)
             banners
+            dreamQuestion
         } else {
             PageHeader(title: "Today", subtitle: dash.busy ? "Your ring is syncing…" : "Reading your ring data…",
                        updating: true)
             banners
+            dreamQuestion
             LoadingCards(text: dash.busy ? "Your ring is syncing…" : "Reading your ring data…")
         }
         footer(lastSync: nil)
@@ -429,6 +439,25 @@ struct TodayView: View {
         }
         if let problem = ring.syncProblemText {
             Banner(text: problem, symbol: "link")
+        }
+    }
+
+    /// The dream diary's question, above everything else because a dream is gone first: also while the ring is
+    /// syncing, before the check-in, and on the night page when "Also at night" is on. Only with today shown.
+    /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
+    @ViewBuilder var dreamQuestion: some View {
+        let now = Date()
+        let told = DreamDiary.Told(now, calendar: .current)
+        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute)
+        let asks = ring.isDemo ? model.demoScreen == "dream-question"
+            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
+                              wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
+        // A recording that runs keeps its Stop button when the question's time ends.
+        if asks || (dreams.recordingSince != nil && !ring.isDemo), dash.selected == nil || dash.selected == dash.today {
+            DreamQuestionCard(day: day, wakeMinute: ring.wakeMinute, sample: ring.isDemo) {
+                dreamSkippedDay = day
+                ring.planDreamNotices()
+            }
         }
     }
 

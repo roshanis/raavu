@@ -450,7 +450,7 @@ public final class DataGate: @unchecked Sendable {
 
 public enum DeleteAllWording {
     public static let title = "Delete all my data"
-    public static let intro = "This deletes everything Raavu keeps on this iPhone: your ring history and scores, tags, check-ins, experiments, settings, and the numbers on the widget. It can't be undone."
+    public static let intro = "This deletes everything Raavu keeps on this iPhone: your ring history and scores, tags, check-ins, dreams, experiments, settings, and the numbers on the widget. It can't be undone."
     public static let staysHeader = "What this doesn't delete"
     public static let stays = [
         "Your ring's own memory. It holds its last few days, and Raavu reads them again if you set the ring up again.",

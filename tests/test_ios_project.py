@@ -133,7 +133,8 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
-                         "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription"}
+                         "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription",
+                         "NSMicrophoneUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
@@ -1066,6 +1067,7 @@ def test_worded_texts_are_shown_with_the_gap():
         "note?", "note!", "n", "$0"]
     assert owner.findall('Text(Wording.spacedDurations(page.note.text)); .text("a"); case .text(let s):') == ["note"]
     owners = {"DashboardCards.swift": {"note", "line", "c"}, "DesignSystem.swift": {"self"},
+              "DreamDiaryPage.swift": {"dream", "!dream"},   # the person's own words, shown as they wrote them
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
               "SetupView.swift": {"self"},

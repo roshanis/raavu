@@ -16,6 +16,8 @@
 	<string>Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Raavu records a dream when you tap Record it. The recording stays on this iPhone.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

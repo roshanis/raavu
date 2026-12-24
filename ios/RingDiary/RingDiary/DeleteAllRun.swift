@@ -37,7 +37,7 @@ final class DeleteAllRun: ObservableObject {
     func keepData() { flow.keepData() }
 }
 
-/// Deletes the ring folder (database, tags, check-ins, experiments, Health record), the app's temporary copies, every
+/// Deletes the ring folder (database, tags, check-ins, dreams, experiments, Health record), the app's temporary copies, every
 /// setting, the widget's entry and all notifications. It never touches a folder the person chose, or the keys that
 /// open their backups.
 @MainActor
@@ -55,6 +55,7 @@ final class DeleteAllWorker: DeleteAllWork {
 
     func closeData() async {
         DataGate.shared.set(shut: true)
+        DreamDiaryModel.shared.closeForDeletion()
         await RingSyncModel.shared.closeForDeletion()
     }
 

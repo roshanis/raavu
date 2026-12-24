@@ -147,6 +147,9 @@ final class RingSyncModel: ObservableObject {
     /// The Monday notification of the weekly summary is on (Ring tab > Settings > Notifications > Weekly summary). Off until
     /// the person turns it on.
     @Published private(set) var weekReminderOn: Bool
+    /// The dream diary's morning notification, and whether iOS said no when it was last turned on.
+    @Published private(set) var dreamNoticeOn: Bool
+    @Published private(set) var dreamNoticeRefused = false
     /// The early-warning notice's switch (`DriftNotice`), off unless turned on.
     @Published private(set) var driftNoticeOn: Bool
     /// The early-warning notice being handed to iOS, if any.
@@ -217,6 +220,7 @@ final class RingSyncModel: ObservableObject {
     /// Serialized notification plans; each waits for the previous one so stale plans never overwrite newer state.
     private var reminderPlan: Task<Void, Never>?
     private var weekPlan: Task<Void, Never>?
+    private var dreamPlan: Task<Void, Never>?
     private var expiryPlan: Task<Void, Never>?
     private var driftTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -298,6 +302,7 @@ final class RingSyncModel: ObservableObject {
         RetiredSettings.removeAll(from: defaults)
         remindersOn = defaults.bool(forKey: Key.reminders)
         weekReminderOn = defaults.bool(forKey: Key.weekReminder)
+        dreamNoticeOn = defaults.bool(forKey: DreamDiary.noticeKey)
         driftNoticeOn = defaults.bool(forKey: Key.driftNotice)
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
@@ -770,7 +775,7 @@ final class RingSyncModel: ObservableObject {
 #if canImport(BackgroundTasks)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: RingBackground.refreshTaskID)
 #endif
-        let running = [startTask, reminderPlan, weekPlan, expiryPlan, driftTask]
+        let running = [startTask, reminderPlan, weekPlan, dreamPlan, expiryPlan, driftTask]
         for task in running { task?.cancel() }
         for task in running { await task?.value }
     }
@@ -1159,6 +1164,7 @@ final class RingSyncModel: ObservableObject {
         ClockText.followPhone()   // a background run may write notifications before the app is next opened
         planReminders()
         planWeekReminders()
+        planDreamNotices()
         planExpiryWarnings()
         scheduleBackgroundRefresh()
         armIfDue()
@@ -1396,6 +1402,67 @@ final class RingSyncModel: ObservableObject {
                 content.categoryIdentifier = WeekReminder.category
                 let when = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 let request = UNNotificationRequest(identifier: WeekReminder.id(date, calendar: calendar), content: content,
+                                                    trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+                try? await center.add(request)
+            }
+        }
+    }
+
+    // MARK: the dream diary's notification
+
+    /// Turning it on asks for notification permission (only then), as the Monday notification does.
+    func setDreamNotice(_ on: Bool) {
+        dreamNoticeRefused = false
+        guard !isDemo else {
+            dreamNoticeOn = on
+            return
+        }
+        guard on else {
+            dreamNoticeOn = false
+            defaults.set(false, forKey: DreamDiary.noticeKey)
+            planDreamNotices()
+            return
+        }
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
+            dreamNoticeOn = granted
+            defaults.set(granted, forKey: DreamDiary.noticeKey)
+            dreamNoticeRefused = !granted
+            planDreamNotices()
+        }
+    }
+
+    /// The question at the wake-up time of the next days (`DreamNotice.dates`), while the diary and its notification
+    /// are on, without the mornings that are answered. No sound, and passive: iOS lists it without lighting the
+    /// screen. Renewed as the other notifications are, and after each change in the diary.
+    func planDreamNotices() {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        let center = UNUserNotificationCenter.current()
+        let calendar = policy.calendar
+        let answered = DreamDiaryModel.answeredDays()
+        let dates = dreamNoticeOn && defaults.bool(forKey: DreamDiary.enabledKey)
+            ? DreamNotice.dates(now: Date(), wakeMinute: wakeMinute, done: answered, calendar: calendar) : []
+        let today = DreamNotice.id(Date(), calendar: calendar)
+        let previous = dreamPlan
+        dreamPlan = Task {
+            await previous?.value
+            let ours = await center.pendingNotificationRequests().map(\.identifier)
+                .filter { $0.hasPrefix(DreamNotice.idPrefix) }
+            center.removePendingNotificationRequests(withIdentifiers: ours)
+            if answered.contains(String(today.dropFirst(DreamNotice.idPrefix.count))) {
+                center.removeDeliveredNotifications(withIdentifiers: [today])
+            }
+            for date in dates {
+                guard !Task.isCancelled else { return }
+                let content = UNMutableNotificationContent()
+                content.title = DreamNotice.title
+                content.body = DreamNotice.body
+                content.interruptionLevel = .passive
+                content.categoryIdentifier = DreamNotice.category
+                let when = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                let request = UNNotificationRequest(identifier: DreamNotice.id(date, calendar: calendar), content: content,
                                                     trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
                 try? await center.add(request)
             }

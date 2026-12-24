@@ -43,6 +43,8 @@ struct SettingsPage: View {
 
                 NotificationsSection()
 
+                DreamSection()
+
                 Section {
                     // The units in use, so one row is always picked; written only when the person picks.
                     Picker("Units", selection: Binding(get: { unitSystem.rawValue },
