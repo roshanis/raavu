@@ -315,7 +315,9 @@ public actor SyncEngine {
                     let second = PullDates.activitySlots(again.packets)
                     // The same undamaged answer twice is how this ring counts, and can't hold the clock back for good.
                     let asBefore = second == first && !first.damaged && state.badPackets == badBefore
-                    if again.status != .complete || !(second.whole && first.slots.isSubset(of: second.slots) || asBefore) {
+                    // A second reply that says it has fewer than the first said doesn't replace what was lost.
+                    let covers = second.whole && first.slots.isSubset(of: second.slots) && second.total >= first.total
+                    if again.status != .complete || !(covers || asBefore) {
                         state.stepsMissing = true
                     }
                 }
@@ -775,18 +777,21 @@ public actor SyncEngine {
     }
 
     /// After an activity request that did not finish, ask for one day twice in a row at the end. When replies
-    /// lag behind, the first answers an earlier request, for another day, so the two disagree. Without two that
-    /// agree the readings go by the expected date, as if the ring had sent no dates.
+    /// lag behind, the first answers an earlier request, for another day, so the two disagree. Being late can only
+    /// make the date too late, so the earliest date the pull saw picks the day to ask for, and a later one
+    /// is never taken. Without two whole replies that agree the readings go by the expected date, as if the ring
+    /// had sent no dates.
     private func confirmFirstDate(_ state: RunState, session: RingSyncSession) async throws {
-        guard state.activityUnfinished, state.dates.observed == nil, let ago = state.dates.unproven.keys.min() else { return }
+        guard state.activityUnfinished, state.dates.observed == nil, let earliest = state.dates.unproven.values.min(),
+              let ago = state.dates.unproven.filter({ $0.value == earliest }).keys.min() else { return }
         let command = RingCommand.activity(daysAgo: ago)
         for _ in 0..<2 {
             state.dates.unproven = [:]
             state.planned += 1
             let step = try await exchange(command, state: state, session: session, dateCheck: true)
             guard step.status == .complete, PullDates.activitySlots(step.packets).whole else { return }
-            state.dates.firstAgain = state.dates.unproven[ago]
-            if state.dates.observed != nil || state.dates.firstAgain == nil { return }
+            guard state.dates.observed == nil, let day = state.dates.unproven[ago], day <= earliest else { return }
+            state.dates.firstAgain = day
         }
     }
 
@@ -889,7 +894,7 @@ public actor SyncEngine {
         // first date: only `confirmFirstDate` does. Steps carry their own dates, so a steps-only sync doesn't need this.
         if previous == nil, !state.stepsOnly, state.activityUnfinished {
             state.dates.unproven[ago] = day
-            guard state.dates.firstAgain == day else { return }
+            guard state.dates.firstAgain == day, PullDates.activitySlots(reply.packets).whole else { return }
         }
         if changed && (state.dates.dateOnly || contradicted) {
             guard let candidate = state.dates.candidate else {
