@@ -136,7 +136,6 @@ The biggest one: for 2 days the ring would not connect. We were working with the
 - Counting reps (squats, push-ups) from the ring's motion sensor.
 - A way to ask questions about your data entirely on your phone, following the [on-device AI principles](ARCHITECTURE.md#on-device-ai-principles).
 - An accuracy check against a chest strap, with the results published.
-- Ring gestures as a remote: snooze, timer, quick log.
 - A bedside orb: a small round screen that shows readiness as a colour.
 
 **What would you do differently?** Write the rules for the AI tools on day one: who can merge and what needs my OK. And pay for the Apple developer account early.

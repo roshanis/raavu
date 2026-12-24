@@ -1,7 +1,6 @@
 """Every time the app and the widget show goes through `ClockText`, which follows the phone's 12- or 24-hour
 clock (issue 178). The rules are tested in ClockTextTests; here, the ways a time has got past it before, and that
-the app and the widget set the clock before they draw. The gesture test's packet times (test builds only) stay
-"21:40:05"."""
+the app and the widget set the clock before they draw."""
 
 import re
 from pathlib import Path
@@ -27,7 +26,7 @@ def test_no_text_holds_a_fixed_or_a_stored_time():
     bad = []
     for root in (CORE, IOS / "RingDiary"):
         for path in root.rglob("*.swift"):
-            if path.name in ("ClockText.swift", "GestureTestPage.swift"):
+            if path.name == "ClockText.swift":
                 continue
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 code = re.sub(r"(?<!:)//.*", "", line)

@@ -252,7 +252,7 @@ Current release: **0.6.1** (tag `v0.6.1`, 2026-12-24). What each release holds i
 
 ### Planned / in progress
 - Personal baselines for Sleep score (duration and stage shares; timing already compares against your own 28-night midpoint) and Activity targets (replacing fixed defaults).
-- Writing ring logging settings from the iPhone without a full sync, plus simple motion gestures.
+- Writing ring logging settings from the iPhone without a full sync.
 
 ---
 

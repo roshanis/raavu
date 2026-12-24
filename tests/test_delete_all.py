@@ -94,7 +94,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
                    "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac()",
                    "func chooseBackupFolder(", "func backUpNow()", "func weekSettled(", "func markWeekSeen(",
-                   "func restorePhoneBackup(", "func startNearby() async", "func runGestureTest() async"):
+                   "func restorePhoneBackup(", "func startNearby() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
     assert "DeleteAllRun.shared.blocksWork" in _function(health, "func trigger(_ trigger: HealthTrigger)")
@@ -128,7 +128,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
         make = _function(report, opener)
         assert make.index("blocksWork") < make.index("Self.writing += 1") < make.index("Task.detached")
         assert make.index("show(urls") < make.index("Self.writing -= 1")
-    assert "aTestIsRunning" in ring[ring.index("var busyForDeletion"):][:200]
+    assert "exclusiveLinkUse" in ring[ring.index("var busyForDeletion"):][:200]
     summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
     for code, opener in ((summary, "func reload("), (summary, "private func apply("), (summary, "func usePickedFolder("),
                          (days, "private func recordRevision(")):

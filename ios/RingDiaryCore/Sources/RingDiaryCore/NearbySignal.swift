@@ -250,13 +250,13 @@ extension NearbyWording {
     public static let signalLabel = "Signal"
 
     /// The line under a disabled Start looking, or nil when a session may start. The first that applies:
-    /// sample mode; a sync running, the ring chooser searching or a test running (`busy`); no sessions left
+    /// sample mode; a sync running or the ring chooser searching (`busy`); no sessions left
     /// today (`dailyLimit`); then the "connected now" line unless it is `inRange`. The app's model makes the
     /// same checks itself before it starts a session.
-    public static func refusal(sampleMode: Bool, syncRunning: Bool, choosingRing: Bool, testRunning: Bool,
-                               sessionsLeft: Int, range: NearbyRange) -> String? {
+    public static func refusal(sampleMode: Bool, syncRunning: Bool, choosingRing: Bool, sessionsLeft: Int,
+                               range: NearbyRange) -> String? {
         if sampleMode { return Self.sampleMode }
-        if syncRunning || choosingRing || testRunning { return busy }
+        if syncRunning || choosingRing { return busy }
         if sessionsLeft <= 0 { return dailyLimit }
         if range != .inRange { return line(for: range) }
         return nil
@@ -286,10 +286,10 @@ public enum NearbyPolicy {
     public static let maxSessionsPerDay = 10
 
     /// Whether Ring nearby (or the blink test) may take the ring's connection now: only while no sync
-    /// runs, the ring chooser is not searching, no page holds the link, and no test runs. The app's other
+    /// runs, the ring chooser is not searching and no page holds the link. The app's other
     /// checks (a chosen ring, not the sample, the "connected now" line, sessions left today) come after.
-    public static func mayStart(syncRunning: Bool, choosingRing: Bool, linkHeld: Bool, testRunning: Bool) -> Bool {
-        !syncRunning && !choosingRing && !linkHeld && !testRunning
+    public static func mayStart(syncRunning: Bool, choosingRing: Bool, linkHeld: Bool) -> Bool {
+        !syncRunning && !choosingRing && !linkHeld
     }
 
     /// How many sessions may still start today. `stored` is the saved day and count (nil when nothing is

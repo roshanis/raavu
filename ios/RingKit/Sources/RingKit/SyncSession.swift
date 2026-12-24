@@ -13,7 +13,7 @@ import RingTime
 
 extension RingLabel {
     /// The label the reply to `command` is stored under, or nil for a request whose reply is not
-    /// history (battery, settings, set time, live readings, the gesture setting read). `requestedAt` is
+    /// history (battery, settings, set time, live readings). `requestedAt` is
     /// when the request was sent: an HRV request's days_ago and the stress request's "today" count back
     /// from it, as ingest.day_for does, so a sync that runs across midnight still dates each reply
     /// correctly.
@@ -36,7 +36,7 @@ extension RingLabel {
             self = .stress(requestedAt.ringDay)
         case .v2(let type):
             self = .big(RingLabel.bigName(type))
-        case .battery, .settingsRead, .settingsWrite, .setTime, .liveStart, .liveStop, .gestureRead:
+        case .battery, .settingsRead, .settingsWrite, .setTime, .liveStart, .liveStop:
             return nil
         }
     }

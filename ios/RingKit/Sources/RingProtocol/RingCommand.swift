@@ -1,9 +1,6 @@
 // RingProtocol: the closed set of requests the app may send, and their bytes.
 // Source of truth: docs/PROTOCOL.md §4 (set time), §5 (status and settings), §6 (history over UART),
-// §7 (history over V2) and §8 (live readings). One exception: the gesture setting read (`gestureRead`,
-// 0x3B) is not in PROTOCOL.md. Its bytes come from the gesture design (other people's notes on rings
-// of this family; not yet sent to this ring), and it goes into PROTOCOL.md only once it has been
-// seen on this ring.
+// §7 (history over V2) and §8 (live readings).
 //
 // There is no public way to get bytes to write: `RingCommand.encoded()` and `EncodedCommand` are
 // `package`, so only RingKit's own modules (RingGuard's `PacketGuard.prepare`) can call the encoder.
@@ -48,11 +45,6 @@ public enum RingCommand: Hashable, Sendable {
     /// 0x6A: stop a live reading (§8): `6A 01 00 00` heart rate, `6A 03 00 00` SpO2. Always sent
     /// after a start.
     case liveStop(LiveKind)
-    /// 0x3B 01 01: asks the ring how its gestures are set, and changes nothing. Bytes 3 to 14 are 00.
-    /// Not in docs/PROTOCOL.md (see the top of this file). There is no gesture write. The guard refuses
-    /// this request unless its context grants gesture read access, which only RingSync's gesture test
-    /// run does.
-    case gestureRead
 
     /// The `days_ago` values the activity and HRV requests accept. The ring keeps about 7 days (§4).
     public static let daysAgoRange: ClosedRange<Int> = 0...6
@@ -71,7 +63,6 @@ public enum RingCommand: Hashable, Sendable {
         case .v2: return nil
         case .liveStart: return RingCommandID.liveStart
         case .liveStop: return RingCommandID.liveStop
-        case .gestureRead: return RingCommandID.gestureSetting
         }
     }
 
@@ -133,8 +124,6 @@ public enum RingCommand: Hashable, Sendable {
             }
         case .liveStop(let kind):
             return [kind.rawValue, 0x00, 0x00]
-        case .gestureRead:
-            return [0x01, 0x01]
         }
     }
 

@@ -387,7 +387,7 @@ def test_health_export_runs_only_in_the_foreground():
                      "enableBackgroundDelivery", "UIBackgroundTaskIdentifier", "BackgroundGrace"):
             assert word not in code, f"{path.name}: {word}"
     users = sorted(p.name for p in APP_DIR.glob("*.swift") if "beginBackgroundTask" in _swift(p))
-    # The sync and the gesture test, as before, and the home screen widget's short "Ring summary" after a sync.
+    # The sync and Ring nearby, and the home screen widget's short "Ring summary" after a sync.
     assert users == ["BackgroundGrace.swift", "RingSyncModel.swift"]
     # BackgroundGrace hands background time to whoever calls it: only the sync's end asks for it.
     graces = sorted(p.name for p in (ROOT / "ios" / "RingDiary").rglob("*.swift")
@@ -491,139 +491,35 @@ def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
     assert "static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }" in text
 
 
-# ---------------------------------------------------------------- the gesture test, stage A (reads only)
+# ---------------------------------------------------------------- no gesture request, no test flag
 
-GESTURE_RUN = RINGSYNC / "GestureTestRun.swift"
-GUARD_TYPES = SOURCES / "RingGuard" / "GuardTypes.swift"
 APP_ROOT = ROOT / "ios" / "RingDiary"
-GESTURE_PAGE = APP_DIR / "GestureTestPage.swift"
 SYNC_MODEL = APP_DIR / "RingSyncModel.swift"
-# Code that names gesture access at all: the type, an argument or label named `gesture`, a write to the
-# field, or a key path to it. Only the guard's own types and the gesture test run may hold such code.
-_GESTURE_ACCESS_FORMS = r"\bGestureAccess\b|\bgesture\s*:|\.gesture\s*=[^=]|\\[\w.]*\.gesture\b"
-_GESTURE_ACCESS = re.compile(_GESTURE_ACCESS_FORMS)
-
-
-def test_the_sync_engine_never_sets_gesture_access():
-    for name in ("SyncEngine.swift", "SyncTypes.swift"):
-        code = _swift(RINGSYNC / name)
-        assert not re.search(r"(?i)gesture", code), name
-    # The engine's one guard context is built without a gesture argument, so it stays at `.none`.
-    engine = _swift(RINGSYNC / "SyncEngine.swift")
-    contexts = re.findall(r"GuardContext\(([^)]*)\)", engine)
-    assert len(contexts) == 1 and "gesture" not in contexts[0]
-
-
-def test_only_the_guard_and_the_gesture_test_run_name_gesture_access():
-    users = sorted(str(p.relative_to(ROOT)) for p in
-                   _all_swift(SOURCES, APP_ROOT, ROOT / "ios" / "RingDiaryCore" / "Sources")
-                   if _GESTURE_ACCESS.search(_swift(p)))
-    assert users == sorted(str(p.relative_to(ROOT)) for p in (GUARD_TYPES, GESTURE_RUN))
-    # In the run, the one use is the read access of its guard context.
-    run = _swift(GESTURE_RUN)
-    uses = [m.group(0) for m in re.finditer(rf"(?:{_GESTURE_ACCESS_FORMS})[^,)\n]*", run)]
-    assert uses == ["gesture: .read"]
-    # The guard's own file only declares the type and the field, with the default `.none`, and stores its
-    # argument: these are all of its matches, so no other code there can name gesture access.
-    types = _swift(GUARD_TYPES)
-    assert [m.group(0) for m in _GESTURE_ACCESS.finditer(types)] == [
-        "GestureAccess", "gesture:", "GestureAccess", "gesture:", "GestureAccess", ".gesture = "]
-    assert "gesture: GestureAccess = .none" in types
-    assert re.findall(r"\.gesture\s*=[^=]", types) == [".gesture = "]
-    assert "self.gesture = gesture\n" in types
-    assert re.findall(r"^\s*case (\w+)", types[types.index("enum GestureAccess"):types.index("struct GuardContext")],
-                      re.M) == ["none", "read"]
-
-
-# ---------------------------------------------------------------- the gesture test page: the build flag
-
-# The gesture test's names in the app: none may be used outside `#if RING_GESTURE_TEST`.
-_GESTURE_TEST_NAMES = re.compile(
-    r"\b(GestureTestRun|GestureTestResult|GestureTestEnd|GestureTestLog|GestureTestWording|GestureTestPage"
-    r"|GestureTestState|GestureTestOutcome|GestureTestStop|GestureTestRead|GestureTestStep|GestureTestPacket"
-    r"|RingLinkLock|linkLock|gestureTest"
-    r"|gestureTask|runGestureTest|cancelGestureTest|GestureAccess)\b")
 _DIRECTIVE = re.compile(r"\s*#(if|elseif|else|endif)\b(.*)")
 
 
-def _requires_the_flag(condition: str, flag: str) -> bool:
-    """Whether an #if condition holds only when the build flag `flag` is set: the flag alone, or joined by &&."""
-    if "||" in condition or "!" in condition:
-        return False
-    return flag in [part.strip().strip("()").strip() for part in condition.split("&&")]
+def test_no_source_can_ask_for_the_gesture_setting():
+    # 3B and 3C (and any gesture request) were only for a test page, removed in 0.7.0. No source spells either
+    # out, so the closed set of commands can't hold them; PromiseGuardTests checks that the guard refuses them.
+    for path in _all_swift(SOURCES):
+        code = _swift(path)
+        assert not re.search(r"0x3[BbCc]\b|(?i:gesture)", code), path.name
+    for path in _all_swift(APP_ROOT, ROOT / "ios" / "RingDiaryCore" / "Sources"):
+        assert not re.search(r"GestureTest|GestureAccess|gestureRead|gestureTest", _swift(path)), path.name
 
 
-def _flag_blocks(code: str, flag: str):
-    """Yields (line number, line, whether the line lies in a branch that needs the build flag `flag`) for each
-    code line, following #if/#elseif/#else/#endif nesting. Each open block remembers the condition of the
-    branch it is in, so a #else of `#if <flag>` does not count as inside the flag."""
-    stack: list[bool] = []
-    for number, line in enumerate(code.splitlines(), 1):
-        directive = _DIRECTIVE.match(line)
-        if directive:
-            kind, condition = directive.group(1), directive.group(2).strip()
-            if kind == "if":
-                stack.append(_requires_the_flag(condition, flag))
-            elif kind == "elseif":
-                assert stack, f"#elseif without #if at line {number}"
-                stack[-1] = _requires_the_flag(condition, flag)
-            elif kind == "else":
-                assert stack, f"#else without #if at line {number}"
-                stack[-1] = False
-            else:
-                assert stack, f"#endif without #if at line {number}"
-                stack.pop()
-            yield number, line, None
-            continue
-        yield number, line, any(stack)
-    assert not stack, "an #if is not closed"
-
-
-def test_the_gesture_test_is_used_only_inside_the_build_flag():
-    outside = []
+def test_the_app_knows_no_build_flag_of_its_own():
+    # Only what Apple and Swift define: no test flag can switch on code that a normal build doesn't have.
+    known = {"DEBUG", "canImport", "os", "targetEnvironment", "compiler", "swift"}
     for path in _all_swift(APP_ROOT):
-        for number, line, gated in _flag_blocks(_swift(path), "RING_GESTURE_TEST"):
-            if gated is False and _GESTURE_TEST_NAMES.search(line):
-                outside.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
-    assert outside == []
+        for line in _swift(path).splitlines():
+            directive = _DIRECTIVE.match(line)
+            if directive and directive.group(1) in ("if", "elseif"):
+                words = re.findall(r"[A-Za-z_]\w*", re.sub(r"\([^()]*\)", "", directive.group(2)))
+                assert set(words) <= known, f"{path.name}: {line.strip()}"
 
 
-def test_the_gesture_test_page_is_all_inside_the_build_flag():
-    lines = GESTURE_PAGE.read_text().rstrip("\n").splitlines()
-    assert lines[0] == "#if RING_GESTURE_TEST"
-    assert lines[-1] == "#endif"
-    # The #if on the first line is the one the last line closes, and it has no #else or #elseif branch.
-    depth = 0
-    for number, line in enumerate(_swift(GESTURE_PAGE).splitlines(), 1):
-        directive = _DIRECTIVE.match(line)
-        if directive and directive.group(1) == "if":
-            depth += 1
-        elif directive and directive.group(1) in ("else", "elseif"):
-            assert depth > 1, f"#{directive.group(1)} of the page's #if at line {number}"
-        elif directive and directive.group(1) == "endif":
-            depth -= 1
-            assert depth > 0 or number == len(lines), f"the first #if is closed at line {number}"
-
-
-def test_no_committed_build_setting_sets_the_gesture_flag():
-    # Local.xcconfig (and Xcode's per-user files) are git-ignored: the flag may be set there for the one
-    # test build. Every other file under these folders is committed.
-    ignored_names = {"Local.xcconfig"}
-    ignored_dirs = {"xcuserdata", "DerivedData"}
-    setters = []
-    for folder in (APP_ROOT / "RingDiary.xcodeproj", APP_ROOT / "Config", ROOT / ".github"):
-        assert folder.is_dir(), folder
-        for path in sorted(folder.rglob("*")):
-            if not path.is_file() or path.name in ignored_names or path.name.endswith(".xcuserstate"):
-                continue
-            if ignored_dirs & set(path.relative_to(ROOT).parts):
-                continue
-            if "RING_GESTURE_TEST" in path.read_text(errors="replace"):
-                setters.append(str(path.relative_to(ROOT)))
-    assert setters == []
-
-
-# ---------------------------------------------------------------- the gesture test page: the lock
+# ---------------------------------------------------------------- who may use the ring's link
 
 def _function_body(code: str, name: str) -> tuple[int, int]:
     """The span of `func name(...)`'s body in `code`, from its opening brace to its closing one."""
@@ -646,27 +542,9 @@ def _function_body(code: str, name: str) -> tuple[int, int]:
 _LINK_OR_SYNC = re.compile(r"makeLink\(|\blink\??\.|\.sync\(|\brunSync\(|armPendingConnect\(|\bsyncTask\s*=(?!=)")
 
 
-def test_every_ring_user_in_the_app_checks_the_gesture_test_lock():
-    code = _swift(SYNC_MODEL)
-    for name, rule in (("findRing", "mayFindRing"), ("ringCameIntoRange", "mayUsePendingConnect"),
-                       ("runSync", "maySync"), ("armIfDue", "mayUsePendingConnect")):
-        start, end = _function_body(code, name)
-        body = code[start:end]
-        guard = re.search(rf"\n#if RING_GESTURE_TEST\n\s*guard linkLock\.{rule} else \{{ return[^}}\n]*\}}\s*\n#endif\n", body)
-        assert guard, name
-        first_use = _LINK_OR_SYNC.search(body)
-        assert first_use, name
-        assert guard.end() <= first_use.start(), name
-    # The test itself starts only when the lock allows it: its first guard starts with the lock's rule, as
-    # a condition of its own.
-    start, end = _function_body(code, "runGestureTest")
-    first_guard = re.search(r"\bguard\b[^\n]*", code[start:end])
-    assert first_guard and re.match(r"guard linkLock\.mayStartGestureTest\s*(,|else\b)", first_guard.group(0))
-
-
 def test_syncs_and_the_pending_connect_start_only_behind_the_lock():
     # A sync is started only in runSync, the pending connect armed only in armIfDue and a search started only
-    # in findRing: the functions that check the lock above.
+    # in findRing: the functions that check `exclusiveLinkUse` (below).
     code = _swift(SYNC_MODEL)
     for call, owner in ((r"\.sync\(\s*link\s*:", "runSync"), (r"\bsyncTask\s*=\s*Task\b", "runSync"),
                         (r"\barmPendingConnect\(", "armIfDue"), (r"\bscanForCandidates\(", "findRing")):
@@ -692,31 +570,6 @@ def test_the_link_starts_the_pending_connect_only_when_the_app_arms_it_or_blueto
     assert len(re.findall(r"\bcentral\.connect\(", code)) == 1
     start, end = _function_body(code, "startConnect")
     assert start < code.index("central.connect(") < end
-
-
-def test_the_gesture_read_is_the_only_3b_command():
-    command = _swift(SOURCES / "RingProtocol" / "RingCommand.swift")
-    body = command[command.index("public enum RingCommand"):command.index("public static let daysAgoRange")]
-    cases = re.findall(r"^\s*case (\w+)", body, re.M)
-    assert [c for c in cases if "gesture" in c.lower()] == ["gestureRead"]
-    # 3B is reached only through `.gestureRead`, whose payload is exactly 01 01.
-    assert command.count("RingCommandID.gestureSetting") == 1
-    assert "case .gestureRead: return RingCommandID.gestureSetting" in command
-    assert re.search(r"case \.gestureRead:\s*return \[0x01, 0x01\]", command)
-    # No other source spells 3B or 3C out: only the two named constants hold 0x3B.
-    literal = re.compile(r"0x3[BbCc]\b")
-    holders = sorted(str(p.relative_to(SOURCES)) for p in SOURCES.rglob("*.swift") if literal.search(_swift(p)))
-    assert holders == ["RingGuard/PacketGuard.swift", "RingProtocol/RingPacket.swift"]
-    for path in holders:
-        assert re.findall(r".*0x3[BbCc]\b.*", _swift(SOURCES / path)) == ["    public static let gestureSetting: UInt8 = 0x3B"]
-    # The guard keeps 0x3B off its allow-list; only its read passes, through gestureRefusal.
-    guard = _swift(SOURCES / "RingGuard" / "PacketGuard.swift")
-    allow = guard[guard.index("allowedCommands: Set<UInt8> = ["):]
-    allow = allow[:allow.index("]")]
-    assert "gestureSetting" not in allow
-    # Nothing writes the gesture setting: no write case, and FakeRing answers only the read.
-    for path in SOURCES.rglob("*.swift"):
-        assert not re.search(r"gestureWrite|GestureTarget|musicTest", _swift(path)), path.name
 
 
 # ---------------------------------------------------------------- Ring nearby's run (reads only, the held link only)
@@ -755,8 +608,8 @@ def test_only_ring_nearbys_run_reads_the_signal():
     assert "readSignal" not in held
     signal = _braced(link, link.index("public protocol RingSignalReading: RingHeldLink"))
     assert re.search(r"func readSignal\(timeout: Duration\) async throws -> Int\?", signal)
-    # The sync engine, its types and the gesture test cannot reach either.
-    for name in ("SyncEngine.swift", "SyncTypes.swift", "GestureTestRun.swift"):
+    # The sync engine and its types cannot reach either.
+    for name in ("SyncEngine.swift", "SyncTypes.swift"):
         assert not re.search(r"readSignal|RingSignalReading|connectHeldOnly|RingHeldLink", _swift(RINGSYNC / name)), name
 
 
@@ -850,7 +703,7 @@ def test_signal_strength_is_read_in_one_place_and_only_for_ring_nearby():
     core = _braced(link, link.index("public protocol RingLink:"))
     assert "readSignal" not in core and "connectHeldOnly" not in core
     # PR 4 (the blink) adds FindBlinkRun.swift to this list; it does not exist on this branch.
-    for name in ("SyncEngine.swift", "SyncTypes.swift", "GestureTestRun.swift"):
+    for name in ("SyncEngine.swift", "SyncTypes.swift"):
         assert not re.search(r"readSignal|RingSignalReading", _swift(RINGSYNC / name)), name
     # The run that reads the signal writes nothing, discovers nothing and connects only through the held link.
     run = _swift(NEARBY_RUN)
@@ -953,6 +806,7 @@ def test_a_drop_ends_a_signal_read_with_not_connected():
 # The ring users in the app's model: each returns before its first link use while a page holds the link.
 _EXCLUSIVE_GUARDS = {
     "findRing": r"guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else \{ return \}",
+    "choose": r"guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else \{ return \}",
     "ringCameIntoRange": r"guard !exclusiveLinkUse else \{ return \}",
     "runSync": r"guard syncTask == nil, !isFinding, !exclusiveLinkUse else \{ return false \}",
     "armIfDue": r"guard let link, store != nil, pinStore\.load\(\) != nil, syncTask == nil, !isFinding, "
@@ -994,7 +848,7 @@ def _check_exclusive_link_use_guards(code: str):
         assert guard, name
         first_use = _LINK_OR_SYNC.search(body)
         assert first_use and guard.end() <= first_use.start(), name
-        # Outside every #if, not only the test flags: a Release build has the check too.
+        # Outside every #if, not only a test flag's: a Release build has the check too.
         for match in re.finditer(r"!exclusiveLinkUse\b", body):
             assert _outside_every_if(code, start + match.start()), name
     for name in ("syncAsOnOpening", "syncNow"):
@@ -1007,7 +861,6 @@ def _check_exclusive_link_use_guards(code: str):
 
 def test_every_ring_user_in_the_app_checks_exclusive_link_use():
     code = _swift(SYNC_MODEL)
-    flagged = {number for number, _, gated in _flag_blocks(code, "RING_GESTURE_TEST") if gated}
     _check_exclusive_link_use_guards(code)
     # In ringCameIntoRange it is the first line, before the let-go that would drop a page's connection.
     start, end = _function_body(code, "ringCameIntoRange")
@@ -1042,14 +895,11 @@ def test_every_ring_user_in_the_app_checks_exclusive_link_use():
         < rest.index("UIApplication.shared.applicationState == .active") < rest.index("syncAsOnOpening(trigger: .automatic)") \
         < rest.index("planAutomaticSync()", rest.index("syncAsOnOpening("))
     assert "@Published private(set) var exclusiveLinkUse = false" in code
-    assert _line_of(code, code.index("var exclusiveLinkUse = false")) not in flagged
-    # startNearby's first guard starts with the shared rule, as a condition of its own; the gesture test's lock
-    # knows about the page.
+    assert _outside_every_if(code, code.index("var exclusiveLinkUse = false"))
+    # startNearby's first guard starts with the shared rule, as a condition of its own.
     first_guard = re.search(r"\bguard\b[^\n]*", code[_function_body(code, "startNearby")[0]:])
     assert first_guard and re.match(r"guard NearbyPolicy\.mayStart\(syncRunning: syncTask != nil, choosingRing: "
-                                    r"isFinding, linkHeld: exclusiveLinkUse,", first_guard.group(0))
-    assert re.search(r"RingLinkLock\(syncRunning: syncTask != nil, findingRing: isFinding, gestureTestRunning: "
-                     r"gestureTest != nil,\s*exclusiveLinkUse: exclusiveLinkUse\)", code)
+                                    r"isFinding, linkHeld: exclusiveLinkUse\),", first_guard.group(0))
     # No other app file sets it, or calls what only the model may call.
     for path in _all_swift(APP_ROOT):
         if path != SYNC_MODEL:
@@ -1074,7 +924,7 @@ def test_ring_nearby_starts_in_one_place():
         < session.index("NearbyCheckRun(")
     for check in ("!isDemo", "pinStore.load() != nil", "nearbyRange() == .inRange", "nearbySessionsLeft() > 0"):
         assert check in session[:session.index("exclusiveLinkUse = true")], check
-    # Step 2 of the design, as the gesture test does it: count, the arm timer and the pending connect, the
+    # Step 2 of the design: count, the arm timer and the pending connect, the
     # background time named "Ring nearby" whose expiry stops the session, the screen kept awake.
     step2 = session[session.index("exclusiveLinkUse = true"):session.index("NearbyCheckRun(")]
     for line in ("countNearbySession()", "armTimer?.cancel()", "link.cancelPendingConnect()",
@@ -1157,7 +1007,7 @@ def test_ring_nearby_starts_in_one_place():
     assert "default: return NearbyWording.line(for: end)" in result_line
     assert "private var lookedBefore: Bool { ring.lastNearbyEnd != nil }" in page
     assert re.search(r"\.onAppear \{\s*ring\.forgetLastNearbyEnd\(\)\s*\}", page)
-    # Leaving the page or the app no longer being active stops a session, as on the gesture test page.
+    # Leaving the page or the app no longer being active stops a session.
     assert re.search(r"\.onDisappear \{\s*ring\.cancelNearby\(\)\s*\}", page)
     assert re.search(r"\.onChange\(of: scenePhase\) \{ _, phase in\s*if phase != \.active \{ ring\.cancelNearby\(\) \}",
                      page)

@@ -109,7 +109,8 @@ final class DeleteAllTests: XCTestCase {
 
     func testTheRingFolderGoesWithEveryFileInItAndTheMarkStays() throws {
         for name in ["ring.db", "ring.db-wal", "ring.db-shm", "day-tags.json", "day-tags.json.damaged-2",
-                     "morning-checkins.json", "experiments.json", "health-export.db", "later/new-file"] {
+                     "morning-checkins.json", "experiments.json", "health-export.db", "gesture-test.log",
+                     "later/new-file"] {
             try write("Ring/" + name)
         }
         let mark = mark()

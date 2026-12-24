@@ -182,7 +182,7 @@ def test_only_merged_main_is_built(repo):
 def test_the_build_copy_gets_only_the_team_and_bundle_id(repo):
     (repo[0] / "ios" / "RingDiary" / "Config" / "Local.xcconfig").write_text(
         f"DEVELOPMENT_TEAM = {TEAM}\nRING_BUNDLE_ID = {BUNDLE}\n"
-        "SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) RING_GESTURE_TEST\n")
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) SOME_TEST_FLAG\n")
     out = _run(repo)
     assert out.returncode == 0, out.stderr
     assert (repo[2] / "staged.xcconfig").read_text() == f"DEVELOPMENT_TEAM = {TEAM}\nRING_BUNDLE_ID = {BUNDLE}\n"

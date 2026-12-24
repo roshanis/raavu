@@ -557,9 +557,6 @@ final class RingSyncModel: ObservableObject {
     func findRing() {
         guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
         guard !DeleteAllRun.shared.blocksWork else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
         let link = makeLink()
         armTimer?.cancel()
         link.cancelPendingConnect()
@@ -599,9 +596,6 @@ final class RingSyncModel: ObservableObject {
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
         guard !DeleteAllRun.shared.blocksWork, !mustBeAlone(candidate) else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
         let nextPin: RingPin
         switch RingPin.choice(candidate, current: pinStore.load()) {
         case .pin(let pin): nextPin = pin
@@ -747,7 +741,7 @@ final class RingSyncModel: ObservableObject {
     // MARK: deleting everything (DeleteAllRun)
 
     /// Something is reading or writing the phone's data or using the ring's link: a deletion waits.
-    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving || aTestIsRunning }
+    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving }
 
     /// The deletion was confirmed and its mark is set: stop every plan, let the ring go and close the database, then
     /// wait for the plans that were already running. Each looks at its cancellation or at `blocksWork` before it
@@ -850,9 +844,6 @@ final class RingSyncModel: ObservableObject {
         guard !exclusiveLinkUse else { return }  // a page holds the connection: never drop it here
         guard connectingTo == nil else { return }  // a tapped ring is being tried on this link
         guard syncTask == nil else { return }   // a sync is running and owns the connection
-#if RING_GESTURE_TEST
-        guard linkLock.mayUsePendingConnect else { return }   // the gesture test owns the connection
-#endif
         openStoreIfNeeded()
         let trigger = Self.pendingConnectTrigger(backgroundRefreshArmed: backgroundRefreshArmed,
                                                  applicationState: UIApplication.shared.applicationState)
@@ -886,9 +877,6 @@ final class RingSyncModel: ObservableObject {
                          profile: SettingsProfile? = nil, trigger: SyncTrigger) -> Bool {
         guard syncTask == nil, !isFinding, !exclusiveLinkUse else { return false }
         guard !DeleteAllRun.shared.blocksWork else { return false }
-#if RING_GESTURE_TEST
-        guard linkLock.maySync else { return false }
-#endif
         openStoreIfNeeded()
         guard let store else {
             if syncProblem != .dataFromNewerVersion { syncProblem = .cannotOpenData }
@@ -1004,7 +992,7 @@ final class RingSyncModel: ObservableObject {
             case .v2(.sleep): return .sleep
             case .v2(.spo2): return .spo2
             case .v2(.temperature): return .temperature
-            case .liveStart, .liveStop, .gestureRead: return .updating
+            case .liveStart, .liveStop: return .updating
             }
         }
     }
@@ -1167,9 +1155,6 @@ final class RingSyncModel: ObservableObject {
         armTimer = nil
         // Never arm what could not be used: without the database a connection would only be let go again.
         guard let link, store != nil, pinStore.load() != nil, syncTask == nil, !isFinding, !exclusiveLinkUse else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayUsePendingConnect else { return }
-#endif
         let now = Date()
         let next = policy.nextAutoSync(log, now: now)
         if next <= now {
@@ -1816,32 +1801,22 @@ final class RingSyncModel: ObservableObject {
     /// Today's day and how many sessions started on it ("day", "count"), for the daily limit.
     private static let nearbySessionsKey = "nearby.sessions"
 
-    /// Whether a test page's run holds the ring (the gesture test, in test builds only).
-    private var aTestIsRunning: Bool {
-#if RING_GESTURE_TEST
-        return gestureTest != nil
-#else
-        return false
-#endif
-    }
-
     /// The line under a disabled Start looking, or nil when a session may start (`NearbyWording.refusal`),
     /// for the "connected now" state the page last saw.
     func nearbyRefusal(range: NearbyRange) -> String? {
         NearbyWording.refusal(sampleMode: isDemo, syncRunning: syncTask != nil, choosingRing: isFinding,
-                              testRunning: aTestIsRunning, sessionsLeft: nearbySessionsLeft(), range: range)
+                              sessionsLeft: nearbySessionsLeft(), range: range)
     }
 
     /// Runs one Ring nearby session, from the tap on Start looking or Look again: connects only through the
     /// link iOS holds with the chosen ring, reads its signal strength about once a second for up to 3 minutes
     /// and lets the ring go (RingSync's `NearbyCheckRun`). No command is sent to the ring. Nil, and nothing
-    /// started, while a sync, the chooser, a test or another page holds the link, in sample mode, with no
+    /// started, while a sync, the chooser or another page holds the link, in sample mode, with no
     /// ring chosen, when iOS does not hold the ring now, when the app is not in front, or after 10 sessions
     /// today; a tap that starts nothing changes nothing here (the page asks the "connected now" line again
     /// and says why). The screen stays awake only while the session runs.
     func startNearby() async -> NearbyEnd? {
-        guard NearbyPolicy.mayStart(syncRunning: syncTask != nil, choosingRing: isFinding, linkHeld: exclusiveLinkUse,
-                                    testRunning: aTestIsRunning),
+        guard NearbyPolicy.mayStart(syncRunning: syncTask != nil, choosingRing: isFinding, linkHeld: exclusiveLinkUse),
               !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil, nearbyRange() == .inRange, nearbySessionsLeft() > 0,
               UIApplication.shared.applicationState == .active else { return nil }
         // The page holds the link from here until its run has let the ring go.
@@ -1965,77 +1940,6 @@ final class RingSyncModel: ObservableObject {
     }
 
     // MARK: End of Ring nearby, the meter
-
-#if RING_GESTURE_TEST
-    // MARK: the gesture test (test builds only)
-
-    /// The gesture test that is running (GestureTestPage.swift), or nil.
-    @Published private(set) var gestureTest: GestureTestRun? = nil
-    /// The task that runs `gestureTest`, kept so that a stop ends the run's waits at once.
-    private var gestureTask: Task<GestureTestResult, Never>?
-    /// The background time asked for while the gesture test runs. Kept apart from a sync's
-    /// `backgroundTaskID`, so neither ever ends the other's.
-    private var gestureBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-
-    /// Who uses the ring's connection now (RingDiaryCore's `RingLinkLock`): a sync, Choose my ring and the
-    /// gesture test never overlap.
-    var linkLock: RingLinkLock {
-        RingLinkLock(syncRunning: syncTask != nil, findingRing: isFinding, gestureTestRunning: gestureTest != nil,
-                     exclusiveLinkUse: exclusiveLinkUse)
-    }
-
-    /// Runs the gesture test once, over the same Bluetooth link the syncs use: the battery read, then the
-    /// gesture setting read when the battery is above 10 % and off the charger, nothing else (RingSync's
-    /// `GestureTestRun`). Nil, and nothing started, while a sync, Choose my ring or another test runs, in
-    /// sample mode, or when no ring is chosen. Adds the packets to the test log. The test runs in a task
-    /// this model keeps, with the extra background time iOS allows; when that runs out, the test stops and
-    /// the ring is let go.
-    func runGestureTest() async -> GestureTestResult? {
-        guard linkLock.mayStartGestureTest, !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil else { return nil }
-        armTimer?.cancel()
-        armTimer = nil
-        let link = makeLink()
-        link.cancelPendingConnect()
-        let run = GestureTestRun(link: link, buildMode: PhoneRingStore.buildMode,
-                                 markerMode: { PhoneRingStore.markerMode() },
-                                 wallNow: { PhoneRingStore.wallNow() })
-        gestureTest = run
-        gestureBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Gesture test") {
-            MainActor.assumeIsolated { RingSyncModel.shared.gestureBackgroundTimeRanOut() }
-        }
-        let task = Task { await run.run() }
-        gestureTask = task
-        let result = await task.value
-        gestureTask = nil
-        gestureTest = nil
-        endGestureBackgroundTask()
-        GestureTestLog.append(result.logLines)
-        planAutomaticSync()
-        return result
-    }
-
-    /// Stops the running gesture test, if any: sets the run's stop flag and cancels the task that runs it,
-    /// so the link's cancellable waits end at once. The run then lets the ring go.
-    func cancelGestureTest() {
-        gestureTest?.cancel()
-        gestureTask?.cancel()
-    }
-
-    /// The background time ran out while the gesture test ran: stop it and drop the connection before the
-    /// app is suspended (as `backgroundTimeRanOut` does for a sync).
-    private func gestureBackgroundTimeRanOut() {
-        gestureTest?.cancel()
-        gestureTask?.cancel()
-        link?.cancelConnectionNow()
-        endGestureBackgroundTask()
-    }
-
-    private func endGestureBackgroundTask() {
-        guard gestureBackgroundTaskID != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(gestureBackgroundTaskID)
-        gestureBackgroundTaskID = .invalid
-    }
-#endif
 
     // MARK: sample mode
 
