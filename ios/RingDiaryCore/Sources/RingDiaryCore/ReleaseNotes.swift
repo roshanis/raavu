@@ -11,13 +11,15 @@ public struct ReleaseNotes: Equatable, Sendable {
     public let changes: [String]
 
     public static let current = ReleaseNotes(
-        version: "0.6.1",
-        day: "2026-12-24",
+        version: "0.7.0",
+        day: "2026-12-25",
         changes: [
-            "After a flight, the first sync uses your ring's date when it can, so fewer readings should land a day off.",
-            "Tested in simulated syncs only. In some cases, readings may still be missing or a day off.",
-            "When Raavu can't find your ring, the message also says to check its charge.",
-            "While you search for a ring, the last sync's message no longer stays up as if it were the result.",
+            "Trends draws up to a year of your nights as a tree ring, and has a dream diary that is off until you want it.",
+            "You can correct when a night began or ended. What the ring recorded is kept.",
+            "Before you go to bed: see how your own mornings went after earlier and later nights.",
+            "Ask Raavu answers four more questions and can show the numbers behind them.",
+            "App lock, and one spreadsheet file with every day since your first.",
+            "Tags and Readiness are compared only with days that are alike, so fewer differences come from chance.",
         ])
 
     public static let versionLabel = "Version"

@@ -4,6 +4,12 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-25
+
+The eleventh tagged release: fixes, less code, guides that match the code, and new parts for sleep, Ask Raavu and your own data. New: your nights as a tree ring, corrected sleep times, "Before you go to bed", App lock, a dream diary, four more questions in Ask Raavu, and one file with all your days. Tags and Readiness are now compared only with days that are alike, so some lines that claimed a difference no longer do. The code for AI-worded notes, the ring gesture test page and the Ring tab's battery chart are gone. No new request is sent to the ring. The parts that talk to the ring were tested in simulated syncs only.
+
+- App version 0.7.0 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
+
 ### Added
 
 - **Your tree ring** (the last card on Trends). Your nights as a slice of wood, up to a year of them: one ring for every night with sleep stages, wide for a longer night than your middle one, light for a morning with a Readiness above your middle score, with a knot for each trip you tagged Travel (the six longest). The picture has no numbers, dates or names. It is drawn on the phone and leaves it only when you share it ([#88](https://github.com/roshanis/raavu/issues/88)).
