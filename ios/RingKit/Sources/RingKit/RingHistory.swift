@@ -219,9 +219,10 @@ public final class RingHistory {
     }
 
     /// Battery readings in `store.battery_history` order (ts, then source), as RingScores reads them.
-    /// Rows whose time is not readable are left out.
-    public func batteryReadings(since: WallMinute? = nil) throws -> [RingScores.BatteryReading] {
-        try database.batteryHistory(since: since).compactMap { r in
+    /// Rows whose time is not readable are left out, and so are the readings of rings worn before this one
+    /// (`RingDatabase.markBatteryAsEarlierRings`) unless `everyRing`.
+    public func batteryReadings(everyRing: Bool = false) throws -> [RingScores.BatteryReading] {
+        try database.batteryHistory().filter { everyRing || !$0.source.hasSuffix(RingDatabase.earlierRing) }.compactMap { r in
             r.second.map { RingScores.BatteryReading(second: $0, percent: r.percent, charging: r.charging) }
         }
     }
@@ -313,18 +314,21 @@ public final class RingHistory {
     /// The dashboard's battery section at `now`: the levels of the `count` calendar days up to `today`
     /// (from midnight `count` days before), the level label, the projection over every reading, the
     /// drain between readings and the nights whose evening reading is in the window. The Mac's link
-    /// hours are left out: the phone has no link logger. `ringSince`: when this ring was chosen in place of
-    /// another one. What was read before then is the other ring's battery and is left out here.
+    /// hours are left out: the phone has no link logger. `ringChanged`: another ring was chosen and no sync
+    /// has started since, so every reading here is still the one before's.
     public func batteryOverview(through today: RingDay, count: Int = DashboardDay.defaultDays,
-                                now: WallMinute, ringSince: WallMinute? = nil) throws -> BatteryOverview {
-        guard let since = today.adding(days: -count)?.midnight, let after = today.adding(days: 1)?.midnight else {
+                                now: WallMinute, ringChanged: Bool = false) throws -> BatteryOverview {
+        guard !ringChanged, let since = today.adding(days: -count)?.midnight,
+              let after = today.adding(days: 1)?.midnight else {
             return BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
                                    projection: .unavailable, drainRates: [])
         }
-        let readings = try batteryReadings(since: ringSince)
+        let readings = try batteryReadings()
         let nowSecond = WallSecond(minute: now), sinceSecond = WallSecond(minute: since)
         let inWindow = readings.contains { $0.second >= sinceSecond && $0.second <= nowSecond }
-        let fallback: [Sample] = try inWindow ? [] : database.series(kind: "battery", start: max(since, ringSince ?? since), end: after)
+        // The older kind of reading can't tell which ring it was, so after a change of ring it doesn't count.
+        let oneRing = try !database.batteryHistory().contains { $0.source.hasSuffix(RingDatabase.earlierRing) }
+        let fallback: [Sample] = try inWindow || !oneRing ? [] : database.series(kind: "battery", start: since, end: after)
             .map { Sample(time: $0.ts, value: $0.value) }
         return BatteryOverview.compute(readings: readings, since: since, now: now, fallback: fallback)
     }

@@ -194,7 +194,7 @@ final class RingSyncModel: ObservableObject {
     private var store: PhoneRingStore? {
         didSet {
             store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed }
-            giveRingSince()
+            giveRingChanged()
         }
     }
     private var link: PhoneLink?
@@ -228,7 +228,6 @@ final class RingSyncModel: ObservableObject {
         static let log = "ringsync.log"
         static let lastSync = "ringsync.last-sync"
         static let ringName = "ringsync.ring-name"
-        static let ringSince = "ringsync.ring-since"
         static let reminders = "ringsync.morning-reminder"
         static let holdMeaning = "ringsync.hold-meaning"
         static let phoneHasData = "ringsync.phone-has-data"
@@ -583,8 +582,10 @@ final class RingSyncModel: ObservableObject {
                     choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
                 }
             } catch RingLinkError.bluetoothNotAllowed {
+                if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
                 choiceMessage = RingWording.bluetoothNotAllowed
             } catch {
+                if syncProblem == .notFound { syncProblem = nil }
                 choiceMessage = PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
             }
             isFinding = false
@@ -709,8 +710,8 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
-        defaults.set(Date(), forKey: Key.ringSince)
-        giveRingSince()
+        defaults.set(true, forKey: PhoneRingStore.ringChangedKey)
+        giveRingChanged()
         phoneDataVersion += 1   // the Ring tab's battery still shows the other ring
         stepsReadAt = nil
         loggingSummary = nil
@@ -725,10 +726,10 @@ final class RingSyncModel: ObservableObject {
         PhoneRingStore.forgetClockSet()
     }
 
-    /// Tells the store when the ring was changed, so the battery card leaves out the one before (never in sample mode).
-    private func giveRingSince() {
-        let since = isDemo ? nil : defaults.object(forKey: Key.ringSince) as? Date
-        store?.ringSince.withLock { $0 = since }
+    /// Tells the store that the ring was changed, so the battery card leaves out the one before (never in sample mode).
+    private func giveRingChanged() {
+        let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)
+        store?.ringChanged.withLock { $0 = changed }
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.

@@ -1645,6 +1645,17 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertTrue(line.contains("open the Ring tab, tap Choose my ring again"), "the line also shows on Today and Trends")
     }
 
+    /// The last sync's "couldn't find your ring" is no answer to a search. Every other problem, and a new failure once a
+    /// sync has started (`searched` is false again), stays to be seen.
+    func testASearchHidesOnlyTheLastSyncsNotFound() {
+        for problem in SyncProblem.allCases {
+            XCTAssertTrue(RingWording.showsSyncProblem(problem, finding: false, searched: false), "\(problem)")
+            XCTAssertFalse(RingWording.showsSyncProblem(problem, finding: true, searched: false), "\(problem)")
+            XCTAssertEqual(RingWording.showsSyncProblem(problem, finding: false, searched: true), problem != .notFound, "\(problem)")
+        }
+        XCTAssertFalse(RingWording.showsSyncProblem(nil, finding: false, searched: false))
+    }
+
     func testOneFailureGivesOneInstruction() {
         // "Apply logging settings to ring" shows the sync problem's line and this one on the same card.
         for problem: SyncProblem in [.notFound, .ringNotRecognised, .anotherRingPaired, .bluetoothOff,

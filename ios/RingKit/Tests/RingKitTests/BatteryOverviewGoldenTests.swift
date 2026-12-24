@@ -210,30 +210,73 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         }
     }
 
-    /// After a change of ring the card starts with the new ring: no level, estimate or night of the one before.
+    /// After a change of ring the card starts with the new ring: no level, estimate or night of the one before, also when
+    /// both answered in one minute, and when a flight west puts the old ring's readings after the new one's.
     func testTheRingBeforeIsLeftOut() throws {
         let t = { (iso: String) in WallMinute(iso: iso)! }
         let history = try RingHistory.inMemory()
-        for (hour, percent) in [("08", 60), ("12", 40), ("16", 20)] {
-            try history.database.addBattery(ts: t("2026-04-14T\(hour):00"), percent: percent, charging: false, source: "sync")
+        func add(_ iso: String, _ percent: Int) throws {
+            try history.database.addBattery(ts: t(iso), percent: percent, charging: false, source: "sync")
         }
-        let now = t("2026-04-14T20:00"), changed = t("2026-04-14T17:00")
-        func overview() throws -> BatteryOverview {
-            try history.batteryOverview(through: now.ringDay, now: now, ringSince: changed)
+        let now = t("2026-04-15T10:00")
+        func overview(changed: Bool = false) throws -> BatteryOverview {
+            try history.batteryOverview(through: now.ringDay, now: now, ringChanged: changed)
         }
-        XCTAssertEqual(try history.batteryOverview(through: now.ringDay, now: now).lastPercent, 20)
-        let before = try overview()
-        XCTAssertNil(before.lastPercent)
-        XCTAssertEqual(before.levels, [])
-        XCTAssertEqual(before.drainRates, [])
-        XCTAssertEqual(before.projection, .unavailable)
-        try history.database.addBattery(ts: changed, percent: 90, charging: false, source: "sync")
+        // The older kind of reading, which only counts while there is no other, and never after a change of ring.
+        try history.database.connection.execute("INSERT INTO samples (kind, ts, value) VALUES ('battery', '2026-04-14T07:00', 70)")
+        XCTAssertEqual(try overview().levels.map(\.percent), [70])
+        for (iso, percent) in [("2026-04-13T22:00", 40), ("2026-04-14T07:30", 30), ("2026-04-14T10:00", 18), ("2026-04-14T21:00", 15)] {
+            try add(iso, percent)
+        }
+        XCTAssertEqual(try overview().nights.count, 1)
+        XCTAssertTrue(try overview().projection.warn)
+
+        func assertEmpty(_ o: BatteryOverview, _ when: String) {
+            XCTAssertNil(o.lastPercent, when)
+            XCTAssertEqual(o.levels, [], when)
+            XCTAssertEqual(o.drainRates, [], when)
+            XCTAssertEqual(o.nights, [], when)
+            XCTAssertEqual(o.projection, .unavailable, when)
+        }
+        assertEmpty(try overview(changed: true), "chosen, not synced yet")
+        try history.database.markBatteryAsEarlierRings()
+        assertEmpty(try overview(), "the first sync read no level")
+
+        try add("2026-04-14T10:00", 90)
+        try add("2026-04-14T14:00", 86)
         let after = try overview()
-        XCTAssertEqual(after.levels, [BatteryLevel(time: changed, percent: 90)])
-        XCTAssertEqual(after.lastPercent, 90)
-        XCTAssertEqual(after.drainRates, [])
+        XCTAssertEqual(after.levels.map(\.percent), [90, 86])
+        XCTAssertEqual(after.lastPercent, 86)
+        XCTAssertEqual(after.drainRates.map(\.percentPerHour), [1])
+        XCTAssertEqual(after.nights, [])
         XCTAssertFalse(after.projection.warn)
-        XCTAssertEqual(try history.batteryReadings().count, 4, "nothing is deleted")
+        XCTAssertEqual(try history.batteryReadings(everyRing: true).count, 6, "nothing is deleted")
+
+        // Changed again, or marked twice because the app was closed in between: it starts again, nothing is lost.
+        try history.database.markBatteryAsEarlierRings()
+        try history.database.markBatteryAsEarlierRings()
+        assertEmpty(try overview(), "changed again")
+        XCTAssertGreaterThanOrEqual(try history.batteryReadings(everyRing: true).count, 5)
+    }
+
+    /// A backup from before the change of ring, restored on the same phone, doesn't bring the old ring back; one from
+    /// after it, on a new phone, keeps the two apart.
+    func testARestoreKeepsTheRingsApart() throws {
+        let dir = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let t = { (iso: String) in WallMinute(iso: iso)! }, now = t("2026-04-14T20:00")
+        let phone = try RingHistory(path: dir.appendingPathComponent("phone.db").path)
+        try phone.database.addBattery(ts: t("2026-04-14T08:00"), percent: 20, charging: false, source: "sync")
+        let early = dir.appendingPathComponent("early.db").path, late = dir.appendingPathComponent("late.db").path
+        try phone.database.connection.execute("VACUUM INTO ?", [.text(early)])
+        try phone.database.markBatteryAsEarlierRings()
+        try phone.database.addBattery(ts: t("2026-04-14T12:00"), percent: 90, charging: false, source: "sync")
+        try phone.database.connection.execute("VACUUM INTO ?", [.text(late)])
+        for (target, backup) in [(phone, early), (try RingHistory.inMemory(), late)] {
+            _ = try target.importMacBackup(atPath: backup, now: now)
+            XCTAssertEqual(try target.batteryOverview(through: now.ringDay, now: now).levels.map(\.percent), [90], backup)
+            XCTAssertEqual(try target.batteryReadings(everyRing: true).count, 2, backup)
+        }
     }
 
     /// The import route for one row, stated by hand: a recovered row to the second without a level.

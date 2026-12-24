@@ -48,8 +48,8 @@ final class GuardGoldenTests: XCTestCase {
     }
 
     /// The planned tightenings (the iPhone plan, "The guard"): the only reasons Swift may refuse a packet
-    /// that Python allows today. Python checks 0x01, 0x03, 0x15, 0x37, 0x39, 0x43, 0x69 and 0x6A by id only
-    /// and allows 0x1E; the settings commands (0x16, 0x2C, 0x36, 0x38, 0x3A) and the V2 frames are checked
+    /// that Python allows today. Python checks 0x01, 0x03, 0x15, 0x37, 0x39 and 0x43 by id only, and allows the
+    /// Mac tools' live start `69 01 00` and keep-alive `1E 33`; the settings commands (0x16, 0x2C, 0x36, 0x38, 0x3A) and the V2 frames are checked
     /// exactly by Python already, so there Swift must agree with Python both ways.
     func plannedTightening(_ cmd: UInt8, _ kind: GuardRefusal.Kind) -> Bool {
         switch (cmd, kind) {

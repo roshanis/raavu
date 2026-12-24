@@ -64,8 +64,10 @@ actor PhoneRingStore {
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
-    /// When this ring was chosen in place of another one, set the same way: the battery card starts there.
-    nonisolated let ringSince = OSAllocatedUnfairLock<Date?>(initialState: nil)
+    /// Another ring was chosen and no sync has started since: the battery readings are still to be marked as the ring
+    /// before's (`sync`). Set the same way, and kept in the app's settings until that is done.
+    nonisolated let ringChanged = OSAllocatedUnfairLock<Bool>(initialState: false)
+    static let ringChangedKey = "ringsync.ring-changed"
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
     private var weekCache: (end: RingDay, generation: Int, review: WeekReview?)?
 
@@ -139,6 +141,11 @@ actor PhoneRingStore {
         guard !syncing else { return nil }
         syncing = true
         defer { syncing = false }
+        // Before the first reading of the new ring. If it can't be written now, that sync can't store anything either.
+        if ringChanged.withLock({ $0 }), (try? history.database.markBatteryAsEarlierRings()) != nil {
+            UserDefaults.standard.removeObject(forKey: Self.ringChangedKey)
+            ringChanged.withLock { $0 = false }
+        }
         // The four reads that work during a sync see the data as it is now, never a sync half written.
         if let reader {
             readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
@@ -502,8 +509,7 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        let since = ringSince.withLock { $0 }.flatMap { WallMinute(instant: $0, timeZone: .current) }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringSince: since))
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringChanged: ringChanged.withLock { $0 }))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }

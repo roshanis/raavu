@@ -647,7 +647,7 @@ public enum StoreAvailability {
 
 /// Why the last sync did not finish, in the terms the person can act on. The app maps the engine's
 /// failure to one of these, and `RingWording.text(for:)` gives the line Settings, Today and Trends show.
-public enum SyncProblem: Equatable, Sendable {
+public enum SyncProblem: Equatable, Sendable, CaseIterable {
     /// The ring was not found nearby (also what the phone sees while the Mac holds the ring).
     case notFound
     /// Another ring is paired to this phone and the chosen ring was not reached: choose the right ring,
@@ -823,6 +823,12 @@ extension RingWording {
             "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.",
         ]
     }
+    /// Whether the last sync's problem shows under Choose my ring: not while a search runs, nor after one when it is
+    /// "couldn't find your ring", which would read as the search's own result. The next sync clears `searched`.
+    public static func showsSyncProblem(_ problem: SyncProblem?, finding: Bool, searched: Bool) -> Bool {
+        problem != nil && !finding && !(searched && problem == .notFound)
+    }
+
     public static let firstConnection = "The first connection can take about 40 seconds."
 
     /// The Ring tab's text above the rings that were found.

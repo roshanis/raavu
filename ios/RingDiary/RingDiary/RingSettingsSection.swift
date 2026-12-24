@@ -120,8 +120,8 @@ struct RingSettingsSection: View {
                     .font(.footnote)
                     .foregroundStyle(Ink.secondary)
             }
-            // Not during a search, nor after it when it is "couldn't find your ring": it would read as the search's result.
-            if !ring.isFinding, !(ring.searched && ring.syncProblem == .notFound), let problem = ring.syncProblemText {
+            if RingWording.showsSyncProblem(ring.syncProblem, finding: ring.isFinding, searched: ring.searched),
+               let problem = ring.syncProblemText {
                 Label {
                     Text(problem).foregroundStyle(Status.fairInk)
                 } icon: {

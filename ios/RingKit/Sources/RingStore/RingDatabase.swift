@@ -80,6 +80,18 @@ public final class RingDatabase {
         }
     }
 
+    /// What the source of a battery reading ends in once its ring was changed for another one ("sync.earlier").
+    public static let earlierRing = ".earlier"
+
+    /// After a change of ring, before the new ring's first reading: marks every battery reading as an earlier ring's.
+    /// By the row, not by a time: two rings can answer in one minute, and the times are wall clock times, which a flight
+    /// moves. As the source is part of the key, the new ring's reading of the same minute stands next to the old one.
+    /// Only three rings in one minute would share a key; then the later of the two old readings stays.
+    public func markBatteryAsEarlierRings() throws {
+        try connection.execute("UPDATE OR REPLACE battery_log SET source = source || ? WHERE source NOT LIKE ?",
+                               [.text(Self.earlierRing), .text("%" + Self.earlierRing)])
+    }
+
     // MARK: - Sync runs
 
     /// Records one sync run. Same-minute runs share a key: a failed run never overwrites a successful

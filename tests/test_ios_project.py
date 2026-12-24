@@ -1125,8 +1125,8 @@ def test_trends_says_why_a_sync_did_not_finish():
         "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
     # Not while it looks for rings: the last sync's "couldn't find your ring" would read as the search's result.
     # Once the search is over its own result stands there, until a sync starts.
-    assert ("if !ring.isFinding, !(ring.searched && ring.syncProblem == .notFound), let problem = ring.syncProblemText {"
-            in _code(APP / "RingSettingsSection.swift"))
+    assert ("if RingWording.showsSyncProblem(ring.syncProblem, finding: ring.isFinding, searched: ring.searched), "
+            "let problem = ring.syncProblemText {" in " ".join(_code(APP / "RingSettingsSection.swift").split()))
     model = " ".join(_code(APP / "RingSyncModel.swift").split())
     assert "syncProblem = nil searched = false message = nil syncTask = Task {" in model
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
@@ -1141,11 +1141,18 @@ def test_a_damaged_check_in_file_is_said_on_its_card():
 
 
 def test_the_battery_card_starts_with_the_ring_chosen_last():
+    """The rule itself: BatteryOverviewGoldenTests.testTheRingBeforeIsLeftOut. Here, its wiring in the app."""
     model = " ".join(_code(APP / "RingSyncModel.swift").split())
     store = " ".join(_code(APP / "PhoneRingStore.swift").split())
-    assert "defaults.set(Date(), forKey: Key.ringSince) giveRingSince() phoneDataVersion += 1" in model
-    assert "$0 = ownSleepNeed } giveRingSince() } }" in model      # also when the store opens
-    assert "store.batteryOverview(through: today, now: minute, ringSince: since)" in store
+    assert "defaults.set(true, forKey: PhoneRingStore.ringChangedKey) giveRingChanged() phoneDataVersion += 1" in model
+    assert "$0 = ownSleepNeed } giveRingChanged() } }" in model      # also when the store opens, after a restart
+    assert "let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)" in model
+    assert "store?.ringChanged.withLock { $0 = changed }" in model
+    assert "now: minute, ringChanged: ringChanged.withLock { $0 })" in store
+    # Marked before the engine can store the new ring's first reading; the note goes only once that is done.
+    sync = store[store.index("func sync(link: any RingLink"):]
+    assert (sync.index("markBatteryAsEarlierRings()) != nil {") < sync.index("removeObject(forKey: Self.ringChangedKey)")
+            < sync.index("ringChanged.withLock { $0 = false }") < sync.index("engine.run(options)"))
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():
