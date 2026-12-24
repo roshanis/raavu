@@ -265,6 +265,8 @@ public actor SyncEngine {
         var extraUnanswered = false
         let todayBlock = SyncPlan.todayBlockCount(scope: options.scope, today: today)
         let pullStart = phoneNow()
+        state.stepsOnly = options.scope.isStepsOnly
+        let zoneUnknown = ringClock != nil && runRingOffset == nil
         if runRingOffset == nil { runRingOffset = pullStart.offsetSeconds }
         state.pullStart = pullStart
         state.ringToday = ringWall(pullStart).minute.ringDay
@@ -358,8 +360,17 @@ public actor SyncEngine {
             (!options.scope.isStepsOnly && !state.dates.asked.isSuperset(of: expected)) {
             state.ringDateChanged = true
         }
+        // With no saved zone, another date on the ring contradicts nothing that was known. When its activity
+        // showed the same date up to the end, everything is stored and the clock can be set. Refusing would
+        // repeat on every sync for as long as the two dates differ. A saved zone that proved wrong is dropped
+        // first, so the next sync comes here without one.
+        if zoneUnknown, state.dates.dateOnly, !state.dates.conflict, state.dates.candidate == nil,
+           state.dates.pending.isEmpty, state.dates.reread.isEmpty,
+           let day = state.dates.observed, let evidence = state.dates.lastEvidence, let next = day.adding(days: 1) {
+            state.settledDate = SettledDate(next: next, evidence: evidence)
+        }
         state.historyPulled = historyComplete && !options.scope.isStepsOnly &&
-            !state.ringDateChanged && !state.dates.invalidated
+            !state.ringDateChanged && (!state.dates.invalidated || state.settledDate != nil)
 
         // 7. The clock, only after the history pull. The guard refuses it below owner mode, and before
         //    the history flag is set; either way nothing is written.
@@ -548,7 +559,7 @@ public actor SyncEngine {
             ClockWrite(wall: $0.wall, offsetSeconds: $0.offsetSeconds,
                        previousOffsetSeconds: rememberedOffset, outcome: .sending)
         }
-        let offset = runRingOffset, day = state.ringToday, start = state.pullStart
+        let offset = runRingOffset, day = state.ringToday, start = state.pullStart, settled = state.settledDate
         do {
             // The link can throw after the final check, even after transmitting.
             // Install the same pending write on either exit so the outer catch
@@ -564,9 +575,16 @@ public actor SyncEngine {
                 if case .setTime = command, let pending, let start {
                     guard instant.offsetSeconds == pending.offsetSeconds,
                           instant.wall.minute.ringDay == pending.wall.minute.ringDay,
-                          abs(instant.wall.secondsSince1970 - pending.wall.secondsSince1970) <= 120,
-                          self.ringDay(from: start, to: instant, ringOffset: offset,
-                                       drift: RingClockZone.driftSeconds) == day else { return false }
+                          abs(instant.wall.secondsSince1970 - pending.wall.secondsSince1970) <= 120
+                    else { return false }
+                    if let settled {
+                        // Only the ring's date is known, not its zone: no zone may have reached the next date.
+                        guard !instant.spansMidnight(of: settled.next, since: settled.evidence, hint: nil,
+                                                     otherZones: true) else { return false }
+                    } else {
+                        guard self.ringDay(from: start, to: instant, ringOffset: offset,
+                                           drift: RingClockZone.driftSeconds) == day else { return false }
+                    }
                     // Publish uncertainty on the link queue, before writeValue.
                     // An app killed inside the write must never reuse the old hint.
                     stamp.mark(instant)
@@ -725,6 +743,7 @@ public actor SyncEngine {
     /// once, without recursing through the history plan.
     private func checkChange(_ command: RingCommand, state: RunState, session: RingSyncSession) async throws {
         guard let candidate = state.dates.candidate else { return }
+        let first = state.dates.observed == nil
         // A timeout on this retry cannot turn an impossible midday jump into
         // evidence of midnight. Only hold data whose day really is in doubt.
         let possible = state.dates.couldAdvance(to: candidate, at: phoneNow(), hint: runRingOffset)
@@ -732,7 +751,7 @@ public actor SyncEngine {
         let check = try await exchange(command, state: state, session: session, dateCheck: true)
         if state.dates.candidate != nil || check.status != .complete {
             state.ringDateChanged = true
-            state.dates.conflict = possible && state.dates.candidate != nil
+            state.dates.conflict = (possible || first) && state.dates.candidate != nil
             state.dates.candidate = nil
             invalidate(state)
         }
@@ -832,6 +851,16 @@ public actor SyncEngine {
         let previous = state.dates.observed
         let changed = previous != nil && previous != day
         let contradicted = day != ringWall(now).minute.ringDay
+        // After an activity request that did not finish, one of its late packets can pose as the next reply.
+        // A first date that disagrees with the expected one then needs a second reading. Steps carry their
+        // own dates, so a steps-only sync doesn't ask again.
+        if previous == nil, contradicted, !state.stepsOnly, state.dates.candidate != day,
+           state.steps.contains(where: {
+               if case .activity = $0.command { return $0.status != .complete } else { return false }
+           }) {
+            state.dates.candidate = day
+            return
+        }
         if changed && (state.dates.dateOnly || contradicted) {
             guard let candidate = state.dates.candidate else {
                 state.dates.candidate = day
@@ -1088,6 +1117,9 @@ final class RunState: @unchecked Sendable {
     /// The phone's clock before the first history request: no midnight may have passed since when the clock
     /// set goes out.
     var pullStart: PhoneTime?
+    var stepsOnly = false
+    /// Set when the ring's zone was unknown and its activity showed one date, not the phone's, to the end.
+    var settledDate: SettledDate?
     var systemHold = false
     var unsolicitedPackets = 0
     var badPackets = 0

@@ -14,7 +14,8 @@ public struct ReleaseNotes: Equatable, Sendable {
         version: "0.6.1",
         day: "2026-12-24",
         changes: [
-            "After a flight, the first sync goes by the date on your ring, so readings should no longer land a day off.",
+            "After a flight, the first sync goes by your ring's own date, so fewer readings should land a day off.",
+            "This was tested in simulated syncs only. Near midnight or without steps, readings can be off or missing.",
             "When Raavu can't find your ring, the message also says to check its charge.",
             "While you search for a ring, the last sync's message no longer stays up as if it were the result.",
         ])

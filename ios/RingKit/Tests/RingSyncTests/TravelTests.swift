@@ -121,6 +121,78 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// With no saved zone (an update from 0.6.0, a new ring, a clock set that failed), a ring on another date still
+    /// gets its clock set once everything is read, at any hour. It used to be refused for as long as the dates differed.
+    func testARingOnAnotherDateWithNoSavedZoneGetsItsClock() async throws {
+        let yesterday = SyncFixture.day(1).iso, tomorrow = nov11.iso
+        for wall in [yesterday + "T08:05:00", yesterday + "T12:05:00", yesterday + "T23:50:00", tomorrow + "T01:05:00"] {
+            let phone = wall.hasPrefix(yesterday) ? west : east
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+            let result = await pull(fake, history, wall: wall, phone: phone, hint: nil).run(SyncOptions(setClock: true))
+            XCTAssertEqual(result.outcome, .complete, wall)
+            XCTAssertEqual(result.clockWrite?.outcome, .sent, wall)
+            XCTAssertEqual(result.clockWrite?.ringOffsetSeconds, phone, wall)
+            XCTAssertNil(result.clockWrite?.previousOffsetSeconds, wall)
+            XCTAssertEqual(fake.clockSetTo?.minute.ringDay.iso, String(wall.prefix(10)), wall)
+            let set = try XCTUnwrap(fake.commands.firstIndex { if case .setTime = $0 { return true } else { return false } })
+            let lastHistory = try XCTUnwrap(fake.commands.lastIndex {
+                switch $0 {
+                case .activity, .hrLog, .hrv, .stress, .v2: return true
+                default: return false
+                }
+            })
+            XCTAssertLessThan(lastHistory, set, "history first: \(wall)")
+            try await checkWeek(fake, history)
+        }
+    }
+
+    /// The ring's next midnight could be here in some zone: this sync leaves the clock, a later one sets it.
+    func testAnUnknownZoneNearAPossibleMidnightLeavesTheClock() async throws {
+        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+        let result = await pull(fake, history, wall: nov11.iso + "T01:14:30", phone: east, hint: nil)
+            .run(SyncOptions(setClock: true))
+        XCTAssertNil(result.clockWrite)
+        XCTAssertNil(fake.clockSetTo)
+    }
+
+    /// A saved zone that proves wrong is dropped and the clock left alone. The next sync sets it.
+    func testTheSyncAfterAWrongSavedZoneSetsTheClock() async throws {
+        let history = try RingHistory.inMemory(), lost = CancelFlag(), wall = SyncFixture.day(1).iso + "T12:05:00"
+        let first = await pull(FakeRing(today: SyncFixture.today), history, wall: wall, phone: west, hint: west, lost: lost)
+            .run(SyncOptions(setClock: true))
+        XCTAssertNil(first.clockWrite)
+        XCTAssertTrue(lost.isSet)
+        let next = await pull(FakeRing(today: SyncFixture.today), history, wall: wall, phone: west, hint: nil)
+            .run(SyncOptions(setClock: true))
+        XCTAssertEqual(next.clockWrite?.outcome, .sent)
+    }
+
+    /// Today's activity times out and its last packet arrives with yesterday's reply, so it looks a day ahead.
+    /// One such packet must not move the week, live or replayed.
+    func testOneLatePacketAsTheFirstDateDoesNotMoveTheWeek() async throws {
+        let today = SyncFixture.today
+        for hint in [west, nil] {
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: today)
+            fake.script(.activity(daysAgo: 0), [])
+            let late = try XCTUnwrap(SyntheticRing.activity(day: today).last)
+            let yesterday = SyntheticRing.activity(day: SyncFixture.day(1))
+            fake.script(.activity(daysAgo: 1), ([late] + yesterday).map { .uart($0) })
+            let result = await pull(fake, history, wall: today.iso + "T16:07:00", phone: west, hint: hint)
+                .run(SyncOptions(setClock: true))
+            XCTAssertEqual(result.outcome, .partial)
+            XCTAssertNil(result.clockWrite)
+            let asked = Set(fake.commands.compactMap { if case .hrLog(let day) = $0 { return day } else { return nil } })
+            XCTAssertEqual(asked, Set((0...6).compactMap { today.adding(days: -$0) }))
+            for replay in [false, true] {
+                if replay { XCTAssertEqual(try history.reparse().errors, []) }
+                let got = try ChaosState.read(history.database)
+                XCTAssertFalse(got.samples.contains { $0.ts.prefix(10) > today.iso }, "nothing dated tomorrow")
+                XCTAssertEqual(got.samples.filter { $0.kind == "hr" }.count, 154)
+                XCTAssertEqual(got.samples.filter { $0.kind == "hrv" }.count, 336)
+            }
+        }
+    }
+
     /// The logged duration ends before the ring is let go, also in a sync that sets the clock and so lets go first.
     func testTheLoggedDurationLeavesOutLettingGoAfterAClockSet() async throws {
         let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()

@@ -133,6 +133,12 @@ struct TimedReply {
     }
 }
 
+/// The ring's date with its zone unknown: the day after it, and when activity last showed it.
+struct SettledDate: Sendable {
+    let next: RingDay
+    let evidence: PhoneTime
+}
+
 struct PullDates {
     var lastEvidence: PhoneTime?
     var evidenceAgo: Int?
