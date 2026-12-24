@@ -70,7 +70,11 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "todayISO: today," in _code(APP / "TodayView.swift")
     assert "static let defaultDays = 30" in (HERE / "ios/RingKit/Sources/RingScores/Dashboard.swift").read_text()
     assert "UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))" in usual
+    # A Readiness that rests on other readings than those days is not compared, praised or tinted (issue 147).
+    assert "inputChange(for: s) == nil" in usual
+    assert "inputChange(for: lead) == nil" in _body(HERO, "private var isBest: Bool")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")
+    assert "change.line" in lead
     assert "u.line" in lead and "UsualComparison.learningLine(" in lead
     # The line's place is always kept, so the layout never shifts.
     assert 'return " "' in lead

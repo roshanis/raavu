@@ -93,6 +93,8 @@ The progress count uses the largest number of valid nights for any one of the th
 
 On the phone, the Readiness card shows one line under the score when less than 85 % of Readiness's weight had a reading (`ios/RingKit/Sources/RingScores/ScoreConfidence.swift`): from 50 % "Moderate data · Missing HRV and temperature.", under 50 % "Limited data · Only part of the data was recorded (missing ...)". The weights are the table's above. A day without temperature (85 %) or without activity balance (90 %) gets no line, and there is none while Readiness is calibrating, where the calibrating pill says so. It changes no score.
 
+On Today, "Compared with you" is left out when Readiness rests on other readings than most of the days your usual is made from (`UsualComparison.inputChange`). A part without a reading gives its weight to the others, so the same body can score 88 with its sleep reading and 100 without it. The line then says "Not compared: no sleep reading", "Why this score?" says why, and the page doesn't call the score your highest or tint for it. It compares the parts themselves, not their weight, so two parts of 25 that change places count too. A reading your ring never gives is missing on the other days as well and changes nothing. Neither the score nor your usual changes.
+
 ## Sleep debt and regularity
 
 The iPhone app shows these under "Last night" (`ios/RingKit/Sources/RingScores/SleepBalance.swift`). They are not part of any score.

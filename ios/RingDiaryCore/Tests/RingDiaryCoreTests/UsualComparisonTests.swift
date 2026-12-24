@@ -121,4 +121,52 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual(TodayHeroWording.spokenStepsSoFar(title: "Activity", steps: "1,240"),
                        "Activity in progress, 1,240 steps so far")
     }
+
+    // MARK: a score that rests on other readings (issue 147)
+
+    private let all: Set<String> = ["resting_hr", "hrv", "temperature", "sleep", "activity_balance"]
+
+    private func days(_ inputs: [Set<String>]) -> [TrendScorePoint] {
+        inputs.enumerated().map { i, had in
+            TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - inputs.count + i), score: 88, inputs: had)
+        }
+    }
+
+    func testAScoreWithoutItsSleepReadingIsNotCompared() throws {
+        let points = days(Array(repeating: all, count: 10))
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: points))
+        let change = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["sleep"]), points: points))
+        XCTAssertEqual(change.line, "Not compared: no sleep reading")
+        XCTAssertEqual(change.detail, "This score has no reading for sleep, unlike most of your last scored days. That "
+            + "alone can move it, so it is not compared with your usual.")
+        let two = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["hrv", "temperature"]), points: points))
+        XCTAssertEqual(two.missing, ["HRV", "skin temperature"])
+        XCTAssertEqual(two.line, "Not compared: other readings than usual")
+    }
+
+    /// The reverse, and two readings of equal weight that change places: the covered weight alone would hide it.
+    func testAReadingThatComesBackAndASwapAreNotCompared() throws {
+        let noSleep = all.subtracting(["sleep"])
+        let back = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: days(Array(repeating: noSleep, count: 8))))
+        XCTAssertEqual(back.missing, [])
+        XCTAssertEqual(back.added, ["sleep"])
+        XCTAssertTrue(back.detail.hasPrefix("This score also counts sleep, unlike"))
+        let swap = try XCTUnwrap(UsualComparison.inputChange(day: "2026-11-29", inputs: all.subtracting(["hrv"]), points: days(Array(repeating: noSleep, count: 8))))
+        XCTAssertEqual(swap.missing, ["HRV"])
+        XCTAssertEqual(swap.added, ["sleep"])
+        XCTAssertEqual(swap.line, "Not compared: other readings than usual")
+    }
+
+    func testAReadingTheRingNeverGivesAndAFewOddDaysChangeNothing() {
+        let noTemperature = all.subtracting(["temperature"])
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: noTemperature,
+                                                 points: days(Array(repeating: noTemperature, count: 9))))
+        let mixed = days([["sleep"], ["sleep"], ["sleep"]] + Array(repeating: all, count: 5))
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: all, points: mixed))
+        // Too few days for a usual, inputs not known, or days outside the window: nothing to say.
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: ["sleep"], points: days(Array(repeating: all, count: 6))))
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: nil, points: days(Array(repeating: all, count: 9))))
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-12-29", inputs: ["sleep"], points: days(Array(repeating: all, count: 9))))
+        XCTAssertNil(UsualComparison.inputChange(day: "2026-11-29", inputs: ["sleep"], points: points(Array(repeating: 80, count: 9))))
+    }
 }

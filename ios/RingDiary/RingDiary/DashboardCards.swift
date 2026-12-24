@@ -228,6 +228,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
+                                  inputChange: inputChange(for: lead),
                                   insight: block.insight)
     }
 
@@ -258,7 +259,7 @@ struct ScoreHero: View {
     /// in Ambient). Never while covered, in progress, or for a day whose window was not read.
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
-              let lead = scores.first, !lead.inProgress else { return false }
+              let lead = scores.first, !lead.inProgress, inputChange(for: lead) == nil else { return false }
         return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, points: points(for: lead))
     }
 
@@ -414,10 +415,17 @@ struct ScoreHero: View {
     }
 
     /// The day's score next to the person's own usual (the 28 days before), or nil: no score, a score
-    /// still in progress, or too few earlier days.
+    /// still in progress, too few earlier days, or a Readiness that rests on other readings than those days.
     private func usual(for s: HeroScore) -> UsualComparison? {
-        guard let dayISO, !s.inProgress, usualWindowLoaded else { return nil }
+        guard let dayISO, !s.inProgress, usualWindowLoaded, inputChange(for: s) == nil else { return nil }
         return UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))
+    }
+
+    /// Readiness only: why the day's score is not set against the usual (`UsualComparison.InputChange`).
+    private func inputChange(for s: HeroScore) -> UsualComparison.InputChange? {
+        guard let dayISO, s.score != nil, !s.inProgress, usualWindowLoaded, s.title == "Readiness",
+              let day = trends.first(where: { $0.iso == dayISO }) else { return nil }
+        return UsualComparison.inputChange(day: dayISO, inputs: day.readinessInputs, points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days
@@ -436,7 +444,7 @@ struct ScoreHero: View {
             case "Activity": value = d.activity
             default: value = nil
             }
-            return TrendScorePoint(iso: d.iso, score: value)
+            return TrendScorePoint(iso: d.iso, score: value, inputs: s.title == "Readiness" ? d.readinessInputs : nil)
         }
     }
 
@@ -478,9 +486,11 @@ struct ScoreHero: View {
     }
 
     /// "Compared with you: 5 above your usual", or "Learning your usual: 3 of 7 days" while there are too
-    /// few earlier days, or one space (the line keeps its height) when there is nothing to say.
+    /// few earlier days, "Not compared: no sleep reading" when Readiness rests on other readings than usual, or one
+    /// space (the line keeps its height) when there is nothing to say.
     private func leadLine(_ s: HeroScore) -> String {
         if let u = usual(for: s) { return u.line }
+        if let change = inputChange(for: s) { return change.line }
         if let dayISO, s.score != nil, !trends.isEmpty, usualWindowLoaded,
            let learning = UsualComparison.learningLine(day: dayISO, points: points(for: s)) {
             return learning

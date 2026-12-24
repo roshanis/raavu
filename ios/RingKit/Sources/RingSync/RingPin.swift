@@ -356,7 +356,9 @@ public enum RingZoneBinding {
     public static func isOpen(for pin: RingPin?, defaults: UserDefaults = .standard) -> Bool {
         guard defaults.object(forKey: openKey) as? Bool == false,
               let pin, let bound = UserDefaultsPinStore(defaults: defaults, key: key).load() else { return true }
-        return pin != bound
+        // A ring chosen without an address gets it when it is first seen advertising, and stays the same ring.
+        // An equal address alone is not enough: any device can advertise it.
+        return pin != bound && !bound.isSurely(pin)
     }
 
     public static func save(open: Bool, for pin: RingPin?, defaults: UserDefaults = .standard) {

@@ -144,7 +144,7 @@ public actor SyncEngine {
                 state.session = session
                 defer {
                     if let trigger = options.trigger {
-                        let elapsed = self.clock.elapsed - started
+                        let elapsed = (state.requestsOverAt ?? self.clock.elapsed) - started
                         let (secs, attos) = elapsed.components
                         let ms = Int(max(0, secs * 1000 + attos / 1_000_000_000_000_000))
                         session.telemetry = SyncRunTelemetry(
@@ -330,6 +330,7 @@ public actor SyncEngine {
                 try recoverPreviousDay(originals, repeats: repeats, day: day, state: state, session: session)
             }
             try flush(state, session: session)
+            state.dates.recovering = false
         }
         let end = phoneNow()
         let finalDay = historyDay(end, state)
@@ -396,6 +397,7 @@ public actor SyncEngine {
     /// This also runs on cancellation. A battery packet can precede an already
     /// delivered 81, so silence is tentative until this point.
     private func closeLink(_ state: RunState) async {
+        if state.requestsOverAt == nil { state.requestsOverAt = clock.elapsed }
         report(.disconnecting, state)
         let tail = await link.disconnectAndDrain()
         state.disconnected = true
@@ -1075,6 +1077,8 @@ final class RunState: @unchecked Sendable {
     var batteryRequested = false
     var closingBatteryReceived = false
     var disconnected = false
+    /// When the ring began to be let go, for the logged duration: a sync that set the clock lets go before it is logged.
+    var requestsOverAt: Duration?
     var dates = PullDates()
     var announcedToday = false
     /// The first day sought by this pull, corrected by the first usable dated reply.

@@ -63,6 +63,54 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// A ring chosen without an address keeps its zone once its address is seen. No other ring takes it over.
+    func testTheZoneStaysWithARingThatGetsItsAddress() throws {
+        let name = "travel-tests-" + UUID().uuidString
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let id = UUID()
+        let address = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 1]))
+        let other = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 2]))
+        RingZoneBinding.save(open: false, for: RingPin(address: nil, peripheralID: id), defaults: d)
+        XCTAssertFalse(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: id), defaults: d))
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: UUID()), defaults: d))
+        RingZoneBinding.save(open: false, for: RingPin(address: address, peripheralID: id), defaults: d)
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: UUID()), defaults: d),
+                      "any device can advertise the address")
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: other, peripheralID: id), defaults: d))
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address), defaults: d))
+    }
+
+    /// The limit in docs/ACCURACY.md: a saved zone that is wrong but gives the phone's date, and no dated activity.
+    /// Nothing shows the ring's own day, so its readings go under the phone's.
+    func testAWrongZoneWithThePhonesDateAndNoActivityFilesUnderThePhonesDate() async throws {
+        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+        fake.emptyActivityDays = Set(0...6)
+        let result = await pull(fake, history, wall: "2026-11-11T08:00:00", phone: east, hint: east - 3600).run()
+        XCTAssertEqual(result.outcome, .complete)
+        for replay in [false, true] {
+            if replay { XCTAssertEqual(try history.reparse().errors, []) }
+            let hrv = try ChaosState.read(history.database).samples.filter { $0.kind == "hrv" }
+            XCTAssertEqual(hrv.count, 336)
+            XCTAssertEqual(hrv.map { String($0.ts.prefix(10)) }.max(), nov11.iso)
+        }
+    }
+
+    /// The logged duration ends before the ring is let go, also in a sync that sets the clock and so lets go first.
+    func testTheLoggedDurationLeavesOutLettingGoAfterAClockSet() async throws {
+        let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+        let clock = fake.clock, wall = SyncFixture.start
+        let engine = SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
+                                markerMode: { .owner }, wallNow: { wall }, clock: clock, timeouts: SyncFixture.timeouts,
+                                onProgress: { if case .disconnecting = $0.stage { clock.advance(by: .seconds(60)) } })
+        let result = await engine.run(SyncOptions(setClock: true, trigger: .manual))
+        XCTAssertNotNil(result.clockWrite)
+        let rows = try history.database.connection.query("SELECT notes FROM sync_runs")
+        let notes = try XCTUnwrap(rows.last?[0].string)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: notes))
+        XCTAssertEqual(.milliseconds(telemetry.durationMs), clock.elapsed - .seconds(60))
+    }
+
     func testStoppedInsideTheWriteAndLegacyRingSwitch() async throws {
         let name = "travel-tests-" + UUID().uuidString
         let d = try XCTUnwrap(UserDefaults(suiteName: name))

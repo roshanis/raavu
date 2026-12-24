@@ -86,6 +86,60 @@ public struct UsualComparison: Equatable, Sendable {
         return "Learning your usual: \(have) of \(minimumDays) days"
     }
 
+    /// Why a day's score is not set against the usual: it rests on other readings than most of the days the usual
+    /// is made from. A part without a reading gives its weight to the others, so the same body can score 88 with
+    /// its sleep reading and 100 without it (issue 147). The score itself stays as it is.
+    public struct InputChange: Equatable, Sendable {
+        /// Parts most of those days had and this one lacks, and the other way round, in plain words, sorted.
+        public let missing: [String]
+        public let added: [String]
+
+        /// Under the big number, in place of "Compared with you".
+        public var line: String {
+            if missing.count == 1, added.isEmpty { return "Not compared: no \(missing[0]) reading" }
+            return "Not compared: other readings than usual"
+        }
+
+        /// In "Why this score?".
+        public var detail: String {
+            var why: [String] = []
+            if !missing.isEmpty { why.append("has no reading for \(Self.joined(missing))") }
+            if !added.isEmpty { why.append("also counts \(Self.joined(added))") }
+            return "This score \(why.joined(separator: " and ")), unlike most of your last scored days. That alone can "
+                + "move it, so it is not compared with your usual."
+        }
+
+        static func joined(_ names: [String]) -> String {
+            guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+            return names.dropLast().joined(separator: ", ") + " and " + last
+        }
+    }
+
+    /// Whether `day`'s score rests on the same readings as the usual: nil when more than half of the earlier scored
+    /// days have exactly its `inputs`, when the inputs aren't known, or while there is no usual yet. A reading the
+    /// ring never gives is missing on those days too, so it changes nothing.
+    public static func inputChange(day: String, inputs: Set<String>?, points: [TrendScorePoint]) -> InputChange? {
+        guard let inputs, let target = DayFormatters.parse(day) else { return nil }
+        let earlier: [Set<String>] = points.compactMap { pt in
+            guard pt.score != nil, pt.iso < day, let had = pt.inputs, let date = DayFormatters.parse(pt.iso),
+                  (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded())) else { return nil }
+            return had
+        }
+        guard earlier.count >= minimumDays, earlier.filter({ $0 == inputs }).count * 2 <= earlier.count else { return nil }
+        // What most of those days had, part by part. When no single set of readings is usual, no part may stand out.
+        let usual = Set(earlier.flatMap { $0 }).filter { part in earlier.filter { $0.contains(part) }.count * 2 > earlier.count }
+        func names(_ parts: Set<String>) -> [String] {
+            parts.map(plainName).sorted()
+        }
+        let missing = names(usual.subtracting(inputs)), added = names(inputs.subtracting(usual))
+        guard !missing.isEmpty || !added.isEmpty else { return nil }
+        return InputChange(missing: missing, added: added)
+    }
+
+    static func plainName(_ part: String) -> String {
+        part == "sleep" ? "sleep" : part == "hrv" ? "HRV" : ScorePoints.inSentence(DashboardWording.partLabel(part))
+    }
+
     static func median(_ values: [Int]) -> Int {
         let sorted = values.sorted()
         let mid = sorted.count / 2

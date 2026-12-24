@@ -782,10 +782,10 @@ extension RingWording {
             return nil
         }
     }
-    /// The ring was not found. While the Mac is still connected to the ring, the ring doesn't advertise,
-    /// so this is what the phone sees then; the line says so.
+    /// The ring was not found: too far away, an empty battery, or connected to another device, when it doesn't
+    /// advertise. The likely causes come first.
     public static let notFound =
-        "Raavu couldn't find your ring. While another phone or computer is connected to the ring, the ring doesn't show up here. Otherwise, keep the ring close to the phone and try again."
+        "Raavu couldn't find your ring. Keep it close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
     public static let bluetoothOff = "Bluetooth is off. Turn it on in Control Center or iPhone Settings > Bluetooth."
     public static let bluetoothNotAllowed =
         "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
@@ -813,7 +813,7 @@ extension RingWording {
         }
     }
     public static let nothingFound =
-        "No ring showed up. While another phone or computer is connected to the ring, the ring doesn't show here. Keep the ring close to the phone and try again."
+        "No ring showed up. Keep your ring close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
 
     /// What a tap on a ring changes on it, in the order it happens. Said before the first ring in the list.
     public static func firstSyncChanges(_ prefs: RingLoggingPreferences) -> [String] {

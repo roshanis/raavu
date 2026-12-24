@@ -1123,7 +1123,8 @@ def test_trends_says_why_a_sync_did_not_finish():
     shown = {path.name: _code(path).count("syncProblemText") for path in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in shown.items() if n} == {
         "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
-    assert "if let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
+    # Not while it looks for rings: the last sync's "couldn't find your ring" would read as the search's result.
+    assert "if !ring.isFinding, let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
     assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 
