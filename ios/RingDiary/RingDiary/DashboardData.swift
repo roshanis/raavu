@@ -226,6 +226,8 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
+    /// The parts that counted in Readiness, by name.
+    let readinessParts: Set<String>
     var activity: Int?
     let restingHR: Double?
     let hrv: Double?
@@ -250,6 +252,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         label = DashboardWording.shortDate(d.date.iso)
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
+        readinessParts = Set(d.scores.readiness.parts.map(\.name))
         activity = d.scores.activity.score
         restingHR = m.restingHR
         hrv = m.hrvNight

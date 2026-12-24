@@ -160,10 +160,13 @@ public enum UnitFormatting {
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
+    /// The parts that counted in the score, by name. Only Readiness gives them (`UsualComparison.unlike`).
+    public let parts: Set<String>?
 
-    public init(iso: String, score: Int?) {
+    public init(iso: String, score: Int?, parts: Set<String>? = nil) {
         self.iso = iso
         self.score = score
+        self.parts = parts
     }
 }
 

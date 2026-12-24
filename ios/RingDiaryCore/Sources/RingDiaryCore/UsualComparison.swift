@@ -54,15 +54,55 @@ public struct UsualComparison: Equatable, Sendable {
     /// The comparison for `day`, from days strictly before it and no older than `windowDays` days. Nil when
     /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score.
     public static func compute(day: String, score: Int?, points: [TrendScorePoint]) -> UsualComparison? {
-        guard let score, let target = DayFormatters.parse(day) else { return nil }
-        let earlier: [Int] = points.compactMap { pt in
-            guard let value = pt.score, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return nil }
-            let daysBack = Int((target.timeIntervalSince(date) / 86_400).rounded())
-            return (1...windowDays).contains(daysBack) ? value : nil
-        }
-        guard earlier.count >= minimumDays else { return nil }
-        let usual = median(earlier)
+        guard let score, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
+        else { return nil }
+        let usual = median(earlier.compactMap(\.score))
         return UsualComparison(usual: usual, delta: score - usual, days: earlier.count)
+    }
+
+    /// The scored days of `day`'s window, nil when the date can't be read.
+    static func scoredDays(before day: String, points: [TrendScorePoint]) -> [TrendScorePoint]? {
+        guard let target = DayFormatters.parse(day) else { return nil }
+        return points.filter { pt in
+            guard pt.score != nil, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return false }
+            return (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded()))
+        }
+    }
+
+    /// Why a score is not put next to the usual: it rests on other parts than the days the usual comes from.
+    /// The weight of a missing part goes to the others, so the same night can score 88 with Sleep and 100
+    /// without it, and that is no gain.
+    public struct Unlike: Equatable, Sendable {
+        /// In place of "Compared with you: ...".
+        public let line: String
+        /// For "Why this score?", in place of `detail` and `line`.
+        public let detail: String
+    }
+
+    /// Nil when `day`'s score can be compared, and when there is nothing to say (parts not known, or still
+    /// fewer than `minimumDays` scored days). A score is compared when at least `minimumDays` of the earlier
+    /// scored days counted exactly the same parts, and the usual of those days alone is within `nearPoints`
+    /// of the usual of all of them. No score is worked out again for this.
+    public static func unlike(day: String, parts: Set<String>?, points: [TrendScorePoint]) -> Unlike? {
+        guard let parts, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
+        else { return nil }
+        let alike = earlier.filter { $0.parts == parts }
+        let enough = alike.count >= minimumDays
+        if enough, abs(median(alike.compactMap(\.score)) - median(earlier.compactMap(\.score))) <= nearPoints { return nil }
+
+        // The parts that differ on the most days, two at most.
+        let names = Set(earlier.flatMap { $0.parts ?? [] }).union(parts).sorted()
+        let differing = names.map { name in
+            (name: name, days: earlier.filter { ($0.parts ?? []).contains(name) != parts.contains(name) }.count)
+        }.filter { $0.days > 0 }.sorted { $0.days > $1.days }.prefix(2)
+        let changes = differing.map { part in
+            "\(DashboardWording.partLabel(part.name)) \(parts.contains(part.name) ? "counts" : "doesn't count") in this score, "
+                + "unlike on \(part.days) of your last \(earlier.count) scored days."
+        }
+        return Unlike(
+            line: enough ? "Not compared: many days counted other readings"
+                         : "Learning your usual with these readings: \(alike.count) of \(minimumDays) days",
+            detail: (changes + ["That alone can move the score, so it is not compared with your usual."]).joined(separator: " "))
     }
 
     /// Whether the caller holds every day of `day`'s window. Today's page reads a fixed number of calendar
@@ -77,12 +117,7 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// While the usual is still being learned: "Learning your usual: 3 of 7 days". Nil once there are enough.
     public static func learningLine(day: String, points: [TrendScorePoint]) -> String? {
-        guard let target = DayFormatters.parse(day) else { return nil }
-        let have = points.filter { pt in
-            guard pt.score != nil, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return false }
-            return (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded()))
-        }.count
-        guard have < minimumDays else { return nil }
+        guard let have = scoredDays(before: day, points: points)?.count, have < minimumDays else { return nil }
         return "Learning your usual: \(have) of \(minimumDays) days"
     }
 

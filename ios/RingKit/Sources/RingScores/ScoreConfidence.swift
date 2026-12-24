@@ -18,13 +18,13 @@ public struct ScoreConfidence: Equatable, Sendable {
     /// The contributors without a reading, in plain words, in Readiness's order.
     public let missing: [String]
 
-    /// "Moderate data · Missing HRV and temperature." or "Limited data · Only part of the data was
-    /// recorded (missing resting heart rate, HRV and temperature)."
+    /// "Moderate data · Not counted: HRV and temperature." or "Limited data · Not counted: resting heart rate,
+    /// HRV and temperature." A part can have a reading tonight and still not count, while it has no baseline.
     public var line: String {
         let names = ScoreConfidence.joined(missing)
         switch level {
-        case .moderate: return "Moderate data \u{00B7} Missing \(names)."
-        case .limited: return "Limited data \u{00B7} Only part of the data was recorded (missing \(names))."
+        case .moderate: return "Moderate data \u{00B7} Not counted: \(names)."
+        case .limited: return "Limited data \u{00B7} Not counted: \(names)."
         }
     }
 

@@ -121,4 +121,89 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual(TodayHeroWording.spokenStepsSoFar(title: "Activity", steps: "1,240"),
                        "Activity in progress, 1,240 steps so far")
     }
+
+    // MARK: other parts counted (issue 147). All days are made up.
+
+    private let night: Set<String> = ["resting_hr", "hrv", "temperature", "sleep"]
+    private var all: Set<String> { night.union(["activity_balance"]) }
+
+    /// The days before 29 November, the last one yesterday.
+    private func scored(_ rows: [(Int?, Set<String>)]) -> [TrendScorePoint] {
+        rows.enumerated().map { i, row in
+            TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - rows.count + i), score: row.0, parts: row.1)
+        }
+    }
+
+    private func unlike(_ parts: Set<String>?, _ points: [TrendScorePoint]) -> UsualComparison.Unlike? {
+        UsualComparison.unlike(day: "2026-11-29", parts: parts, points: points)
+    }
+
+    /// The same night scores 88 with Sleep and 100 without it: no comparison in either direction.
+    func testAScoreWithoutItsSleepIsNotCompared() throws {
+        let noSleep = all.subtracting(["sleep"])
+        let lost = try XCTUnwrap(unlike(noSleep, scored(Array(repeating: (88, all), count: 10))))
+        XCTAssertEqual(lost.line, "Learning your usual with these readings: 0 of 7 days")
+        XCTAssertEqual(lost.detail, "Previous night doesn't count in this score, unlike on 10 of your last 10 scored days. "
+                       + "That alone can move the score, so it is not compared with your usual.")
+        let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (100, noSleep), count: 10))))
+        XCTAssertTrue(back.detail.hasPrefix("Previous night counts in this score, unlike on 10 of"), back.detail)
+        // Two parts of the same weight that change places.
+        let swap = try XCTUnwrap(unlike(all.subtracting(["hrv"]), scored(Array(repeating: (88, noSleep), count: 10))))
+        XCTAssertTrue(swap.detail.contains("HRV balance doesn't count") && swap.detail.contains("Previous night counts"))
+    }
+
+    func testDaysWithTheSameReadingsAreCompared() {
+        XCTAssertNil(unlike(all, scored(Array(repeating: (88, all), count: 7))))
+        // A ring without temperature, and a few odd days among many alike.
+        let noTemperature = all.subtracting(["temperature"])
+        XCTAssertNil(unlike(noTemperature, scored(Array(repeating: (88, noTemperature), count: 9))))
+        XCTAssertNil(unlike(all, scored([(100, ["sleep"]), (100, ["sleep"])] + Array(repeating: (88, all), count: 8))))
+        // Fewer than 7 scored days (the learning line says so), and parts that are not known.
+        XCTAssertNil(unlike(night, scored(Array(repeating: (88, all), count: 6))))
+        XCTAssertNil(unlike(nil, scored(Array(repeating: (88, all), count: 9))))
+    }
+
+    /// 14 days at 88 with sleep and 14 at 100 without it: the usual is 94, true for neither kind of day.
+    func testAnEvenSplitIsNotComparedInEitherDirection() {
+        let noSleep = all.subtracting(["sleep"])
+        let split = scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (100, noSleep) })
+        for parts in [all, noSleep] {
+            XCTAssertEqual(unlike(parts, split)?.line, "Not compared: many days counted other readings")
+        }
+        // The same split with scores that hardly differ is no problem.
+        XCTAssertNil(unlike(all, scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (90, noSleep) })))
+        // One part missing in turn: no day counted all five, whatever each part did on its own (Codex, PR 221).
+        let turns = ["hrv", "temperature", "resting_hr"]
+        XCTAssertNotNil(unlike(all, scored((0..<9).map { (84 + $0 % 2, all.subtracting([turns[$0 % 3]])) })))
+    }
+
+    /// A new person: activity balance first counts on day 8 and takes the same nights from 62 to 73. The line
+    /// goes on learning, and compares once days with activity balance make the usual.
+    func testActivityBalanceThatStartsToCountIsNoGain() {
+        for day in 8...20 {
+            let now: Set<String> = ["sleep", "activity_balance"]
+            let earlier = scored((1..<day).map { $0 < 8 ? (62, ["sleep"]) : (73, now) })
+            let line = unlike(now, earlier)?.line
+            if day < 15 {
+                XCTAssertEqual(line, "Learning your usual with these readings: \(day - 8) of 7 days")
+            } else if day == 15 {
+                XCTAssertEqual(line, "Not compared: many days counted other readings")
+            } else {
+                XCTAssertNil(line, "\(day)")
+                XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 73, points: earlier)?.delta, 0)
+            }
+        }
+        // Yesterday's steps are missing: 94 becomes 96 with the same night.
+        XCTAssertNotNil(unlike(night, scored(Array(repeating: (94, all), count: 20))))
+    }
+
+    /// Days outside the window, without a score, and the day itself never count.
+    func testOnlyScoredDaysInTheWindowMakeUpTheSeven() {
+        let six = scored(Array(repeating: (88, all), count: 6)) + [TrendScorePoint(iso: "2026-11-20", score: 88, parts: night)]
+        for extra in [TrendScorePoint(iso: "2026-10-31", score: 88, parts: all), TrendScorePoint(iso: "2026-11-15", score: nil, parts: all),
+                      TrendScorePoint(iso: "2026-11-29", score: 88, parts: all)] {
+            XCTAssertEqual(unlike(all, six + [extra])?.line, "Learning your usual with these readings: 6 of 7 days", extra.iso)
+        }
+        XCTAssertNil(unlike(all, six + [TrendScorePoint(iso: "2026-11-01", score: 88, parts: all)]))
+    }
 }

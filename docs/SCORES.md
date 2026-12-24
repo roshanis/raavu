@@ -91,7 +91,16 @@ The progress count uses the largest number of valid nights for any one of the th
 
 ### How much data a Readiness score rests on
 
-On the phone, the Readiness card shows one line under the score when less than 85 % of Readiness's weight had a reading (`ios/RingKit/Sources/RingScores/ScoreConfidence.swift`): from 50 % "Moderate data · Missing HRV and temperature.", under 50 % "Limited data · Only part of the data was recorded (missing ...)". The weights are the table's above. A day without temperature (85 %) or without activity balance (90 %) gets no line, and there is none while Readiness is calibrating, where the calibrating pill says so. It changes no score.
+On the phone, the Readiness card shows one line under the score when less than 85 % of Readiness's weight counted (`ios/RingKit/Sources/RingScores/ScoreConfidence.swift`): from 50 % "Moderate data · Not counted: HRV and temperature.", under 50 % "Limited data · Not counted: ...". "Not counted" rather than "missing", because a part can have a reading tonight and still have no baseline to count with. The weights are the table's above. A day without temperature (85 %) or without activity balance (90 %) gets no line, and there is none while Readiness is calibrating, where the calibrating pill says so. It changes no score.
+
+### When Readiness is not compared with your usual
+
+The weight of a part that doesn't count goes to the others, so the same night can score 88 with Sleep and 100 without it. That is no gain. "Compared with you" (`UsualComparison.unlike` in RingDiaryCore) is therefore shown only when both hold:
+
+- at least 7 of the scored days in the 28 before counted exactly the same parts as this score;
+- the median of those days alone is within 2 points of the median of all scored days, which is the usual that is shown.
+
+Otherwise the line reads "Learning your usual with these readings: 3 of 7 days", or "Not compared: many days counted other readings". Then there is no tint for above or below, no "Your highest Readiness in 4 weeks" and no difference in the evening recap, and "Why this score?" names the parts that differ. For a new person activity balance first counts on day 8, so the comparison usually starts about a week after that. No score changes, and no score is worked out again for this.
 
 ## Sleep debt and regularity
 

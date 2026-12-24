@@ -23,15 +23,15 @@ final class ScoreConfidenceTests: XCTestCase {
             score: 84, parts: parts(["resting_hr", "hrv", "sleep"]), calibrating: false))
         XCTAssertEqual(c.coveragePercent, 75)
         XCTAssertEqual(c.level, .moderate)
-        XCTAssertEqual(c.line, "Moderate data \u{00B7} Missing temperature and activity balance.")
+        XCTAssertEqual(c.line, "Moderate data \u{00B7} Not counted: temperature and activity balance.")
     }
 
     func testLimitedUnder50Percent() throws {
         let c = try XCTUnwrap(ScoreConfidence.readiness(score: 78, parts: parts(["sleep"]), calibrating: false))
         XCTAssertEqual(c.coveragePercent, 25)
         XCTAssertEqual(c.level, .limited)
-        XCTAssertEqual(c.line, "Limited data \u{00B7} Only part of the data was recorded "
-                       + "(missing resting heart rate, HRV, temperature and activity balance).")
+        XCTAssertEqual(c.line, "Limited data \u{00B7} Not counted: resting heart rate, HRV, "
+                       + "temperature and activity balance.")
     }
 
     func testNoLineWhileCalibratingOrWithoutAScore() {
