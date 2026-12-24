@@ -28,8 +28,12 @@ public struct UsualComparison: Equatable, Sendable {
     public private(set) var scoredDays: Int?
     /// What sets most of the days left out apart from this one.
     public private(set) var leftOut: String?
+    /// The score would be at the usual if it had been worked out as some of those days were. Two points more today and a
+    /// lower usual can add up to "3 above" that way, so no difference is claimed.
+    public private(set) var couldBeTheYardstick = false
 
     public var standing: Standing {
+        if couldBeTheYardstick { return .atUsual }
         if delta > Self.nearPoints { return .above }
         if delta < -Self.nearPoints { return .below }
         return .atUsual
@@ -37,22 +41,28 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// "Compared with you: 5 above your usual".
     public var line: String {
-        "Compared with you: \(Self.phrase(delta: delta, usual: "your usual"))"
+        "Compared with you: \(phrase(usual: "your usual"))"
     }
 
     /// The short form beside a smaller score: "3 above usual".
     public var shortLine: String {
-        Self.phrase(delta: delta, usual: "usual")
+        phrase(usual: "usual")
     }
 
     /// "Your usual is 79, the middle of your last 28 scored days." With days left out it says which count.
     public var detail: String {
-        guard let scoredDays else { return "Your usual is \(usual), the middle of your last \(days) scored days." }
+        guard let scoredDays else { return "Your usual is \(usual), the middle of your last \(days) scored days." + yardstickNote }
         return "Your usual is \(usual), the middle of the \(days) of your last \(scoredDays) scored days that were scored like this one."
-            + (leftOut.map { " " + $0 } ?? "")
+            + (leftOut.map { " " + $0 } ?? "") + yardstickNote
     }
 
-    static func phrase(delta: Int, usual: String) -> String {
+    private var yardstickNote: String {
+        couldBeTheYardstick ? " Some of them were scored against fixed sleep hours or a fixed temperature swing. "
+            + "That alone could make the difference, so it counts as about your usual." : ""
+    }
+
+    func phrase(usual: String) -> String {
+        if couldBeTheYardstick { return "about \(usual)" }
         if delta == 0 { return "right at \(usual)" }
         return "\(abs(delta)) \(delta > 0 ? "above" : "below") \(usual)"
     }
@@ -67,6 +77,12 @@ public struct UsualComparison: Equatable, Sendable {
         guard same.count >= minimumDays else { return nil }
         let usual = median(same.compactMap(\.score))
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
+        if let basis, out.standing != .atUsual {
+            out.couldBeTheYardstick = same.contains { day in
+                guard let asThen = day.basis.flatMap(basis.score(as:)) else { return false }
+                return UsualComparison(usual: usual, delta: asThen - usual, days: 0).standing != out.standing
+            }
+        }
         if let basis, same.count < earlier.count {
             out.scoredDays = earlier.count
             out.leftOut = differences(basis, earlier).first

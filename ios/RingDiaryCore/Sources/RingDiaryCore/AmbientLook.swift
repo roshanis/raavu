@@ -71,7 +71,7 @@ public enum AmbientLook {
             parts.append("Today so far: \(text) \(steps == 1 ? "step" : "steps").")
         }
         if let readiness {
-            let against = usual.map { ", \(UsualComparison.phrase(delta: $0.delta, usual: "your usual"))" } ?? ""
+            let against = usual.map { ", \($0.phrase(usual: "your usual"))" } ?? ""
             parts.append("This morning's Readiness was \(readiness)\(against).")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " ")

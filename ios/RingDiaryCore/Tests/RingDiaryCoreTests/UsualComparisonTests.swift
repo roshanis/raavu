@@ -285,6 +285,27 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual(own(85, hours: 84, temperature: 86, neither: 85).ownThatMatter, [])
     }
 
+    /// Codex, round 5: on day 15 the own temperature swing gives 2 points more today, and the 7 days with activity balance
+    /// have a usual of 89 where today's way would give them 91. "3 above" was only the change of yardstick.
+    func testATwoPointGainAndALowerUsualDontAddUp() throws {
+        let start = ScoreBasis(parts: ["hrv", "resting_hr", "sleep"]), fixed = ScoreBasis(parts: all)
+        let before = days(Array(repeating: (91, start), count: 7) + [88, 92, 89, 84, 87, 92, 92].map { ($0, fixed) })
+        func compare(_ now: ScoreBasis) throws -> UsualComparison {
+            try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: now.scoreWithOnly[both], basis: now, points: before))
+        }
+        let c = try compare(own(92, hours: 90, temperature: 92, neither: 90))
+        XCTAssertEqual(c.standing, .atUsual)
+        XCTAssertEqual([c.line, c.shortLine], ["Compared with you: about your usual", "about usual"])
+        XCTAssertTrue(c.detail.hasPrefix("Your usual is 89, ") && c.detail.hasSuffix("so it counts as about your usual."), c.detail)
+        XCTAssertEqual(AmbientLook.eveningRecap(steps: 6000, readiness: 92, usual: c)?.contains("about your usual"), true)
+        // A larger difference holds either way, and one at the usual stays as it is.
+        XCTAssertEqual(try compare(own(94, hours: 92, temperature: 94, neither: 92)).line, "Compared with you: 5 above your usual")
+        XCTAssertEqual(try compare(own(90, hours: 88, temperature: 90, neither: 88)).line, "Compared with you: 1 above your usual")
+        // The same for a loss.
+        XCTAssertEqual(try compare(own(86, hours: 88, temperature: 86, neither: 88)).standing, .atUsual)
+        XCTAssertEqual(try compare(own(84, hours: 86, temperature: 84, neither: 86)).standing, .below)
+    }
+
     /// A point of rounding on one morning must not change which days make the usual (Codex, day 22 to 24).
     func testAPointOfRoundingKeepsTheSameDays() {
         let fixed = ScoreBasis(parts: all)

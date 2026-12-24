@@ -76,6 +76,10 @@ final class PersonalTimingTempTests: XCTestCase {
         XCTAssertEqual(late.readinessWithOnly[late.ownYardsticks], late.readiness.score)
         XCTAssertEqual(late.readinessWithOnly[[.temperature]], late.readinessWithOnly[[]])
         XCTAssertEqual([late.readinessWithOnly[[]], late.readiness.score], [90, 92])
+        // Codex, round 5: here the own temperature swing alone gives 2 points. `UsualComparisonTests` has what follows.
+        let two = scores(bed: (23, 30), temps: [34.5, 34.8, 34.4, 34.2, 34.4, 34.6, 33.9, 34.8, 34.4, 34.1, 35.0, 34.9, 34.6,
+                                                 34.5, 34.8], stages: (60, 80))
+        XCTAssertEqual(under(two), [92, 90, 92, 90])
         // A few minutes past the fixed hours, or a night both would score the same.
         for s in [scores(bed: (0, 35), today: (1, 30, 300)), scores(bed: (23, 30))] {
             XCTAssertEqual(Set(s.readinessWithOnly.values), [s.readiness.score!])
