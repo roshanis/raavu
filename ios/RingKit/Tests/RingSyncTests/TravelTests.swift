@@ -536,9 +536,10 @@ final class TravelTests: XCTestCase {
                     let saved = try ChaosState.read(history.database)
                     XCTAssertEqual(saved.nights.map(\.start), ["2026-11-09T22:57"])
                     XCTAssertEqual(saved.nights.map(\.end), ["2026-11-10T07:00"])
-                    XCTAssertEqual(saved.samples.filter { $0.kind == "stress" || $0.kind == "spo2" }, [
-                        .init(kind: "stress", ts: nov11.iso + "T00:00", value: 35),
-                        .init(kind: "spo2", ts: nov11.iso + "T00:00", value: 95)
+                    let readings = saved.samples.filter { $0.kind == "stress" || $0.kind == "spo2" }
+                    XCTAssertEqual(readings.sorted(), [
+                        .init(kind: "spo2", ts: nov11.iso + "T00:00", value: 95),
+                        .init(kind: "stress", ts: nov11.iso + "T00:00", value: 35)
                     ])
                 }
             }
