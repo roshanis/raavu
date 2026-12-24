@@ -192,10 +192,7 @@ final class RingSyncModel: ObservableObject {
     /// only when they choose the folder or tap Back up now.
     let backups: PhoneBackupModel
     private var store: PhoneRingStore? {
-        didSet {
-            store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed }
-            giveBatteryRing()
-        }
+        didSet { store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed } }
     }
     private var link: PhoneLink?
     private var log: PhoneSyncLog
@@ -710,9 +707,6 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
-        defaults.set(true, forKey: PhoneRingStore.ringChangedKey)
-        giveBatteryRing()
-        phoneDataVersion += 1   // the Ring tab's battery still shows the other ring
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
@@ -724,15 +718,6 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingUnread)
         PhoneRingStore.forgetRingZone()
         PhoneRingStore.forgetClockSet()
-    }
-
-    /// Tells the store which ring this is and whether it was just changed, so the battery card leaves out the ones before
-    /// (never in sample mode).
-    private func giveBatteryRing() {
-        let ring = isDemo ? BatteryRing()
-            : BatteryRing(number: defaults.object(forKey: PhoneRingStore.batteryRingKey) as? Int,
-                          changed: defaults.bool(forKey: PhoneRingStore.ringChangedKey))
-        store?.batteryRing.withLock { $0 = ring }
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.

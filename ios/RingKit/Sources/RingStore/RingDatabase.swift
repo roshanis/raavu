@@ -80,28 +80,6 @@ public final class RingDatabase {
         }
     }
 
-    /// The source of a battery reading of a ring: "sync" for a phone's first ring, and "sync.ring<number>" after a change
-    /// (`BatteryRing`). The number is with the reading, not a time to compare with, because two rings can answer in one
-    /// minute and a flight moves the wall clock. The source is part of the key, so readings of two rings never replace
-    /// each other, and a restored backup brings each reading back under the same key.
-    public static func batterySource(_ source: String, ring: Int) -> String {
-        ring > 1 ? "\(source).ring\(ring)" : source
-    }
-
-    /// The number of the ring in a battery reading's source (`batterySource`), 1 without one.
-    public static func batteryRing(of source: String) -> Int {
-        guard let mark = source.range(of: ".ring", options: .backwards), let ring = Int(source[mark.upperBound...]),
-              ring > 1, ring <= BatteryRing.highest else { return 1 }
-        return ring
-    }
-
-    /// The highest ring number any stored battery reading has; 1 when none was stored after a change of
-    /// ring. After a restore it can be another phone's.
-    public func latestBatteryRing() throws -> Int {
-        try connection.query("SELECT DISTINCT source FROM battery_log")
-            .reduce(1) { max($0, Self.batteryRing(of: $1[0].string ?? "")) }
-    }
-
     // MARK: - Sync runs
 
     /// Records one sync run. Same-minute runs share a key: a failed run never overwrites a successful

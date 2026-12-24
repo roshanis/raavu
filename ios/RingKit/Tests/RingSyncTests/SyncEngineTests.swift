@@ -55,15 +55,6 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertFalse(result.systemHold)
     }
 
-    func testTheBatteryReadingsCarryTheNumberOfTheRing() async throws {
-        let h = try SyncHarness()
-        h.history.batteryRing = 7
-        _ = await h.run()
-        let sources = try h.history.database.batteryHistory().map(\.source)
-        XCTAssertFalse(sources.isEmpty)
-        XCTAssertEqual(Set(sources), ["sync.ring7"])
-    }
-
     func testAFullPullReadsTodayAndLastNightBeforeTheOlderDays() throws {
         // Today's block first, in the order a today-only sync that reads the night again uses, then days
         // 1...6, each as before. Nothing added or dropped: the same 25 requests.
