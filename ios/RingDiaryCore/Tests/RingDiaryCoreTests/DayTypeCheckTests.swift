@@ -53,6 +53,13 @@ final class DayTypeCheckTests: XCTestCase {
         XCTAssertEqual(s.experiment.confidence, .moderate)
     }
 
+    /// 25 minutes the other way among nights that differ by hours is no reversal (Antigravity, PR 225).
+    func testANoisyTurnIsNotAReversal() {
+        let tagged = (0..<4).map { _ in DayTypeCheck.Reading(value: 415, weekend: false) }
+        let other = (0..<10).map { DayTypeCheck.Reading(value: $0 % 2 == 0 ? 340 : 540, weekend: false) }
+        XCTAssertEqual(DayTypeCheck.of(difference: 60, tagged: tagged, other: other, floor: 20, noiseFactor: 2).verdict, .unclear)
+    }
+
     /// Codex's case on PR 137: 56 minutes and 7 bpm more turn into 60 minutes and 6 bpm less.
     func testAReversalIsSaid() throws {
         let s = try screens { weekend, n in

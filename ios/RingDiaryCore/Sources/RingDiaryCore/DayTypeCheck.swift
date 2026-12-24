@@ -14,7 +14,7 @@ public struct DayTypeCheck: Equatable, Sendable {
         case holds
         /// Smaller, or not clear any more.
         case unclear
-        /// It goes the other way.
+        /// It clearly goes the other way.
         case reversed
         /// So few nights have one of their own kind on the other side that one or two would decide it.
         case tooFew
@@ -68,13 +68,14 @@ public struct DayTypeCheck: Equatable, Sendable {
             return check
         }
         let matched = (sum / weight).rounded()   // whole minutes or bpm, as the averages shown
-        if abs(matched) >= Double(floor), (matched > 0) != (difference > 0) {
-            check.verdict = .reversed
-            return check
-        }
         let limit = max(Double(floor), noiseFactor * (squares / Double(free) / weight).squareRoot())
-        let same = (matched > 0) == (difference > 0) && 2 * abs(matched) >= Double(abs(difference))
-        check.verdict = same && abs(matched) >= limit ? .holds : .unclear
+        if abs(matched) < limit {
+            check.verdict = .unclear
+        } else if (matched > 0) != (difference > 0) {
+            check.verdict = .reversed
+        } else {
+            check.verdict = 2 * abs(matched) >= Double(abs(difference)) ? .holds : .unclear
+        }
         return check
     }
 
