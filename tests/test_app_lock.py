@@ -35,7 +35,7 @@ def test_syncs_and_reminders_do_not_ask_about_the_lock():
     assert users == ["AppLock.swift", "RingDiaryApp.swift"]
     asks = {p.name: p.read_text(encoding="utf-8").count("DeviceOwner.ask(") for p in APP.glob("*.swift")}
     assert {k: v for k, v in asks.items() if v} == {
-        "AppLock.swift": 1, "DeleteAllRun.swift": 1, "DoctorReportPage.swift": 1, "RingSyncModel.swift": 1}
+        "AppLock.swift": 1, "DeleteAllRun.swift": 1, "AllDaysPage.swift": 1, "DoctorReportPage.swift": 1, "RingSyncModel.swift": 1}
 
 
 def test_sharing_and_restoring_ask_first_and_a_no_leaves_everything():

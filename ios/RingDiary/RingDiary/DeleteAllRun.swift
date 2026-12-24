@@ -43,7 +43,7 @@ final class DeleteAllRun: ObservableObject {
 @MainActor
 final class DeleteAllWorker: DeleteAllWork {
     var isBusy: Bool {
-        RingSyncModel.shared.busyForDeletion || HealthExportModel.shared.queue.current != nil || DoctorReportModel.isWriting
+        RingSyncModel.shared.busyForDeletion || HealthExportModel.shared.queue.current != nil || DoctorReportModel.isWriting || AllDaysModel.isWriting
     }
 
     func turnOffHealth() -> Bool { HealthExportModel.shared.turnOffForDeletion() }

@@ -593,6 +593,23 @@ actor PhoneRingStore {
         return review
     }
 
+    /// The first day with a reading, for "All your days in one file". Refused (`busy`) while a sync runs.
+    func firstDay() throws -> RingDay? {
+        guard !syncing else { throw StoreError.busy }
+        return try history.firstDay()
+    }
+
+    /// The `count` calendar days up to `end` for "All your days in one file", oldest first, days without a reading too.
+    /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The file is made a month at a time.
+    func allDaysRows(through end: RingDay, count: Int) throws -> [AllDaysRow] {
+        guard !syncing else { throw StoreError.busy }
+        let days = Dictionary(try history.dashboardDays(through: end, count: count).map { ($0.date, $0) },
+                              uniquingKeysWith: { _, last in last })
+        return (0..<count).reversed().compactMap { back in
+            end.adding(days: -back).map { day in days[day].map(AllDaysRow.init) ?? AllDaysRow(numbers: ReportDay(date: day)) }
+        }
+    }
+
     /// The nights of the `count` calendar days up to `end`, for the Tree Ring picture (`TreeRing`), without its travel
     /// tags. Read-only; nothing is kept. Refused (`busy`) while a sync runs. The page asks for a month at a time.
     func treeNights(through end: RingDay, count: Int) throws -> [TreeNight] {

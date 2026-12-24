@@ -20,7 +20,8 @@ LAYOUT = _code(CORE / "SettingsLayout.swift")
 # Each part and what draws it on the page.
 PARTS = {
     "mornings": "MorningsSection()", "notifications": "NotificationsSection()", "display": 'Text("Display")',
-    "health": "HealthSection()", "doctorReport": "DoctorReportSection()", "yourMac": "MacImportRows()",
+    "health": "HealthSection()", "allDays": "AllDaysSection()", "doctorReport": "DoctorReportSection()",
+    "yourMac": "MacImportRows()",
     "yourBackups": "BackupSection(", "setupCheck": "SetupCheckSection()", "deleteAll": "DeleteAllSection()",
     "about": 'Text("About")',
 }

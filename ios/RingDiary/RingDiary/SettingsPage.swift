@@ -89,6 +89,8 @@ struct SettingsPage: View {
 
                 HealthSection()
 
+                AllDaysSection()
+
                 DoctorReportSection()
 
                 // Only on a phone that already chose a Mac folder (before 0.6.0). A new install has no Mac

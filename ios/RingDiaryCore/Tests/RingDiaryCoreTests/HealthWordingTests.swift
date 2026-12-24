@@ -227,7 +227,7 @@ final class HealthWordingTests: XCTestCase {
     }
 
     func test_W1_wellnessWordingAcrossGeneratedLinesAndFallbacks() throws {
-        var lines = allTexts + DoctorReportWording.all + MorningFeeling.allCases.map(\.label)
+        var lines = allTexts + DoctorReportWording.all + AllDaysWording.all + MorningFeeling.allCases.map(\.label)
         lines += [DriftNotice.title, DriftNotice.body, DriftNotice.footer, CheckInFirst.prompt,
                   CheckInFirst.waitingLine, CheckInFirst.spokenCovered, CheckInFirst.skip,
                   WeekReviewWording.waiting, WeekReviewWording.caption, WeekReminder.body]

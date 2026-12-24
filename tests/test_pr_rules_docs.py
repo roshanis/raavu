@@ -33,6 +33,7 @@ def test_the_readme_names_what_settings_offers():
     page = (ROOT / "ios" / "RingDiary" / "RingDiary" / "SettingsPage.swift").read_text(encoding="utf-8")
     # A section on the Settings page and its line in the README go together.
     for section, words in [("DoctorReportSection()", "report for your doctor"),
+                           ("AllDaysSection()", "all your days in one file"),
                            ("BackupSection(", "phone backups")]:
         assert section in page, section
         assert words in readme, words

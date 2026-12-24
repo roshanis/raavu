@@ -21,7 +21,7 @@ final class SettingsLayoutTests: XCTestCase {
     /// changes most come first; deleting and About come last.
     func testTheOrderOfThePage() {
         XCTAssertEqual(SettingsLayout.parts(hasMacFolder: false),
-                       [.mornings, .notifications, .display, .health, .doctorReport, .yourBackups, .setupCheck,
+                       [.mornings, .notifications, .display, .health, .allDays, .doctorReport, .yourBackups, .setupCheck,
                         .deleteAll, .about])
     }
 

@@ -47,3 +47,40 @@ in JSON and an empty cell in CSV. It never means zero.
 | `steps` | steps/day | Steps from midnight to midnight |
 
 These are wellness estimates from a consumer ring, not medical measurements (see `docs/ACCURACY.md`).
+
+# All your days in one file
+
+Ring tab > Settings > Your data > **All your days in one file** makes one CSV file with a row for every calendar day from the
+first day with a reading to today. Any spreadsheet opens it, and it can be read as plain text without Raavu.
+
+Code: `ios/RingKit/Sources/RingReport/AllDaysExport.swift` (the file), `ios/RingDiary/RingDiary/AllDaysPage.swift` (the page).
+Tests: `AllDaysExportTests`, `FirstDayTests`, `AllDaysWordingTests`, `tests/test_all_days_export.py`.
+
+## What stays true
+
+- **It stays readable without the app.** It is plain text, and the meaning of every column is written in the file itself.
+- **Old files keep opening.** Columns are never renamed, removed, moved or given another meaning. New ones go at the end of the row. `AllDaysExportTests.testTheColumnsStayAndOnlyGrowAtTheEnd` holds the list.
+- **It leaves the phone only when you share it.** The app asks for Face ID, Touch ID or the passcode, makes the file, opens the share sheet and removes its copy when the sheet closes. Privacy mode has to be off.
+
+## The file, layout 1
+
+`Raavu all days to <last day>.csv`: ASCII text, commas between cells, CRLF line ends. First the column names, then one row per day (oldest first, days without a reading too), then one empty line, then the explanation. A program reads up to the empty line. An empty cell means no reading, never zero.
+
+The columns `date` to `steps` that are also in the plain data export above have the same names, rounding and rules. The others:
+
+| Column | Meaning |
+|---|---|
+| `asleep_min`, `light_min`, `deep_min`, `rem_min`, `awake_min` | Minutes per sleep stage as the ring estimates them; `asleep_min` is light, deep and REM together |
+| `stress` | The ring's own stress value over the day, 0 to 100 |
+| `distance_m` | Distance walked, in metres |
+| `active_hours` | Hours of the day with at least 250 steps |
+| `sleep_score`, `readiness_score`, `activity_score` | Raavu's scores (`docs/SCORES.md`), worked out again by the version that makes the file |
+| `tags` | The Daily tags tapped for the day, with `;` between them |
+| `felt` | The answer to the Morning check-in |
+
+## What is not in it
+
+- No name, ring name, Bluetooth address or identifier.
+- The single readings through the day (heart rate every few minutes and the like). They are in the phone's backups: `ring.db`, an SQLite database.
+- Dreams. They stay on the Dream diary page.
+- Days before 2020: they come from a ring whose clock was never set.

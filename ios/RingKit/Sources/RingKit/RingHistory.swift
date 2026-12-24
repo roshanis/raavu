@@ -159,6 +159,9 @@ public final class RingHistory {
 
     // MARK: - Reading
 
+    /// The first day with a reading or a night.
+    public func firstDay() throws -> RingDay? { try database.firstDay() }
+
     /// The night that ended on `day` (`store.sleep_for_day`), as RingScores reads it.
     public func sleepRecord(for day: RingDay) throws -> SleepRecord? {
         guard let session = try database.sleepForDay(day) else { return nil }

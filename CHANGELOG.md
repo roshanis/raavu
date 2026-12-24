@@ -14,6 +14,8 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - **Four more questions in Ask Raavu.** How Readiness changed since yesterday and which parts moved it, whether you slept longer or walked more than the week before, and whether you slept longer after days with more steps. "Show the numbers" lists the days behind each answer. Weeks are compared weekday by weekday, from 4 weekdays on. Two mornings whose Readiness was not scored alike are not compared, and the answer says why. Apple Intelligence has no part in these answers and can't suggest these questions ([#151](https://github.com/roshanis/raavu/issues/151)).
 
+- **All your days in one file.** Ring tab > Settings > Your data makes one spreadsheet file with a row for every day since your first: sleep, night readings, steps, scores, Daily tags and Morning check-ins. What each column means is written in the file. Later versions keep its columns, so an old file keeps opening. It is made on the iPhone after Face ID, Touch ID or your passcode, and leaves it only when you share it ([docs/EXPORT.md](docs/EXPORT.md)).
+
 ### Changed
 
 - **Sharing and restoring ask who you are.** Share report, Share plain data and restoring a backup now ask for Face ID, Touch ID or the passcode each time. After a no, nothing is made, shared or restored ([#143](https://github.com/roshanis/raavu/issues/143)).

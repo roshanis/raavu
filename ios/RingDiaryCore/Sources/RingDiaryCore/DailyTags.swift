@@ -83,6 +83,13 @@ public struct DayTagLog: Equatable, Sendable {
         (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil }
     }
 
+    /// What was tapped for `day`, by name, in the card's order: "Nothing to tag" too, and ids this build does not know as
+    /// they are. For the file of all days.
+    public func names(on day: String) -> [String] {
+        (isNothing(on: day) ? [Self.nothingLabel] : [])
+            + TagKind.allCases.filter { tags(on: day).contains($0) }.map(\.label) + unknownIDs(on: day)
+    }
+
     public func isNothing(on day: String) -> Bool {
         days[day]?.contains(Self.nothing) ?? false
     }

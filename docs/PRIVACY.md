@@ -85,6 +85,8 @@ Ring tab > Settings > Your doctor > Report for your doctor makes a PDF and a FHI
 
 **Share plain data** on the same page makes a JSON and a CSV file of the same days (one row per day, `docs/EXPORT.md`), never with a name, ring name, address or identifier. They too leave the phone only through the share sheet. If you give them to an online AI service, that service's own rules decide what it keeps.
 
+**All your days in one file** (Ring tab > Settings > Your data) makes a CSV file with a row for every day since the first: the same kind of numbers, the sleep stages, the scores, and the Daily tags and Morning check-ins you tapped, so it says more about you than the plain data above. It has no name, ring name, address or identifier, no single readings and no dreams. It is made after Face ID, Touch ID or the passcode, in the app's temporary folder, removed when the share sheet or the page closes, and leaves the phone only through the share sheet.
+
 ### The morning note on the iPhone
 
 The phone writes the morning note on Today from fixed rules, with no AI. Up to 0.5.2 a switch, "Word my note with Apple Intelligence", could have Apple's on-device model join the note's phrases into sentences. It was retired in 0.6.0: the switch is gone, the first start of 0.6.0 deletes its setting and the tries it kept from the app's settings, and Today shows the plain note.

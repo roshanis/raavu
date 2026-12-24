@@ -11,7 +11,7 @@ public enum SettingsLayout {
 
     /// The page's parts, in order.
     public enum Part: String, CaseIterable, Sendable {
-        case mornings, notifications, display, health, doctorReport
+        case mornings, notifications, display, health, allDays, doctorReport
         /// Import from the Mac's backups folder, the folder's name and "Choose the folder again".
         case yourMac
         /// This phone's own backups and Restore from a backup: for everyone.

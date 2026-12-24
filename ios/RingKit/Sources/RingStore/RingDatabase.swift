@@ -425,6 +425,16 @@ public final class RingDatabase {
         return out
     }
 
+    /// The first day with a reading or a night, or nil for none. Days before 2020 are a ring's clock that was never set:
+    /// no ring this app reads is that old.
+    public func firstDay() throws -> RingDay? {
+        let row = try connection.query("""
+            SELECT MIN(day) FROM (SELECT substr(MIN(ts), 1, 10) AS day FROM samples WHERE ts >= '2020-01-01' \
+            UNION ALL SELECT MIN(wake_day) FROM sleep_sessions WHERE wake_day >= '2020-01-01')
+            """).first
+        return row?[0].string.flatMap(RingDay.init(iso:))
+    }
+
     /// The longest sleep session that ended on `day`, with its stages, or nil.
     public func sleepForDay(_ day: RingDay) throws -> SleepSession? {
         guard let row = try connection.query("""

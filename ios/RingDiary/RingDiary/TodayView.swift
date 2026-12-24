@@ -1363,7 +1363,7 @@ private struct DailyTimelineCard: View {
 
 // MARK: - Morning check-in
 
-private enum MorningCheckInStore {
+enum MorningCheckInStore {
     static func url() throws -> URL {
         try RingFolder.file(MorningCheckInFile.name)
     }
