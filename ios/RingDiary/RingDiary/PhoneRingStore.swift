@@ -64,9 +64,8 @@ actor PhoneRingStore {
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
-    /// Which ring the phone has now, counted from 1 (`RingDatabase.batterySource`), so the battery card shows that ring
-    /// alone. `changed`: another ring was chosen, and the next sync gives it the next number. Set the same way.
-    nonisolated let batteryRing = OSAllocatedUnfairLock<(number: Int, changed: Bool)>(initialState: (1, false))
+    /// Which ring the phone has now, so the battery card shows that ring alone. Set the same way.
+    nonisolated let batteryRing = OSAllocatedUnfairLock(initialState: BatteryRing())
     static let batteryRingKey = "ringsync.battery-ring"
     static let ringChangedKey = "ringsync.ring-changed"
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
@@ -142,7 +141,8 @@ actor PhoneRingStore {
         guard !syncing else { return nil }
         syncing = true
         defer { syncing = false }
-        numberBatteryRing()
+        let ringNumber = numberBatteryRing()
+        history.batteryRing = ringNumber
         // The four reads that work during a sync see the data as it is now, never a sync half written.
         if let reader {
             readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
@@ -176,21 +176,31 @@ actor PhoneRingStore {
                                   setClock: PhoneRingStore.clockDue(now: Date()), rereadNight: rereadNight,
                                   trigger: trigger)
         }
-        return await engine.run(options)
+        let result = await engine.run(options)
+        if result.battery != nil { keepBatteryRing(ringNumber) }
+        return result
     }
 
-    /// Before a sync: the number its battery readings are stored with. After a change of ring it is a new one, higher than
-    /// any stored reading's (a restored backup can hold higher numbers than this phone gave).
-    private func numberBatteryRing() {
+    /// Before a sync: the number its battery readings are stored with. A new one after a change of ring is kept at once.
+    private func numberBatteryRing() -> Int {
         let stored = (try? history.database.latestBatteryRing()) ?? 1
-        history.batteryRing = batteryRing.withLock { ring in
-            ring.number = max(ring.number, stored)
-            if ring.changed {
-                ring = (ring.number + 1, false)
-                UserDefaults.standard.set(ring.number, forKey: Self.batteryRingKey)
-                UserDefaults.standard.removeObject(forKey: Self.ringChangedKey)
-            }
-            return ring.number
+        let now = Int(Date().timeIntervalSince1970)
+        let (number, isNew) = batteryRing.withLock { ring in
+            let isNew = ring.changed
+            return (ring.startSync(at: now, stored: stored), isNew)
+        }
+        if isNew {
+            UserDefaults.standard.set(number, forKey: Self.batteryRingKey)
+            UserDefaults.standard.removeObject(forKey: Self.ringChangedKey)
+        }
+        return number
+    }
+
+    /// After a sync that read the battery: a phone without a number of its own has one now.
+    private func keepBatteryRing(_ number: Int) {
+        batteryRing.withLock { $0.stored(number) }
+        if UserDefaults.standard.object(forKey: Self.batteryRingKey) == nil {
+            UserDefaults.standard.set(number, forKey: Self.batteryRingKey)
         }
     }
 
@@ -521,9 +531,8 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        // A ring that was just chosen has no reading yet, whatever is stored.
-        let ring = batteryRing.withLock { $0.changed ? Int.max : $0.number }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ring: ring))
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute,
+                                                               ring: batteryRing.withLock { $0 }))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }

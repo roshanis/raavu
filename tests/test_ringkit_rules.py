@@ -454,7 +454,10 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "RingClockZone(ringOffsetSeconds: memory.ringOffsetSeconds, phoneNow:" in zone
     assert "saveClockMemory" not in zone
     assert text.count("saveClockMemory(") == 2, "its definition and recordClockWrite"
-    assert "return await engine.run(options)\n" in text
+    # After the sync the app uses only whether it read the battery; the clock was kept by the callback.
+    assert ("        let result = await engine.run(options)\n"
+            "        if result.battery != nil { keepBatteryRing(ringNumber) }\n"
+            "        return result\n    }\n") in text
     assert 'static let clockDayKey = "ringsync.clock-set-day"' in text
     assert 'static let clockOffsetKey = "ringsync.clock-set-offset"' in text
     assert "let pin = UserDefaultsPinStore().load()" in text

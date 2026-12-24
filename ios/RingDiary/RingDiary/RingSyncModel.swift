@@ -729,9 +729,10 @@ final class RingSyncModel: ObservableObject {
     /// Tells the store which ring this is and whether it was just changed, so the battery card leaves out the ones before
     /// (never in sample mode).
     private func giveBatteryRing() {
-        let number = isDemo ? 1 : max(1, defaults.integer(forKey: PhoneRingStore.batteryRingKey))
-        let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)
-        store?.batteryRing.withLock { $0 = (number, changed) }
+        let ring = isDemo ? BatteryRing()
+            : BatteryRing(number: defaults.object(forKey: PhoneRingStore.batteryRingKey) as? Int,
+                          changed: defaults.bool(forKey: PhoneRingStore.ringChangedKey))
+        store?.batteryRing.withLock { $0 = ring }
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.
