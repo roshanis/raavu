@@ -29,7 +29,7 @@ public struct UsualComparison: Equatable, Sendable {
     /// What sets most of the days left out apart from this one.
     public private(set) var leftOut: String?
     /// The score would be at the usual if it had been worked out as some of those days were. Two points more today and a
-    /// lower usual can add up to "3 above" that way, so no difference is claimed.
+    /// lower usual can add up to "3 above" that way, so no difference is claimed, unless each way shows it by itself.
     public private(set) var couldBeTheYardstick = false
 
     public var standing: Standing {
@@ -58,7 +58,7 @@ public struct UsualComparison: Equatable, Sendable {
 
     private var yardstickNote: String {
         couldBeTheYardstick ? " Some of them were scored against fixed sleep hours or a fixed temperature swing. "
-            + "That alone could make the difference, so it counts as about your usual." : ""
+            + "That makes a small difference less certain, so this one counts as about your usual." : ""
     }
 
     func phrase(usual: String) -> String {
@@ -78,16 +78,27 @@ public struct UsualComparison: Equatable, Sendable {
         let usual = median(same.compactMap(\.score))
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
         if let basis, out.standing != .atUsual {
-            out.couldBeTheYardstick = same.contains { day in
+            let moved = same.contains { day in
                 guard let asThen = day.basis.flatMap(basis.score(as:)) else { return false }
                 return UsualComparison(usual: usual, delta: asThen - usual, days: 0).standing != out.standing
             }
+            out.couldBeTheYardstick = moved && !eachWayAgrees(out.standing, basis, same)
         }
         if let basis, same.count < earlier.count {
             out.scoredDays = earlier.count
             out.leftOut = differences(basis, earlier).first
         }
         return out
+    }
+
+    /// Whether each way the days of `same` were scored gives `standing` by itself: this score worked out that way, next
+    /// to the usual of only its own days, `minimumDays` of them. The change of yardstick can't be the reason then.
+    private static func eachWayAgrees(_ standing: Standing, _ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
+        Dictionary(grouping: same) { $0.basis.map { basis.own.intersection($0.own) } }.values.allSatisfy { days in
+            guard days.count >= minimumDays, let asThen = days[0].basis.flatMap(basis.score(as:)) else { return false }
+            let usual = median(days.compactMap(\.score))
+            return UsualComparison(usual: usual, delta: asThen - usual, days: days.count).standing == standing
+        }
     }
 
     /// The days of `earlier` that were scored alike; all of them when the basis is not known.

@@ -296,7 +296,7 @@ final class UsualComparisonTests: XCTestCase {
         let c = try compare(own(92, hours: 90, temperature: 92, neither: 90))
         XCTAssertEqual(c.standing, .atUsual)
         XCTAssertEqual([c.line, c.shortLine], ["Compared with you: about your usual", "about usual"])
-        XCTAssertTrue(c.detail.hasPrefix("Your usual is 89, ") && c.detail.hasSuffix("so it counts as about your usual."), c.detail)
+        XCTAssertTrue(c.detail.hasPrefix("Your usual is 89, ") && c.detail.hasSuffix("so this one counts as about your usual."), c.detail)
         XCTAssertEqual(AmbientLook.eveningRecap(steps: 6000, readiness: 92, usual: c)?.contains("about your usual"), true)
         // A larger difference holds either way, and one at the usual stays as it is.
         XCTAssertEqual(try compare(own(94, hours: 92, temperature: 94, neither: 92)).line, "Compared with you: 5 above your usual")
@@ -304,6 +304,37 @@ final class UsualComparisonTests: XCTestCase {
         // The same for a loss.
         XCTAssertEqual(try compare(own(86, hours: 88, temperature: 86, neither: 88)).standing, .atUsual)
         XCTAssertEqual(try compare(own(84, hours: 86, temperature: 84, neither: 86)).standing, .below)
+    }
+
+    /// Codex, round 6: when the days of each way of scoring show the same difference by themselves, it is said.
+    func testADifferenceEachWayShowsByItselfIsSaid() throws {
+        let fixed = ScoreBasis(parts: all), hours = ScoreBasis(parts: all, own: ["sleep_hours"])
+        func today(_ score: Int, neither: Int) -> ScoreBasis {
+            ScoreBasis(parts: all, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: score, []: neither])
+        }
+        func compare(_ now: ScoreBasis, _ rows: [(Int, ScoreBasis)]) throws -> UsualComparison {
+            let score = now.scoreWithOnly[["sleep_hours"]]
+            return try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: score, basis: now, points: days(rows)))
+        }
+        func rows(_ a: Int, _ n: Int, _ b: Int, _ m: Int) -> [(Int, ScoreBasis)] {
+            Array(repeating: (a, fixed), count: n) + Array(repeating: (b, hours), count: m)
+        }
+        let higher = today(92, neither: 91), lower = today(88, neither: 89)
+        for turned in [false, true] {
+            let up = rows(88, 7, 89, 8), down = rows(92, 7, 91, 8)
+            let c = try compare(higher, turned ? up.reversed() : up)
+            XCTAssertEqual([c.line, c.standing.rawValue], ["Compared with you: 3 above your usual", "above"])
+            XCTAssertFalse(c.detail.contains("less certain"), c.detail)
+            XCTAssertEqual(try compare(lower, turned ? down.reversed() : down).line, "Compared with you: 3 below your usual")
+        }
+        // Six days of one way are too few to show it, and one way at its own usual (2 points) doesn't show it.
+        XCTAssertEqual(try compare(higher, rows(88, 6, 89, 8)).standing, .atUsual)
+        XCTAssertEqual(try compare(higher, rows(89, 7, 89, 8)).standing, .atUsual)
+        // Days that don't count for the usual have no say, whatever they show.
+        let other = (60, ScoreBasis(parts: ["sleep"]))
+        XCTAssertEqual(try compare(higher, Array(repeating: other, count: 5) + rows(88, 7, 89, 8)).standing, .above)
+        // A difference of 2 keeps its number.
+        XCTAssertEqual(try compare(today(91, neither: 89), rows(88, 7, 89, 8)).line, "Compared with you: 2 above your usual")
     }
 
     /// A point of rounding on one morning must not change which days make the usual (Codex, day 22 to 24).
