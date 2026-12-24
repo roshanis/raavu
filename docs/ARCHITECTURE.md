@@ -1,5 +1,47 @@
 # Architecture
 
+## The code on one page
+
+Raavu is an iPhone app. It asks the ring for what it recorded, keeps every reply on the phone, and works out the scores there.
+
+**What happens in a sync, in order**
+
+| Step | In plain words | Where |
+|---|---|---|
+| 1. Ask | The app sends the ring a request, such as "last night's sleep". Only requests on a fixed list can leave the phone. | `RingSync` sends, `RingGuard` holds the list |
+| 2. Keep | Every reply is saved as it came, before anything reads it. | `RingIngest`, `RingStore` (the file `ring.db`) |
+| 3. Read | The bytes become heart rate, steps, sleep stages and temperature. | `RingDecode` |
+| 4. Score | Sleep, Readiness and Activity are worked out, next to your own earlier days. | `RingScores` |
+| 5. Show | Today, Trends and the Ring tab draw it. | `RingDiary` (the screens), `RingDiaryCore` (their words and rules) |
+
+**Where to look when you want to change something**
+
+| You want to change | Start in |
+|---|---|
+| The Today page | `TodayView.swift`, with its cards in `DashboardCards.swift` and the order of the day in `TodayMoment.swift` |
+| Trends | `TrendsScreen.swift` |
+| The Ring tab and Settings | `RingScreen.swift`, `SettingsPage.swift` |
+| How a score is worked out | `Scores.swift`, explained in [SCORES.md](SCORES.md) |
+| "Compared with you" | `UsualComparison.swift` |
+| When and how the phone syncs | `RingSyncModel.swift` (when), `SyncEngine.swift` (how) |
+| What Ask Raavu can answer | `AskQuestions.swift` (the questions), `AskRaavu.swift` and `AskCompare.swift` (the answers) |
+| The widget | `RingWidget`, drawn by `WidgetFaces.swift` |
+| Apple Health, backups, the doctor report, the file of all days | `RingHealth`, `PhoneBackup.swift`, `RingReport`, `AllDaysExport.swift` |
+| Deleting everything | `DeleteAll.swift` (what and in which order), `DeleteAllRun.swift` (doing it) |
+
+**The four parts of the repository**
+
+- `ios/RingKit`: the ring, the database and the scores. No screens, so it is tested on any computer.
+- `ios/RingDiaryCore`: the words and rules of the screens. No screens either, tested the same way.
+- `ios/RingDiary`: the app you see, and its widget. Built only on a Mac.
+- `reference`: the same reading and scoring in Python. The iPhone's results are checked against it. It also runs the spare sync on a Mac.
+
+**Three rules that hold everywhere.** The ring gets only requests on the list. Readings are added and never overwritten without keeping the old one. Nothing leaves the phone unless you send it. [PROMISES.md](PROMISES.md) has all of them, each with its test.
+
+The rest of this page has the details.
+
+## In more detail
+
 Raavu is a local-first native SwiftUI iPhone app for Colmi smart rings, paired with a Python reference copy and spare manual Mac sync that share one SQLite database format and are verified to match through cross-language golden tests.
 
 ## System overview
@@ -42,7 +84,7 @@ The iPhone app is the product and works without a Mac. The Python side is kept a
 1. **Raw replies first.** Both `ring_sync.py` (Python) and `RingIngestor` (Swift) write every raw Bluetooth reply into `raw_packets` before decoding it into `samples` and `sleep_sessions`. Running `--reparse` (or `RingHistory.reparse()`) rebuilds all derived rows offline whenever a decoder improves.
 2. **Allow-listed writes only.** Every outgoing GATT write passes through `ring_guard.py` (Python) or `RingGuard` (Swift). Writes outside the allow-list (history and battery reads, the clock, the logging settings, live heart rate) are refused; on the Mac every packet, sent or refused, is logged to `logs/ring-tx.log`.
 3. **Append-only during sync and import.** `store.py` and `RingDatabase` wrap syncs and imports in a no-delete guard (`withNoDeletes`) so raw replies and prior readings cannot be deleted accidentally.
-4. **No network requests in the iPhone app.** Automated tests verify that the iOS app makes no network requests. Data leaves the phone only through explicit, opt-in Apple OS boundaries: a user-chosen backups folder (such as iCloud Drive), Apple Health, or a manual iOS share sheet action (Report for your doctor / Share plain data).
+4. **No network requests in the iPhone app.** Automated tests verify that the iOS app makes no network requests. Data leaves the phone only through explicit, opt-in Apple OS boundaries: a user-chosen backups folder (such as iCloud Drive), Apple Health, or a manual iOS share sheet action (Report for your doctor / Share plain data / All your days in one file).
 5. **Single source of truth via golden files.** Python is the executable reference for packet decoding, database rules, history import, scores, body drift, dashboard day metrics, and plain morning-note wording. Swift modules mirror those rules and are checked against generated JSON fixtures on every CI run.
 6. **Protect human autonomy and psychological well-being.** Raavu must never exploit anxiety, create dependency, encourage compulsive checking or manipulate users into spending more time in the app.
 

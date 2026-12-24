@@ -1,6 +1,10 @@
 # Raavu iPhone app: design spec
 
-Status: ready to build, on branch `app-dashboard` at `acb1457`. It is one spec for one engineering pass.
+> **This is the plan of November 2026 for the first dashboard, kept as history.** The app has changed a lot since, and
+> names such as `DashboardStyle.swift` or `BatteryTile` in it are no longer in the code. For the app as it is, read
+> [IPHONE.md](IPHONE.md) and the first page of [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Status then: ready to build, on branch `app-dashboard` at `acb1457`. It is one spec for one engineering pass.
 Scope: the iPhone app in `ios/RingDiary/RingDiary/`, small wording changes in `ios/RingDiaryCore`, and matching
 colour and line tokens in `dashboard_template.html`.
 

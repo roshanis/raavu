@@ -11,15 +11,14 @@ All notable changes to this project are recorded in this file. The layout follow
 - **Before you go to bed.** The Tonight card in the evening opens a page where you pick a bedtime and see what your own Readiness mostly was after nights that began around it, with the nights listed and how often that range was right. It needs 30 scored nights and looks back only ([#85](https://github.com/roshanis/raavu/issues/85)).
 - **App lock.** Off until you turn it on in Ring tab > Settings > Display. Raavu then opens only after Face ID, Touch ID or your passcode, each time you come back to it, so you can lend someone your unlocked phone. Open sheets and the picture in the app switcher are covered, and the widget shows no scores ([#142](https://github.com/roshanis/raavu/issues/142)).
 - **Dream diary.** With Ring tab > Settings > Ask about dreams on, Today asks "What were you dreaming?" around your wake-up time. Write it down or record your voice. Trends > Dream diary shows each dream with that night's time asleep. A silent morning notification and the question at night are separate switches, and all three are off until you turn them on. Dreams and recordings stay on the iPhone, are part of no score, and are not in the backups.
-
 - **Four more questions in Ask Raavu.** How Readiness changed since yesterday and which parts moved it, whether you slept longer or walked more than the week before, and whether you slept longer after days with more steps. "Show the numbers" lists the days behind each answer. Weeks are compared weekday by weekday, from 4 weekdays on. Two mornings whose Readiness was not scored alike are not compared, and the answer says why. Apple Intelligence has no part in these answers and can't suggest these questions ([#151](https://github.com/roshanis/raavu/issues/151)).
-
 - **All your days in one file.** Ring tab > Settings > Your data makes one spreadsheet file with a row for every day since your first: sleep, night readings, steps, scores, Daily tags and Morning check-ins. What each column means is written in the file. Later versions keep its columns, so an old file keeps opening. It is made on the iPhone after Face ID, Touch ID or your passcode, and leaves it only when you share it ([docs/EXPORT.md](docs/EXPORT.md)).
 
 ### Changed
 
 - **Sharing and restoring ask who you are.** Share report, Share plain data and restoring a backup now ask for Face ID, Touch ID or the passcode each time. After a no, nothing is made, shared or restored ([#143](https://github.com/roshanis/raavu/issues/143)).
 - **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.
+- **The guides match the code.** `docs/ARCHITECTURE.md` starts with the whole code on one page, in plain words. The design plan of November 2026 says that it is history. A new test fails when a guide names a file or a piece of code that is gone.
 
 ### Removed
 
