@@ -4,7 +4,7 @@ import XCTest
 final class ReleaseNotesTests: XCTestCase {
     func testTheNotesShowOnlyInTheVersionTheyWereWrittenFor() {
         XCTAssertEqual(ReleaseNotes.shown(appVersion: ReleaseNotes.current.version), .current)
-        for other in ["0.6.1", "0.5.2", "0.6", "?", ""] {
+        for other in [ReleaseNotes.current.version + "1", "0.6.0", "0.5.2", "0.6", "?", ""] {
             XCTAssertNil(ReleaseNotes.shown(appVersion: other), other)
         }
     }
