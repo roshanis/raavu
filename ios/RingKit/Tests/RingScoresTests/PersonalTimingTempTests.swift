@@ -39,30 +39,54 @@ final class PersonalTimingTempTests: XCTestCase {
         XCTAssertEqual(Scores.sleepScore(shift.last, usualMidpoint: shiftMid).part("timing"), 100)
     }
 
-    /// A day knows which of the person's own yardsticks it used, and whether its Readiness hangs on them (Codex's cases on
-    /// PR 225). The scores themselves are what they were.
-    func testADayKnowsWhenItsReadinessHangsOnAnOwnYardstick() {
+    /// A day knows which of the person's own yardsticks it used, and its Readiness under each earlier way of scoring
+    /// (Codex's cases on PR 225). The scores themselves are what they were.
+    func testADayKnowsItsReadinessUnderEachEarlierWayOfScoring() {
         let day = RingDay(year: 2026, month: 3, day: 1)!
-        func scores(nights: Int = 14, bed: (Int, Int), today: (Int, Int, Int)? = nil, temps: [Double] = []) -> DailyScores {
+        func scores(nights: Int = 14, bed: (Int, Int), today: (Int, Int, Int)? = nil, temps: [Double?] = [],
+                    stages: (deep: Int, rem: Int)? = nil) -> DailyScores {
             Scores.daily(day: day) { d in
                 guard d >= day.adding(days: -nights)! else { return DayMetrics(date: d) }
                 let back = (0...nights).first { day.adding(days: -$0) == d }!
                 let night = back == 0 ? today ?? (bed.0, bed.1, 420) : (bed.0, bed.1, 420)
-                return DayMetrics(date: d, steps: 6000, restingHR: 60, hrvNight: 46, tempNight: temps.isEmpty ? 34.5 : temps[temps.count - 1 - back],
-                                  sleep: self.makeNight(day: d, bedHour: night.0, bedMinute: night.1, asleep: night.2, awake: 0))
+                var sleep = self.makeNight(day: d, bedHour: night.0, bedMinute: night.1, asleep: night.2, awake: 0)
+                if let stages {
+                    let start = sleep.start
+                    let light = night.2 - stages.deep - stages.rem
+                    sleep = SleepRecord(start: start, end: sleep.end, stages: [
+                        SleepStage(start: start, stage: "deep", minutes: stages.deep),
+                        SleepStage(start: start.adding(minutes: stages.deep)!, stage: "light", minutes: light),
+                        SleepStage(start: start.adding(minutes: stages.deep + light)!, stage: "rem", minutes: stages.rem),
+                    ])
+                }
+                return DayMetrics(date: d, steps: 6000, restingHR: 60, hrvNight: 46,
+                                  tempNight: temps.isEmpty ? 34.5 : temps[temps.count - 1 - back], sleep: sleep)
             }
         }
-        // 13 nights: still fixed. 14 nights of 03:30: the hours decide.
-        XCTAssertEqual(scores(nights: 13, bed: (3, 30)).ownYardsticks, [])
-        let late = scores(bed: (3, 30))
+        /// With both, the hours alone, the temperature alone, neither.
+        func under(_ s: DailyScores) -> [Int?] {
+            [[.sleepHours, .temperature], [.sleepHours], [.temperature], []].map { s.readinessWithOnly[$0] }
+        }
+        // 13 nights: still fixed. 14 nights of 04:30: the hours count.
+        let early = scores(nights: 13, bed: (4, 30))
+        XCTAssertEqual(early.ownYardsticks, [])
+        XCTAssertEqual(early.readinessWithOnly, [[]: early.readiness.score!])
+        let late = scores(bed: (4, 30))
         XCTAssertEqual(late.ownYardsticks, [.sleepHours, .temperature])
-        XCTAssertEqual(late.decisiveYardsticks, [.sleepHours])
-        // A few minutes past the fixed hours, or a night both would score the same: nothing hangs on it.
-        XCTAssertEqual(scores(bed: (0, 35), today: (1, 30, 300)).decisiveYardsticks, [])
-        XCTAssertEqual(scores(bed: (23, 30)).decisiveYardsticks, [])
+        XCTAssertEqual(late.readinessWithOnly[late.ownYardsticks], late.readiness.score)
+        XCTAssertEqual(late.readinessWithOnly[[.temperature]], late.readinessWithOnly[[]])
+        XCTAssertEqual([late.readinessWithOnly[[]], late.readiness.score], [90, 92])
+        // A few minutes past the fixed hours, or a night both would score the same.
+        for s in [scores(bed: (0, 35), today: (1, 30, 300)), scores(bed: (23, 30))] {
+            XCTAssertEqual(Set(s.readinessWithOnly.values), [s.readiness.score!])
+        }
         // An uneven temperature: the allowance grows from 0.2 to 0.38 degrees on day 15.
         let uneven = scores(bed: (23, 30), temps: [34.5, 34.9, 34.4, 34.1, 34.4, 34.6, 33.8, 34.9, 34.4, 34.0, 35.1, 35.0, 34.6, 34.5, 35.0])
-        XCTAssertEqual(uneven.decisiveYardsticks, [.temperature])
+        XCTAssertEqual(uneven.readinessWithOnly[[.sleepHours]], uneven.readinessWithOnly[[]])
+        XCTAssertLessThan(uneven.readinessWithOnly[[]]!, uneven.readiness.score! - 2)
+        // Both together can cancel out.
+        let warm = (0..<14).map { Optional($0 % 2 == 0 ? 34.6 : 34.4) } + [35.0]
+        XCTAssertEqual(under(scores(bed: (1, 0), today: (1, 25, 420), temps: warm, stages: (60, 80))), [85, 86, 84, 85])
     }
 
     func testCircularMidpointWrapsAcrossMidnight() {

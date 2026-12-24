@@ -75,9 +75,9 @@ public struct UsualComparison: Equatable, Sendable {
     }
 
     /// The days of `earlier` that were scored alike; all of them when the basis is not known.
-    static func like(_ basis: ScoreBasis?, _ earlier: [TrendScorePoint]) -> [TrendScorePoint] {
+    static func like(_ basis: ScoreBasis?, _ earlier: [TrendScorePoint], within points: Int = nearPoints) -> [TrendScorePoint] {
         guard let basis else { return earlier }
-        return earlier.filter { $0.basis.map(basis.fits) ?? false }
+        return earlier.filter { $0.basis.map { basis.fits($0, within: points) } ?? false }
     }
 
     /// The scored days of `day`'s window, nil when the date can't be read.
@@ -109,13 +109,13 @@ public struct UsualComparison: Equatable, Sendable {
         let same = like(basis, earlier)
         guard same.count < minimumDays else { return nil }
 
-        // A day that differs from the one before it may be the only one, so it isn't called learning.
+        // Which days are like this one depends on this score, so the count can go down too: it isn't called learning.
         let line: String
         if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.fits(last) {
             line = last.names == basis.names
                 ? "Not compared: scored in another way than before" : "Not compared: different readings counted this time"
         } else {
-            line = "Learning your usual: \(same.count) of \(minimumDays) days"
+            line = "Not compared yet: \(same.count) of \(minimumDays) days like this one"
         }
         let why = differences(basis, earlier).prefix(2) + ["That alone can move the score, so it is not compared with your usual."]
         return Unlike(line: line, detail: why.joined(separator: " "))
@@ -134,11 +134,12 @@ public struct UsualComparison: Equatable, Sendable {
             let against = ScoreBasis.isRange(now) ? "usual range" : "last 14 days"
             found.append((otherWay, "\(label) is scored against your \(against) now. It was scored another way"))
         }
-        for own in basis.decisive.sorted() {
-            let text = own == "sleep_hours"
-                ? "Previous night's times are scored against your own usual hours now. They were scored against fixed hours"
-                : "Skin temperature is scored against your own usual swing now. It was scored against a fixed one"
-            found.append((others.filter { !$0.own.contains(own) }.count, text))
+        for own in basis.ownThatMatter.sorted() {
+            let (part, text) = own == "sleep_hours"
+                ? ("sleep", "Previous night's times are scored against your own usual hours now. They were scored against fixed hours")
+                : ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")
+            // Only days on which the reading counted were scored against anything.
+            found.append((others.filter { $0.part(part) != nil && !$0.own.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }
             .map { "\($0.text) on \($0.days) of your last \(earlier.count) scored days." }

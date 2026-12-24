@@ -28,7 +28,7 @@ extension DailyScores {
                 (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name
             }),
             own: Set(ownYardsticks.map(\.rawValue)),
-            decisive: Set(decisiveYardsticks.map(\.rawValue)))
+            scoreWithOnly: Dictionary(uniqueKeysWithValues: readinessWithOnly.map { (Set($0.key.map(\.rawValue)), $0.value) }))
     }
 }
 

@@ -175,8 +175,9 @@ public struct DailyScores: Equatable, Sendable {
     /// The person's own yardsticks that are known by now and take the place of a fixed one. For comparing days; no
     /// score reads this.
     public var ownYardsticks: Set<OwnYardstick> = []
-    /// Those without which this day's Readiness would be another number.
-    public var decisiveYardsticks: Set<OwnYardstick> = []
+    /// This day's Readiness with only some of `ownYardsticks` in use and fixed ones for the rest, for each such set: what
+    /// an earlier day's way of scoring would have made of it. With all of them it is the score itself.
+    public var readinessWithOnly: [Set<OwnYardstick>: Int] = [:]
 
     public init(date: RingDay, metrics: DayMetrics, sleep: Score, activity: Score,
                 readiness: ReadinessScore, hypnogram: [SleepStage]) {
@@ -580,19 +581,16 @@ public enum Scores {
             date: m.date, metrics: m, sleep: sl, activity: activityScore(m),
             readiness: readiness(sleep: sl.score, tolerance: tTol), hypnogram: m.sleep?.stages ?? [])
 
-        // Which of the person's own yardsticks are in use, and whether this Readiness hangs on them.
+        // Which of the person's own yardsticks are in use, and this day's Readiness as an earlier day would have scored it.
         if usualMid != nil { out.ownYardsticks.insert(.sleepHours) }
         if older.prefix(tempRangeWindowDays).compactMap({ bodyValue($0.tempNight) }).count >= tempRangeMinNights {
             out.ownYardsticks.insert(.temperature)
         }
-        func without(_ gone: Set<OwnYardstick>) -> Int? {
-            readiness(sleep: gone.contains(.sleepHours) ? sleepScore(m.sleep).score : sl.score,
-                      tolerance: gone.contains(.temperature) ? tempTolDefault : tTol).score
-        }
-        out.decisiveYardsticks = out.ownYardsticks.filter { without([$0]) != out.readiness.score }
-        // Each alone may not show in a whole number, and both together may.
-        if out.decisiveYardsticks.isEmpty, out.ownYardsticks.count > 1, without(out.ownYardsticks) != out.readiness.score {
-            out.decisiveYardsticks = out.ownYardsticks
+        for only in [[], [.sleepHours], [.temperature], [.sleepHours, .temperature]] as [Set<OwnYardstick>]
+        where only.isSubset(of: out.ownYardsticks) {
+            out.readinessWithOnly[only] = readiness(
+                sleep: only.contains(.sleepHours) ? sl.score : sleepScore(m.sleep).score,
+                tolerance: only.contains(.temperature) ? tTol : tempTolDefault).score
         }
         return out
     }

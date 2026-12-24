@@ -162,20 +162,35 @@ public struct ScoreBasis: Equatable, Sendable {
     public var parts: Set<String>
     /// The person's own yardsticks in use that day ("sleep_hours", "temperature"), in place of fixed ones.
     public var own: Set<String>
-    /// Those without which the score would be another number.
-    public var decisive: Set<String>
+    /// The day's score with only some of `own` in use, for each such set (`DailyScores.readinessWithOnly`).
+    public var scoreWithOnly: [Set<String>: Int]
 
-    public init(parts: Set<String>, own: Set<String> = [], decisive: Set<String> = []) {
+    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:]) {
         self.parts = parts
         self.own = own
-        self.decisive = decisive
+        self.scoreWithOnly = scoreWithOnly
     }
 
-    /// Whether an earlier day can stand next to this one: the same parts, scored in the same way. A yardstick of the
-    /// person's own asks for days that had it too, but only where it changes this score, so nobody waits for a
-    /// change that did nothing.
-    public func fits(_ earlier: ScoreBasis) -> Bool {
-        parts == earlier.parts && decisive.isSubset(of: earlier.own)
+    /// Whether an earlier day can stand next to this one: the same parts, and scored in that day's way this score would
+    /// be the same, give or take `points`. So nobody waits for a change of yardstick that did next to nothing, and a
+    /// point of rounding doesn't change from one morning to the next which days are compared.
+    public func fits(_ earlier: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        parts == earlier.parts && moved(from: own, to: own.intersection(earlier.own)) <= points
+    }
+
+    /// How many points this score moves from one set of own yardsticks to another.
+    private func moved(from: Set<String>, to: Set<String>) -> Int {
+        guard let a = scoreWithOnly[from], let b = scoreWithOnly[to] else { return 0 }
+        return abs(a - b)
+    }
+
+    /// The own yardsticks that matter to this score: those that move it by more than `fits` lets pass, alone or, when
+    /// none does alone, together.
+    var ownThatMatter: Set<String> {
+        let alone = own.filter { one in
+            scoreWithOnly.keys.contains { $0.contains(one) && moved(from: $0, to: $0.subtracting([one])) > UsualComparison.nearPoints }
+        }
+        return alone.isEmpty && moved(from: own, to: []) > UsualComparison.nearPoints ? own : alone
     }
 
     private static let rangeSuffix = "/range"

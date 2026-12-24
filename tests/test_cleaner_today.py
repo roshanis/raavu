@@ -79,7 +79,7 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     # A part scored against the normal range is named so, on the page and in the trend rows alike.
     basis = _code(APP / "DashboardData.swift").split("var readinessBasis: ScoreBasis")[1][:800]
     assert "== ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name" in basis
-    assert "own: Set(ownYardsticks.map(" in basis and "decisive: Set(decisiveYardsticks.map(" in basis
+    assert "own: Set(ownYardsticks.map(" in basis and "scoreWithOnly: Dictionary(uniqueKeysWithValues: readinessWithOnly.map" in basis
     # The names the sentences look for are the scorer's.
     scorer = (HERE / "ios" / "RingKit" / "Sources" / "RingScores" / "Scores.swift").read_text()
     assert 'case sleepHours = "sleep_hours"' in scorer and 'own == "sleep_hours"' in USUAL
