@@ -1,5 +1,4 @@
 import Foundation
-import LocalAuthentication
 import RingDiaryCore
 import UIKit
 import UserNotifications
@@ -105,17 +104,7 @@ final class DeleteAllWorker: DeleteAllWork {
     /// Face ID, Touch ID or the passcode. A phone without a passcode has nothing to ask, so there the
     /// confirmation is enough; any other reason it can't ask means no.
     nonisolated func confirmed() async -> Bool {
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            return error?.code == LAError.passcodeNotSet.rawValue
-        }
-        return await withCheckedContinuation { done in
-            context.evaluatePolicy(.deviceOwnerAuthentication,
-                                   localizedReason: DeleteAllWording.unlockReason) { ok, _ in
-                done.resume(returning: ok)
-            }
-        }
+        await DeviceOwner.ask(DeleteAllWording.unlockReason).allowsAction
     }
 
     /// Up to 3 seconds for the app to be active again after the Face ID question.

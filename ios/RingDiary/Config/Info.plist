@@ -9,7 +9,7 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Raavu reads your ring's data over Bluetooth to work out your scores on this phone.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Raavu asks for Face ID before it deletes all your data.</string>
+	<string>Raavu asks for Face ID before it deletes, shares or restores your data, and before it opens if you turn on App lock.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Raavu doesn't read anything from Health.</string>
 	<key>NSHealthUpdateUsageDescription</key>

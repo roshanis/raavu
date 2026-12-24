@@ -148,9 +148,15 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
 
 def test_face_id_has_its_text_and_a_failed_question_means_no():
     info = plistlib.loads((IOS / "RingDiary" / "Config" / "Info.plist").read_bytes())
-    assert info["NSFaceIDUsageDescription"] == "Raavu asks for Face ID before it deletes all your data."
+    assert info["NSFaceIDUsageDescription"] == (
+        "Raavu asks for Face ID before it deletes, shares or restores your data, and before it opens if you turn on "
+        "App lock.")
     asked = _function(_code(APP / "DeleteAllRun.swift"), "nonisolated func confirmed() async -> Bool")
-    assert "return error?.code == LAError.passcodeNotSet.rawValue" in asked
+    assert "await DeviceOwner.ask(DeleteAllWording.unlockReason).allowsAction" in asked
+    # Only a phone without a passcode may go on without an answer (OwnerAnswer.allowsAction, AppLockTests).
+    owner = _function(_code(APP / "AppLock.swift"), "enum DeviceOwner")
+    assert "return error?.code == LAError.passcodeNotSet.rawValue ? .noPasscode : .refused" in owner
+    assert "ok ? .confirmed : .refused" in owner
 
 
 def test_the_page_says_what_happens_with_health():

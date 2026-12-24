@@ -727,7 +727,7 @@ def test_the_widget_reloads_once_after_a_launch():
     assert "private var widgetClock = WidgetClock(ClockText.style)" in model
     follow = _body(model, "func refreshWidgetClock(foreground: Bool)")
     assert (follow.index("guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }")
-            < follow.index("UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)")
+            < follow.index("let hidden = Self.widgetHidesReadings")
             < follow.index("let change = widgetClock.now(ClockText.style, hidden: hidden)")
             < follow.index("WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }")
             < follow.index("if change.changed { objectWillChange.send() }"))

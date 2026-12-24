@@ -8,9 +8,12 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - **Your tree ring** (the last card on Trends). Your nights as a slice of wood, up to a year of them: one ring for every night with sleep stages, wide for a longer night than your middle one, light for a morning with a Readiness above your middle score, with a knot where you tagged travel. The picture has no numbers, dates or names. It is drawn on the phone and leaves it only when you share it ([#88](https://github.com/roshanis/raavu/issues/88)).
 - **Correct the sleep times.** When the ring began a night while you were still awake, or ended it after you got up, the Last night card lets you pick a later start or an earlier end. Scores, averages and Apple Health then use your times. What the ring recorded is kept, and you can go back to it ([#76](https://github.com/roshanis/raavu/issues/76)).
+- **Before you go to bed.** The Tonight card in the evening opens a page where you pick a bedtime and see what your own Readiness mostly was after nights that began around it, with the nights listed and how often that range was right. It needs 30 scored nights and looks back only ([#85](https://github.com/roshanis/raavu/issues/85)).
+- **App lock.** Off until you turn it on in Ring tab > Settings > Display. Raavu then opens only after Face ID, Touch ID or your passcode, each time you come back to it, so you can lend someone your unlocked phone. Open sheets and the picture in the app switcher are covered, and the widget shows no scores ([#142](https://github.com/roshanis/raavu/issues/142)).
 
 ### Changed
 
+- **Sharing and restoring ask who you are.** Share report, Share plain data and restoring a backup now ask for Face ID, Touch ID or the passcode each time. After a no, nothing is made, shared or restored ([#143](https://github.com/roshanis/raavu/issues/143)).
 - **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.
 
 ### Removed

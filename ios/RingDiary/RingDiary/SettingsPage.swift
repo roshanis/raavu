@@ -69,7 +69,8 @@ struct SettingsPage: View {
                     Toggle("Privacy mode", isOn: $privacyMode)
                         .onChange(of: privacyMode) { _, _ in ring.privacyModeChanged() }
                         .settingNote(SettingsLayout.privacyNote)
-                    if privacyMode && ring.widgetMayShowOldScores {
+                    AppLockRow()
+                    if ring.widgetMayShowOldScores {
                         Label(WidgetWrite.oldScoresWarning, systemImage: "exclamationmark.triangle")
                             .font(DashFont.body)
                             .foregroundStyle(Status.fairInk)

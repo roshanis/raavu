@@ -445,7 +445,7 @@ final class RingSyncModel: ObservableObject {
     /// The app has sampled the phone clock on activation or on a later locale notification.
     func refreshWidgetClock(foreground: Bool) {
         guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }
-        let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
+        let hidden = Self.widgetHidesReadings
         let change = widgetClock.now(ClockText.style, hidden: hidden)
         WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }
         if change.changed { objectWillChange.send() }
@@ -1479,10 +1479,17 @@ final class RingSyncModel: ObservableObject {
     /// already holds: the last summary read that worked, whether a ring is chosen, the wake time, the last
     /// syncs and when the app stops opening. Before any read worked since launch, the entry this install wrote
     /// keeps its days and night end (`WidgetSnapshot.make`). Never in sample mode.
-    /// Called when Privacy mode is switched (Ring tab > Settings > Display), so the widget follows it at once (P2).
+    /// Called when Privacy mode or App lock is switched (Ring tab > Settings > Display), so the widget follows it at
+    /// once (P2).
     func privacyModeChanged() { publishWidget() }
 
-    /// Privacy mode is on but the widget's entry could neither be replaced nor removed
+    private static var widgetHidesReadings: Bool {
+        DisplayPreferences.widgetHidesReadings(
+            privacyMode: UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey),
+            appLock: UserDefaults.standard.bool(forKey: AppLockFlow.key))
+    }
+
+    /// Privacy mode or App lock is on but the widget's entry could neither be replaced nor removed
     /// (`WidgetWrite.widgetMayShowOldScores`): Settings shows a warning under the switch until a later
     /// publish confirms the hidden entry or the removal (P2).
     @Published private(set) var widgetMayShowOldScores = false
@@ -1491,7 +1498,7 @@ final class RingSyncModel: ObservableObject {
         guard !isDemo else { return }
         guard !DeleteAllRun.shared.blocksWork else { return }
         let snap = lastPhoneSnapshot
-        let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
+        let hidden = Self.widgetHidesReadings
         let outcome = WidgetPublisher.publish(WidgetSnapshot.make(
             summary: snap?.summary, todayReadinessNights: snap?.todayReadinessNights, nightEnd: snap?.night.end,
             read: snap != nil, ringChosen: pinStore.load() != nil, wakeMinute: wakeMinute, lastSync: lastSync?.at,
@@ -1630,6 +1637,12 @@ final class RingSyncModel: ObservableObject {
         isImporting = true
         restoreSummary = nil
         Task {
+            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
+            guard await DeviceOwner.ask(AppLockWording.restoreReason).allowsAction else {
+                restoreSummary = ImportSummary(title: AppLockWording.notRestored, lines: [])
+                isImporting = false
+                return
+            }
             var imported = false
             let copied = await SummaryModel.runBlockingIO {
                 MacBackupCopy.copyPickedBackup(url)

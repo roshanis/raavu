@@ -9,6 +9,8 @@ import SwiftUI
 struct RingDiaryApp: App {
     /// Ring tab > Settings > Delete all my data. While a deletion is not finished, nothing below is opened or started.
     @StateObject private var deletion = DeleteAllRun.shared
+    /// Ring tab > Settings > App lock. It reads only its own switch.
+    @ObservedObject private var lock = AppLock.shared
 
     init() {
         ClockText.followPhone()
@@ -21,16 +23,20 @@ struct RingDiaryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if deletion.state.hidesApp {
-                DeleteAllScreen(run: deletion)
-            } else {
-                // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
-                // deletion would take along.
-                AppWithData()
-                    .disabled(deletion.blocksWork)
-                    .accessibilityHidden(deletion.blocksWork)
-                    .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
+            Group {
+                if deletion.state.hidesApp {
+                    DeleteAllScreen(run: deletion)
+                } else {
+                    // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
+                    // deletion would take along.
+                    AppWithData()
+                        .disabled(deletion.blocksWork)
+                        .accessibilityHidden(deletion.blocksWork)
+                        .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
+                }
             }
+            .accessibilityHidden(lock.cover != .none)
+            .overlay { if lock.cover != .none { AppLockCover(lock: lock) } }
         }
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
             guard await !DeleteAllRun.shared.blocksWork else { return }

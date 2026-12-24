@@ -110,6 +110,9 @@ struct DoctorReportPage: View {
                     if report.writeFailed {
                         Text(DoctorReportWording.writeFailed).foregroundStyle(Status.fairInk)
                     }
+                    if report.notConfirmed {
+                        Text(AppLockWording.notShared).foregroundStyle(Status.fairInk)
+                    }
                     if privacyMode {
                         Text(DoctorReportWording.privacyFooter).foregroundStyle(Ink.secondary)
                     }
@@ -228,6 +231,7 @@ final class DoctorReportModel: ObservableObject {
     @Published private(set) var state: State = .loading
     @Published private(set) var making = false
     @Published private(set) var writeFailed = false
+    @Published private(set) var notConfirmed = false
     /// The two files while the share sheet is open.
     @Published private(set) var files: [URL]?
 
@@ -254,6 +258,7 @@ final class DoctorReportModel: ObservableObject {
         }
         state = .loading
         writeFailed = false
+        notConfirmed = false
         let window = ReportWindow(lastDay: Self.today(), length: length)
         loadTask = Task {
             do {
@@ -282,10 +287,16 @@ final class DoctorReportModel: ObservableObject {
         making = true
         Self.writing += 1
         writeFailed = false
+        notConfirmed = false
         let report = DoctorReport(window: shown.window, made: shown.made, name: name, days: shown.days)
         let id = ticket.start()
         let dir = DoctorReportFiles.folder(for: id)
         Task {
+            guard await ownerConfirms(shown, id: id) else {
+                making = false
+                Self.writing -= 1
+                return
+            }
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.write(report, into: dir) }.value
             making = false
             show(urls, id: id, dir: dir)
@@ -303,14 +314,29 @@ final class DoctorReportModel: ObservableObject {
         makingData = true
         Self.writing += 1
         writeFailed = false
+        notConfirmed = false
         let id = ticket.start()
         let dir = DoctorReportFiles.folder(for: id)
         Task {
+            guard await ownerConfirms(shown, id: id) else {
+                makingData = false
+                Self.writing -= 1
+                return
+            }
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.writeData(shown, into: dir) }.value
             makingData = false
             show(urls, id: id, dir: dir)
             Self.writing -= 1
         }
+    }
+
+    /// Face ID, Touch ID or the passcode, once for making and sharing, and only for the days on screen now: a page that
+    /// closed or shows other days makes nothing.
+    private func ownerConfirms(_ shown: DoctorReport, id: UUID) async -> Bool {
+        let result = await OwnerCheck.run(ask: { await DeviceOwner.ask(AppLockWording.shareReason) },
+                                          stillWanted: { self.ticket.isCurrent(id) && self.state == .ready(shown) })
+        notConfirmed = result == .notConfirmed
+        return result == .goAhead
     }
 
     /// Opens the share sheet with the files of request `id`, if it is still the current one; a stale request
