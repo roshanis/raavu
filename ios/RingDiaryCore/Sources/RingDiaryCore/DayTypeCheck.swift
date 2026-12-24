@@ -25,8 +25,10 @@ public struct DayTypeCheck: Equatable, Sendable {
     /// The nights of one kind of day on both sides.
     struct Nights: Equatable, Sendable {
         var tagged = 0, other = 0
-        /// How many pairs of like nights there are at most.
-        var pairs: Int { min(tagged, other) }
+        /// How many pairs of like nights there are at most. A single night on either side counts for none: it would
+        /// decide this kind of day alone.
+        var pairs: Int { min(tagged, other) < 2 ? 0 : min(tagged, other) }
+        var meet: Bool { tagged > 0 && other > 0 }
     }
 
     /// Fewer pairs of like nights than this are `tooFew`.
@@ -54,7 +56,8 @@ public struct DayTypeCheck: Equatable, Sendable {
             let b = other.filter { $0.weekend == weekend }.map(\.value)
             let nights = Nights(tagged: a.count, other: b.count)
             if weekend { check.weekends = nights } else { check.weekdays = nights }
-            guard !a.isEmpty, !b.isEmpty else { continue }
+            if nights.meet { check.verdict = .tooFew }
+            guard nights.pairs > 0 else { continue }
             let mean = WeekReview.mean(b)
             squares += b.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
             free += b.count - 1
@@ -62,16 +65,12 @@ public struct DayTypeCheck: Equatable, Sendable {
             sum += w * (WeekReview.mean(a) - mean)
             weight += w
         }
-        guard weight > 0 else { return check }
-        guard check.pairs >= minPairs, free > 0 else {
-            check.verdict = .tooFew
-            return check
-        }
+        guard check.pairs >= minPairs, free > 0 else { return check }
         let matched = (sum / weight).rounded()   // whole minutes or bpm, as the averages shown
         let limit = max(Double(floor), noiseFactor * (squares / Double(free) / weight).squareRoot())
         if abs(matched) < limit {
             check.verdict = .unclear
-        } else if (matched > 0) != (difference > 0) {
+        } else if difference != 0, (matched > 0) != (difference > 0) {
             check.verdict = .reversed
         } else {
             check.verdict = 2 * abs(matched) >= Double(abs(difference)) ? .holds : .unclear
@@ -82,7 +81,7 @@ public struct DayTypeCheck: Equatable, Sendable {
     /// Whether the two averages can be put next to each other at all.
     var canCompare: Bool { verdict != .tooFew && verdict != .noOverlap }
 
-    /// Only the kinds of day that both sides have.
+    /// Only the kinds of day that were compared.
     private var alike: String {
         if weekends.pairs == 0 { return "Among weekday nights alone, " }
         if weekdays.pairs == 0 { return "Among weekend nights alone, " }
@@ -91,7 +90,7 @@ public struct DayTypeCheck: Equatable, Sendable {
 
     /// "1 weekday night after and 19 others".
     private var counts: String {
-        [(weekdays, "weekday"), (weekends, "weekend")].filter { $0.0.pairs > 0 }.map { nights, kind in
+        [(weekdays, "weekday"), (weekends, "weekend")].filter { verdict == .tooFew ? $0.0.meet : $0.0.pairs > 0 }.map { nights, kind in
             "\(nights.tagged) \(kind) \(nights.tagged == 1 ? "night" : "nights") after and "
                 + "\(nights.other) \(nights.other == 1 ? "other" : "others")"
         }.joined(separator: ", ")

@@ -60,17 +60,26 @@ public struct UsualComparison: Equatable, Sendable {
     public static func compute(day: String, score: Int?, parts: Set<String>? = nil,
                                points: [TrendScorePoint]) -> UsualComparison? {
         guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
-        let alike = like(parts, earlier)
-        guard alike.count >= minimumDays else { return nil }
-        let usual = median(alike.compactMap(\.score))
-        return UsualComparison(usual: usual, delta: score - usual, days: alike.count,
-                               scoredDays: alike.count == earlier.count ? nil : earlier.count)
+        let same = like(parts, earlier)
+        guard same.count >= minimumDays else { return nil }
+        let usual = median(same.compactMap(\.score))
+        return UsualComparison(usual: usual, delta: score - usual, days: same.count,
+                               scoredDays: same.count == earlier.count ? nil : earlier.count)
     }
 
     /// The days of `earlier` that were scored from `parts`; all of them when the parts are not known.
     static func like(_ parts: Set<String>?, _ earlier: [TrendScorePoint]) -> [TrendScorePoint] {
         guard let parts else { return earlier }
-        return earlier.filter { $0.parts == parts }
+        return earlier.filter { $0.parts.map { alike($0, parts) } ?? false }
+    }
+
+    /// Whether two days counted the same parts in the same way. A night timed against fixed hours without losing points
+    /// is like one timed against the person's own, so nobody waits for a change that did nothing.
+    static func alike(_ a: Set<String>, _ b: Set<String>) -> Bool {
+        if a == b { return true }
+        let nights: Set<String> = ["sleep", fixedHours, fixedHoursLoss]
+        return a.subtracting(nights) == b.subtracting(nights) && a.isDisjoint(with: nights) == b.isDisjoint(with: nights)
+            && Set([a, b].flatMap { $0.intersection(nights) }) != ["sleep", fixedHoursLoss]
     }
 
     /// The scored days of `day`'s window, nil when the date can't be read.
@@ -85,7 +94,8 @@ public struct UsualComparison: Equatable, Sendable {
     /// Why a score is not put next to a usual: too few earlier days rest on the same parts.
     /// The weight of a missing part goes to the others, so the same night can score 88 with Sleep and 100
     /// without it, and that is no gain. Nor is it one when HRV and resting heart rate go from the 14 days before to
-    /// the normal range, which can score the same night 99 in place of 92.
+    /// the normal range, which can score the same night 99 in place of 92, or when a late night no longer loses points
+    /// for its times.
     public struct Unlike: Equatable, Sendable {
         /// In place of "Compared with you: ...".
         public let line: String
@@ -98,30 +108,29 @@ public struct UsualComparison: Equatable, Sendable {
     public static func unlike(day: String, parts: Set<String>?, points: [TrendScorePoint]) -> Unlike? {
         guard let parts, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
         else { return nil }
-        let alike = like(parts, earlier)
-        guard alike.count < minimumDays else { return nil }
+        let same = like(parts, earlier)
+        guard same.count < minimumDays else { return nil }
 
         // The parts that differ on the most days, two at most.
-        let names = Set(earlier.flatMap { $0.parts ?? [] }).union(parts).map(partName)
-        let differing = Set(names).sorted().flatMap { name -> [(days: Int, text: String)] in
-            let label = DashboardWording.partLabel(name), ranged = parts.contains(rangePart(name))
-            let counts = parts.contains(name) || ranged
-            var missing = 0, otherWay = 0
-            for day in earlier {
-                let its = day.parts ?? [], itsRanged = its.contains(rangePart(name))
-                if (its.contains(name) || itsRanged) != counts { missing += 1 } else if itsRanged != ranged { otherWay += 1 }
-            }
-            return [(missing, "\(label) \(counts ? "counts" : "doesn't count") in this score"),
-                    (otherWay, "\(label) is scored against your \(ranged ? "usual range" : "last 14 days") now")]
-        }.filter { $0.days > 0 }.sorted { $0.days > $1.days }.prefix(2)
-        let changes = differing.map { "\($0.text), unlike on \($0.days) of your last \(earlier.count) scored days." }
+        var differing: [(days: Int, text: String)] = []
+        for name in Set(earlier.flatMap { $0.parts ?? [] }.map(partName) + parts.map(partName)).sorted() {
+            let label = DashboardWording.partLabel(name), now = way(name, in: parts)
+            let theirs = earlier.map { way(name, in: $0.parts ?? []) }
+            let missing = theirs.filter { ($0 == nil) != (now == nil) }.count
+            differing.append((missing, "\(label) \(now == nil ? "doesn't count" : "counts") in this score"))
+            guard let now else { continue }
+            let otherWay = theirs.compactMap { $0 }.filter { !alike([$0], [now]) }.count
+            differing.append((otherWay, newWay(label, now)))
+        }
+        let changes = differing.filter { $0.days > 0 }.sorted { $0.days > $1.days }.prefix(2)
+            .map { "\($0.text), unlike on \($0.days) of your last \(earlier.count) scored days." }
         // A day that differs from the one before it may be the only one, so it isn't called learning.
         let line: String
-        if let last = earlier.max(by: { $0.iso < $1.iso }), last.parts != parts {
+        if let last = earlier.max(by: { $0.iso < $1.iso }), !alike(last.parts ?? [], parts) {
             line = Set((last.parts ?? []).map(partName)) == Set(parts.map(partName))
-                ? "Not compared: scored in another way than before" : "Not compared: other readings counted than before"
+                ? "Not compared: scored in another way than before" : "Not compared: different readings counted this time"
         } else {
-            line = "Learning your usual again: \(alike.count) of \(minimumDays) days"
+            line = "Learning your usual again: \(same.count) of \(minimumDays) days"
         }
         return Unlike(
             line: line,
@@ -131,10 +140,28 @@ public struct UsualComparison: Equatable, Sendable {
     /// How a part is named in `TrendScorePoint.parts` when it was scored against the normal range.
     public static func rangePart(_ name: String) -> String { name + rangeSuffix }
 
+    /// Last night in `TrendScorePoint.parts` when its times were scored against fixed hours, as before the person's own
+    /// usual hours are known: without a loss, and with one. The same late night loses nothing against the person's own.
+    public static let fixedHours = "sleep/fixed hours"
+    public static let fixedHoursLoss = "sleep/fixed hours, points lost"
+
     private static let rangeSuffix = "/range"
 
     private static func partName(_ part: String) -> String {
-        part.hasSuffix(rangeSuffix) ? String(part.dropLast(rangeSuffix.count)) : part
+        part.split(separator: "/").first.map(String.init) ?? part
+    }
+
+    /// How a part in `parts` was scored, when there is more than one way ("hrv/range"); nil when it didn't count.
+    private static func way(_ name: String, in parts: Set<String>) -> String? {
+        parts.first { partName($0) == name }
+    }
+
+    /// "HRV balance is scored against your usual range now".
+    private static func newWay(_ label: String, _ way: String) -> String {
+        if partName(way) == "sleep" {
+            return "\(label)'s times are scored against \(way != "sleep" ? "fixed hours" : "your own usual hours") now"
+        }
+        return "\(label) is scored against your \(way.hasSuffix(rangeSuffix) ? "usual range" : "last 14 days") now"
     }
 
     /// Whether the caller holds every day of `day`'s window. Today's page reads a fixed number of calendar

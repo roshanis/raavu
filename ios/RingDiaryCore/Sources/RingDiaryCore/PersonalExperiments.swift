@@ -432,7 +432,8 @@ public enum ExperimentEvaluator {
         let check = DayTypeCheck.of(difference: r.difference, tagged: tagged, other: other,
                                     floor: TagComparison.gapFloor(measure), noiseFactor: noiseFactor)
         r.likePairs = check.pairs
-        guard !check.canCompare || r.direction == .higher || r.direction == .lower else { return r }
+        // A small difference is said too when like days clearly turn it round.
+        guard r.direction == .higher || r.direction == .lower || !check.canCompare || check.verdict == .reversed else { return r }
         r.dayType = check
         if check.verdict != .holds { r.direction = .notClear }
         return r
@@ -522,6 +523,9 @@ public enum ExperimentEvaluator {
                 details.append("Resting heart rate averaged \(abs(hr.difference)) bpm higher (\(hr.taggedMean) vs \(hr.otherMean) bpm).")
             case .lower:
                 details.append("Resting heart rate averaged \(abs(hr.difference)) bpm lower (\(hr.taggedMean) vs \(hr.otherMean) bpm).")
+            }
+            if (hr.taggedNights, hr.otherNights) != (bed.taggedNights, bed.otherNights) {
+                details.append("It was read on \(hr.taggedNights) of the nights after and \(hr.otherNights) without.")
             }
             if let basis = hr.dayType?.basis { details.append(basis) }
         }

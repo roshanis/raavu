@@ -172,6 +172,9 @@ public struct DailyScores: Equatable, Sendable {
     public var readiness: ReadinessScore
     /// The night's stages, for the sleep chart.
     public var hypnogram: [SleepStage]
+    /// The night's times were scored against midnight to 04:00, because there is no usual midpoint yet
+    /// (`Scores.usualSleepMidpoint`). For comparing days; the score itself doesn't read it.
+    public var timedByFixedHours = false
 
     public init(date: RingDay, metrics: DayMetrics, sleep: Score, activity: Score,
                 readiness: ReadinessScore, hypnogram: [SleepStage]) {
@@ -559,11 +562,13 @@ public enum Scores {
         let tTol = tempTolerance(Array(older.prefix(tempRangeWindowDays)).map(\.tempNight))
         let sl = sleepScore(m.sleep, usualMidpoint: usualMid)
         let prev = used.first?.steps
-        return DailyScores(
+        var out = DailyScores(
             date: m.date, metrics: m, sleep: sl, activity: activityScore(m),
             readiness: readinessScore(today: m, baseline: baseline(used), sleep: sl.score, previousSteps: prev,
                                       ranges: ranges, tempTolerance: tTol),
             hypnogram: m.sleep?.stages ?? [])
+        out.timedByFixedHours = usualMid == nil
+        return out
     }
 
     /// `scores.kcal`: the ring's small calories to kcal, one decimal.

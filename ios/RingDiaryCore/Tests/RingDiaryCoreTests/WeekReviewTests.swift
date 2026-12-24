@@ -144,8 +144,16 @@ final class WeekReviewRuleTests: XCTestCase {
         for (odd, unlike) in [(100, false), (103, true)] {
             XCTAssertEqual(week { $0 < 3 ? (odd, night) : $0 < 7 ? (93, all) : (90, all) }.facts[.readiness]?.unlike, unlike)
         }
-        // About the same stays about the same.
+        // About the same needs like days too (Codex): 4 points lower hides behind two mornings without their sleep, and a
+        // week without any sleep has no like day at all.
         XCTAssertEqual(week { $0 == 0 ? (92, night) : (90, all) }.facts[.readiness]?.direction, .same)
+        XCTAssertEqual(week { $0 < 2 ? (100, night) : $0 < 7 ? (92, all) : (96, all) }.facts[.readiness]?.unlike, true)
+        XCTAssertEqual(week { $0 < 7 ? (100, night) : (99, all) }.facts[.readiness]?.unlike, true)
+        // 4 like days in the week and 14 before are enough, 3 or 13 are not.
+        for (n, m, unlike) in [(4, 14, false), (3, 15, true), (4, 13, true)] {
+            XCTAssertEqual(week { ($0 < 7 ? $0 < n : $0 < 7 + m) ? ($0 < 7 ? 97 : 90, all) : ($0 < 7 ? 97 : 90, night) }
+                .facts[.readiness]?.unlike, unlike, "\(n) \(m)")
+        }
     }
 
     func testScoreAverageRoundsHalfAwayFromZero() {

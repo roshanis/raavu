@@ -67,8 +67,7 @@ final class DayTypeCheckTests: XCTestCase {
             return Night(tagged: tagged, minutes: (weekend ? 600 : 420) - (tagged ? 60 : 0),
                          bpm: (weekend ? 70 : 50) - (tagged ? 6 : 0))
         }
-        // Daily tags' larger allowance for chance didn't name the time in bed before either.
-        XCTAssertEqual(s.tags.map(\.dayType?.verdict), [nil, .reversed])
+        XCTAssertEqual(s.tags.map(\.dayType?.verdict), [.reversed, .reversed])
         XCTAssertEqual(s.tags.map(\.direction), [.notClear, .notClear])
         XCTAssertEqual([s.experiment.inBed?.dayType?.verdict, s.experiment.restingHR?.dayType?.verdict], [.reversed, .reversed])
         for text in [TagComparison.sentence(s.tags[1]), s.experiment.summaryLine, s.experiment.detailNote] {
@@ -123,16 +122,16 @@ final class DayTypeCheckTests: XCTestCase {
             }
             return DayTypeCheck.of(difference: -80, tagged: readings(tagged, 390), other: readings(other, 470), floor: 20, noiseFactor: 2)
         }
-        for (tagged, other) in [((1, 8), (19, 0)), ((2, 7), (20, 0)), ((0, 7), (20, 1)), ((1, 7), (19, 1))] {
+        for (tagged, other) in [((1, 8), (19, 0)), ((2, 7), (20, 0)), ((0, 7), (20, 1)), ((1, 7), (19, 1)), ((2, 7), (18, 1))] {
             XCTAssertEqual(check(tagged, other).verdict, .tooFew, "\(tagged) \(other)")
         }
-        for (tagged, other) in [((3, 8), (19, 0)), ((0, 5), (20, 3)), ((2, 7), (18, 1)), ((8, 0), (8, 0))] {
+        for (tagged, other) in [((3, 8), (19, 0)), ((0, 5), (20, 3)), ((2, 7), (18, 2)), ((8, 0), (8, 0))] {
             XCTAssertEqual(check(tagged, other).verdict, .holds, "\(tagged) \(other)")
         }
         XCTAssertEqual(check((1, 7), (19, 1)).note, "Too few nights are from the same kind of day to compare fairly yet: "
                        + "1 weekday night after and 19 others, 7 weekend nights after and 1 other.")
         XCTAssertEqual(check((3, 8), (19, 0)).basis, "It also holds between like days: 3 weekday nights after and 19 others.")
-        XCTAssertNil(check((2, 7), (18, 1)).basis)
+        XCTAssertNil(check((2, 7), (18, 2)).basis)
         XCTAssertNil(check((8, 0), (8, 0)).basis, "every night is a weekday night")
         XCTAssertNil(check((1, 8), (19, 0)).basis)
     }
@@ -198,6 +197,43 @@ final class DayTypeCheckTests: XCTestCase {
         let s = try screens { weekend, n in Night(tagged: weekend, minutes: 450 + n % 2, bpm: 60) }
         XCTAssertEqual(s.tags.map(\.dayType?.verdict), [.noOverlap, .noOverlap])
         XCTAssertFalse(s.experiment.summaryLine.contains("about the same"), s.experiment.summaryLine)
+    }
+
+    /// Codex, PR 225: 30 minutes less on both kinds of day, and 21 more over all nights.
+    func testASmallDifferenceThatTurnsRoundIsSaid() throws {
+        let s = try screens { weekend, n in
+            if weekend { return Night(tagged: n <= 6, minutes: n <= 6 ? 510 : 540, bpm: 60) }
+            return Night(tagged: n <= 5, minutes: n <= 5 ? 390 : 420, bpm: 60)
+        }
+        XCTAssertEqual(s.experiment.inBed?.difference, 21)
+        XCTAssertEqual(s.experiment.inBed?.dayType?.verdict, .reversed)
+        XCTAssertFalse(s.experiment.summaryLine.contains("longer"), s.experiment.summaryLine)
+        XCTAssertEqual(s.experiment.confidence, .moderate)
+    }
+
+    /// Codex, PR 225: the weekdays show nothing, and one weekend night without a late meal would decide the tip.
+    func testOneNightDecidesNothing() throws {
+        for lone in [500, 420] {
+            let s = try screens({ weekend, n in
+                if weekend { return Night(tagged: n <= 7, minutes: n <= 7 ? 420 : lone, bpm: 60) }
+                return Night(tagged: n <= 2, minutes: n % 2 == 0 ? 460 : 480, bpm: 60)
+            }, tag: .lateMeal)
+            XCTAssertEqual(s.experiment.inBed?.dayType?.verdict, .tooFew)
+            XCTAssertFalse(s.ask.lines.contains { $0.contains("After days you tagged") }, "\(s.ask.lines)")
+        }
+    }
+
+    /// Six pairs of like nights are not a clear sample, for either reading.
+    func testAClearSampleNeedsSevenPairsForBoth() throws {
+        for (minutes, bpm, clear) in [(7, 7, true), (6, 6, false), (7, 6, false)] {
+            let s = try screens { weekend, n in
+                guard !weekend, n <= 7 + minutes else { return nil }
+                return Night(tagged: n <= 7, minutes: 450, bpm: n <= 7 + bpm ? 60 : nil)
+            }
+            XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [minutes, bpm])
+            XCTAssertEqual(s.experiment.confidence, clear ? .clear : .moderate)
+            XCTAssertEqual(s.experiment.detailNote.contains("It was read on 7 of the nights after and 6 without."), minutes != bpm)
+        }
     }
 
     /// Weekday nights that nothing is compared with don't widen the allowance for chance (Free Milk, PR 225).

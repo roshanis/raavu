@@ -365,7 +365,8 @@ public enum TagComparison {
         guard var c = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
         let check = DayTypeCheck.of(difference: c.tagged - c.other, tagged: tagged, other: other,
                                     floor: gapFloor(measure), noiseFactor: noiseFactor)
-        guard !check.canCompare || c.direction == .higher || c.direction == .lower else { return c }
+        // A small difference is said too when like days clearly turn it round.
+        guard c.direction == .higher || c.direction == .lower || !check.canCompare || check.verdict == .reversed else { return c }
         c.dayType = check
         if check.verdict != .holds { c.direction = .notClear }
         return c

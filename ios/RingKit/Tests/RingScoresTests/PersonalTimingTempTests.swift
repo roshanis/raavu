@@ -39,6 +39,19 @@ final class PersonalTimingTempTests: XCTestCase {
         XCTAssertEqual(Scores.sleepScore(shift.last, usualMidpoint: shiftMid).part("timing"), 100)
     }
 
+    /// The day says how its night was timed, so that days are compared fairly; the score is what it was.
+    func testADayKnowsItsNightWasTimedByFixedHours() {
+        let day = RingDay(year: 2026, month: 3, day: 1)!
+        for (nights, fixed) in [(13, true), (14, false)] {
+            let r = Scores.daily(day: day) { d in
+                guard d >= day.adding(days: -nights)! else { return DayMetrics(date: d) }
+                return DayMetrics(date: d, sleep: self.makeNight(day: d, bedHour: 3, bedMinute: 30, asleep: 400))
+            }
+            XCTAssertEqual(r.timedByFixedHours, fixed, "\(nights)")
+            XCTAssertEqual(r.sleep.part("timing") == 100, !fixed, "\(nights)")
+        }
+    }
+
     func testCircularMidpointWrapsAcrossMidnight() {
         let start = RingDay(year: 2026, month: 2, day: 1)!
         let nights = (0..<16).map { i -> SleepRecord in

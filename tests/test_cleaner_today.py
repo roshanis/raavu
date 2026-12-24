@@ -77,11 +77,13 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     parts = _body(HERO, "func parts(for s: HeroScore)")
     assert 's.title == "Readiness" ? leadBlock?.counted : nil' in parts and "trends" not in parts
     # A part scored against the normal range is named so, on the page and in the trend rows alike.
-    counted = _code(APP / "DashboardData.swift").split("var countedParts: Set<String>")[1][:400]
-    assert "== ContributorMethod.normalRange ? UsualComparison.rangePart($0.name) : $0.name" in counted
+    counted = _code(APP / "DashboardData.swift").split("var readinessParts: Set<String>")[1][:800]
+    assert "== ContributorMethod.normalRange { return UsualComparison.rangePart(part.name) }" in counted
+    assert 'guard part.name == "sleep", timedByFixedHours else { return part.name }' in counted
+    assert "return timing < 100 ? UsualComparison.fixedHoursLoss : UsualComparison.fixedHours" in counted
     assert 'parts: s.title == "Readiness" ? d.readinessParts : nil' in _body(HERO, "func points(for s: HeroScore)")
-    assert "readinessParts = d.scores.readiness.countedParts" in _code(APP / "DashboardData.swift")
-    assert "counted: s.readiness.countedParts" in _code(APP / "DashboardData.swift")
+    assert "readinessParts = d.scores.readinessParts" in _code(APP / "DashboardData.swift")
+    assert "counted: s.readinessParts" in _code(APP / "DashboardData.swift")
     assert "notCompared: unlike(for: lead)?.detail" in _body(HERO, "var leadPoints: ScorePointsRequest?")
     assert "?? request.notCompared" in _code(APP / "ScorePointsSheet.swift")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")
