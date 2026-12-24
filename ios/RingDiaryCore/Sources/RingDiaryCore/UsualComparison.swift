@@ -115,7 +115,7 @@ public struct UsualComparison: Equatable, Sendable {
             line = last.names == basis.names
                 ? "Not compared: scored in another way than before" : "Not compared: different readings counted this time"
         } else {
-            line = "Learning your usual again: \(same.count) of \(minimumDays) days"
+            line = "Learning your usual: \(same.count) of \(minimumDays) days"
         }
         let why = differences(basis, earlier).prefix(2) + ["That alone can move the score, so it is not compared with your usual."]
         return Unlike(line: line, detail: why.joined(separator: " "))

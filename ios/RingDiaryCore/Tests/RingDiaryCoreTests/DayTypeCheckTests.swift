@@ -71,7 +71,7 @@ final class DayTypeCheckTests: XCTestCase {
         XCTAssertEqual(s.tags.map(\.direction), [.notClear, .notClear])
         XCTAssertEqual([s.experiment.inBed?.dayType?.verdict, s.experiment.restingHR?.dayType?.verdict], [.reversed, .reversed])
         for text in [TagComparison.sentence(s.tags[1]), s.experiment.summaryLine, s.experiment.detailNote] {
-            XCTAssertTrue(text.contains("goes the other way"), text)
+            XCTAssertTrue(text.contains("it looks different"), text)
             XCTAssertFalse(text.contains("no clear difference"), text)
         }
         XCTAssertTrue(s.experiment.detailNote.hasSuffix(ExperimentEvaluator.caveat))

@@ -101,7 +101,7 @@ public struct DayTypeCheck: Equatable, Sendable {
         switch verdict {
         case .holds: return nil
         case .unclear: return alike + "no clear difference is left."
-        case .reversed: return alike + "the difference goes the other way, so the gap may come from the day of the week."
+        case .reversed: return alike + "it looks different, so the day of the week may play a part."
         case .tooFew: return "Too few nights are from the same kind of day to compare fairly yet: \(counts)."
         case .noOverlap:
             return "One side has only weekday nights and the other only weekend nights, so they can't be compared fairly yet."
