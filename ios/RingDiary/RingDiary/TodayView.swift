@@ -313,11 +313,14 @@ struct TodayView: View {
             : (DayTagStore.read().shownLog ?? DayTagLog())
         AskSheet(nights: trends.map {
                     AskNight(day: $0.iso, asleepMinutes: $0.asleepMinutes, inBedMinutes: $0.nightMinutes,
-                             bedtimeMinute: $0.bedtimeMinute, wakeMinute: $0.wakeMinute, restingHR: $0.restingHR)
+                             bedtimeMinute: $0.bedtimeMinute, wakeMinute: $0.wakeMinute, restingHR: $0.restingHR,
+                             steps: AskRaavu.wholeDaySteps($0.steps, day: $0.iso, readAt: ring.stepsAsOf),
+                             readiness: $0.askReadiness)
                  },
                  tags: tags, today: DashboardDates.wallDay(now) ?? dash.index?.today ?? "",
                  lastNightIn: ring.lastNightIn(at: now),
-                 demoDeclined: model.isDemo && model.demoScreen == "ask-declined")
+                 demoDeclined: model.isDemo && model.demoScreen == "ask-declined",
+                 demoQuery: model.isDemo && model.demoScreen == "ask-numbers" ? AskQuery(topic: .stepsSleep) : nil)
     }
 
     // MARK: this phone
@@ -850,7 +853,7 @@ struct TodayView: View {
 
     /// Sample mode only: scroll to one part of Today for a screenshot.
     func demoScroll(_ proxy: ScrollViewProxy) async {
-        if model.isDemo, model.demoScreen == "ask" || model.demoScreen == "ask-declined" {
+        if model.isDemo, ["ask", "ask-declined", "ask-numbers"].contains(model.demoScreen) {
             for _ in 0..<30 where dash.index == nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }

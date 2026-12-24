@@ -15,7 +15,7 @@ final class AskRibbonChaosTests: XCTestCase {
 
     static let locales = ["en_GB", "en_US", "fr_FR", "ja_JP", "ml_IN"].map(Locale.init(identifier:))
     static let queries: [AskQuery] = AskPeriod.allCases.map(AskQuery.sleep) + TagKind.allCases.map(AskQuery.tag)
-        + [.improveSleep]
+        + [.improveSleep] + AskTopic.comparisons.map { AskQuery(topic: $0) }
 
     // MARK: C10 Ask Raavu's facts
 
@@ -118,7 +118,7 @@ final class AskRibbonChaosTests: XCTestCase {
 
     static func problems(_ facts: AskFacts, query: AskQuery) -> [String] {
         var out: [String] = []
-        let text = facts.plain.replacingOccurrences(of: Wording.unitGap, with: " ")
+        let text = ([facts.plain] + facts.numbers).joined(separator: " ").replacingOccurrences(of: Wording.unitGap, with: " ")
         if facts.title.isEmpty { out.append("no title") }
         if facts.lines.isEmpty || facts.lines.count > 6 { out.append("\(facts.lines.count) lines") }
         if facts.lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).isEmpty }) { out.append("an empty line") }
@@ -177,9 +177,24 @@ final class AskRibbonChaosTests: XCTestCase {
             let day = rng.next() % 30 == 0 ? "not-a-day" : (IsoDay.iso(d) ?? "")
             out.append(AskNight(day: day, asleepMinutes: maybe(asleep), inBedMinutes: maybe(inBed),
                                 bedtimeMinute: maybe(bed), wakeMinute: maybe(wake),
-                                restingHR: rng.next() % 5 == 0 ? nil : 45 + Double(rng.next() % 30)))
+                                restingHR: rng.next() % 5 == 0 ? nil : 45 + Double(rng.next() % 30),
+                                steps: maybe(Int(rng.next() % 30_000) - 200), readiness: readiness(&rng)))
         }
         return out
+    }
+
+    /// Readiness from some of its parts, scored one way or another; now and then none.
+    static func readiness(_ rng: inout Rng) -> AskReadiness? {
+        var parts: [(name: String, value: Int)] = []
+        for name in ["resting_hr", "hrv", "temperature", "sleep"] where rng.next() % 8 != 0 {
+            parts.append((name, Int(rng.next() % 101)))
+        }
+        let own: Set<String> = rng.next() % 3 == 0 ? ["sleep_hours"] : []
+        let score = Int(rng.next() % 101)
+        return ScorePoints.compute(score: score, parts: parts).map {
+            AskReadiness(points: $0, basis: ScoreBasis(parts: Set(parts.map(\.name)), own: own,
+                                                      scoreWithOnly: own.isEmpty ? [:] : [own: score, []: Int(rng.next() % 101)]))
+        }
     }
 
     static func tags(today: String, rng: inout Rng) -> DayTagLog {

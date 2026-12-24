@@ -12,6 +12,8 @@ All notable changes to this project are recorded in this file. The layout follow
 - **App lock.** Off until you turn it on in Ring tab > Settings > Display. Raavu then opens only after Face ID, Touch ID or your passcode, each time you come back to it, so you can lend someone your unlocked phone. Open sheets and the picture in the app switcher are covered, and the widget shows no scores ([#142](https://github.com/roshanis/raavu/issues/142)).
 - **Dream diary.** With Ring tab > Settings > Ask about dreams on, Today asks "What were you dreaming?" around your wake-up time. Write it down or record your voice. Trends > Dream diary shows each dream with that night's time asleep. A silent morning notification and the question at night are separate switches, and all three are off until you turn them on. Dreams and recordings stay on the iPhone, are part of no score, and are not in the backups.
 
+- **Four more questions in Ask Raavu.** How Readiness changed since yesterday and which parts moved it, whether you slept longer or walked more than the week before, and whether you slept longer after days with more steps. "Show the numbers" lists the days behind each answer. Weeks are compared weekday by weekday, from 4 weekdays on. Two mornings whose Readiness was not scored alike are not compared, and the answer says why. Apple Intelligence has no part in these answers and can't suggest these questions ([#151](https://github.com/roshanis/raavu/issues/151)).
+
 ### Changed
 
 - **Sharing and restoring ask who you are.** Share report, Share plain data and restoring a backup now ask for Face ID, Touch ID or the passcode each time. After a no, nothing is made, shared or restored ([#143](https://github.com/roshanis/raavu/issues/143)).

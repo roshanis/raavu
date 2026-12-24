@@ -265,6 +265,8 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let readiness: Int?
     /// What Readiness rests on (`DailyScores.readinessBasis`).
     let readinessBasis: ScoreBasis
+    /// Readiness by its parts, for Ask Raavu.
+    let askReadiness: AskReadiness?
     var activity: Int?
     let restingHR: Double?
     let hrv: Double?
@@ -290,6 +292,9 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
         readinessBasis = d.scores.readinessBasis
+        askReadiness = ScorePoints.compute(score: d.scores.readiness.score,
+                                           parts: d.scores.readiness.parts.map { (name: $0.name, value: $0.value) })
+            .map { AskReadiness(points: $0, basis: d.scores.readinessBasis) }
         activity = d.scores.activity.score
         restingHR = m.restingHR
         hrv = m.hrvNight

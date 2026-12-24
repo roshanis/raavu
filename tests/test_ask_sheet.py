@@ -71,5 +71,19 @@ def test_question_buttons_share_one_look_and_are_pictured_at_the_largest_text():
     assert "question: AskQuestions.sampleOffTheList, suggestion: .tag(.lateCaffeine)" in staged   # tested in Swift: it could really get a suggestion
     today = (APP / "TodayView.swift").read_text()
     opens = today[today.index("func demoScroll("):today.index("guard model.isDemo, let screen = model.demoScreen,")]
-    assert 'model.demoScreen == "ask" || model.demoScreen == "ask-declined"' in opens and "asking = true" in opens
+    assert '["ask", "ask-declined", "ask-numbers"].contains(model.demoScreen)' in opens and "asking = true" in opens
     assert 'demoDeclined: model.isDemo && model.demoScreen == "ask-declined"' in today
+
+
+def test_a_comparison_shows_its_numbers_and_gets_whole_days_only():
+    """Issue 151: the figures behind an answer open under it, and a day still going on never counts as a day's steps."""
+    sheet = (APP / "AskSheet.swift").read_text()
+    assert "if !facts.numbers.isEmpty {" in sheet and "DisclosureGroup(AskTexts.showNumbers, isExpanded: $numbersOpen)" in sheet
+    # Folded again for each new question, which also comes into view.
+    asked = sheet[sheet.index("private func ask(_ question"):]
+    assert "numbersOpen = false" in asked[:asked.index("job = Task")]
+    assert '.id("answer")' in sheet and 'proxy.scrollTo("answer", anchor: .top)' in sheet
+    today = (APP / "TodayView.swift").read_text()
+    assert "steps: AskRaavu.wholeDaySteps($0.steps, day: $0.iso, readAt: ring.stepsAsOf)," in today
+    data = (APP / "DashboardData.swift").read_text()
+    assert ".map { AskReadiness(points: $0, basis: d.scores.readinessBasis) }" in data

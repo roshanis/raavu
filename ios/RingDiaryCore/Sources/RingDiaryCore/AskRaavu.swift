@@ -16,6 +16,17 @@ public enum AskTopic: String, CaseIterable, Sendable {
     case tag
     /// What stands out in the person's own nights, each with one fixed tip.
     case improveSleep = "improve_sleep"
+    /// Today's Readiness next to yesterday's, by its parts (`AskCompare.swift`, as the three below).
+    case readiness = "readiness_since_yesterday"
+    /// The last seven nights next to the same weekdays a week earlier.
+    case sleepWeek = "sleep_week_before"
+    /// The last seven whole days of steps next to the same weekdays a week earlier.
+    case stepsWeek = "steps_week_before"
+    /// The nights after days with more steps next to those after days with fewer.
+    case stepsSleep = "sleep_after_steps"
+
+    /// The four questions that put days next to days. Apple Intelligence is never asked about them, so it can't suggest one.
+    public static let comparisons: [AskTopic] = [.readiness, .sleepWeek, .stepsWeek, .stepsSleep]
 }
 
 /// The nights a sleep question covers. Weeks start on Monday, and the answer always names its dates.
@@ -48,7 +59,7 @@ public struct AskQuery: Equatable, Sendable {
         switch topic {
         case .sleep: return "sleep " + (period ?? .last7Days).rawValue
         case .tag: return "tag " + (tag ?? .travel).rawValue
-        case .improveSleep: return topic.rawValue
+        case .improveSleep, .readiness, .sleepWeek, .stepsWeek, .stepsSleep: return topic.rawValue
         }
     }
 }
@@ -64,15 +75,20 @@ public struct AskNight: Equatable, Sendable {
     public var bedtimeMinute: Int?
     public var wakeMinute: Int?
     public var restingHR: Double?
+    /// The steps of `day` itself, once the whole day is counted (`AskRaavu.wholeDaySteps`).
+    public var steps: Int?
+    public var readiness: AskReadiness?
 
     public init(day: String, asleepMinutes: Int?, inBedMinutes: Int?, bedtimeMinute: Int?, wakeMinute: Int?,
-                restingHR: Double?) {
+                restingHR: Double?, steps: Int? = nil, readiness: AskReadiness? = nil) {
         self.day = day
         self.asleepMinutes = asleepMinutes
         self.inBedMinutes = inBedMinutes
         self.bedtimeMinute = bedtimeMinute
         self.wakeMinute = wakeMinute
         self.restingHR = restingHR
+        self.steps = steps
+        self.readiness = readiness
     }
 }
 
@@ -81,10 +97,13 @@ public struct AskNight: Equatable, Sendable {
 public struct AskFacts: Equatable, Sendable {
     public var title: String
     public var lines: [String]
+    /// The figures behind the lines, a line each, for "Show the numbers". Empty when the lines have them all.
+    public var numbers: [String]
 
-    public init(title: String, lines: [String]) {
+    public init(title: String, lines: [String], numbers: [String] = []) {
         self.title = title
         self.lines = lines
+        self.numbers = numbers
     }
 
     public var plain: String { lines.joined(separator: " ") }
@@ -93,8 +112,13 @@ public struct AskFacts: Equatable, Sendable {
 public enum AskRaavu {
     // MARK: the ready questions
 
-    /// The questions on the screen, in order: the owner's first four (2026-12-16).
+    /// The questions on the screen, in order: the four that compare days (issue 151), then the owner's first four
+    /// (2026-12-16).
     public static let readyQuestions: [(question: String, query: AskQuery)] = [
+        ("How has my Readiness changed since yesterday?", AskQuery(topic: .readiness)),
+        ("Did I sleep longer than the week before?", AskQuery(topic: .sleepWeek)),
+        ("Did I walk more than the week before?", AskQuery(topic: .stepsWeek)),
+        ("Did I sleep longer after days with more steps?", AskQuery(topic: .stepsSleep)),
         ("How was my sleep last week?", .sleep(.lastWeek)),
         ("Does travel change my sleep?", .tag(.travel)),
         ("Does alcohol change my sleep?", .tag(.alcohol)),
@@ -209,6 +233,14 @@ public enum AskRaavu {
     /// The facts that answer `query` from `nights` (the trend days) and `tags`.
     public static func facts(for query: AskQuery, nights: [AskNight], tags: DayTagLog, today: String,
                              lastNightIn: Bool, locale: Locale = .current) -> AskFacts {
+        // The comparisons get every day: a damaged night leaves `usable`, and its day keeps its steps and Readiness.
+        switch query.topic {
+        case .readiness: return readinessFacts(nights: nights, today: today, lastNightIn: lastNightIn, locale: locale)
+        case .sleepWeek: return sleepWeekFacts(nights: nights, today: today, lastNightIn: lastNightIn, locale: locale)
+        case .stepsWeek: return stepsWeekFacts(nights: nights, today: today, locale: locale)
+        case .stepsSleep: return stepsSleepFacts(nights: nights, today: today, lastNightIn: lastNightIn, locale: locale)
+        case .sleep, .tag, .improveSleep: break
+        }
         let nights = consistent(nights)
         switch query.topic {
         case .sleep:
@@ -218,6 +250,8 @@ public enum AskRaavu {
             return tagFacts(query.tag ?? .travel, nights: nights, tags: tags, today: today, lastNightIn: lastNightIn)
         case .improveSleep:
             return improveFacts(nights: nights, tags: tags, today: today, lastNightIn: lastNightIn)
+        case .readiness, .sleepWeek, .stepsWeek, .stepsSleep:
+            return AskFacts(title: "Ask Raavu", lines: [])   // answered above
         }
     }
 
@@ -524,8 +558,16 @@ public enum AskRaavu {
             if IsoDay.weekday(days: d) >= 5 { wakeShift = 75; asleep += 30 }
             let inBed = asleep + 45 + wakeShift / 3
             let wake = (bed + inBed) % 1440
+            let hrv = 70 + k * 11 % 31
+            let parts = [(name: "resting_hr", value: 95 - Int(restingHR - 55) * 5), (name: "hrv", value: hrv),
+                         (name: "sleep", value: min(100, asleep / 5))]
+            let score = parts.map(\.value).reduce(0, +) / parts.count
             return AskNight(day: iso, asleepMinutes: asleep, inBedMinutes: inBed, bedtimeMinute: bed % 1440,
-                            wakeMinute: wake, restingHR: restingHR)
+                            wakeMinute: wake, restingHR: restingHR,
+                            steps: d == t ? nil : 6_200 + k * 1_700 % 5_300,
+                            readiness: ScorePoints.compute(score: score, parts: parts).map {
+                                AskReadiness(points: $0, basis: ScoreBasis(parts: Set(parts.map(\.name))))
+                            })
         }
     }
 }

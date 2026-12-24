@@ -113,6 +113,29 @@ public enum AskQuestions {
         "give me sleep tips", "ideas to sleep better", "any ideas to sleep better",
     ]
 
+    // MARK: days next to days
+
+    /// Ways to ask the four comparisons (`AskCompare.swift`). Few on purpose: each says what the answer compares.
+    static let comparisons: [(AskTopic, [String])] = [
+        (.readiness, ["how has my readiness changed since yesterday", "how did my readiness change since yesterday",
+                      "has my readiness changed since yesterday", "did my readiness change since yesterday",
+                      "readiness since yesterday", "my readiness since yesterday",
+                      "how does my readiness compare with yesterday", "how does my readiness compare to yesterday",
+                      "what changed in my readiness since yesterday"]),
+        (.sleepWeek, ["did i sleep longer than the week before", "did i sleep more than the week before",
+                      "did i sleep less than the week before", "am i sleeping longer than the week before",
+                      "am i sleeping more than the week before", "am i sleeping less than the week before",
+                      "how does my sleep compare with the week before", "how does my sleep compare to the week before"]),
+        (.stepsWeek, ["did i walk more than the week before", "did i walk less than the week before",
+                      "am i walking more than the week before", "am i walking less than the week before",
+                      "how do my steps compare with the week before", "how do my steps compare to the week before",
+                      "did i take more steps than the week before", "did i take fewer steps than the week before"]),
+        (.stepsSleep, ["did i sleep longer after days with more steps", "do i sleep longer after days with more steps",
+                       "did i sleep longer after more steps", "do i sleep longer after more steps",
+                       "did i sleep longer when i walked more", "do i sleep longer when i walk more",
+                       "do more steps line up with longer sleep"]),
+    ]
+
     // MARK: the list
 
     /// Every question on the list, as `normalized` writes it, and its answer.
@@ -141,6 +164,7 @@ public enum AskQuestions {
         }
         for (q, tag) in tagWhole { add(q, .tag(tag)) }
         for q in improve { add(q, .improveSleep) }
+        for (topic, questions) in comparisons { for q in questions { add(q, AskQuery(topic: topic)) } }
         for r in AskRaavu.readyQuestions { add(r.question, r.query) }
         return out
     }()
@@ -196,6 +220,8 @@ public enum AskQuestions {
             return "Does " + thing + " change my sleep?"
         case .improveSleep:
             return "How can I sleep better?"
+        case .readiness, .sleepWeek, .stepsWeek, .stepsSleep:
+            return AskRaavu.readyQuestions.first { $0.query == q }?.question ?? ""
         }
     }
 
@@ -253,7 +279,8 @@ public enum AskQuestions {
     static let listWords: Set<String> = {
         let parts = sleepOpenings + oneNightOpenings + sleepNoPeriod + periodPhrases.flatMap(\.1) + improve
             + tagAbout.map { $0.replacingOccurrences(of: "%@", with: " ") } + tagWhole.map(\.0)
-            + AskRaavu.readyQuestions.map(\.question)
+            // Not the comparisons' words: the model may only suggest the other questions.
+            + AskRaavu.readyQuestions.filter { !AskTopic.comparisons.contains($0.query.topic) }.map(\.question)
         return Set(parts.flatMap { withoutTagPhrases(normalized($0)).split(separator: " ").map(String.init) })
     }()
 
@@ -380,7 +407,7 @@ public enum AskQuestions {
 
     /// What the screen says when a typed question is not on the list.
     public static let notOnList = "I can't answer that yet. Ask Raavu answers a fixed set of questions about your "
-        + "own nights, such as these:"
+        + "own days and nights, such as these:"
 
     /// The questions shown under `notOnList`, one per kind of answer. Each is on the list.
     public static let examples: [AskQuery] = [

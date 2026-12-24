@@ -262,7 +262,7 @@ final class AskQuestionsTests: XCTestCase {
         for q in AskQuestions.examples { XCTAssertNotNil(AskQuestions.answer(AskQuestions.written(q))) }
         // Every answer has questions on the list.
         let answers = Set(AskQuestions.all.values.map(\.label))
-        XCTAssertEqual(answers, Set(every.map(\.label)))
+        XCTAssertEqual(answers, Set((every + AskTopic.comparisons.map { AskQuery(topic: $0) }).map(\.label)))
     }
 
     /// A Daily tag is compared over its 30 days only, so no tag question on the list names a period, and no sleep
@@ -275,6 +275,8 @@ final class AskQuestionsTests: XCTestCase {
             switch a.topic {
             case .tag: XCTAssertFalse(periodWords.contains { padded.contains($0) }, q)
             case .sleep, .improveSleep: XCTAssertFalse(tagWords.contains { padded.contains($0) }, q)
+            case .readiness, .sleepWeek, .stepsWeek, .stepsSleep:
+                XCTAssertFalse((tagWords + periodWords).contains { padded.contains($0) }, q)
             }
             for word in [" will ", " tomorrow ", " tonight ", " next ", " how many times ", " how often ", " should i take ",
                          " should i use ", " should i drink ", " when should ", " dose ", " mg ", " total "] {

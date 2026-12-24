@@ -15,6 +15,8 @@ struct AskSheet: View {
     let lastNightIn: Bool
     /// Sample mode only, for the screenshots: a question off the list with a made-up suggestion.
     var demoDeclined = false
+    /// Sample mode only, for the screenshots: a question asked by itself, with its numbers open.
+    var demoQuery: AskQuery?
 
     static let appleKey = AskModelUse.switchKey
     @AppStorage(AskSheet.appleKey) private var useApple = false
@@ -27,6 +29,8 @@ struct AskSheet: View {
     /// "Try with sample nights" (Debug builds only): made-up nights and tags instead of this phone's, for
     /// showing Ask. Never kept. In a Release build there is no switch, so this stays false.
     @State private var sample = false
+    /// "Show the numbers" under an answer; folded again for each question.
+    @State private var numbersOpen = false
     @FocusState private var typing: Bool
     @Environment(\.scenePhase) private var scenePhase
 
@@ -82,7 +86,7 @@ struct AskSheet: View {
                                     .foregroundStyle(Ink.secondary)
                             }
                         } else if let answer {
-                            answerCard(answer)
+                            answerCard(answer).id("answer")
                         }
                         appleSwitch
 #if DEBUG
@@ -99,7 +103,17 @@ struct AskSheet: View {
                     .padding(Space.xl)
                 }
                 .background(Surface.page)
+                // Eight questions stand above the answer, so it can come up below the edge of the screen.
+                .onChange(of: answer) { old, new in
+                    if let new, !demoDeclined, new.question != old?.question { proxy.scrollTo("answer", anchor: .top) }
+                }
                 .task {
+                    if let demoQuery {
+                        try? await Task.sleep(for: .milliseconds(600))
+                        ask(AskQuestions.written(demoQuery), query: demoQuery)
+                        try? await Task.sleep(for: .milliseconds(600))
+                        numbersOpen = true
+                    }
                     guard demoDeclined else { return }
                     answer = Answer(question: AskQuestions.sampleOffTheList, suggestion: .tag(.lateCaffeine))
                     try? await Task.sleep(for: .milliseconds(600))
@@ -140,6 +154,20 @@ struct AskSheet: View {
                         }
                     }
                     .textSelection(.enabled)
+                    if !facts.numbers.isEmpty {
+                        DisclosureGroup(AskTexts.showNumbers, isExpanded: $numbersOpen) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                ForEach(Array(facts.numbers.enumerated()), id: \.offset) { _, line in
+                                    Text(line).font(DashFont.caption).foregroundStyle(Ink.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, Space.xs)
+                            .textSelection(.enabled)
+                        }
+                        .font(DashFont.body)
+                    }
                 } else {
                     Text(AskQuestions.notOnList)
                         .font(DashFont.body)
@@ -212,6 +240,7 @@ struct AskSheet: View {
         guard !q.isEmpty, !busy else { return }
         typing = false
         busy = true
+        numbersOpen = false
         let apple = AskModelUse.asksModel(switchOn: useApple, availability: AskWriter.availability)
         let sample = sample
         job?.cancel()
@@ -239,7 +268,7 @@ struct AskSheet: View {
 
 /// Ask Raavu's fixed texts.
 enum AskTexts {
-    static let intro = "Ask about your own nights. Answers come from the last 30 days on this iPhone."
+    static let intro = "Ask about your own days and nights. Answers come from the last 30 days on this iPhone."
     static let placeholder = "Ask about your sleep"
     static let thinking = "Looking at your nights…"
     static let thinkingApple = "Looking for the closest question Raavu answers…"
@@ -251,6 +280,7 @@ enum AskTexts {
     static let notAvailable = "Apple Intelligence isn't available on this iPhone right now. Typed questions are "
         + "answered when they are ones Raavu answers."
     static let sampleToggle = "Try with sample nights"
+    static let showNumbers = "Show the numbers"
     static let samplePrefix = "Sample: "
     static let footer = "Nothing you ask leaves this iPhone or is kept. These answers only describe your own "
         + "readings next to your own usual."
