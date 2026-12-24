@@ -569,6 +569,12 @@ final class RingSyncModel: ObservableObject {
         return true
     }
 
+    /// The nights "Before you go to bed" looks back on; nil while a sync runs.
+    func previewNights() async -> [PreviewNight]? {
+        guard let store else { return nil }
+        return try? await store.previewNights(now: Date())
+    }
+
     // MARK: choosing the ring
 
     /// Choose my ring: never while a sync runs (its scan would take over the sync's search for the ring).

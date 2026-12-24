@@ -1,0 +1,118 @@
+// NightPreview: what the person's own Readiness was after nights that began around a time they pick (issue 85). It looks
+// back only: no forecast, no advice, no score, nothing stored and nothing sent. Rules in docs/SCORES.md "Before you go
+// to bed".
+
+/// One past night, for `NightPreview`.
+public struct PreviewNight: Equatable, Sendable {
+    /// The day it ended on, which is also the day of the score.
+    public let iso: String
+    /// When it began, minutes after midnight.
+    public let bedMinute: Int
+    public let readiness: Int
+    /// What the score rests on. Only nights whose score counted the same parts are put together.
+    public let basis: ScoreBasis
+
+    public init(iso: String, bedMinute: Int, readiness: Int, basis: ScoreBasis) {
+        self.iso = iso
+        self.bedMinute = bedMinute
+        self.readiness = readiness
+        self.basis = basis
+    }
+}
+
+public struct NightPreview: Equatable, Sendable {
+    /// Days of history it reads.
+    public static let historyDays = 180
+    /// Nights that count the same parts as the newest one, before anything is shown.
+    public static let minimumHistory = 30
+    /// Nights around the picked time.
+    public static let minimumNights = 7
+    /// A night is similar when it began at most this many minutes earlier or later.
+    public static let window = 30
+    /// The mornings the range is checked on.
+    public static let checkedMornings = 30
+
+    /// Most scores were in here: the lowest and the highest tenth are left out.
+    public let range: ClosedRange<Int>
+    /// The similar nights, newest first.
+    public let nights: [PreviewNight]
+    /// Whether they are all of the same kind of day as tonight (before a weekday, or before a Saturday or Sunday).
+    public let sameKindOfDay: Bool
+    /// "Weekday" or "weekend" of the morning after tonight.
+    public let weekend: Bool
+
+    /// The nights that can be put together: those whose score counted the same parts as the newest one's.
+    public static func comparable(_ nights: [PreviewNight]) -> [PreviewNight] {
+        let sorted = nights.sorted { $0.iso > $1.iso }
+        guard let newest = sorted.first else { return [] }
+        return sorted.filter { $0.basis.parts == newest.basis.parts }
+    }
+
+    /// What followed nights that began around `bedMinute`, for the night that ends on `wakeDay`. Nil with too few of them.
+    /// `nights` is `comparable`; only nights before `wakeDay` count.
+    public static func compute(bedMinute: Int, wakeDay: String, nights: [PreviewNight]) -> NightPreview? {
+        let earlier = nights.filter { $0.iso < wakeDay }
+        guard earlier.count >= minimumHistory else { return nil }
+        let near = earlier.filter { apart($0.bedMinute, bedMinute) <= window }
+        let weekend = StepPaceComparison.isWeekend(wakeDay)
+        let alike = near.filter { StepPaceComparison.isWeekend($0.iso) == weekend }
+        let used = alike.count >= minimumNights ? alike : near
+        guard used.count >= minimumNights else { return nil }
+        let scores = used.map(\.readiness).sorted()
+        let cut = scores.count / 10
+        return NightPreview(range: scores[cut]...scores[scores.count - 1 - cut], nights: used,
+                            sameKindOfDay: used.count == alike.count, weekend: weekend)
+    }
+
+    /// How often it would have been right: for each of the last mornings, the range from the nights before it alone, and
+    /// whether that morning's score was in it. Nil when it could be checked on fewer than `minimumNights`.
+    public static func record(nights: [PreviewNight]) -> (inRange: Int, of: Int)? {
+        var hits = 0, checked = 0
+        for night in nights.prefix(checkedMornings) {
+            guard let p = compute(bedMinute: night.bedMinute, wakeDay: night.iso, nights: nights) else { continue }
+            checked += 1
+            if p.range.contains(night.readiness) { hits += 1 }
+        }
+        return checked >= minimumNights ? (hits, checked) : nil
+    }
+
+    /// The day the night after `today` ends on.
+    public static func wakeDay(after today: String) -> String? { IsoDay.days(today).flatMap { IsoDay.iso($0 + 1) } }
+
+    /// Minutes between two times of day, the short way round midnight.
+    static func apart(_ a: Int, _ b: Int) -> Int {
+        let d = abs(a - b) % 1440
+        return min(d, 1440 - d)
+    }
+}
+
+public enum NightPreviewWording {
+    public static let title = "Before you go to bed"
+    public static let open = "What followed your earlier and later nights"
+    public static let bedtime = "Going to bed at"
+    public static let notNow = "Your nights can't be read right now. If a sync is running, try again when it has ended."
+    public static let footer = "This looks back at your own nights. It isn't a forecast: how you sleep, train and feel changes the score too."
+
+    /// "After 14 weekday nights that began within 30 minutes of 23:00, your Readiness was mostly 78 to 88."
+    public static func line(_ p: NightPreview, bedtime: String) -> String {
+        let kind = p.sameKindOfDay ? (p.weekend ? "weekend " : "weekday ") : ""
+        let scores = p.range.lowerBound == p.range.upperBound ? "\(p.range.lowerBound)" : "\(p.range.lowerBound) to \(p.range.upperBound)"
+        return "After \(p.nights.count) \(kind)nights that began within \(NightPreview.window) minutes of \(bedtime), "
+            + "your Readiness was mostly \(scores)."
+    }
+
+    public static func tooFew(bedtime: String) -> String {
+        "Fewer than \(NightPreview.minimumNights) of your nights began within \(NightPreview.window) minutes of \(bedtime), so there is nothing to show for that time."
+    }
+
+    /// Before there is enough history at all.
+    public static func learning(_ count: Int) -> String {
+        "This needs \(NightPreview.minimumHistory) nights with a Readiness score that counted the same readings. You have \(count) in the last \(NightPreview.historyDays) days."
+    }
+
+    public static func record(_ r: (inRange: Int, of: Int)) -> String {
+        "Checked on your last \(r.of) mornings, using only the nights before each: \(r.inRange) scores were in the range."
+    }
+
+    public static func nightsTitle(_ count: Int) -> String { "The \(count) nights" }
+}

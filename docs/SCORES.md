@@ -129,6 +129,16 @@ The iPhone app shows these under "Last night" (`ios/RingKit/Sources/RingScores/S
   - It uses the wake-up time setting, not when you will actually wake. Like every time in the app it is clock time: on the night the clocks go forward an hour, the night it leaves is an hour shorter, in the ring's record and in Sleep debt too (an hour longer when they go back).
   - It is arithmetic on two numbers the app already has, not advice.
 
+## Before you go to bed
+
+In the evening the Tonight card opens a page where you pick a bedtime in steps of 15 minutes and see your own Readiness after nights that began around it (iPhone only, `NightPreview`). It looks back and forecasts nothing.
+
+- **Which nights.** Those of the last 180 days whose Readiness counted the same readings as the newest one (see "When Readiness is not compared with your usual"). It needs 30 of them, and 7 that began within 30 minutes of the time you picked. When 7 of those are the same kind of night as tonight (before a weekday, or before a Saturday or Sunday), only those count, and the sentence says so.
+- **"Mostly 78 to 88".** The lowest and the highest tenth of those scores are left out. With fewer than 10 nights all count.
+- **The nights themselves** are listed under it with their date, bedtime and score.
+- **How often it was right.** For each of the last 30 mornings the range is worked out from the nights before it alone, and the page says how many scores were in it.
+- Steps, tags and sleep debt aren't taken into account. No score changes, and nothing is stored.
+
 ## Four moments on Today
 
 Today's page puts first what fits the time of day (`TodayMoment` in RingDiaryCore). It changes only the order, which card starts open, the title and the colour behind the top of the page; no score, sync or stored reading changes, and a past day keeps one fixed order.

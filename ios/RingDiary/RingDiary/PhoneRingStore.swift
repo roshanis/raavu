@@ -603,6 +603,17 @@ actor PhoneRingStore {
         }
     }
 
+    /// The nights "Before you go to bed" looks back on: up to `NightPreview.historyDays`, newest first. Read when its page
+    /// opens, not kept. Refused (`busy`) while a sync runs.
+    func previewNights(now: Date) throws -> [PreviewNight] {
+        guard !syncing else { throw StoreError.busy }
+        let today = (WallMinute(instant: now, timeZone: .current) ?? PhoneRingStore.wallNow().minute).ringDay
+        return try history.dashboardDays(through: today, count: NightPreview.historyDays).compactMap { d in
+            guard let night = d.night, let score = d.scores.readiness.score else { return nil }
+            return PreviewNight(iso: d.date.iso, bedMinute: night.start.minuteOfDay, readiness: score, basis: d.scores.readinessBasis)
+        }
+    }
+
     /// Everything the cards show for one day (scores, last night, vitals, activity and the series
     /// through the day). Kept until the next sync or import. A page already worked out is served even
     /// while a sync runs: it is a plain value that touches no history, and the sync's end empties the

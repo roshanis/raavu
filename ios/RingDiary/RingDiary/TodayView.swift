@@ -681,7 +681,7 @@ struct TodayView: View {
                 YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted)
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
-                    TonightCard(line: line, wakeMinute: ring.wakeMinute)
+                    TonightCard(line: line, wakeMinute: ring.wakeMinute, today: page.iso)
                 }
             case .battery:
                 if let line = tonightBattery(minute: minute, now: now) {

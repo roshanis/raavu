@@ -290,20 +290,30 @@ struct YourDayCard: View {
 struct TonightCard: View {
     let line: TonightBedtime.Line
     let wakeMinute: Int
+    /// The page's day; the night ends on the next one.
+    let today: String
+    @State private var previewOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text(TodayMoment.tonightTitle).font(DashFont.moduleTitle).foregroundStyle(Ink.primary)
-            Text(TodayMoment.bedWindow(bedMinute: line.minute, wakeMinute: wakeMinute))
-                .font(DashFont.heroNumber)
-                .foregroundStyle(Ink.primary)
-            Text(line.caption).font(DashFont.caption).foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text(TodayMoment.tonightTitle).font(DashFont.moduleTitle).foregroundStyle(Ink.primary)
+                Text(TodayMoment.bedWindow(bedMinute: line.minute, wakeMinute: wakeMinute))
+                    .font(DashFont.heroNumber)
+                    .foregroundStyle(Ink.primary)
+                Text(line.caption).font(DashFont.caption).foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Button(NightPreviewWording.open) { previewOpen = true }
+                .font(DashFont.caption.weight(.semibold))
+                .multilineTextAlignment(.leading)
+                .frame(minHeight: 44, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashCard()
-        .accessibilityElement(children: .combine)
         .id("lightsOut")
+        .sheet(isPresented: $previewOpen) { NightPreviewSheet(today: today, bedMinute: line.minute) }
     }
 }
 
