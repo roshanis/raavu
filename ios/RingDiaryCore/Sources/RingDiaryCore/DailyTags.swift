@@ -282,7 +282,10 @@ public enum TagComparison {
         public var otherNights: Int
         /// The smallest difference called longer, shorter, higher or lower for these nights.
         public var limit: Int
+        /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
         public var direction: Direction
+        /// Set only for a difference that reaches the limit.
+        public var dayType: DayTypeCheck? = nil
     }
 
     public struct Row: Equatable, Sendable {
@@ -294,8 +297,8 @@ public enum TagComparison {
     /// One day with an entry and the night after it.
     struct Pair {
         var tags: Set<TagKind>
-        var inBed: Double
-        var restingHR: Double?
+        var inBed: DayTypeCheck.Reading
+        var restingHR: DayTypeCheck.Reading?
     }
 
     /// The day the card's taps go to on the page for `page`, and a line saying so when that is not the
@@ -334,8 +337,9 @@ public enum TagComparison {
         for day in log.days.keys.sorted() where log.hasEntry(day) {
             guard let d = IsoDay.days(day), let night = byDay[d + 1], let minutes = night.inBedMinutes,
                   nightMinutes.contains(minutes) else { continue }
-            out.append(Pair(tags: log.tags(on: day), inBed: Double(minutes),
-                            restingHR: night.restingHR.flatMap { $0 > 0 ? $0 : nil }))
+            let weekend = StepPaceComparison.isWeekend(night.day)
+            out.append(Pair(tags: log.tags(on: day), inBed: .init(value: Double(minutes), weekend: weekend),
+                            restingHR: night.restingHR.flatMap { $0 > 0 ? .init(value: $0, weekend: weekend) : nil }))
         }
         return out
     }
@@ -348,11 +352,22 @@ public enum TagComparison {
             let with = all.filter { $0.tags.contains(tag) }
             let without = all.filter { !$0.tags.contains(tag) }
             let comparisons = [
-                compare(.inBed, tagged: with.map(\.inBed), other: without.map(\.inBed)),
-                compare(.restingHR, tagged: with.compactMap(\.restingHR), other: without.compactMap(\.restingHR)),
+                compareAlike(.inBed, tagged: with.map(\.inBed), other: without.map(\.inBed)),
+                compareAlike(.restingHR, tagged: with.compactMap(\.restingHR), other: without.compactMap(\.restingHR)),
             ].compactMap { $0 }
             return comparisons.isEmpty ? nil : Row(tag: tag, comparisons: comparisons)
         }
+    }
+
+    /// `compare`, and a difference that would be named has to hold between like days (`DayTypeCheck`).
+    static func compareAlike(_ measure: Measure, tagged: [DayTypeCheck.Reading], other: [DayTypeCheck.Reading]) -> Comparison? {
+        guard var c = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
+        guard c.direction == .higher || c.direction == .lower else { return c }
+        let check = DayTypeCheck.of(difference: c.tagged - c.other, tagged: tagged, other: other,
+                                    floor: gapFloor(measure), noiseFactor: noiseFactor)
+        c.dayType = check
+        if check != .holds { c.direction = .notClear }
+        return c
     }
 
     /// The comparison of two sets of nights, or nil with fewer than `minTagged` or `minOther`.
@@ -421,7 +436,8 @@ public enum TagComparison {
 
     /// "Time in bed was shorter on the 8 nights after: 6 h 15 m, against 7 h 30 m on 21 other nights.",
     /// "Time in bed was about the same on ...", or, from the floor up to the limit, "Time in bed was not
-    /// clearly shorter on ... on 14 other nights." followed by `chance`.
+    /// clearly shorter on ... on 14 other nights." followed by `chance`. A difference that doesn't hold between
+    /// like days is given as two averages: "Time in bed averaged 7 h 52 m on ..." followed by the reason.
     public static func sentence(_ c: Comparison) -> String {
         let name: String, more: String, less: String, shown: (Int) -> String
         switch c.measure {
@@ -435,6 +451,10 @@ public enum TagComparison {
             more = "higher"
             less = "lower"
             shown = { "\($0) bpm" }
+        }
+        if let note = c.dayType?.note {
+            return "\(name) averaged \(shown(c.tagged)) on the \(c.taggedNights) nights after, against "
+                + "\(shown(c.other)) on \(c.otherNights) other nights. \(note)"
         }
         let word: String
         switch c.direction {

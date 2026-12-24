@@ -21,7 +21,7 @@ final class MorningCheckInTests: XCTestCase {
             let iso = String(format: "2026-11-%02d", d)
             if d < 22 {
                 log.select(.good, on: iso)
-                scores[iso] = 84 // aligns (12 of 14)
+                scores[iso] = 85 // aligns (12 of 14)
             } else {
                 log.select(.low, on: iso)
                 scores[iso] = 86 // disagrees (2 of 14)
@@ -34,7 +34,8 @@ final class MorningCheckInTests: XCTestCase {
         let agreement = try XCTUnwrap(CheckInAgreement.evaluate(log: log, readinessByDay: scores))
         XCTAssertEqual(agreement.matchedDays, 12)
         XCTAssertEqual(agreement.totalPairedDays, 14)
-        XCTAssertEqual(agreement.summaryLine, "Your Readiness lined up with how you felt on 12 of 14 mornings.")
+        XCTAssertEqual(agreement.summaryLine, "Your answer matched your Readiness on 12 of 14 mornings. "
+                       + "Your scores were all in one range, so this can't say more yet. " + CheckInAgreement.bands)
         XCTAssertFalse(agreement.summaryLine.lowercased().contains("accura"))
         XCTAssertFalse(agreement.summaryLine.contains("\u{2014}"))
 
@@ -54,5 +55,46 @@ final class MorningCheckInTests: XCTestCase {
 
     func testPoorIsTheLowestFace() {
         XCTAssertEqual(MorningFeeling.allCases.map(\.label), ["Poor", "Okay", "Good", "Great"])
+    }
+
+    private func agreement(_ pairs: [(MorningFeeling, Int, Int)]) throws -> CheckInAgreement {
+        var log = MorningCheckInLog(), scores: [String: Int] = [:], d = 0
+        for (feeling, score, count) in pairs {
+            for _ in 0..<count {
+                d += 1
+                let iso = String(format: "2026-11-%02d", d)
+                log.select(feeling, on: iso)
+                scores[iso] = score
+            }
+        }
+        return try XCTUnwrap(CheckInAgreement.evaluate(log: log, readinessByDay: scores))
+    }
+
+    /// Each score goes with one kind of answer only: 76 used to count for Okay and Good, 80 to 84 for three.
+    func testEveryScoreGoesWithOneAnswer() {
+        for score in 0...100 {
+            let matching = [MorningFeeling.low, .okay, .great].filter { $0.band == MorningFeeling.band(readiness: score) }
+            XCTAssertEqual(matching.count, 1, "\(score)")
+        }
+        XCTAssertEqual([69, 70, 84, 85].map { MorningFeeling.band(readiness: $0) }, [0, 1, 1, 2])
+        XCTAssertEqual(MorningFeeling.good.band, MorningFeeling.great.band)
+    }
+
+    /// The count stands next to what chance gives, and claims nothing about direction or averages: in the first
+    /// two cases (Codex, PR 137) better mornings did score higher.
+    func testTheCountClaimsNoDirection() throws {
+        let cases: [([(MorningFeeling, Int, Int)], Int, Int)] = [
+            ([(.low, 72, 7), (.okay, 90, 7)], 0, 4),
+            ([(.low, 70, 7), (.good, 84, 5), (.good, 99, 2)], 2, 1),
+            ([(.low, 90, 7), (.great, 45, 7)], 0, 7),
+            ([(.low, 60, 7), (.good, 90, 7)], 14, 7),
+        ]
+        for (pairs, matched, chance) in cases {
+            let a = try agreement(pairs)
+            XCTAssertEqual(a.matchedDays, matched)
+            XCTAssertEqual(a.summaryLine, "Your answer matched your Readiness on \(matched) of 14 mornings. "
+                           + "By chance alone it would be about \(chance). " + CheckInAgreement.bands)
+        }
+        XCTAssertTrue(try agreement([(.good, 90, 7), (.great, 60, 7)]).summaryLine.contains("Your answers were all in one range"))
     }
 }
