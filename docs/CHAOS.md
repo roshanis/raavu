@@ -24,7 +24,7 @@ Test: `ios/RingKit/Tests/RingSyncTests/ChaosLoopTests.swift`.
 | C6 | Today's numbers can always be worked out: no error, and every score is 0 to 100 or blank. |
 | C7 | It heals: one plain sync after the trouble leaves every reading a never-troubled phone has. |
 | C8 | The sync's progress never goes back (the "12 of 33" count and the bar), "today stored" comes at most once and only in the morning's full pull, and Today is shown early only when today's steps came in whole: the steps it shows then are the steps it shows when the sync ends. (0.5.0) |
-| C9 | Ask Raavu's answer check stops every worded answer that brings in a word, number, unit, "not" or picture the facts do not hold, and lets through every answer made only of the facts' own words and numbers and the fixed word list. (0.5.0) |
+| C9 | Retired in 0.7.0: it was about the check of AI-worded Ask Raavu answers. The app has shown none since 0.5.2, and the check is removed. The number isn't used again. |
 | C10 | Ask Raavu's facts can always be worked out and say nothing untrue on their face, whatever the nights hold: no minus number, every clock a real time, never more time asleep than in bed, a night count no bigger than the period, at most six lines. (0.5.0) |
 | C11 | The day ribbon is drawn or left out cleanly, whatever the hours hold: no minus hour, a "busiest" label only on the biggest hour, the band in order from 06:00, one scale for both halves, and a spoken sentence with the real total and real times. (0.5.0) |
 | C12 | A ring database file whose committed format is newer than this version's is refused as newer, and every committed row of it stays as it was (SQLite's own upkeep may run on the way, as at any open); the reader beside the writer changes none of its bytes; a file of this version's format or older opens with every committed reading and is numbered; a file that can't be opened is never changed; an empty file is refused as a backup. (0.6.0) |
@@ -55,11 +55,7 @@ pull, a today-only sync (also reading last night again, or yesterday's steps), o
 
 **Round 3 (0.5.0) adds three loops with no ring in them:**
 
-- **Ask Raavu's answer check** (`AskCheckChaosTests`, C9): 2,000 made-up "worded answers" per run, built
-  from four sets of facts (one with a month in French), the fixed word list and the facts' numbers with
-  their units. Two in three carry one poison: a word in another script (Russian, Japanese, Hindi,
-  Malayalam, Greek, Arabic, Korean), a Latin-looking word that is not ASCII (full-width letters, accents,
-  look-alike letters), a health word, a new number, a number with another unit, a "not", or a picture.
+- **Ask Raavu's answer check** (C9): 2,000 made-up AI-worded answers per run. Removed in 0.7.0 with the check.
 - **Ask Raavu's facts** (`AskRibbonChaosTests`, C10): 1,000 sets of up to 45 nights around a random day,
   with missing values, nights longer asleep than in bed, bedtimes out of range, the same night twice,
   bad dates and days outside the window, random Daily tags, every question, five locales.
@@ -97,11 +93,10 @@ CHAOS_ROUNDS=2000 CHAOS_SEED=99 swift test --package-path ios/RingKit \
 ```
 
 A failure message names the round, the sync and the trouble picked, so the same seed replays it.
-The loops without a ring take the same two settings (`CHAOS_ROUNDS=40` gives 2,000 answers, 1,000 sets of
+The loops without a ring take the same two settings (`CHAOS_ROUNDS=40` gives 1,000 sets of
 nights, 4,000 ribbons, 400 database files on the phone and 200 in `store.py`):
 
 ```sh
-CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingScoresTests.AskCheckChaosTests
 CHAOS_ROUNDS=400 swift test --package-path ios/RingDiaryCore --filter AskRibbonChaosTests
 CHAOS_ROUNDS=400 swift test --package-path ios/RingKit --filter RingStoreTests.FormatChaosTests
 CHAOS_ROUNDS=400 python -m pytest tests/test_chaos_format.py

@@ -491,13 +491,12 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)",
-                 "func forgetRing()"):
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head
-    # Only these four, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
+    # Only these three, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
     # the Simulator's debug file publish.
-    assert model.count("publishWidget()") == 7
+    assert model.count("publishWidget()") == 6
     assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in model
     assert "func privacyModeChanged() { publishWidget() }" in model
     publisher = _code(APP / "WidgetPublisher.swift")

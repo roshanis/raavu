@@ -744,21 +744,6 @@ final class RingSyncModel: ObservableObject {
         return FirstSetup.mustBeAlone(candidate.name, among: candidates.filter { isChosenRing($0) != true }.map(\.name))
     }
 
-    func forgetRing() {
-        guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
-        link?.cancelPendingConnect()
-        pinStore.save(nil)
-        ringName = nil
-        pairedToThisPhone = false
-        defaults.removeObject(forKey: Key.ringName)
-        resetDeviceSyncState()
-        planAutomaticSync()
-        publishWidget()
-    }
-
     // MARK: deleting everything (DeleteAllRun)
 
     /// Something is reading or writing the phone's data or using the ring's link: a deletion waits.

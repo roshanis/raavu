@@ -45,7 +45,6 @@ def test_nothing_else_uses_the_link_while_a_ring_is_tried():
     assert choose.index("isFinding = true") < choose.index("RingTryout.choose(")
     assert "guard connectingTo == nil else { return }" in _func("func ringCameIntoRange()")
     assert "connectingTo == nil else { return }" in _func("private func refreshPairing()")
-    assert "!isFinding" in _func("func forgetRing()").split("else")[0]
     ran_out = _func("private func tryoutTimeRanOut()")
     assert ran_out.index("link?.cancelConnectionNow()") < ran_out.index("endTryoutTime()")
 

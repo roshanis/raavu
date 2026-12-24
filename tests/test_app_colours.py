@@ -67,20 +67,20 @@ def marks():
 
 def test_the_parser_finds_the_tokens():
     for name in ("Surface.page", "Surface.card", "Surface.hairline", "Surface.track", "Surface.prominent",
-                 "Ink.primary", "Ink.secondary", "Ink.onProminent", "Metric.readinessInk", "Status.lowInk",
+                 "Ink.primary", "Ink.secondary", "Ink.onProminent", "Metric.readinessInk", "Status.fairInk",
                  "Stage.deep", "Metric.battery"):
         assert name in T, name
     # Every colour written with light and dark hex values is one the parser read.
-    assert len(re.findall(r"\blight:\s*0x", DESIGN)) == len(T) == 37
+    assert len(re.findall(r"\blight:\s*0x", DESIGN)) == len(T) == 36
     assert sorted(inks()[-2:]) == ["Ink.primary", "Ink.secondary"]
-    assert len(inks()) == 14   # 9 metric inks, 3 status inks, 2 greys
+    assert len(inks()) == 13   # 9 metric inks, 2 status inks, 2 greys
     assert len(marks()) == 16  # 9 metrics, 4 stages, 3 states
 
 
 def test_the_design_docs_token_list_is_the_codes():
     block = DOC.split("### 2.1 Colour", 1)[1].split("```swift", 1)[1].split("```", 1)[0]
     listed = tokens(block)
-    assert len(listed) == 35   # all but the prominent button's two, which section 7 describes
+    assert len(listed) == 34   # all but the prominent button's two, which section 7 describes
     for name, value in listed.items():
         assert T[name] == value, name
 

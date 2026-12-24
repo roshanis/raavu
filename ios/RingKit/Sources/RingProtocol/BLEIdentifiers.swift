@@ -32,12 +32,11 @@ public enum RingBLE {
     /// the ring as a mouse (§1, §9), so the app always passes this list.
     public static let servicesToDiscover = [uartService, v2Service, deviceInformationService]
 
-    /// Advertisement (§9): the 16-bit service UUID, the manufacturer company id, the first bytes of the
-    /// manufacturer data (the device address follows them) and the start of the advertised name.
+    /// Advertisement (§9): the 16-bit service UUID, the manufacturer company id and the first bytes of
+    /// the manufacturer data (the device address follows them).
     public static let advertisedService = "FEE7"
     public static let manufacturerCompanyID: UInt16 = 0x1234
     public static let manufacturerDataPrefix: [UInt8] = [0xFE, 0xE7]
-    public static let advertisedNamePrefix = "R09_"
 }
 
 /// How the host writes to a characteristic.

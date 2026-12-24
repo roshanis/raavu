@@ -88,7 +88,7 @@ enum Stage {   // hypnogram + stage swatches: a depth ramp (Deep darkest)
 enum Status {  // reserved for state; never a series colour; always with a symbol or word
     static let good = Color(light: 0x16A37F, dark: 0x34C79B); static let goodInk = Color(light: 0x0E7C60, dark: 0x34C79B)
     static let fair = Color(light: 0xD9822B, dark: 0xF0A04B); static let fairInk = Color(light: 0xA8590F, dark: 0xF0A04B)
-    static let low  = Color(light: 0xD64545, dark: 0xF06A6A); static let lowInk  = Color(light: 0xC0392B, dark: 0xF06A6A)
+    static let low  = Color(light: 0xD64545, dark: 0xF06A6A)
 }
 enum Surface { // light: page, card and line as on the Mac dashboard; dark: dark green (section 8), except the band
     static let page     = Color(light: 0xF4F3EF, dark: 0x0B1A13)
@@ -115,9 +115,8 @@ Use `Ink.secondary` instead of `.foregroundStyle(.secondary)` for all text. The 
 | sleepInk | 6.54 | 5.63 | | batteryInk | 6.05 | 6.23 |
 | activityInk | 5.26 | 7.72 | | goodInk | 5.16 | 7.42 |
 | heartRateInk | 5.75 | 5.52 | | fairInk | 5.12 | 7.45 |
-| hrvInk | 5.32 | 7.77 | | lowInk | 5.44 | 5.28 |
-| spo2Ink | 5.30 | 6.67 | | Ink.secondary | 5.49 | 6.23 |
-| stressInk | 6.00 | 6.17 | | | | |
+| hrvInk | 5.32 | 7.77 | | Ink.secondary | 5.49 | 6.23 |
+| spo2Ink | 5.30 | 6.67 | | stressInk | 6.00 | 6.17 |
 
 Before this pass the light-mode text was 2.5:1 to 4.0:1 (for example activity 2.52, "Good" 3.19, heart rate 3.96). A metric's
 or a state's ink is only used on `Surface.card`: on the warm page, activityInk drops to 4.73, so it must not be used there.

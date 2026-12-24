@@ -325,7 +325,7 @@ final class AskRaavuTests: XCTestCase {
     func testTipsKeepTheWellnessWording() {
         let tips = [AskTips.regularBedtime, AskTips.earlierBedtime, AskTips.weekendWake, AskTips.steady]
             + TagKind.allCases.map(AskTips.tagWeek)
-        // The same parts of words RingKit's AskCheck bans, so a tip can be repeated in a worded answer.
+        // Parts of words about health, causes or danger.
         let banned = ["diagnos", "disease", "disorder", "illness", "sick", "symptom", "medic", "treat", "cure",
                       "therap", "doctor", "clinic", "condition", "dangerous", "harmful", "warning", "worr", "caus",
                       "due to", "leads to", "damag", "unhealthy"]

@@ -93,14 +93,6 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         self.targetDays = max(Self.minTargetDays, min(Self.maxTargetDays, targetDays))
         self.endedDay = endedDay
     }
-
-    /// Last calendar day included in the planned experiment window (`startDay + targetDays - 1`).
-    public var plannedEndDay: String? {
-        guard let s = IsoDay.days(startDay) else { return nil }
-        return IsoDay.iso(s + targetDays - 1)
-    }
-
-    public var isEndedEarly: Bool { endedDay != nil }
 }
 
 /// Persisted list of personal experiments.

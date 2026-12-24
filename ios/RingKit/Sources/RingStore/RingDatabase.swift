@@ -477,14 +477,6 @@ public final class RingDatabase {
                            sentInstructions: r[10].string, sentAt: r[11].string)
     }
 
-    // MARK: - Link log
-
-    /// link_log rows from `since` on: (minute, linked), linked nil when unknown.
-    public func linkSamples(since: WallMinute) throws -> [(ts: WallMinute, linked: Int?)] {
-        try connection.query("SELECT ts, linked FROM link_log WHERE ts >= ? ORDER BY ts", [.text(since.iso)])
-            .compactMap { r in Self.minute(r[0]).map { (ts: $0, linked: r[1].int) } }
-    }
-
     // MARK: - Safety
 
     /// How many `withNoDeletes` calls are running (they may nest).

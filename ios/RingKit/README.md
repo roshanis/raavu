@@ -183,7 +183,7 @@ random, truncated and sliced inputs and check that nothing traps.
   `upsertSteps`, `upsertSleep` (a new night replaces every night it overlaps or that has its start, with
   its stages), `recordRun` (a failed run never overwrites a successful one of the same minute),
   `addBattery`, `saveNote`. Reads: `series`,
-  `sleepForDay`, `syncedOK`, `batteryHistory`, `note(for:)`, `linkSamples`. store.py's `day_metrics` has
+  `sleepForDay`, `syncedOK`, `batteryHistory`, `note(for:)`. store.py's `day_metrics` has
   one port, RingScores' `DayMetrics.compute` (Python's compensated float `sum()`), reached through
   `RingHistory.metrics(for:)`.
 - `withNoDeletes {}`: while it runs, any DELETE on `samples` or `raw_packets`, and any UPDATE of
