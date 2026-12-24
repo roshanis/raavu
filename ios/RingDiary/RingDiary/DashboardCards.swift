@@ -228,7 +228,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
-                                  inputChange: inputChange(for: lead),
+                                  usualNote: inputChange(for: lead)?.detail ?? basis(for: lead).note,
                                   insight: block.insight)
     }
 
@@ -260,7 +260,8 @@ struct ScoreHero: View {
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
               let lead = scores.first, !lead.inProgress, inputChange(for: lead) == nil else { return false }
-        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, points: points(for: lead))
+        let basis = self.basis(for: lead)
+        return AmbientLook.isPersonalBest(day: dayISO, score: basis.score, points: basis.points)
     }
 
     /// The sentence under the scores: what changed overnight, or from 18:00 on today's page in the
@@ -418,7 +419,17 @@ struct ScoreHero: View {
     /// still in progress, too few earlier days, or a Readiness that rests on other readings than those days.
     private func usual(for s: HeroScore) -> UsualComparison? {
         guard let dayISO, !s.inProgress, usualWindowLoaded, inputChange(for: s) == nil else { return nil }
-        return UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))
+        let basis = self.basis(for: s)
+        return UsualComparison.compute(day: dayISO, score: basis.score, points: basis.points)
+    }
+
+    /// The numbers the day is compared by: the scores, or for Readiness both sides without activity balance when it
+    /// counts on one side only (`UsualComparison.likeForLike`).
+    private func basis(for s: HeroScore) -> UsualComparison.Basis {
+        guard s.title == "Readiness", let dayISO, let leadBlock else { return .init(score: s.score, points: points(for: s), note: nil) }
+        return UsualComparison.likeForLike(day: dayISO, score: s.score,
+                                           parts: Dictionary(leadBlock.parts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a }),
+                                           points: points(for: s))
     }
 
     /// Readiness only: why the day's score is not set against the usual (`UsualComparison.InputChange`). The parts are
@@ -445,7 +456,7 @@ struct ScoreHero: View {
             case "Activity": value = d.activity
             default: value = nil
             }
-            return TrendScorePoint(iso: d.iso, score: value, inputs: s.title == "Readiness" ? d.readinessInputs : nil)
+            return TrendScorePoint(iso: d.iso, score: value, parts: s.title == "Readiness" ? d.readinessParts : nil)
         }
     }
 

@@ -114,13 +114,12 @@ public struct UsualComparison: Equatable, Sendable {
         public var detail: String {
             func start(_ name: String) -> String { name.prefix(1).uppercased() + name.dropFirst() }
             let why = missing.map { "\(start($0.name)) isn't counted in this score. It counted on \($0.days) of your last \(days) scored days." }
-                + added.map { "\(start($0.name)) is counted in this score. It counted on only \($0.days) of your last \(days) scored days." }
+                + added.map { "\(start($0.name)) is counted in this score. It counted on \($0.days) of your last \(days) scored days." }
             return why.joined(separator: " ") + " That alone can move the score, so it is not compared with your usual."
         }
     }
 
-    /// The parts that are readings of the night. Activity balance is left out: it starts to count on a new person's
-    /// eighth day, and with its 10 of 100 points it moves a score too little to hide the line for a week.
+    /// The parts that are readings of the night. Activity balance has its own rule (`likeForLike`).
     static let readings = ["hrv": "HRV", "resting_hr": "resting heart rate", "temperature": "skin temperature", "sleep": "sleep"]
 
     /// Whether `day`'s score rests on other readings than the usual: `inputs` are the parts of the score on the page.
@@ -130,9 +129,9 @@ public struct UsualComparison: Equatable, Sendable {
     public static func inputChange(day: String, inputs: Set<String>?, points: [TrendScorePoint]) -> InputChange? {
         guard let inputs, let target = DayFormatters.parse(day) else { return nil }
         let earlier: [Set<String>] = points.compactMap { pt in
-            guard pt.score != nil, pt.iso < day, let had = pt.inputs, let date = DayFormatters.parse(pt.iso),
+            guard pt.score != nil, pt.iso < day, let had = pt.parts, let date = DayFormatters.parse(pt.iso),
                   (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded())) else { return nil }
-            return had
+            return Set(had.keys)
         }
         guard earlier.count >= minimumDays else { return nil }
         var missing: [InputChange.Part] = [], added: [InputChange.Part] = []
@@ -146,6 +145,44 @@ public struct UsualComparison: Equatable, Sendable {
         }
         guard !missing.isEmpty || !added.isEmpty else { return nil }
         return InputChange(missing: missing, added: added, days: earlier.count)
+    }
+
+    /// What a day's score is compared by. Activity balance rests on yesterday's steps, not on the night, and first counts
+    /// on a new person's eighth day at the earliest. Starting or stopping to count can move the score as much as a
+    /// missing reading can. So when it counts on this day and didn't on half or more of the earlier ones, or the other
+    /// way round, both sides are taken without it. Otherwise these are the scores themselves.
+    public struct Basis: Equatable, Sendable {
+        public let score: Int?
+        public let points: [TrendScorePoint]
+        /// For "Why this score?", when activity balance was left out.
+        public let note: String?
+
+        public init(score: Int?, points: [TrendScorePoint], note: String?) {
+            self.score = score
+            self.points = points
+            self.note = note
+        }
+    }
+
+    public static func likeForLike(day: String, score: Int?, parts: [String: Int], points: [TrendScorePoint]) -> Basis {
+        let asIs = Basis(score: score, points: points, note: nil), balance = "activity_balance"
+        guard score != nil, let target = DayFormatters.parse(day) else { return asIs }
+        let earlier = points.filter { pt in
+            guard pt.score != nil, pt.parts != nil, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return false }
+            return (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded()))
+        }
+        let counted = earlier.filter { $0.parts?[balance] != nil }.count, counts = parts[balance] != nil
+        guard !earlier.isEmpty, counts ? counted * 2 <= earlier.count : counted * 2 >= earlier.count else { return asIs }
+        func without(_ parts: [String: Int]) -> Int? {
+            let rest = parts.filter { $0.key != balance }
+            let weight = rest.keys.reduce(0) { $0 + (ScorePoints.weights[$1] ?? 0) }
+            guard weight > 0 else { return nil }
+            return (rest.reduce(0) { $0 + $1.value * (ScorePoints.weights[$1.key] ?? 0) } * 2 + weight) / (weight * 2)
+        }
+        let on = "\(counted) of your last \(earlier.count) scored days"
+        return Basis(score: without(parts),
+                     points: points.map { TrendScorePoint(iso: $0.iso, score: $0.score == nil ? nil : without($0.parts ?? [:]), parts: $0.parts) },
+                     note: "Activity balance \(counts ? "is" : "isn't") counted in this score. It counted on \(on), so both are compared without it.")
     }
 
     static func median(_ values: [Int]) -> Int {

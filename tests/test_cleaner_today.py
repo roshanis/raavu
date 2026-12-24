@@ -69,15 +69,18 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "UsualComparison.windowIsLoaded(day: dayISO, today: todayISO, loadedDays: DashboardDay.defaultDays)" in HERO
     assert "todayISO: today," in _code(APP / "TodayView.swift")
     assert "static let defaultDays = 30" in (HERE / "ios/RingKit/Sources/RingScores/Dashboard.swift").read_text()
-    assert "UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))" in usual
+    assert "UsualComparison.compute(day: dayISO, score: basis.score, points: basis.points)" in usual
     # A Readiness that rests on other readings than those days is not compared, praised or tinted (issue 147).
     assert "inputChange(for: s) == nil" in usual
     # The parts of the score on the page, not of the trend row, which a sync can renew first.
     change = _body(HERO, "func inputChange(for s: HeroScore)")
     assert "inputs: Set(leadBlock.parts.map(\\.name))" in change and "trends.first" not in change
-    assert "inputs: s.title == \"Readiness\" ? d.readinessInputs : nil" in _body(HERO, "func points(for s: HeroScore)")
-    assert "readinessInputs = Set(d.scores.readiness.parts.map(\\.name))" in _code(APP / "DashboardData.swift")
-    assert "inputChange: inputChange(for: lead)" in _body(HERO, "var leadPoints: ScorePointsRequest?")
+    assert "parts: s.title == \"Readiness\" ? d.readinessParts : nil" in _body(HERO, "func points(for s: HeroScore)")
+    basis = _body(HERO, "func basis(for s: HeroScore)")
+    assert "UsualComparison.likeForLike(" in basis and "Dictionary(leadBlock.parts.map" in basis
+    assert "score: basis.score, points: basis.points" in _body(HERO, "private var isBest: Bool")
+    assert "readinessParts = Dictionary(d.scores.readiness.parts.map" in _code(APP / "DashboardData.swift")
+    assert "inputChange(for: lead)?.detail ?? basis(for: lead).note" in _body(HERO, "var leadPoints: ScorePointsRequest?")
     assert "inputChange(for: lead) == nil" in _body(HERO, "private var isBest: Bool")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")
     assert "change.line" in lead

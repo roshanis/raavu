@@ -128,7 +128,7 @@ final class UsualComparisonTests: XCTestCase {
 
     private func days(_ inputs: [Set<String>]) -> [TrendScorePoint] {
         inputs.enumerated().map { i, had in
-            TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - inputs.count + i), score: 88, inputs: had)
+            TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - inputs.count + i), score: 88, parts: Dictionary(uniqueKeysWithValues: had.map { ($0, 80) }))
         }
     }
 
@@ -155,7 +155,7 @@ final class UsualComparisonTests: XCTestCase {
         let back = try XCTUnwrap(change(all, noSleep))
         XCTAssertEqual(back.missing, [])
         XCTAssertEqual(back.line, "Not compared: different readings counted")
-        XCTAssertTrue(back.detail.hasPrefix("Sleep is counted in this score. It counted on only 0 of your last 8 scored days."))
+        XCTAssertTrue(back.detail.hasPrefix("Sleep is counted in this score. It counted on 0 of your last 8 scored days."))
         let swap = try XCTUnwrap(change(all.subtracting(["hrv"]), noSleep))
         XCTAssertEqual(swap.missing.map(\.name), ["HRV"])
         XCTAssertEqual(swap.added.map(\.name), ["sleep"])
@@ -172,6 +172,72 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertNotNil(change(noSleep, most))
     }
 
+    /// The window's edges, days without a score and today itself never tip an even split.
+    func testOnlyScoredDaysInTheWindowVote() {
+        let noSleep = all.subtracting(["sleep"])
+        func parts(_ s: Set<String>) -> [String: Int] { Dictionary(uniqueKeysWithValues: s.map { ($0, 80) }) }
+        let split = days((0..<8).map { $0 % 2 == 0 ? all : noSleep })
+        for extra in [TrendScorePoint(iso: "2026-10-31", score: 88, parts: parts(all)),   // 29 days before
+                      TrendScorePoint(iso: "2026-11-15", score: nil, parts: parts(all)),
+                      TrendScorePoint(iso: "2026-11-29", score: 88, parts: parts(all))] {
+            XCTAssertNotNil(change(all, split + [extra]), extra.iso)
+        }
+        XCTAssertNil(change(all, split + [TrendScorePoint(iso: "2026-11-01", score: 88, parts: parts(all))]), "28 days before")
+        for reading in ["resting_hr", "hrv", "temperature", "sleep"] {
+            XCTAssertNotNil(change(all.subtracting([reading]), days(Array(repeating: all, count: 7))), reading)
+        }
+    }
+
+    // MARK: activity balance, the part that isn't a reading of the night
+
+    private func scored(_ rows: [(Int, [String: Int])]) -> [TrendScorePoint] {
+        rows.enumerated().map { i, row in
+            TrendScorePoint(iso: String(format: "2026-11-%02d", 29 - rows.count + i), score: row.0, parts: row.1)
+        }
+    }
+
+    /// Codex's day 8: the same nights with Sleep 62 alone go from 62 to 73 when activity balance first counts.
+    func testActivityBalanceThatStartsToCountIsNoGain() throws {
+        let night = ["sleep": 62], now = ["sleep": 62, "activity_balance": 100]
+        for before in 7...14 {   // days 8 to 15: it counted on at most half of the days before
+            let points = scored((0..<before).map { $0 < 7 ? (62, night) : (73, now) })
+            let basis = UsualComparison.likeForLike(day: "2026-11-29", score: 73, parts: now, points: points)
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: basis.score, points: basis.points)?.line,
+                           "Compared with you: right at your usual", "\(before)")
+            XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: basis.score, points: basis.points))
+            XCTAssertEqual(basis.note, "Activity balance is counted in this score. It counted on \(before - 7) of your last "
+                + "\(before) scored days, so both are compared without it.")
+        }
+        // From day 16 on it counts on most days: the scores themselves again.
+        let points = scored((0..<15).map { $0 < 7 ? (62, night) : (73, now) })
+        XCTAssertEqual(UsualComparison.likeForLike(day: "2026-11-29", score: 73, parts: now, points: points),
+                       .init(score: 73, points: points, note: nil))
+    }
+
+    /// Yesterday's steps are missing: 94 becomes 96 with the same night.
+    func testActivityBalanceThatStopsCountingIsNoGain() throws {
+        let night = ["resting_hr": 100, "hrv": 100, "temperature": 100, "sleep": 85]
+        let usual = night.merging(["activity_balance": 75]) { a, _ in a }
+        let points = scored(Array(repeating: (94, usual), count: 20))
+        let basis = UsualComparison.likeForLike(day: "2026-11-29", score: 96, parts: night, points: points)
+        XCTAssertEqual(basis.score, 96)
+        let compared = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: basis.score, points: basis.points))
+        XCTAssertEqual(compared.delta, 0)
+        XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: basis.score, points: basis.points))
+        XCTAssertTrue(try XCTUnwrap(basis.note).hasPrefix("Activity balance isn't counted in this score. It counted on 20 of"))
+        // A better night still shows as one.
+        let better = UsualComparison.likeForLike(day: "2026-11-29", score: 100, parts: night.mapValues { _ in 100 }, points: points)
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: better.score, points: better.points)?.delta, 4)
+        XCTAssertTrue(AmbientLook.isPersonalBest(day: "2026-11-29", score: better.score, points: better.points))
+    }
+
+    func testWithoutAScoreOrPartsNothingIsRecomputed() {
+        let raw = points([80, 81, 82, 83, 84, 85, 86])
+        XCTAssertEqual(UsualComparison.likeForLike(day: "2026-11-29", score: nil, parts: [:], points: raw).points, raw)
+        XCTAssertEqual(UsualComparison.likeForLike(day: "2026-11-29", score: 80, parts: ["activity_balance": 90, "sleep": 70], points: raw),
+                       .init(score: 80, points: raw, note: nil))
+    }
+
     /// A new person wearing the ring every night: activity balance first counts on day 8, and the line shows then.
     func testANewPersonIsComparedFromTheEighthDay() {
         let noBalance = all.subtracting(["activity_balance"])
@@ -184,7 +250,7 @@ final class UsualComparisonTests: XCTestCase {
     /// Right after a sync the trend rows can hold the day's new score while the page still shows the old one. The parts
     /// of the score on the page decide, never the day's own row.
     func testTheDaysOwnRowNeverDecides() {
-        let points = days(Array(repeating: all, count: 7)) + [TrendScorePoint(iso: "2026-11-29", score: 88, inputs: all)]
+        let points = days(Array(repeating: all, count: 7)) + [TrendScorePoint(iso: "2026-11-29", score: 88, parts: ["sleep": 80])]
         XCTAssertEqual(change(all.subtracting(["sleep"]), points)?.line, "Not compared: sleep not counted")
         XCTAssertNil(change(all, points))
     }
@@ -193,7 +259,7 @@ final class UsualComparisonTests: XCTestCase {
         let noTemperature = all.subtracting(["temperature"])
         XCTAssertNil(change(noTemperature, days(Array(repeating: noTemperature, count: 9))))
         XCTAssertNil(change(all, days([["sleep"], ["sleep"], ["sleep"]] + Array(repeating: all, count: 5))))
-        // Different odd nights: no day matches exactly, but each reading counted on most of them.
+        // Different odd nights: each reading counted on most of them.
         XCTAssertNil(change(all, days([all.subtracting(["hrv"]), all.subtracting(["hrv", "temperature"]), noTemperature,
                                        all.subtracting(["resting_hr"]), all, all, all, all])))
         // Too few days for a usual, inputs not known, or days outside the window: nothing to say.

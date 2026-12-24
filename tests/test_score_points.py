@@ -45,7 +45,7 @@ def test_the_sheet_only_shares_out_the_score_on_the_page():
         assert word not in points, word
     sheet = _code(APP / "ScorePointsSheet.swift")
     for part in ["ForEach(points.rows)", "row.line", "points.totalLine", "points.summary", "request.usual.map",
-                 "request.inputChange?.detail",
+                 "request.usualNote",
                  "ExplainerText.footer", ".accessibilityLabel(row.spoken)"]:
         assert part in sheet, part
     # No sentence of its own about health: the words are the core's and the explainer's footer.
