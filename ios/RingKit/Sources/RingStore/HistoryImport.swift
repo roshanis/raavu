@@ -434,13 +434,6 @@ extension RingDatabase {
         // battery_log (ts, source)
         if has("battery_log", "ts") {
             for r in try read({ try src.query("SELECT ts, percent, charging, source FROM battery_log ORDER BY ts, source") }) {
-                // A backup from before a change of ring, onto the same phone: the reading is here, marked as that ring's.
-                if try connection.scalar("SELECT COUNT(*) FROM battery_log WHERE ts=? AND source=? || ? AND percent IS ? AND charging IS ?",
-                                         [r[0], r[3], .text(RingDatabase.earlierRing), r[1], r[2]])?.int ?? 0 > 0 {
-                    out["battery_log"]!.source += 1
-                    out["battery_log"]!.present += 1
-                    continue
-                }
                 try keyed(&out["battery_log"]!, key: [r[0], r[3]], values: [r[1], r[2]],
                           same: "SELECT percent IS ? AND charging IS ? FROM battery_log WHERE ts=? AND source=?",
                           insert: "INSERT INTO battery_log (ts, percent, charging, source) VALUES (?,?,?,?)", row: r)

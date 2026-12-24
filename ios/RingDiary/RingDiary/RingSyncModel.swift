@@ -194,7 +194,7 @@ final class RingSyncModel: ObservableObject {
     private var store: PhoneRingStore? {
         didSet {
             store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed }
-            giveRingChanged()
+            giveBatteryRing()
         }
     }
     private var link: PhoneLink?
@@ -711,7 +711,7 @@ final class RingSyncModel: ObservableObject {
         saveLog()
         lastSync = nil
         defaults.set(true, forKey: PhoneRingStore.ringChangedKey)
-        giveRingChanged()
+        giveBatteryRing()
         phoneDataVersion += 1   // the Ring tab's battery still shows the other ring
         stepsReadAt = nil
         loggingSummary = nil
@@ -726,10 +726,12 @@ final class RingSyncModel: ObservableObject {
         PhoneRingStore.forgetClockSet()
     }
 
-    /// Tells the store that the ring was changed, so the battery card leaves out the one before (never in sample mode).
-    private func giveRingChanged() {
+    /// Tells the store which ring this is and whether it was just changed, so the battery card leaves out the ones before
+    /// (never in sample mode).
+    private func giveBatteryRing() {
+        let number = isDemo ? 1 : max(1, defaults.integer(forKey: PhoneRingStore.batteryRingKey))
         let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)
-        store?.ringChanged.withLock { $0 = changed }
+        store?.batteryRing.withLock { $0 = (number, changed) }
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.

@@ -1144,15 +1144,19 @@ def test_the_battery_card_starts_with_the_ring_chosen_last():
     """The rule itself: BatteryOverviewGoldenTests.testTheRingBeforeIsLeftOut. Here, its wiring in the app."""
     model = " ".join(_code(APP / "RingSyncModel.swift").split())
     store = " ".join(_code(APP / "PhoneRingStore.swift").split())
-    assert "defaults.set(true, forKey: PhoneRingStore.ringChangedKey) giveRingChanged() phoneDataVersion += 1" in model
-    assert "$0 = ownSleepNeed } giveRingChanged() } }" in model      # also when the store opens, after a restart
+    assert "defaults.set(true, forKey: PhoneRingStore.ringChangedKey) giveBatteryRing() phoneDataVersion += 1" in model
+    assert "$0 = ownSleepNeed } giveBatteryRing() } }" in model      # also when the store opens, after a restart
     assert "let changed = !isDemo && defaults.bool(forKey: PhoneRingStore.ringChangedKey)" in model
-    assert "store?.ringChanged.withLock { $0 = changed }" in model
-    assert "now: minute, ringChanged: ringChanged.withLock { $0 })" in store
-    # Marked before the engine can store the new ring's first reading; the note goes only once that is done.
+    assert "store?.batteryRing.withLock { $0 = (number, changed) }" in model
+    assert "let ring = batteryRing.withLock { $0.changed ? Int.max : $0.number }" in store
+    assert "now: minute, ring: ring)" in store
+    # Numbered before the engine can store the new ring's first reading.
     sync = store[store.index("func sync(link: any RingLink"):]
-    assert (sync.index("markBatteryAsEarlierRings()) != nil {") < sync.index("removeObject(forKey: Self.ringChangedKey)")
-            < sync.index("ringChanged.withLock { $0 = false }") < sync.index("engine.run(options)"))
+    assert sync.index("numberBatteryRing()") < sync.index("engine.run(options)")
+    number = store[store.index("private func numberBatteryRing()"):]
+    assert (number.index("latestBatteryRing()") < number.index("ring = (ring.number + 1, false)")
+            < number.index("set(ring.number, forKey: Self.batteryRingKey)")
+            < number.index("removeObject(forKey: Self.ringChangedKey)"))
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():

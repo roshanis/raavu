@@ -178,10 +178,10 @@ public final class RingSyncSession {
                    ringMinutes: ringMinutes, hold: hold)
     }
 
-    /// Stores a battery reading (source "sync") and keeps it for the run's log.
+    /// Stores a battery reading (source "sync", with the ring's number after a change of ring) and keeps it for the run's log.
     public func recordBattery(percent: Int, charging: Bool?, at: WallMinute) throws {
         guard isOpen else { throw SyncSessionError.closed }
-        try history.recordBattery(percent: percent, charging: charging, at: at, source: "sync")
+        try history.recordBattery(percent: percent, charging: charging, at: at, source: RingDatabase.batterySource("sync", ring: history.batteryRing))
         battery = percent
     }
 

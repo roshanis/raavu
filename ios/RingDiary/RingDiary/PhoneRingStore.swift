@@ -64,9 +64,10 @@ actor PhoneRingStore {
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
-    /// Another ring was chosen and no sync has started since: the battery readings are still to be marked as the ring
-    /// before's (`sync`). Set the same way, and kept in the app's settings until that is done.
-    nonisolated let ringChanged = OSAllocatedUnfairLock<Bool>(initialState: false)
+    /// Which ring the phone has now, counted from 1 (`RingDatabase.batterySource`), so the battery card shows that ring
+    /// alone. `changed`: another ring was chosen, and the next sync gives it the next number. Set the same way.
+    nonisolated let batteryRing = OSAllocatedUnfairLock<(number: Int, changed: Bool)>(initialState: (1, false))
+    static let batteryRingKey = "ringsync.battery-ring"
     static let ringChangedKey = "ringsync.ring-changed"
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
     private var weekCache: (end: RingDay, generation: Int, review: WeekReview?)?
@@ -141,11 +142,7 @@ actor PhoneRingStore {
         guard !syncing else { return nil }
         syncing = true
         defer { syncing = false }
-        // Before the first reading of the new ring. If it can't be written now, that sync can't store anything either.
-        if ringChanged.withLock({ $0 }), (try? history.database.markBatteryAsEarlierRings()) != nil {
-            UserDefaults.standard.removeObject(forKey: Self.ringChangedKey)
-            ringChanged.withLock { $0 = false }
-        }
+        numberBatteryRing()
         // The four reads that work during a sync see the data as it is now, never a sync half written.
         if let reader {
             readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
@@ -180,6 +177,21 @@ actor PhoneRingStore {
                                   trigger: trigger)
         }
         return await engine.run(options)
+    }
+
+    /// Before a sync: the number its battery readings are stored with. After a change of ring it is a new one, higher than
+    /// any stored reading's (a restored backup can hold higher numbers than this phone gave).
+    private func numberBatteryRing() {
+        let stored = (try? history.database.latestBatteryRing()) ?? 1
+        history.batteryRing = batteryRing.withLock { ring in
+            ring.number = max(ring.number, stored)
+            if ring.changed {
+                ring = (ring.number + 1, false)
+                UserDefaults.standard.set(ring.number, forKey: Self.batteryRingKey)
+                UserDefaults.standard.removeObject(forKey: Self.ringChangedKey)
+            }
+            return ring.number
+        }
     }
 
     /// The mode this build is approved for: owner (the owner's yes, 2026-11-18, for the ring's clock).
@@ -509,7 +521,9 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringChanged: ringChanged.withLock { $0 }))
+        // A ring that was just chosen has no reading yet, whatever is stored.
+        let ring = batteryRing.withLock { $0.changed ? Int.max : $0.number }
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ring: ring))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }
