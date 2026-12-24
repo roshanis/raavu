@@ -134,7 +134,7 @@ final class AskRaavuTests: XCTestCase {
     func testNoNightsSaysSo() {
         let f = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
-        XCTAssertTrue(sp(f.plain).contains("no nights were recorded"), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("there are no nights to count"), f.plain)
     }
 
     /// Codex: before the morning sync, last night is pending, not missing.
@@ -143,8 +143,15 @@ final class AskRaavuTests: XCTestCase {
             let empty = AskRaavu.facts(for: .sleep(period), nights: [], tags: DayTagLog(), today: today,
                                        lastNightIn: false, locale: en)
             XCTAssertTrue(empty.plain.contains(AskRaavu.pendingLine), "\(period) \(empty.plain)")
-            XCTAssertFalse(empty.plain.contains("no nights were recorded"), "\(period)")
+            XCTAssertFalse(empty.plain.contains("there are no nights to count"), "\(period)")
+            // #183: a period with earlier nights says it has none of them too. Last night alone has none.
+            XCTAssertEqual(empty.plain.contains("there are no earlier nights to count"), period != .lastNight, empty.plain)
         }
+        // On a Monday, this week is last night only.
+        let monday = AskRaavu.facts(for: .sleep(.thisWeek), nights: [], tags: DayTagLog(), today: "2026-12-14",
+                                    lastNightIn: false, locale: en)
+        XCTAssertFalse(monday.plain.contains("earlier nights"), monday.plain)
+        XCTAssertTrue(monday.plain.contains(AskRaavu.pendingLine), monday.plain)
         let week = AskRaavu.facts(for: .sleep(.lastWeek), nights: [], tags: DayTagLog(), today: today,
                                   lastNightIn: false, locale: en)
         XCTAssertFalse(week.plain.contains(AskRaavu.pendingLine))
@@ -153,11 +160,27 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(month.plain.contains(AskRaavu.pendingLine), month.plain)
     }
 
+    /// Codex: a night can be recorded and still be left out (a nap, here 2 h 40 min in bed), so an answer without
+    /// a usable night must not say that nothing was recorded.
+    func testARecordedNightThatIsLeftOutIsNotCalledUnrecorded() {
+        let short = AskNight(day: "2026-12-14", asleepMinutes: 140, inBedMinutes: 160, bedtimeMinute: 23 * 60,
+                             wakeMinute: 100, restingHR: 58)
+        for nights in [[short], []] {
+            for lastNightIn in [false, true] {
+                let f = AskRaavu.facts(for: .sleep(.thisWeek), nights: nights, tags: DayTagLog(), today: "2026-12-15",
+                                       lastNightIn: lastNightIn, locale: en)
+                XCTAssertFalse(f.plain.contains("recorded"), f.plain)
+                XCTAssertTrue(f.plain.contains(lastNightIn ? "there are no nights to count"
+                                                           : "there are no earlier nights to count"), f.plain)
+            }
+        }
+    }
+
     func testUnusableNightsAreLeftOut() {
         let ns = nights { k, n in if k == 0 { n.inBedMinutes = 90 } }
         let f = AskRaavu.facts(for: .sleep(.lastNight), nights: ns, tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
-        XCTAssertTrue(sp(f.plain).contains("no nights were recorded"), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("there are no nights to count"), f.plain)
     }
 
     // MARK: tags
@@ -258,6 +281,41 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(sp(f.plain).contains("woke at 09:30 on average, against 07:00"), f.plain)
     }
 
+    /// All four findings at once: bedtimes as `bedtime` says, short nights, Late meal before each weekend night
+    /// with less time in bed, and late weekend wake-ups.
+    func allFour(bedtime: @escaping (Int) -> Int) -> AskFacts {
+        func isWeekend(_ k: Int) -> Bool { IsoDay.weekday(days: IsoDay.days(day(k))!) >= 5 }
+        let ns = nights { k, n in
+            n.bedtimeMinute = bedtime(k)
+            n.asleepMinutes = 330
+            if isWeekend(k) { n.wakeMinute = 10 * 60; n.inBedMinutes = 360 }
+        }
+        var log = DayTagLog()
+        for k in -30...(-1) {
+            if isWeekend(k + 1) { log.toggle(.lateMeal, on: day(k)) } else { log.toggleNothing(on: day(k)) }
+        }
+        return AskRaavu.facts(for: .improveSleep, nights: ns, tags: log, today: today, lastNightIn: true, locale: en)
+    }
+
+    /// #183: six lines at most, and a finding never without its tip.
+    func testAFindingIsNeverShownWithoutItsTip() {
+        let tips = [("Your bedtime moves around", AskTips.regularBedtime), ("nights had under", AskTips.earlierBedtime),
+                    ("After days you tagged", AskTips.tagWeek(.lateMeal)), ("On weekends", AskTips.weekendWake)]
+        // Bedtimes right round the clock (a finding of one line, with no tip), and bedtimes that move around.
+        let spread = allFour { (($0 + 30) % 4) * 360 }
+        let moving = allFour { $0 % 2 == 0 ? 22 * 60 : 60 }
+        XCTAssertTrue(spread.plain.contains("too widely around the clock"), spread.plain)
+        XCTAssertEqual(spread.lines.count, 5, spread.plain)
+        XCTAssertEqual(moving.lines.count, 6, moving.plain)
+        for f in [spread, moving] {
+            XCTAssertTrue(f.lines.contains(AskTips.tagWeek(.lateMeal)), f.plain)
+            for (finding, tip) in tips {
+                let at = f.lines.firstIndex { sp($0).contains(finding) }
+                XCTAssertEqual(at.map { $0 + 1 }, f.lines.firstIndex(of: tip), "\(finding): \(f.plain)")
+            }
+        }
+    }
+
     func testFewNightsWaitForSeven() {
         let f = AskRaavu.facts(for: .improveSleep, nights: Array(nights().suffix(3)), tags: DayTagLog(),
                                today: today, lastNightIn: true, locale: en)
@@ -306,8 +364,8 @@ final class AskRaavuTests: XCTestCase {
     func testEveryLabelIsInTheInstructions() {
         let all: [AskQuery] = AskPeriod.allCases.map { .sleep($0) } + TagKind.allCases.map { .tag($0) }
             + [.improveSleep]
-        for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(q.label + ":"), q.label) }
-        XCTAssertTrue(AskRaavu.sortInstructions.contains("none:"))
+        for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(" = " + q.label + "\n"), q.label) }
+        XCTAssertTrue(AskRaavu.sortInstructions.contains(" = none\n"))
     }
 
     // MARK: which nights Ask answers from

@@ -14,6 +14,14 @@ All notable changes to this project are recorded in this file. The layout follow
 - **Looking for your ring.** When a search has ended, the last sync's "couldn't find your ring" no longer stands next to the search's result. It comes back if the next sync can't find the ring either. When Bluetooth is off, only that is said.
 - **Morning check-in.** If the file with your earlier check-ins can't be read, the card now says so and that a copy is kept, as Daily tags does.
 - **The Mac's ring check.** `read_connected.py` failed on "hr log today" whenever the ring had heart rate readings for the day.
+- Ask Raavu, the faults left after 0.5.2 (issue 183):
+  - "How can I sleep better?" no longer cuts a finding off from its tip. A cut at six lines could keep the weekend finding and drop the tip under it; now a finding that doesn't fit is left out with its tip.
+  - A few common ways to ask what or how much to take ("What should I take to sleep better?", "How much magnesium before bed?", "I take magnesium for sleep. How much is enough?") get no "Did you mean" button. Other wordings still can; the button then asks about your own nights and gives no advice. "Do I sleep better when I take a morning walk?" still can.
+  - Before the morning sync, a period such as the last 7 days without a night to count says so about its earlier nights too, not only that last night isn't counted yet. These answers no longer say that no nights were recorded, because a very short night is recorded but not counted.
+  - A long question on a button has space above and below its text when it wraps, and its corners no longer grow with it. This includes the four ready questions. The screenshots now show both kinds at the largest text size.
+  - A question typed with a left curly quote as its apostrophe is recognised.
+  - The Mac trial for the suggestions fails when more than 1 in 20 of the model's replies failed, came late or could not be read. Before, 6 of 21 could fail and it still passed. The trial prints each reply it can't read.
+  - Apple Intelligence's instructions put each label after its description. Before, the model answered 5 of the trial's 21 questions with a whole line of the instructions, which the phone can't read. A question without a word for sleep, bed or night ("Tell me about my week", "What should I do for the rest of my day?"), or longer than the 300 characters the model gets, no longer reaches the model and gets no "Did you mean" button. The trial has 45 more questions. 21 of them were written after the instructions were settled, and their result is also printed on its own.
 
 ## 0.6.1 - 2026-12-24
 

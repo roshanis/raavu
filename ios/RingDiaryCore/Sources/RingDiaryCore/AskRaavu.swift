@@ -234,8 +234,11 @@ public enum AskRaavu {
         // Every period but last week ends with last night.
         let pending = !lastNightIn && period != .lastWeek
         guard !these.isEmpty else {
-            return AskFacts(title: title, lines: [pending ? "\(r.name): " + pendingLine
-                                                          : "\(r.name): no nights were recorded."])
+            guard pending else { return AskFacts(title: title, lines: ["\(r.name): there are no nights to count."]) }
+            // A period of more than last night says that it has no earlier nights either (#183). "To count", because
+            // a night can be recorded and still be left out: a nap, or one with damaged times.
+            let earlier = r.days.count > 1 ? "there are no earlier nights to count. " : ""
+            return AskFacts(title: title, lines: ["\(r.name): " + earlier + pendingLine])
         }
         let asleep = average(these.compactMap(\.asleepMinutes))
         let inBed = average(these.compactMap(\.inBedMinutes))
@@ -314,7 +317,12 @@ public enum AskRaavu {
     /// The tags that may line up with shorter nights, checked for "How can I sleep better?".
     static let eveningTags: [TagKind] = [.lateCaffeine, .alcohol, .lateMeal, .lateScreen, .highStress]
 
-    /// Up to three findings from the person's own nights, each with one fixed tip, the largest first.
+    /// The most lines an answer with ideas has.
+    static let improveLines = 6
+
+    /// What stands out in the person's own nights, each finding with its one fixed tip, in a fixed order. A
+    /// finding that no longer fits in `improveLines` is left out together with its tip (#183: a plain cut at six
+    /// lines once kept the weekend finding and dropped its tip).
     static func improveFacts(nights: [AskNight], tags: DayTagLog, today: String, lastNightIn: Bool) -> AskFacts {
         let title = "Ideas from your own nights"
         let all = usable(nights, today: today, lastNightIn: lastNightIn).sorted { $0.key < $1.key }
@@ -326,6 +334,9 @@ public enum AskRaavu {
             ])
         }
         var lines: [String] = []
+        func add(_ finding: String...) {
+            if lines.count + finding.count <= improveLines { lines += finding }
+        }
         let asleep = all.compactMap(\.value.asleepMinutes)
         let short = asleep.filter { $0 < 420 }.count
         let avg = average(asleep)
@@ -336,22 +347,20 @@ public enum AskRaavu {
         // (spread right round the clock) they are said to be too spread out to measure (Codex).
         let bedsRegular = beds.count >= 7 && (clockSpread(beds).map { $0 < 45 } ?? false)
         if beds.count >= 7, meanClock(beds) == nil {
-            lines.append("Your bedtimes over \(beds.count) nights were spread too widely around the clock to say "
-                         + "how regular they are.")
+            add("Your bedtimes over \(beds.count) nights were spread too widely around the clock to say "
+                + "how regular they are.")
         }
         if beds.count >= 7, let center = meanClock(beds), let spread = clockSpread(beds), spread >= 45,
            let lo = offsets(beds, from: center).min(), let hi = offsets(beds, from: center).max() {
             let earliest = ((center + lo) % 1440 + 1440) % 1440, latest = ((center + hi) % 1440 + 1440) % 1440
-            lines.append("Your bedtime moves around: it ranged from \(clock(earliest)) to "
-                         + "\(clock(latest)) over \(beds.count) nights, about \(spread) minutes either side "
-                         + "of your average.")
-            lines.append(AskTips.regularBedtime)
+            add("Your bedtime moves around: it ranged from \(clock(earliest)) to "
+                + "\(clock(latest)) over \(beds.count) nights, about \(spread) minutes either side "
+                + "of your average.", AskTips.regularBedtime)
         }
         // 2. Short nights.
         if short * 3 >= asleep.count {
-            lines.append("\(short) of your \(asleep.count) nights had under 7\(Wording.unitGap)h asleep; your average was "
-                         + DashboardWording.shortDuration(avg) + ".")
-            lines.append(AskTips.earlierBedtime)
+            add("\(short) of your \(asleep.count) nights had under 7\(Wording.unitGap)h asleep; your average was "
+                + DashboardWording.shortDuration(avg) + ".", AskTips.earlierBedtime)
         }
         // 3. An evening tag that lines up with shorter time in bed.
         let tagNights = nights.map { TagComparison.Night(day: $0.day, inBedMinutes: $0.inBedMinutes,
@@ -362,20 +371,19 @@ public enum AskRaavu {
                   c.direction == .lower else { return nil }
             return (tag, c)
         }).first {
-            lines.append("After days you tagged \(hit.0.label), time in bed was "
-                         + DashboardWording.shortDuration(hit.1.tagged) + ", against "
-                         + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days.")
-            lines.append(AskTips.tagWeek(hit.0))
+            add("After days you tagged \(hit.0.label), time in bed was "
+                + DashboardWording.shortDuration(hit.1.tagged) + ", against "
+                + DashboardWording.shortDuration(hit.1.other) + " on your other tagged days.", AskTips.tagWeek(hit.0))
         }
         // 4. Weekend wake-ups much later than weekdays.
         let weekday = all.filter { IsoDay.weekday(days: $0.key) < 5 }.compactMap(\.value.wakeMinute)
         let weekend = all.filter { IsoDay.weekday(days: $0.key) >= 5 }.compactMap(\.value.wakeMinute)
-        if lines.count < 6, weekday.count >= 4, weekend.count >= 2,
+        if weekday.count >= 4, weekend.count >= 2,
            let a = meanClock(weekday), let b = meanClock(weekend) {
             let shift = ((b - a) + 1440) % 1440
             if shift >= 60, shift < 720 {
-                lines.append("On weekends you woke at \(clock(b)) on average, against \(clock(a)) on weekdays.")
-                lines.append(AskTips.weekendWake)
+                add("On weekends you woke at \(clock(b)) on average, against \(clock(a)) on weekdays.",
+                    AskTips.weekendWake)
             }
         }
         if lines.isEmpty {
@@ -384,7 +392,7 @@ public enum AskRaavu {
                          + (bedsRegular ? ", with regular bedtimes." : "."))
             lines.append(AskTips.steady)
         }
-        return AskFacts(title: title, lines: Array(lines.prefix(6)))
+        return AskFacts(title: title, lines: lines)
     }
 
     // MARK: reading the model's reply (a suggestion only, see AskQuestions)
@@ -436,27 +444,29 @@ public enum AskRaavu {
     // MARK: the model's one job
 
     /// Instructions for sorting a typed question. No example facts (the morning note's first trial showed the
-    /// model copies them), and no health topic is named.
+    /// model copies them), and no health topic is named. Each line ends with its label: when the label came first, the
+    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings.
     public static let sortInstructions = "You sort one question about a person's own sleep tracker into exactly one "
-        + "label. Reply with the label and nothing else.\n\nLabels:\n"
-        + "sleep last_night: how they slept last night\n"
-        + "sleep this_week: their sleep so far this week\n"
-        + "sleep last_week: their sleep during the previous week\n"
-        + "sleep last_7_days: their sleep recently or over the past few days\n"
-        + "sleep last_30_days: their sleep over the past month\n"
-        + "tag late_meal: whether eating late lines up with their nights\n"
-        + "tag late_caffeine: whether coffee or tea later in the day lines up with their nights\n"
-        + "tag alcohol: whether drinks such as wine or beer line up with their nights\n"
-        + "tag workout: whether exercise or the gym lines up with their nights\n"
-        + "tag morning_walk: whether a morning walk lines up with their nights\n"
-        + "tag magnesium: whether magnesium lines up with their nights\n"
-        + "tag cold_shower: whether a cold shower lines up with their nights\n"
-        + "tag travel: whether trips or flights line up with their nights\n"
-        + "tag high_stress: whether busy or stressful days line up with their nights\n"
-        + "tag rest_day: whether rest days line up with their nights\n"
-        + "tag late_screen: whether screens late in the evening line up with their nights\n"
-        + "improve_sleep: how they could sleep better\n"
-        + "none: anything else\n"
+        + "label. Reply with the label and nothing else. If the question is not clearly about one of these, reply "
+        + "none.\n\n"
+        + "how they slept last night = sleep last_night\n"
+        + "their sleep so far this week = sleep this_week\n"
+        + "their sleep during the previous week = sleep last_week\n"
+        + "their sleep recently or over the past few days = sleep last_7_days\n"
+        + "their sleep over the past month = sleep last_30_days\n"
+        + "whether eating late lines up with their nights = tag late_meal\n"
+        + "whether coffee or tea later in the day lines up with their nights = tag late_caffeine\n"
+        + "whether drinks such as wine or beer line up with their nights = tag alcohol\n"
+        + "whether exercise or the gym lines up with their nights = tag workout\n"
+        + "whether a morning walk lines up with their nights = tag morning_walk\n"
+        + "whether magnesium lines up with their nights = tag magnesium\n"
+        + "whether a cold shower lines up with their nights = tag cold_shower\n"
+        + "whether trips or flights line up with their nights = tag travel\n"
+        + "whether busy or stressful days line up with their nights = tag high_stress\n"
+        + "whether rest days line up with their nights = tag rest_day\n"
+        + "whether screens late in the evening line up with their nights = tag late_screen\n"
+        + "how they could sleep better = improve_sleep\n"
+        + "anything else = none\n"
 
     // MARK: sample mode
 

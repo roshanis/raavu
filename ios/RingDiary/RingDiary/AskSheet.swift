@@ -13,6 +13,8 @@ struct AskSheet: View {
     let tags: DayTagLog
     let today: String
     let lastNightIn: Bool
+    /// Sample mode only, for the screenshots: a question off the list with a made-up suggestion.
+    var demoDeclined = false
 
     static let appleKey = AskModelUse.switchKey
     @AppStorage(AskSheet.appleKey) private var useApple = false
@@ -42,64 +44,68 @@ struct AskSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.l) {
-                    ChartCaption(AskTexts.intro)
-                    HStack(spacing: Space.s) {
-                        TextField(AskTexts.placeholder, text: $text, axis: .vertical)
-                            .lineLimit(1...3)
-                            .focused($typing)
-                            .submitLabel(.send)
-                            .onSubmit { ask(text, query: nil) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.l) {
+                        ChartCaption(AskTexts.intro)
+                        HStack(spacing: Space.s) {
+                            TextField(AskTexts.placeholder, text: $text, axis: .vertical)
+                                .lineLimit(1...3)
+                                .focused($typing)
+                                .submitLabel(.send)
+                                .onSubmit { ask(text, query: nil) }
+                                .padding(Space.m)
+                                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                            Button {
+                                ask(text, query: nil)
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill").font(.title)
+                            }
+                            .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .accessibilityLabel("Ask")
+                        }
+                        VStack(alignment: .leading, spacing: Space.s) {
+                            ForEach(AskRaavu.readyQuestions, id: \.question) { item in
+                                Button {
+                                    text = ""
+                                    ask(item.question, query: item.query)
+                                } label: {
+                                    questionLabel(item.question, on: Surface.card)
+                                }
+                                .disabled(busy)
+                            }
+                        }
+                        if busy {
+                            HStack(spacing: Space.s) {
+                                ProgressView()
+                                Text(useApple && appleReady ? AskTexts.thinkingApple : AskTexts.thinking)
+                                    .foregroundStyle(Ink.secondary)
+                            }
+                        } else if let answer {
+                            answerCard(answer)
+                        }
+                        appleSwitch
+#if DEBUG
+                        // Debug builds only (0.6.0 pilot plan, issue 178 F.4): a tester's TestFlight build answers
+                        // from their own nights, never from made-up ones.
+                        Toggle(AskTexts.sampleToggle, isOn: $sample)
+                            .tint(Status.good)
                             .padding(Space.m)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                        Button {
-                            ask(text, query: nil)
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill").font(.title)
-                        }
-                        .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .accessibilityLabel("Ask")
-                    }
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        ForEach(AskRaavu.readyQuestions, id: \.question) { item in
-                            Button {
-                                text = ""
-                                ask(item.question, query: item.query)
-                            } label: {
-                                Text(item.question)
-                                    .font(DashFont.body)
-                                    .padding(.horizontal, Space.m)
-                                    .frame(minHeight: 44)
-                                    .background(Surface.card, in: Capsule())
-                            }
-                            .disabled(busy)
-                        }
-                    }
-                    if busy {
-                        HStack(spacing: Space.s) {
-                            ProgressView()
-                            Text(useApple && appleReady ? AskTexts.thinkingApple : AskTexts.thinking)
-                                .foregroundStyle(Ink.secondary)
-                        }
-                    } else if let answer {
-                        answerCard(answer)
-                    }
-                    appleSwitch
-#if DEBUG
-                    // Debug builds only (0.6.0 pilot plan, issue 178 F.4): a tester's TestFlight build answers
-                    // from their own nights, never from made-up ones.
-                    Toggle(AskTexts.sampleToggle, isOn: $sample)
-                        .tint(Status.good)
-                        .padding(Space.m)
-                        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                        .onChange(of: sample) { _, _ in stopAsking() }
+                            .onChange(of: sample) { _, _ in stopAsking() }
 #endif
-                    ChartCaption(AskTexts.footer)
+                        ChartCaption(AskTexts.footer)
+                    }
+                    .padding(Space.xl)
                 }
-                .padding(Space.xl)
+                .background(Surface.page)
+                .task {
+                    guard demoDeclined else { return }
+                    answer = Answer(question: AskQuestions.sampleOffTheList, suggestion: .tag(.lateCaffeine))
+                    try? await Task.sleep(for: .milliseconds(600))
+                    proxy.scrollTo("suggestion", anchor: .top)
+                }
             }
-            .background(Surface.page)
             .navigationTitle("Ask Raavu")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -141,7 +147,7 @@ struct AskSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let s = a.suggestion {
                         // A suggestion, never an answer: tapping it asks the question as written on the button.
-                        questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s)
+                        questionButton(AskTexts.didYouMean + AskQuestions.written(s), asks: s).id("suggestion")
                         ChartCaption(AskTexts.byApple)
                     }
                     ForEach(AskQuestions.examples.filter { $0 != a.suggestion }, id: \.label) { q in
@@ -158,14 +164,20 @@ struct AskSheet: View {
             text = ""
             ask(AskQuestions.written(q), query: q)
         } label: {
-            Text(title)
-                .font(DashFont.body)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, Space.m)
-                .frame(minHeight: 44)
-                .background(Surface.page, in: Capsule())
+            questionLabel(title, on: Surface.page)
         }
         .disabled(busy)
+    }
+
+    /// The look of every question button. A wrapped question keeps the same corners, so its text stays inside them.
+    private func questionLabel(_ title: String, on surface: Color) -> some View {
+        Text(title)
+            .font(DashFont.body)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, Space.m)
+            .padding(.vertical, Space.s)
+            .frame(minHeight: 44)
+            .background(surface, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
     @ViewBuilder private var appleSwitch: some View {

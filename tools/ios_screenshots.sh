@@ -256,6 +256,8 @@ for look in light dark; do
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
   shot "08e2-trends-scores-largest-$look" trends-scores
+  shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)
+  shot "13d-ask-declined-largest-$look" ask-declined   # a question off the list: the suggestion and the examples
   shot "08e3-trends-scores-low-largest-$look" trends-scores-low   # the Activity row with its lower axis label
   # The other charts at the same size (issue 182): y numbers whole, clock and date labels thinned, never
   # running together or cut off, the sleep need ("7 h 28 m") shrunk to fit its column. Each shot scrolls to
