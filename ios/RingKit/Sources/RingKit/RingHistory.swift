@@ -313,17 +313,19 @@ public final class RingHistory {
     /// The dashboard's battery section at `now`: the levels of the `count` calendar days up to `today`
     /// (from midnight `count` days before), the level label, the projection over every reading, the
     /// drain between readings and the nights whose evening reading is in the window. The Mac's link
-    /// hours are left out: the phone has no link logger.
+    /// hours are left out: the phone has no link logger. `ringSince`: when another ring was chosen; the
+    /// readings before it are the other ring's and don't count. They stay stored.
     public func batteryOverview(through today: RingDay, count: Int = DashboardDay.defaultDays,
-                                now: WallMinute) throws -> BatteryOverview {
+                                now: WallMinute, ringSince: WallMinute? = nil) throws -> BatteryOverview {
         guard let since = today.adding(days: -count)?.midnight, let after = today.adding(days: 1)?.midnight else {
             return BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
                                    projection: .unavailable, drainRates: [])
         }
-        let readings = try batteryReadings()
+        let ringSecond = ringSince.map { WallSecond(minute: $0) }
+        let readings = try batteryReadings().filter { r in ringSecond.map { r.second >= $0 } ?? true }
         let nowSecond = WallSecond(minute: now), sinceSecond = WallSecond(minute: since)
         let inWindow = readings.contains { $0.second >= sinceSecond && $0.second <= nowSecond }
-        let fallback: [Sample] = try inWindow ? [] : database.series(kind: "battery", start: since, end: after)
+        let fallback: [Sample] = try inWindow ? [] : database.series(kind: "battery", start: max(since, ringSince ?? since), end: after)
             .map { Sample(time: $0.ts, value: $0.value) }
         return BatteryOverview.compute(readings: readings, since: since, now: now, fallback: fallback)
     }

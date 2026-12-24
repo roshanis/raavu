@@ -472,6 +472,8 @@ def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
     reset = model[model.index("    private func resetDeviceSyncState() {"):]
     reset = reset[:reset.index("\n    }\n")]
     assert "PhoneRingStore.forgetRingZone()" in reset
+    # The battery card starts again with the other ring, and is read again at once.
+    assert "PhoneRingStore.restartBattery()" in reset and "phoneDataVersion += 1" in reset
     # A first pin too: 0.5.2's Forget left the keys behind.
     keep = model[model.index("    private func keep(_ candidate: RingCandidate) {"):]
     keep = keep[:keep.index("trialPins.keep()")]
@@ -482,6 +484,7 @@ def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
     assert "forgetRingZone" not in choose and "forgetClockSet" not in choose
     assert "recordClockWrite" not in choose and "saveClockMemory" not in choose
     text = _swift(APP_DIR / "PhoneRingStore.swift")
+    assert "batteryOverview(through: today, now: minute, ringSince: Self.batterySince)" in text
     assert "static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }" in text
 
 

@@ -210,6 +210,40 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         }
     }
 
+    /// After a change of ring the card starts at the change: no level, estimate, warning or night of the ring before. The
+    /// stored rows stay.
+    func testTheCardStartsAgainWithAnotherRing() throws {
+        let history = try RingHistory.inMemory()
+        func read(_ iso: String, _ percent: Int) throws {
+            try history.recordBattery(percent: percent, charging: false, at: try XCTUnwrap(WallMinute(iso: iso)), source: "sync")
+        }
+        func overview(since: String?) throws -> BatteryOverview {
+            let now = try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00"))
+            return try history.batteryOverview(through: now.ringDay, now: now, ringSince: since.flatMap(WallMinute.init(iso:)))
+        }
+        try history.database.connection.execute("INSERT INTO samples (kind, ts, value) VALUES ('battery', '2026-04-14T07:00', 70)")
+        XCTAssertEqual(try overview(since: nil).levels.map(\.percent), [70])
+        XCTAssertEqual(try overview(since: "2026-04-14T10:00").levels, [], "the older kind of reading")
+
+        for (iso, percent) in [("2026-04-13T22:00", 40), ("2026-04-14T07:30", 30), ("2026-04-14T09:59", 18)] { try read(iso, percent) }
+        XCTAssertTrue(try overview(since: nil).projection.warn)
+        XCTAssertEqual(try overview(since: nil).nights.count, 1)
+        let changed = try overview(since: "2026-04-14T10:00")
+        XCTAssertEqual(changed, BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
+                                                projection: BatteryStats.projection([], now: try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00"))),
+                                                drainRates: []))
+
+        for (iso, percent) in [("2026-04-14T10:00", 90), ("2026-04-14T14:00", 86), ("2026-04-14T22:00", 80), ("2026-04-15T07:00", 71)] {
+            try read(iso, percent)
+        }
+        let after = try overview(since: "2026-04-14T10:00")
+        XCTAssertEqual(after.levels.map(\.percent), [90, 86, 80, 71])
+        XCTAssertEqual(after.drainRates.first?.percentPerHour, 1)
+        XCTAssertEqual(after.nights.map(\.startPercent), [80])
+        XCTAssertFalse(after.projection.warn)
+        XCTAssertEqual(try history.batteryReadings().count, 7)
+    }
+
     /// The import route for one row, stated by hand: a recovered row to the second without a level.
     /// With it the latest reading has no level, so the phone does not say "Charge soon" though the last
     /// known level is 20%; without it (the next case of the file) the phone does.

@@ -205,6 +205,7 @@ actor PhoneRingStore {
     }
 
     /// UserDefaults keys of the last clock set: its local day and the phone's UTC offset then.
+    static let batterySinceKey = "ringsync.battery-since"
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
 
@@ -277,6 +278,15 @@ actor PhoneRingStore {
     /// Another ring: the last clock set says nothing about its clock. The day, the offset and the log, which place
     /// past readings, stay.
     static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }
+
+    /// When another ring was chosen (or this one forgotten), as the phone's wall clock said it. The battery card starts there:
+    /// the readings before are another ring's. Nil on a phone that has had one ring, and in sample mode.
+    static var batterySince: WallMinute? {
+        guard RingSyncModel.demoFile == nil else { return nil }
+        return UserDefaults.standard.string(forKey: batterySinceKey).flatMap(WallMinute.init(iso:))
+    }
+
+    static func restartBattery() { UserDefaults.standard.set(wallNow().minute.iso, forKey: batterySinceKey) }
 
     /// Whether a full sync now should set the ring's clock.
     static func clockDue(now: Date) -> Bool {
@@ -500,7 +510,7 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute))
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }

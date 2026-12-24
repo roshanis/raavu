@@ -371,9 +371,9 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   stage totals, the night), read in one pass; `dashboardDay(for:)`; `intraday(for:)` → `DayIntraday`
   (`_intraday`: hr, hrv, spo2, stress and temp from 18:00 the evening before, steps per hour,
   kcal; `overnightHR(night:)` and `lowest(_:)` as the Mac's overnight card picks them);
-  `batteryOverview(through:count:now:)` → levels, label, projection, drain rates and the nights whose
+  `batteryOverview(through:count:now:ringSince:)` → levels, label, projection, drain rates and the nights whose
   evening reading is in the window (no link hours; the label is the last known level in the window, without
-  the Mac page's fallback to the last sync's level);
+  the Mac page's fallback to the last sync's level; `ringSince` leaves out the ring before a change);
   `hasReadings()`. The pure parts live in RingScores (`Dashboard.swift`). `DashboardGoldenTests`
   replays e2e.json and compares them with `Golden/dashboard.json` (`tools/make_dashboard_golden.py`,
   three pages of build_data). `BatteryOverviewGoldenTests` replays `Golden/battery_overview.json` (the

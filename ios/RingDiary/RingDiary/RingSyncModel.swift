@@ -718,6 +718,8 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingUnread)
         PhoneRingStore.forgetRingZone()
         PhoneRingStore.forgetClockSet()
+        PhoneRingStore.restartBattery()
+        phoneDataVersion += 1   // the battery card still shows the ring before
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.
