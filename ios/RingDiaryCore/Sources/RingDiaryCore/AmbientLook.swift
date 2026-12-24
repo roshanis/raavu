@@ -51,10 +51,12 @@ public enum AmbientLook {
     }
 
     /// Whether the day's score is the person's highest of its window: strictly above every scored day of
-    /// the 28 before it, with at least `UsualComparison.minimumDays` of them. A tie is not a best.
-    public static func isPersonalBest(day: String, score: Int?, points: [TrendScorePoint]) -> Bool {
-        guard let score, let earlier = UsualComparison.scoredDays(before: day, points: points),
-              earlier.count >= UsualComparison.minimumDays, let top = earlier.compactMap(\.score).max() else { return false }
+    /// the 28 before it, with at least `UsualComparison.minimumDays` of them. A tie is not a best. With `parts`, at
+    /// least half of those days, and no fewer than `minimumDays`, must have been scored from the same parts.
+    public static func isPersonalBest(day: String, score: Int?, parts: Set<String>? = nil, points: [TrendScorePoint]) -> Bool {
+        guard let score, let earlier = UsualComparison.scoredDays(before: day, points: points) else { return false }
+        let alike = UsualComparison.like(parts, earlier).count
+        guard alike >= UsualComparison.minimumDays, 2 * alike >= earlier.count, let top = earlier.compactMap(\.score).max() else { return false }
         return score > top
     }
 

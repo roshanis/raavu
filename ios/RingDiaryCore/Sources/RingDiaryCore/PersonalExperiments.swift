@@ -281,7 +281,7 @@ public struct ExperimentMetricResult: Equatable, Sendable {
     public let limit: Int
     /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
     public var direction: TagComparison.Direction
-    /// Set for a difference that reaches the limit, and for a smaller one when the nights can't be compared fairly.
+    /// Set for a difference that reaches the limit, and always when the nights can't be compared fairly.
     public var dayType: DayTypeCheck? = nil
     /// Pairs of nights from the same kind of day, weekday or weekend (`DayTypeCheck`).
     var likePairs = 0
@@ -387,7 +387,7 @@ public enum ExperimentEvaluator {
         if taggedCount < minNightsPerGroup || otherCount < minNightsPerGroup {
             confidence = .early
         } else if taggedCount < clearNightsPerGroup || otherCount < clearNightsPerGroup
-                    || (inBedResult?.likePairs ?? 0) < clearNightsPerGroup || inBedResult?.dayType?.note != nil || rhrResult?.dayType?.note != nil {
+                    || [inBedResult, rhrResult].compactMap({ $0 }).contains(where: { $0.likePairs < clearNightsPerGroup || $0.dayType?.note != nil }) {
             confidence = .moderate
         } else {
             confidence = .clear
@@ -424,14 +424,15 @@ public enum ExperimentEvaluator {
         )
     }
 
-    /// `compare`, and a difference that would be named, clearly or not, has to be fair and one named clearly has to hold between like days (`DayTypeCheck`).
+    /// `compare`, but only between nights that can be compared fairly, and a difference named clearly has to hold
+    /// between like days (`DayTypeCheck`).
     static func compareAlike(_ measure: TagComparison.Measure, tagged: [DayTypeCheck.Reading],
                              other: [DayTypeCheck.Reading]) -> ExperimentMetricResult? {
         guard var r = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
         let check = DayTypeCheck.of(difference: r.difference, tagged: tagged, other: other,
                                     floor: TagComparison.gapFloor(measure), noiseFactor: noiseFactor)
         r.likePairs = check.pairs
-        guard r.direction != .aboutTheSame, r.direction != .notClear || !check.canCompare else { return r }
+        guard !check.canCompare || r.direction == .higher || r.direction == .lower else { return r }
         r.dayType = check
         if check.verdict != .holds { r.direction = .notClear }
         return r
@@ -522,6 +523,7 @@ public enum ExperimentEvaluator {
             case .lower:
                 details.append("Resting heart rate averaged \(abs(hr.difference)) bpm lower (\(hr.taggedMean) vs \(hr.otherMean) bpm).")
             }
+            if let basis = hr.dayType?.basis { details.append(basis) }
         }
         details.append(caveat)
         return (bedSentence, details.joined(separator: " "))

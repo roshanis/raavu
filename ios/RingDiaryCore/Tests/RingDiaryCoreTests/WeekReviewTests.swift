@@ -60,33 +60,6 @@ private struct SplitMix64 {
     }
 }
 
-    /// Codex's case on PR 225: two mornings without last night's sleep turn a steady Readiness into "3 points higher".
-    func testReadinessWithoutItsSleepIsNoGainOfTheWeek() throws {
-        let all: Set<String> = ["sleep", "hrv", "resting_hr"], night = all.subtracting(["sleep"])
-        func week(_ value: @escaping (Int) -> (Int, Set<String>)) -> WeekReview {
-            review((0..<35).map { back in day(back) { ($0.readiness, $0.readinessParts) = value(back) } })
-        }
-        for missing in [2, 7] {
-            let r = week { $0 < missing ? (100, night) : (90, all) }
-            let f = try XCTUnwrap(r.facts[.readiness])
-            XCTAssertTrue(f.unlike)
-            XCTAssertNil(f.direction)
-            XCTAssertNil(f.difference)
-            XCTAssertEqual(WeekReviewWording.mainRows(r)[0].caption, "Not compared with the 4 weeks before (90): other readings "
-                           + "counted on some days, and that alone can move the score.")
-            XCTAssertEqual(WeekReviewWording.headline(r), "Readiness can't be compared this week, because other readings counted "
-                           + "on some days. Each number is last week's average.")
-        }
-        // A rise that is there between like days is still named, and so is one with the same parts on every day.
-        for parts in [night, all] {
-            let r = week { $0 < 2 ? (100, parts) : $0 < 7 ? (97, all) : (90, all) }
-            XCTAssertEqual(r.facts[.readiness]?.direction, .higher)
-            XCTAssertEqual(r.facts[.readiness]?.unlike, false)
-        }
-        // About the same stays about the same.
-        XCTAssertEqual(week { $0 == 0 ? (92, night) : (90, all) }.facts[.readiness]?.direction, .same)
-    }
-
 final class WeekReviewDayTests: XCTestCase {
     func testWeekEndOnEachWeekday() {
         XCTAssertEqual(WeekReview.weekEnd(today: "2026-11-16"), "2026-11-15")   // Monday: yesterday
@@ -144,6 +117,37 @@ final class WeekReviewDayTests: XCTestCase {
 }
 
 final class WeekReviewRuleTests: XCTestCase {
+    /// Codex's case on PR 225: two mornings without last night's sleep turn a steady Readiness into "3 points higher".
+    func testReadinessWithoutItsSleepIsNoGainOfTheWeek() throws {
+        let all: Set<String> = ["sleep", "hrv", "resting_hr"], night = all.subtracting(["sleep"])
+        func week(_ value: @escaping (Int) -> (Int, Set<String>)) -> WeekReview {
+            review((0..<35).map { back in day(back) { ($0.readiness, $0.readinessParts) = value(back) } })
+        }
+        for missing in [2, 7] {
+            let r = week { $0 < missing ? (100, night) : (90, all) }
+            let f = try XCTUnwrap(r.facts[.readiness])
+            XCTAssertTrue(f.unlike)
+            XCTAssertNil(f.direction)
+            XCTAssertNil(f.difference)
+            XCTAssertEqual(WeekReviewWording.mainRows(r)[0].caption, "Not compared with the 4 weeks before (90): other readings "
+                           + "counted on some days, and that alone can move the score.")
+            XCTAssertEqual(WeekReviewWording.headline(r), "Readiness can't be compared this week, because other readings counted "
+                           + "on some days. Each number is last week's average.")
+        }
+        // A rise that is there between like days is still named, and so is one with the same parts on every day.
+        for parts in [night, all] {
+            let r = week { $0 < 2 ? (100, parts) : $0 < 7 ? (97, all) : (90, all) }
+            XCTAssertEqual(r.facts[.readiness]?.direction, .higher)
+            XCTAssertEqual(r.facts[.readiness]?.unlike, false)
+        }
+        // Half of the rise at least must be there between like days (Antigravity).
+        for (odd, unlike) in [(100, false), (103, true)] {
+            XCTAssertEqual(week { $0 < 3 ? (odd, night) : $0 < 7 ? (93, all) : (90, all) }.facts[.readiness]?.unlike, unlike)
+        }
+        // About the same stays about the same.
+        XCTAssertEqual(week { $0 == 0 ? (92, night) : (90, all) }.facts[.readiness]?.direction, .same)
+    }
+
     func testScoreAverageRoundsHalfAwayFromZero() {
         // (70 + 72 + 73 + 75) / 4 = 72.5: half away from zero gives 73, half to even would give 72.
         let r = review(zip(0..., [70, 72, 73, 75]).map { counting(.sleep, $0.0, $0.1) })

@@ -87,7 +87,8 @@ final class PersonalExperimentsTests: XCTestCase {
         XCTAssertEqual(afterPull.taggedNights, 4)
         XCTAssertEqual(afterPull.otherNights, 4)
         XCTAssertEqual(afterPull.confidence, .moderate)
-        XCTAssertEqual(afterPull.inBed?.direction, .aboutTheSame)
+        // Only 2 pairs of nights are from the same kind of day (DayTypeCheckTests).
+        XCTAssertEqual(afterPull.inBed?.dayType?.verdict, .tooFew)
     }
 
     func testExperimentIgnoresNightsOutsideWindowAndInvalidLengths() {

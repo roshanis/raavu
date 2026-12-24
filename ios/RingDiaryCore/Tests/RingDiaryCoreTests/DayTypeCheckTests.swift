@@ -7,7 +7,7 @@ final class DayTypeCheckTests: XCTestCase {
     private let first = IsoDay.days("2026-11-03")!   // a Tuesday: the mornings of 28 nights, 20 weekday and 8 weekend
 
     private struct Night {
-        var tagged: Bool, minutes: Int, bpm: Double
+        var tagged: Bool, minutes: Int, bpm: Double?
     }
 
     /// `night(weekend, n)` is the n-th weekday or weekend night.
@@ -180,12 +180,32 @@ final class DayTypeCheckTests: XCTestCase {
         }
     }
 
+    /// Seven weekday pairs for time in bed and three for resting heart rate: both counts are said, and it is no clear sample.
+    func testEachReadingHasItsOwnCounts() throws {
+        let s = try screens { weekend, n in
+            Night(tagged: weekend || n <= 7, minutes: 480 + n % 2 * 2,
+                  bpm: weekend || n <= 3 ? 64 : n <= 7 ? nil : 56)
+        }
+        XCTAssertEqual(s.experiment.inBed?.direction, .aboutTheSame)
+        XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [7, 3])
+        XCTAssertEqual(s.experiment.restingHR?.dayType?.verdict, .holds)
+        XCTAssertTrue(s.experiment.detailNote.contains("It also holds between like days: 3 weekday nights after and"), s.experiment.detailNote)
+        XCTAssertEqual(s.experiment.confidence, .moderate)
+    }
+
+    /// "About the same" can hide a habit that takes the weekend's longer sleep away.
+    func testAboutTheSameNeedsLikeNightsToo() throws {
+        let s = try screens { weekend, n in Night(tagged: weekend, minutes: 450 + n % 2, bpm: 60) }
+        XCTAssertEqual(s.tags.map(\.dayType?.verdict), [.noOverlap, .noOverlap])
+        XCTAssertFalse(s.experiment.summaryLine.contains("about the same"), s.experiment.summaryLine)
+    }
+
     /// Weekday nights that nothing is compared with don't widen the allowance for chance (Free Milk, PR 225).
     func testNightsWithoutALikeOneDoNotCount() {
         let tagged = (0..<6).map { DayTypeCheck.Reading(value: 500 + Double($0 % 2) * 2, weekend: true) }
-        let other = (0..<4).map { DayTypeCheck.Reading(value: 430 + Double($0 % 2) * 2, weekend: true) }
-            + (0..<20).map { DayTypeCheck.Reading(value: $0 % 2 == 0 ? 300 : 540, weekend: false) }
-        XCTAssertEqual(DayTypeCheck.of(difference: 80, tagged: tagged, other: other, floor: 20, noiseFactor: 2).verdict, .holds)
+        let weekends: [DayTypeCheck.Reading] = (0..<4).map { .init(value: 430 + Double($0 % 2) * 2, weekend: true) }
+        let weekdays: [DayTypeCheck.Reading] = (0..<20).map { .init(value: $0 % 2 == 0 ? 300.0 : 540.0, weekend: false) }
+        XCTAssertEqual(DayTypeCheck.of(difference: 80, tagged: tagged, other: weekends + weekdays, floor: 20, noiseFactor: 2).verdict, .holds)
     }
 
     /// Only the kinds of day that were compared are named.

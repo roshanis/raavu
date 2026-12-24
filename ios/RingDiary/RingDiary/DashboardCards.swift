@@ -258,8 +258,8 @@ struct ScoreHero: View {
     /// in Ambient). Never while covered, in progress, or for a day whose window was not read.
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
-              let lead = scores.first, !lead.inProgress, unlike(for: lead) == nil else { return false }
-        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, points: points(for: lead))
+              let lead = scores.first, !lead.inProgress else { return false }
+        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, parts: parts(for: lead), points: points(for: lead))
     }
 
     /// The sentence under the scores: what changed overnight, or from 18:00 on today's page in the
@@ -414,17 +414,22 @@ struct ScoreHero: View {
     }
 
     /// The day's score next to the person's own usual (the 28 days before), or nil: no score, a score
-    /// still in progress, too few earlier days, or a Readiness that rests on other readings than they do.
+    /// still in progress, too few earlier days, or a Readiness that rests on readings that too few of them counted.
     private func usual(for s: HeroScore) -> UsualComparison? {
-        guard let dayISO, !s.inProgress, usualWindowLoaded, unlike(for: s) == nil else { return nil }
-        return UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))
+        guard let dayISO, !s.inProgress, usualWindowLoaded else { return nil }
+        return UsualComparison.compute(day: dayISO, score: s.score, parts: parts(for: s), points: points(for: s))
     }
 
-    /// Set when Readiness can't be put next to the usual because other parts counted. The parts are those of
-    /// the score on the page: right after a sync the day's trend row can already be a newer one.
+    /// What counted in Readiness, nil for the other scores. Those of the score on the page: right after a sync the
+    /// day's trend row can already be a newer one.
+    private func parts(for s: HeroScore) -> Set<String>? {
+        s.title == "Readiness" ? leadBlock?.counted : nil
+    }
+
+    /// Set when Readiness can't be put next to a usual because too few days counted the same parts.
     private func unlike(for s: HeroScore) -> UsualComparison.Unlike? {
-        guard s.title == "Readiness", s.score != nil, let dayISO, usualWindowLoaded, let leadBlock else { return nil }
-        return UsualComparison.unlike(day: dayISO, parts: leadBlock.counted, points: points(for: s))
+        guard s.score != nil, let dayISO, usualWindowLoaded else { return nil }
+        return UsualComparison.unlike(day: dayISO, parts: parts(for: s), points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days

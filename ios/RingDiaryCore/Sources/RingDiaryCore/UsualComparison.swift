@@ -24,6 +24,8 @@ public struct UsualComparison: Equatable, Sendable {
     public let delta: Int
     /// How many scored days the usual is made from.
     public let days: Int
+    /// How many scored days the window has, when some of them were scored from other parts and don't count.
+    public private(set) var scoredDays: Int?
 
     public var standing: Standing {
         if delta > Self.nearPoints { return .above }
@@ -41,9 +43,10 @@ public struct UsualComparison: Equatable, Sendable {
         Self.phrase(delta: delta, usual: "usual")
     }
 
-    /// "Your usual is 79, the middle of your last 28 scored days."
+    /// "Your usual is 79, the middle of your last 28 scored days." With days left out it says which count.
     public var detail: String {
-        "Your usual is \(usual), the middle of your last \(days) scored days."
+        guard let scoredDays else { return "Your usual is \(usual), the middle of your last \(days) scored days." }
+        return "Your usual is \(usual), the middle of the \(days) of your last \(scoredDays) scored days that were scored like this one."
     }
 
     static func phrase(delta: Int, usual: String) -> String {
@@ -52,12 +55,22 @@ public struct UsualComparison: Equatable, Sendable {
     }
 
     /// The comparison for `day`, from days strictly before it and no older than `windowDays` days. Nil when
-    /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score.
-    public static func compute(day: String, score: Int?, points: [TrendScorePoint]) -> UsualComparison? {
-        guard let score, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
-        else { return nil }
-        let usual = median(earlier.compactMap(\.score))
-        return UsualComparison(usual: usual, delta: score - usual, days: earlier.count)
+    /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score. With
+    /// `parts` (Readiness) only the days that counted the same parts in the same way make the usual (`Unlike`).
+    public static func compute(day: String, score: Int?, parts: Set<String>? = nil,
+                               points: [TrendScorePoint]) -> UsualComparison? {
+        guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
+        let alike = like(parts, earlier)
+        guard alike.count >= minimumDays else { return nil }
+        let usual = median(alike.compactMap(\.score))
+        return UsualComparison(usual: usual, delta: score - usual, days: alike.count,
+                               scoredDays: alike.count == earlier.count ? nil : earlier.count)
+    }
+
+    /// The days of `earlier` that were scored from `parts`; all of them when the parts are not known.
+    static func like(_ parts: Set<String>?, _ earlier: [TrendScorePoint]) -> [TrendScorePoint] {
+        guard let parts else { return earlier }
+        return earlier.filter { $0.parts == parts }
     }
 
     /// The scored days of `day`'s window, nil when the date can't be read.
@@ -69,7 +82,7 @@ public struct UsualComparison: Equatable, Sendable {
         }
     }
 
-    /// Why a score is not put next to the usual: it rests on other parts than the days the usual comes from.
+    /// Why a score is not put next to a usual: too few earlier days rest on the same parts.
     /// The weight of a missing part goes to the others, so the same night can score 88 with Sleep and 100
     /// without it, and that is no gain. Nor is it one when HRV and resting heart rate go from the 14 days before to
     /// the normal range, which can score the same night 99 in place of 92.
@@ -81,15 +94,12 @@ public struct UsualComparison: Equatable, Sendable {
     }
 
     /// Nil when `day`'s score can be compared, and when there is nothing to say (parts not known, or still
-    /// fewer than `minimumDays` scored days). A score is compared when at least `minimumDays` of the earlier
-    /// scored days counted exactly the same parts in the same way, and the usual of those days alone is within `nearPoints`
-    /// of the usual of all of them. No score is worked out again for this.
+    /// fewer than `minimumDays` scored days). No score is worked out again for this.
     public static func unlike(day: String, parts: Set<String>?, points: [TrendScorePoint]) -> Unlike? {
         guard let parts, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
         else { return nil }
-        let alike = earlier.filter { $0.parts == parts }
-        let enough = alike.count >= minimumDays
-        if enough, abs(median(alike.compactMap(\.score)) - median(earlier.compactMap(\.score))) <= nearPoints { return nil }
+        let alike = like(parts, earlier)
+        guard alike.count < minimumDays else { return nil }
 
         // The parts that differ on the most days, two at most.
         let names = Set(earlier.flatMap { $0.parts ?? [] }).union(parts).map(partName)
@@ -107,13 +117,11 @@ public struct UsualComparison: Equatable, Sendable {
         let changes = differing.map { "\($0.text), unlike on \($0.days) of your last \(earlier.count) scored days." }
         // A day that differs from the one before it may be the only one, so it isn't called learning.
         let line: String
-        if enough {
-            line = "Not compared: your usual differs with these readings"
-        } else if let last = earlier.max(by: { $0.iso < $1.iso }), last.parts != parts {
+        if let last = earlier.max(by: { $0.iso < $1.iso }), last.parts != parts {
             line = Set((last.parts ?? []).map(partName)) == Set(parts.map(partName))
                 ? "Not compared: scored in another way than before" : "Not compared: other readings counted than before"
         } else {
-            line = "Learning your usual with these readings: \(alike.count) of \(minimumDays) days"
+            line = "Learning your usual again: \(alike.count) of \(minimumDays) days"
         }
         return Unlike(
             line: line,

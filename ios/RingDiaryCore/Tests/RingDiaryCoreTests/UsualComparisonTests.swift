@@ -163,15 +163,21 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertNil(unlike(nil, scored(Array(repeating: (88, all), count: 9))))
     }
 
-    /// 14 days at 88 with sleep and 14 at 100 without it: the usual is 94, true for neither kind of day.
-    func testAnEvenSplitIsNotComparedInEitherDirection() {
+    private func usual(_ score: Int, _ parts: Set<String>?, _ points: [TrendScorePoint]) -> UsualComparison? {
+        UsualComparison.compute(day: "2026-11-29", score: score, parts: parts, points: points)
+    }
+
+    /// 14 days at 88 with sleep and 14 at 100 without it: each kind of day has its own usual, never 94.
+    func testAnEvenSplitComparesEachWithItsOwn() throws {
         let noSleep = all.subtracting(["sleep"])
         let split = scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (100, noSleep) })
-        for parts in [all, noSleep] {
-            XCTAssertEqual(unlike(parts, split)?.line, "Not compared: your usual differs with these readings")
+        for (score, parts) in [(88, all), (100, noSleep)] {
+            XCTAssertNil(unlike(parts, split))
+            let own = try XCTUnwrap(usual(score, parts, split))
+            XCTAssertEqual([own.usual, own.delta, own.days, own.scoredDays], [score, 0, 14, 28])
+            XCTAssertEqual(own.detail, "Your usual is \(score), the middle of the 14 of your last 28 scored days that were scored like this one.")
         }
-        // The same split with scores that hardly differ is no problem.
-        XCTAssertNil(unlike(all, scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (90, noSleep) })))
+        XCTAssertEqual(usual(88, nil, split)?.usual, 94)   // the parts aren't known (Sleep, Activity)
         // One part missing in turn: no day counted all five, whatever each part did on its own (Codex, PR 221).
         let turns = ["hrv", "temperature", "resting_hr"]
         XCTAssertNotNil(unlike(all, scored((0..<9).map { (84 + $0 % 2, all.subtracting([turns[$0 % 3]])) })))
@@ -186,12 +192,11 @@ final class UsualComparisonTests: XCTestCase {
             let line = unlike(now, earlier)?.line
             if day < 15 {
                 XCTAssertEqual(line, day == 8 ? "Not compared: other readings counted than before"
-                                   : "Learning your usual with these readings: \(day - 8) of 7 days")
-            } else if day == 15 {
-                XCTAssertEqual(line, "Not compared: your usual differs with these readings")
+                                   : "Learning your usual again: \(day - 8) of 7 days")
+                XCTAssertNil(usual(73, now, earlier))
             } else {
                 XCTAssertNil(line, "\(day)")
-                XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 73, points: earlier)?.delta, 0)
+                XCTAssertEqual(usual(73, now, earlier)?.delta, 0)
             }
         }
         // Yesterday's steps are missing: 94 becomes 96 with the same night.
@@ -204,13 +209,19 @@ final class UsualComparisonTests: XCTestCase {
         let first = try XCTUnwrap(unlike(ranged, scored(Array(repeating: (92, all), count: 27))))
         XCTAssertEqual(first.line, "Not compared: scored in another way than before")
         XCTAssertEqual(unlike(ranged, scored(Array(repeating: (92, all), count: 25) + Array(repeating: (99, ranged), count: 3)))?.line,
-                       "Learning your usual with these readings: 3 of 7 days")
+                       "Learning your usual again: 3 of 7 days")
         XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now, unlike on 27 of your last 27 scored days. "
                        + "Resting heart rate is scored against your usual range now, unlike on 27 of your last 27 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
-        XCTAssertEqual(unlike(ranged, scored((0..<28).map { $0 < 18 ? (92, all) : (99, ranged) }))?.line,
-                       "Not compared: your usual differs with these readings")
-        XCTAssertNil(unlike(ranged, scored((0..<28).map { $0 < 8 ? (92, all) : (99, ranged) })))
+        // Seven days later the days scored the new way make the usual: no gain, and no best until they are half.
+        for n in 7...27 {
+            let days = scored((0..<28).map { $0 < 28 - n ? (92, all) : (99, ranged) })
+            XCTAssertNil(unlike(ranged, days))
+            XCTAssertEqual(usual(99, ranged, days)?.delta, 0)
+            XCTAssertEqual(AmbientLook.isPersonalBest(day: "2026-11-29", score: 100, parts: ranged, points: days), n >= 14)
+            XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 99, parts: ranged, points: days))
+        }
+        XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 99, parts: ranged, points: scored(Array(repeating: (92, all), count: 27))))
         // Back to the 14 days before, after nights without HRV.
         let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (99, all.subtracting(["hrv"]).union([UsualComparison.rangePart("hrv")])), count: 20))))
         XCTAssertTrue(back.detail.hasPrefix("HRV balance is scored against your last 14 days now, unlike on 20 of"), back.detail)
@@ -225,7 +236,7 @@ final class UsualComparisonTests: XCTestCase {
         let six = scored(Array(repeating: (88, all), count: 6)) + [TrendScorePoint(iso: "2026-11-20", score: 88, parts: night)]
         for extra in [TrendScorePoint(iso: "2026-10-31", score: 88, parts: all), TrendScorePoint(iso: "2026-11-15", score: nil, parts: all),
                       TrendScorePoint(iso: "2026-11-29", score: 88, parts: all)] {
-            XCTAssertEqual(unlike(all, six + [extra])?.line, "Learning your usual with these readings: 6 of 7 days", extra.iso)
+            XCTAssertEqual(unlike(all, six + [extra])?.line, "Learning your usual again: 6 of 7 days", extra.iso)
         }
         XCTAssertNil(unlike(all, six + [TrendScorePoint(iso: "2026-11-01", score: 88, parts: all)]))
     }

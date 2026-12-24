@@ -69,14 +69,16 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "UsualComparison.windowIsLoaded(day: dayISO, today: todayISO, loadedDays: DashboardDay.defaultDays)" in HERO
     assert "todayISO: today," in _code(APP / "TodayView.swift")
     assert "static let defaultDays = 30" in (HERE / "ios/RingKit/Sources/RingScores/Dashboard.swift").read_text()
-    assert "UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))" in usual
-    # A Readiness that rests on other readings than those days is not compared, tinted or praised (issue 147).
+    assert "UsualComparison.compute(day: dayISO, score: s.score, parts: parts(for: s), points: points(for: s))" in usual
+    # Readiness is compared, tinted and praised only among days that counted the same readings (issue 147).
     # Its parts are those of the score on the page, not of the trend row, which a sync can renew first.
-    assert "unlike(for: s) == nil" in usual
-    assert "unlike(for: lead) == nil" in _body(HERO, "private var isBest: Bool")
-    unlike = _body(HERO, "func unlike(for s: HeroScore)")
-    assert "parts: leadBlock.counted" in unlike and "trends.first" not in unlike
-    assert 's.title == "Readiness"' in unlike
+    assert "parts: parts(for: lead)" in _body(HERO, "private var isBest: Bool")
+    assert "parts: parts(for: s)" in _body(HERO, "func unlike(for s: HeroScore)")
+    parts = _body(HERO, "func parts(for s: HeroScore)")
+    assert 's.title == "Readiness" ? leadBlock?.counted : nil' in parts and "trends" not in parts
+    # A part scored against the normal range is named so, on the page and in the trend rows alike.
+    counted = _code(APP / "DashboardData.swift").split("var countedParts: Set<String>")[1][:400]
+    assert "== ContributorMethod.normalRange ? UsualComparison.rangePart($0.name) : $0.name" in counted
     assert 'parts: s.title == "Readiness" ? d.readinessParts : nil' in _body(HERO, "func points(for s: HeroScore)")
     assert "readinessParts = d.scores.readiness.countedParts" in _code(APP / "DashboardData.swift")
     assert "counted: s.readiness.countedParts" in _code(APP / "DashboardData.swift")

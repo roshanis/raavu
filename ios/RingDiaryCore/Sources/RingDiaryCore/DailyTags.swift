@@ -284,7 +284,7 @@ public enum TagComparison {
         public var limit: Int
         /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
         public var direction: Direction
-        /// Set for a difference that reaches the limit, and for a smaller one when the nights can't be compared fairly.
+        /// Set for a difference that reaches the limit, and always when the nights can't be compared fairly.
         public var dayType: DayTypeCheck? = nil
     }
 
@@ -359,12 +359,13 @@ public enum TagComparison {
         }
     }
 
-    /// `compare`, and a difference that would be named, clearly or not, has to be fair and one named clearly has to hold between like days (`DayTypeCheck`).
+    /// `compare`, but only between nights that can be compared fairly, and a difference named clearly has to hold
+    /// between like days (`DayTypeCheck`).
     static func compareAlike(_ measure: Measure, tagged: [DayTypeCheck.Reading], other: [DayTypeCheck.Reading]) -> Comparison? {
         guard var c = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
         let check = DayTypeCheck.of(difference: c.tagged - c.other, tagged: tagged, other: other,
                                     floor: gapFloor(measure), noiseFactor: noiseFactor)
-        guard c.direction != .aboutTheSame, c.direction != .notClear || !check.canCompare else { return c }
+        guard !check.canCompare || c.direction == .higher || c.direction == .lower else { return c }
         c.dayType = check
         if check.verdict != .holds { c.direction = .notClear }
         return c

@@ -175,7 +175,7 @@ public struct WeekReview: Equatable, Sendable {
             review.facts[kind] = fact(kind, week: week.compactMap { value(kind, $0) },
                                       before: before.compactMap { value(kind, $0) })
         }
-        if let shown = review.facts[.readiness]?.direction, shown != .same, !holdsBetweenLikeDays(shown, week: week, before: before) {
+        if let shown = review.facts[.readiness], !holdsBetweenLikeDays(shown, week: week, before: before) {
             review.facts[.readiness]?.direction = nil
             review.facts[.readiness]?.difference = nil
             review.facts[.readiness]?.unlike = true
@@ -229,17 +229,19 @@ public struct WeekReview: Equatable, Sendable {
         return out
     }
 
-    /// Whether Readiness moved the same way between days with the same parts: a score without last night's sleep can be
+    /// Whether Readiness moved the same way, and at least half as much, between days with the same parts: a score without last night's sleep can be
     /// 12 points higher for the same night. The parts are those of most of the week's days, and both sides need as many
     /// of those days as an average needs.
-    static func holdsBetweenLikeDays(_ direction: WeekFact.Direction, week: [WeekDay], before: [WeekDay]) -> Bool {
+    static func holdsBetweenLikeDays(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
+        guard let direction = shown.direction, direction != .same else { return true }
         let week = week.filter { value(.readiness, $0) != nil }, before = before.filter { value(.readiness, $0) != nil }
         guard Set((week + before).map(\.readinessParts)).count > 1 else { return true }
         let counts = Dictionary(grouping: week, by: \.readinessParts).mapValues(\.count)
         guard let parts = counts.first(where: { $0.value == counts.values.max() })?.key, counts[parts]! >= minWeekDays
         else { return false }
         func values(_ days: [WeekDay]) -> [Double] { days.filter { $0.readinessParts == parts }.compactMap { value(.readiness, $0) } }
-        return fact(.readiness, week: values(week), before: values(before)).direction == direction
+        let like = fact(.readiness, week: values(week), before: values(before))
+        return like.direction == direction && 2 * (like.difference ?? 0) >= shown.difference ?? 0
     }
 
     /// The value a day or night gives `kind`, or nil when it does not count.
