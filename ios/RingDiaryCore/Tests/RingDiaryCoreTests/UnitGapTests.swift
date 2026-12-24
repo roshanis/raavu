@@ -182,7 +182,8 @@ final class UnitGapTests: XCTestCase {
     }
 
     /// The shared wording's own texts, as RingKit's golden files hold them (written by the Mac's code, and
-    /// held to RingKit's by RingKit's tests): the score lines and the morning notes. Shown through
+    /// held to RingKit's by RingKit's tests): the score lines and the morning notes, and notes an older version
+    /// worded with AI. Shown through
     /// `spacedDurations`, none keeps a number glued to its unit. A new shape from the shared wording, such
     /// as minutes alone ("45m") or seconds ("90s"), fails here until `spacedDurations` knows it.
     func testNoLengthInTheSharedWordingsOwnTextsStaysGlued() throws {
@@ -200,12 +201,16 @@ final class UnitGapTests: XCTestCase {
             let file = try JSONSerialization.jsonObject(with: Data(contentsOf: golden.appendingPathComponent(name)))
             files.append((name: name, texts: everyText(in: file)))
         }
-        // The morning notes that passed the checks, as they are shown (a refused reply never is).
-        let notes = "RingScoresTests/Golden/note_wording.json"
-        let wording = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: Data(contentsOf: golden.appendingPathComponent(notes))) as? [String: Any])
-        let replies = try XCTUnwrap(wording["replies"] as? [[String: Any]])
-        files.append((name: notes, texts: replies.compactMap { $0["final"] as? String }))
+        // Notes that Claude or Apple Intelligence worded before 0.6.0, in the shapes a saved summary or an old
+        // backup can still hold (made up): they are shown as they are, with the gap.
+        files.append((name: "old worded notes", texts: [
+            "Your ring's sleep record last night was 7h 15m, from 23:30 to 06:45.",
+            "Your ring's sleep record last night was 4h 50m, a short night, shorter than your usual 7h 15m.",
+            "Last night your ring's sleep record was 6h 55m, close to your usual 7h 05m. "
+                + "Yesterday came to 6,912 steps, about your usual.",
+            "From 01:55 to 06:45, your ring's sleep record was 4h 50m. An earlier night tonight may help.",
+            "Your sleep record was 10h 05m, longer than your usual 7h 26m, and you went to bed later than your usual 23:35.",
+        ]))
         for (name, texts) in files {
             let distinct = Set(texts).sorted()
             let (all, glued) = shown(distinct)

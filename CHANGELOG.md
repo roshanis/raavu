@@ -8,6 +8,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.
 
+### Removed
+
+- **The old AI wording of the morning note** (about 8,400 lines). Since 0.6.0 the app writes the note from fixed rules only. The code that let Claude or Apple Intelligence word it, its checks, its trial tools and their tests were still there, and the app used none of it. Notes worded that way before are kept: in the phone's database, in backups and after a restore.
+
 ### Fixed
 
 - **Looking for your ring.** When a search has ended, the last sync's "couldn't find your ring" no longer stands next to the search's result. It comes back if the next sync can't find the ring either. When Bluetooth is off, only that is said.

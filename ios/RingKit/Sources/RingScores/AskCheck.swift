@@ -1,8 +1,7 @@
 // AskCheck: the check an answer worded by Apple Intelligence for Ask Raavu had to pass before 0.5.2. Since
 // 0.5.2 the app shows no model-written text in Ask (the answer is always RingDiaryCore's AskRaavu facts as
 // written, for a question on its fixed list), so the app no longer calls this; it stays for the chaos rules.
-// It lives here, next to the morning note's own checks (NoteWording), and works the same way: a list of the
-// words an answer may use.
+// It holds a list of the words an answer may use.
 import Foundation
 
 public enum AskCheck {
@@ -16,8 +15,7 @@ public enum AskCheck {
     /// nights. Words that say which way something went or how it compares (more, less, earlier, later,
     /// higher, lower, longer, shorter, better, same, different, not, no, after, before and the like) are
     /// left out on purpose, so they pass only where the facts hold them: an answer cannot turn "less" into
-    /// "more" with a word of its own. A word outside both fails the check, as the morning note's own check
-    /// does (`NoteWording.allowedWords`), so the model cannot bring in a word about health either.
+    /// "more" with a word of its own. A word outside both fails the check, so the model cannot bring in a word about health either.
     /// Not caught: an answer that keeps the facts' own words and numbers but puts two numbers in each
     /// other's places, or uses "more" and "less" the wrong way round where the facts hold both (the reason
     /// 0.5.2 stopped showing worded answers).

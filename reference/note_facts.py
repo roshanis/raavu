@@ -2,14 +2,12 @@
 
 Pure and deterministic: this module reads ring.db through store.py and does
 nothing else. No subprocess, no network, no file writes, no clock (the day is
-an argument). The facts are worked out here, in code. The text that may leave
-the Mac (payload_text) is built only from the fixed lines of PHRASE_TABLE and
-holds no digit and no measurement. See docs/PRIVACY.md.
+an argument). The facts are worked out here, in code, and nothing is sent
+anywhere. REASON_TEXT explains the reason codes of notes saved in ring.db while
+Claude could still word them. See docs/PRIVACY.md.
 """
-import re
 import statistics
 from datetime import date, datetime, time, timedelta
-from types import MappingProxyType
 
 import store
 
@@ -29,46 +27,6 @@ STEPS_WINDOW = (2, 15)     # steps "usual": days today-2 ... today-15
 BODY_RHR_BPM = 5
 BODY_TEMP_C = 0.5
 EDGE = 1e-9  # same tolerance as body_drift.EDGE: a value exactly on a limit counts
-PAYLOAD_MAX = 1000
-
-HEADER = "Facts for this morning's note, worked out by a program on the person's own computer."
-INSTRUCTION = "Use these words exactly as written for each fact you mention:"
-
-# (label, kind, mapping) in output order. kind is "bare" (a placeholder on its own)
-# or "locked" (fixed words). mapping: value of the fact named in PHRASE_FACT -> phrase.
-PHRASE_TABLE = (
-    ("sleep length", "bare", MappingProxyType({"recorded": "{night_length}"})),
-    ("sleep times", "locked", MappingProxyType({"recorded": "from {bedtime} to {wake_time}"})),
-    ("short night", "locked", MappingProxyType({True: "a short night"})),
-    ("sleep length compared with usual", "locked", MappingProxyType({
-        "shorter": "shorter than your usual {usual_night_length}",
-        "longer": "longer than your usual {usual_night_length}",
-        "about the same": "close to your usual {usual_night_length}"})),
-    ("bedtime compared with usual", "locked", MappingProxyType({
-        "later": "later than your usual {usual_bedtime}",
-        "earlier": "earlier than your usual {usual_bedtime}",
-        "about the same": "close to your usual {usual_bedtime}"})),
-    ("steps yesterday", "bare", MappingProxyType({"recorded": "{steps_yesterday}"})),
-    ("steps compared with usual", "locked", MappingProxyType({
-        "fewer": "fewer than usual",
-        "more": "more than usual",
-        "about the same": "about your usual"})),
-    ("suggestion", "locked", MappingProxyType({
-        "earlier_night": "an earlier night tonight may help",
-        "usual_bedtime": "going to bed around your usual time tonight may help"})),
-)
-
-# label -> the facts key whose value selects the phrase
-PHRASE_FACT = MappingProxyType({
-    "sleep length": "last_night",
-    "sleep times": "last_night",
-    "short night": "short_night",
-    "sleep length compared with usual": "night_length_vs_usual",
-    "bedtime compared with usual": "bedtime_vs_usual",
-    "steps yesterday": "steps_yesterday",
-    "steps compared with usual": "steps_yesterday_vs_usual",
-    "suggestion": "suggestion",
-})
 
 _CHECK_NAMES = (
     ("check_layout", "layout"), ("check_charset", "characters"), ("check_length", "length"),
@@ -111,32 +69,6 @@ REASON_TEXT = {
     **{code: f'Claude\'s wording did not pass the safety check "{name}", so the plain note is shown.'
        for code, name in _CHECK_NAMES},
 }
-
-ACTION_SHORT = {
-    "setting_unreadable": "the note setting could not be read",
-    "not_installed": "the Claude tool was not found",
-    "logged_out": "Claude needs you to sign in again",
-    "login_not_readable": "Ring Sync cannot read Claude's sign-in",
-    "login_not_readable_sent": "Ring Sync cannot read Claude's sign-in",
-    "api_key_in_use": "Claude uses a pay-per-use key here",
-    "unknown_option": "the Claude tool needs an update",
-    "login_expired": "Claude's sign-in has expired",
-    "model_unavailable": "the model setting was not accepted",
-}
-
-# Made up, the same every time. Used only by the self-tests; never read from ring.db.
-SELFTEST_BUNDLE = {
-    "day": None,
-    "facts": {"data_stage": "learning", "last_night": "recorded", "short_night": False,
-              "night_length_vs_usual": None, "bedtime_vs_usual": None,
-              "steps_yesterday": "recorded", "steps_yesterday_vs_usual": None,
-              "body_signals": False, "suggestion": "none"},
-    "values": {"bedtime": "23:30", "wake_time": "06:45", "night_length": "7h 15m",
-               "steps_yesterday": "6,000 steps"},
-    "local": {"baseline_nights": 0, "nights_recorded": 1, "nights_recorded_text": "1 night from the last four weeks, counting last night",
-              "body_inputs": None},
-}
-
 
 def fmt_length(minutes: int) -> str:
     """415 -> "6h 55m" (same format as scores._hm and the template's hm())."""
@@ -310,70 +242,6 @@ def compute(db, today: date, metrics_for=None) -> dict:
                                      + (", counting last night" if last == "recorded" else ""),
              "body_inputs": body_inputs}
     return {"day": today.isoformat(), "facts": facts, "values": values, "local": local}
-
-
-# ---------------------------------------------------------------- the text that may be sent
-
-def _phrase_for(mapping, value):
-    # bool and str only: a stray 1 or 0 must not match the True key
-    if value is None or not isinstance(value, (bool, str)):
-        return None
-    for k, phrase in mapping.items():
-        if type(k) is type(value) and k == value:
-            return phrase
-    return None
-
-
-def phrase_lines(facts: dict) -> list[tuple[str, str]]:
-    """[(label, phrase)] in PHRASE_TABLE order, for the facts that apply."""
-    out = []
-    for label, _kind, mapping in PHRASE_TABLE:
-        phrase = _phrase_for(mapping, facts.get(PHRASE_FACT[label]))
-        if phrase is not None:
-            out.append((label, phrase))
-    return out
-
-
-def locked_phrases(facts: dict) -> list[tuple[str, str]]:
-    """phrase_lines minus the two bare placeholders."""
-    kinds = {label: kind for label, kind, _ in PHRASE_TABLE}
-    return [(label, phrase) for label, phrase in phrase_lines(facts) if kinds[label] == "locked"]
-
-
-def payload_text(facts: dict) -> str:
-    """The exact stdin text (spec 5.4). It ends with a single newline."""
-    lines = [HEADER, INSTRUCTION] + [f"{label}: {phrase}" for label, phrase in phrase_lines(facts)]
-    return "\n".join(lines) + "\n"
-
-
-def check_payload(text: str) -> None:
-    """Raise ValueError unless text is exactly the fixed format: the two fixed lines,
-    then known "label: phrase" lines in table order, no digit, at most 1,000 characters."""
-    if not isinstance(text, str):
-        raise ValueError("payload is not text")
-    if len(text) > PAYLOAD_MAX:
-        raise ValueError("payload too long")
-    if re.search(r"\d", text):
-        raise ValueError("payload has a digit")
-    if not text.endswith("\n") or text.endswith("\n\n"):
-        raise ValueError("payload must end with exactly one newline")
-    lines = text[:-1].split("\n")
-    if len(lines) < 3 or lines[0] != HEADER or lines[1] != INSTRUCTION:
-        raise ValueError("payload header lines differ")
-    order = {label: i for i, (label, _, _) in enumerate(PHRASE_TABLE)}
-    allowed = {f"{label}: {phrase}": label for label, _, mapping in PHRASE_TABLE for phrase in mapping.values()}
-    last = -1
-    seen = set()
-    for line in lines[2:]:
-        label = allowed.get(line)
-        if label is None:
-            raise ValueError("payload has a line that is not in the phrase table")
-        if order[label] <= last:
-            raise ValueError("payload labels out of order or repeated")
-        last = order[label]
-        seen.add(label)
-    if "sleep length" not in seen:
-        raise ValueError("payload has no sleep length line")
 
 
 # ---------------------------------------------------------------- the plain note

@@ -77,65 +77,6 @@ public enum Wording {
         }
     }
 
-    /// The phone's texts for the Claude note's reason codes (the morning note spec, section 3.11): the
-    /// Mac's texts where the code means the same on the phone (note_facts.py REASON_TEXT), and the
-    /// phone's own for the rest. Nil for a code with no text: `ok` (the reply was used) and any code
-    /// this version does not know.
-    public static func noteReason(_ code: String) -> String? {
-        if let name = noteCheckNames[code] {
-            return "Claude's wording did not pass the safety check \"\(name)\", so the plain note is shown."
-        }
-        return noteReasonTexts[code]
-    }
-
-    /// Whether the person can do something about `code` (a key, credit, or the build's model setting):
-    /// Today then shows its text under the note.
-    public static func noteReasonIsActionable(_ code: String) -> Bool {
-        actionableNoteReasons.contains(code)
-    }
-
-    static let actionableNoteReasons: Set<String> = [
-        "key_missing", "key_rejected", "key_refused", "key_needs_workspace", "credit_needed", "model_unavailable",
-        "model_not_set",
-    ]
-
-    /// The checks of a reply (3 to 16) and their names, as the Mac's texts say them.
-    static let noteCheckNames: [String: String] = [
-        "check_layout": "layout", "check_charset": "characters", "check_length": "length",
-        "check_placeholder": "placeholders", "check_phrase": "fixed words", "check_binding": "sentence order",
-        "check_number": "numbers", "check_meta": "error text", "check_medical": "health words",
-        "check_judgement": "comparisons", "check_advice": "advice", "check_feeling": "feelings",
-        "check_words": "word list", "check_final": "final",
-    ]
-
-    static let noteReasonTexts: [String: String] = [
-        // The Mac's texts, unchanged.
-        "none": "Nothing was sent to Claude for this note.",
-        "nothing_to_send": "Last night's sleep record was missing, under 3 hours or over 16 hours, so nothing was sent.",
-        "body_signals": "Today's note uses fixed wording, so nothing was sent.",
-        "service_busy": "Claude was busy, so the plain note is shown.",
-        "timeout": "Claude took too long, so the plain note is shown.",
-        "empty_reply": "Claude's reply was empty.",
-        "odd_reply": "Claude's reply could not be read.",
-        "error_reply": "Claude reported a problem.",
-        "declined": "Claude did not write a note that met the rules.",
-        // The phone's own.
-        "internal_error": "Something went wrong in this app's note code, so the plain note is shown.",
-        "model_not_set": "This copy of the app has no note model set, so nothing was sent. Your Mac sets it when it installs the app.",
-        "key_missing": "No key is saved on this iPhone, so nothing was sent.",
-        "key_rejected": "Anthropic did not accept the key, so the plain note is shown. Paste a new key on the Ring tab, or switch the Claude note off.",
-        "key_refused": "Anthropic refused this request for this key or account, so the plain note is shown. Check the account at platform.claude.com.",
-        "key_needs_workspace": "This key can be used in more than one workspace. Make a new key at platform.claude.com, choose one workspace for it, and paste it on the Ring tab.",
-        "credit_needed": "Your Anthropic credit has run out or needs attention, so the plain note is shown.",
-        "model_unavailable": "Claude did not accept the note's model setting, so the plain note is shown. Your Mac can set a new one at the next install.",
-        "usage_limit": "Anthropic's limit for this key was reached, so the plain note is shown.",
-        "no_network": "This iPhone could not reach Claude, so the plain note is shown.",
-        "interrupted": "The app left the screen while Claude was answering, so the plain note is shown.",
-        "started": "The request did not finish, so the plain note is shown.",
-        "recomputed": "The data for this day changed after Claude worded the note, so the plain note is shown.",
-        "too_many_tests": "You have tried the test 5 times today. Try again tomorrow.",
-    ]
-
     public static let notMedical = "For general wellness only. Not a medical device."
 }
 

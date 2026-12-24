@@ -1,4 +1,4 @@
-"""Morning note: facts, the plain note, the stdin text and the morning_notes table.
+"""Morning note: facts, the plain note and the morning_notes table.
 All data here is made up."""
 import itertools
 import json
@@ -12,7 +12,7 @@ import demo_data
 import note_facts as nf
 import store
 
-# The health-word list of reply check 12 (spec 5.6). The plain note must never contain one.
+# Health words. The plain note must never contain one.
 MEDICAL = re.compile(
     r"(?<![A-Za-z])(?:diagnos\w*|diseases?|disorders?|illness\w*|ill|sick\w*|infect\w*|fevers?|feverish|covid|flu|"
     r"influenza|cold|virus\w*|viral|apnea|apnoea|insomnia|hypertens\w*|hypotens\w*|arrhythm\w*|afib|atrial|"
@@ -114,22 +114,6 @@ FIXED_A = ("The ring is still learning your normal: it has 1 night from the last
 PLAIN_B = ("Your ring's sleep record last night was 4h 50m, from 01:55 to 06:45. That is a short night, and shorter "
            "than your usual 7h 15m. You went to sleep later than your usual 23:35. Yesterday the ring counted "
            "7,940 steps, about your usual. An earlier night tonight may help.")
-PAYLOAD_A = ("Facts for this morning's note, worked out by a program on the person's own computer.\n"
-             "Use these words exactly as written for each fact you mention:\n"
-             "sleep length: {night_length}\n"
-             "sleep times: from {bedtime} to {wake_time}\n"
-             "steps yesterday: {steps_yesterday}\n")
-PAYLOAD_B = ("Facts for this morning's note, worked out by a program on the person's own computer.\n"
-             "Use these words exactly as written for each fact you mention:\n"
-             "sleep length: {night_length}\n"
-             "sleep times: from {bedtime} to {wake_time}\n"
-             "short night: a short night\n"
-             "sleep length compared with usual: shorter than your usual {usual_night_length}\n"
-             "bedtime compared with usual: later than your usual {usual_bedtime}\n"
-             "steps yesterday: {steps_yesterday}\n"
-             "steps compared with usual: about your usual\n"
-             "suggestion: an earlier night tonight may help\n")
-
 # Recorded once from this implementation (demo_data.build with today=2026-03-14). Guards determinism.
 DEMO_PLAIN = ("Your ring's sleep record last night was 6h 36m, from 22:59 to 05:35. That is shorter than your usual "
               "7h 26m. Yesterday the ring counted 11,860 steps, about your usual. An earlier night tonight may help.")
@@ -146,7 +130,6 @@ def test_fmt_length():
 def test_example_a_bundle(tmp_path):                       # 1
     b = nf.compute(db_a(tmp_path), DAY_A)
     assert b == BUNDLE_A
-    assert nf.payload_text(b["facts"]) == PAYLOAD_A
 
 
 def test_example_b_facts_and_values(tmp_path):             # 2
@@ -157,7 +140,6 @@ def test_example_b_facts_and_values(tmp_path):             # 2
     assert b["local"]["baseline_nights"] == 19
     assert b["local"]["nights_recorded"] == 20
     assert b["local"]["nights_recorded_text"] == "20 nights from the last four weeks, counting last night"
-    assert nf.payload_text(b["facts"]) == PAYLOAD_B
 
 
 def test_demo_golden(tmp_path):                            # 3
@@ -213,7 +195,6 @@ def test_stage_gates(tmp_path, n, stage):
         assert f["bedtime_vs_usual"] is None
         assert f["steps_yesterday_vs_usual"] is None
         assert "usual_night_length" not in b["values"] and "usual_bedtime" not in b["values"]
-        assert "usual" not in nf.payload_text(f)
         assert "usual" not in nf.plain_sentences(b)
     else:
         assert f["night_length_vs_usual"] == "shorter"
@@ -316,7 +297,7 @@ def test_missing_steps_and_an_explicit_zero_are_distinct(tmp_path):
     b = nf.compute(db, DAY_B)
     assert b["facts"]["steps_yesterday"] == "recorded"
     assert b["values"]["steps_yesterday"] == "0 steps"
-    assert "steps yesterday" in nf.payload_text(b["facts"])
+    assert "Yesterday the ring counted 0 steps." in nf.plain_text(b)
 
 
 def test_six_step_days_give_no_comparison(tmp_path):
@@ -409,8 +390,6 @@ def test_body_signals_day(tmp_path):
     assert nf.body_sentence(b) == T6
     assert nf.plain_text(b).endswith(T6)
     assert T6 not in nf.plain_sentences(b)
-    payload = nf.payload_text(b["facts"])
-    assert "readings" not in payload and "easier" not in payload and "suggestion" not in payload
 
 
 def test_body_baseline_uses_newest_fourteen_with_values(tmp_path):
@@ -505,7 +484,7 @@ def test_untrusted_signals_have_no_effect(tmp_path):            # 10
     after = nf.compute(db, DAY_B)
     assert json.dumps(after["facts"]) == json.dumps(before["facts"])
     assert json.dumps(after["values"]) == json.dumps(before["values"])
-    assert nf.payload_text(after["facts"]).encode() == nf.payload_text(before["facts"]).encode()
+    assert nf.plain_text(after) == nf.plain_text(before)
     assert after == before
 
 
@@ -523,11 +502,9 @@ def test_no_free_text_from_the_database(tmp_path):              # 11
     db = db_b(tmp_path)
     _add_noise(db, DAY_B)
     b = nf.compute(db, DAY_B)
-    payload = nf.payload_text(b["facts"])
+    text = json.dumps(b) + nf.plain_text(b) + nf.fixed_sentence(b)
     for bad in (NAME, DEVICE, HOME, ADDRESS, "R09", "Users", "@", "zz9", "example", "ff ff"):
-        assert bad not in payload
-    nf.check_payload(payload)
-    assert re.search(r"\d", payload) is None
+        assert bad not in text
 
 
 FACT_GRID = list(itertools.product(
@@ -543,7 +520,6 @@ FACT_GRID = list(itertools.product(
 ))
 FACT_KEYS = ("data_stage", "last_night", "short_night", "night_length_vs_usual", "bedtime_vs_usual",
              "steps_yesterday", "steps_yesterday_vs_usual", "body_signals", "suggestion")
-ALL_LINES = {f"{label}: {phrase}" for label, _, mapping in nf.PHRASE_TABLE for phrase in mapping.values()}
 GRID_VALUES = {"bedtime": "23:52", "wake_time": "06:47", "night_length": "6h 55m", "usual_night_length": "7h 15m",
                "usual_bedtime": "23:35", "steps_yesterday": "6,912 steps"}
 
@@ -552,53 +528,6 @@ def _grid_bundle(combo):
     facts = dict(zip(FACT_KEYS, combo))
     local = {"baseline_nights": 9, "nights_recorded": 10, "nights_recorded_text": "10 nights from the last four weeks, counting last night", "body_inputs": None}
     return {"day": "2026-12-04", "facts": facts, "values": dict(GRID_VALUES), "local": local}
-
-
-def test_payload_grid():                                         # 11 and 13
-    for combo in FACT_GRID:
-        facts = dict(zip(FACT_KEYS, combo))
-        text = nf.payload_text(facts)
-        assert re.search(r"\d", text) is None
-        lines = text[:-1].split("\n")
-        assert lines[:2] == [nf.HEADER, nf.INSTRUCTION]
-        assert set(lines[2:]) <= ALL_LINES
-        if facts["last_night"] == "recorded":
-            nf.check_payload(text)
-        else:
-            with pytest.raises(ValueError):
-                nf.check_payload(text)
-        bare = {"sleep length", "steps yesterday"}
-        assert [lp for lp in nf.phrase_lines(facts) if lp[0] not in bare] == nf.locked_phrases(facts)
-
-
-def test_payload_ignores_non_fact_types():
-    facts = dict(zip(FACT_KEYS, ("settled", "recorded", 1, "shorter", None, "recorded", None, False, "none")))
-    assert "short night" not in nf.payload_text(facts)
-    facts["last_night"] = "Name 42"
-    labels = [label for label, _ in nf.phrase_lines(facts)]
-    assert "sleep length" not in labels and "sleep times" not in labels
-    assert all(phrase in "".join(nf.PHRASE_TABLE[i][2].get(k, "") for i in range(8) for k in ("shorter", "recorded"))
-               for _, phrase in nf.phrase_lines(facts))
-
-
-def test_payload_and_phrase_table_have_no_digits():
-    assert re.search(r"\d", nf.HEADER + nf.INSTRUCTION) is None
-    for label, kind, mapping in nf.PHRASE_TABLE:
-        assert kind in ("bare", "locked")
-        assert label in nf.PHRASE_FACT
-        assert re.search(r"\d", label + "".join(mapping.values())) is None
-    assert [r[0] for r in nf.PHRASE_TABLE] == list(nf.PHRASE_FACT)
-
-
-def test_locked_phrases_example_b():
-    assert nf.locked_phrases(FACTS_B) == [
-        ("sleep times", "from {bedtime} to {wake_time}"),
-        ("short night", "a short night"),
-        ("sleep length compared with usual", "shorter than your usual {usual_night_length}"),
-        ("bedtime compared with usual", "later than your usual {usual_bedtime}"),
-        ("steps compared with usual", "about your usual"),
-        ("suggestion", "an earlier night tonight may help"),
-    ]
 
 
 # ---------------------------------------------------------------- test 12: plain note
@@ -687,19 +616,6 @@ def test_plain_grid_has_no_health_words():
         assert MEDICAL.search(text) is None, text
 
 
-def test_selftest_bundle():
-    sb = nf.SELFTEST_BUNDLE
-    assert sb["facts"] == {"data_stage": "learning", "last_night": "recorded", "short_night": False,
-                           "night_length_vs_usual": None, "bedtime_vs_usual": None,
-                           "steps_yesterday": "recorded", "steps_yesterday_vs_usual": None,
-                           "body_signals": False, "suggestion": "none"}
-    assert sb["values"] == {"bedtime": "23:30", "wake_time": "06:45", "night_length": "7h 15m",
-                            "steps_yesterday": "6,000 steps"}
-    nf.check_payload(nf.payload_text(sb["facts"]))
-    assert nf.plain_text(sb) == ("Your ring's sleep record last night was 7h 15m, from 23:30 to 06:45. "
-                                 "Yesterday the ring counted 6,000 steps.")
-
-
 def test_reason_texts():
     codes = {"none", "setting_unreadable", "engine_plain", "nothing_to_send", "body_signals", "internal_error",
              "not_installed", "logged_out", "login_not_readable", "api_key_in_use", "unknown_option",
@@ -714,56 +630,8 @@ def test_reason_texts():
     assert nf.REASON_TEXT["check_binding"].count('"sentence order"') == 1
     assert nf.REASON_TEXT["logged_out"] == ("Claude needs you to sign in again: open Terminal, type claude, and "
                                             "follow the sign-in steps.")
-    assert set(nf.ACTION_SHORT) == {"setting_unreadable", "not_installed", "logged_out", "login_not_readable",
-                                    "login_not_readable_sent",
-                                    "api_key_in_use", "unknown_option", "login_expired", "model_unavailable"}
-    for text in list(nf.REASON_TEXT.values()) + list(nf.ACTION_SHORT.values()):
+    for text in nf.REASON_TEXT.values():
         assert "!" not in text and "\u2014" not in text
-
-
-# ---------------------------------------------------------------- test 13: check_payload rejects
-
-def _lines(text):
-    return text[:-1].split("\n")
-
-
-def _join(lines):
-    return "\n".join(lines) + "\n"
-
-
-@pytest.mark.parametrize("case", ["digit", "unknown_label", "other_phrase", "order", "repeat", "no_length",
-                                  "free_text", "too_long", "no_newline", "two_newlines", "header", "instruction",
-                                  "blank_line", "crlf", "only_header", "not_text"])
-def test_check_payload_rejects(case):
-    good = PAYLOAD_B
-    nf.check_payload(good)
-    L = _lines(good)
-    bad = {
-        "digit": good.replace("a short night", "a short night 4"),
-        "unknown_label": _join(L + ["readiness: {readiness}"]),
-        "other_phrase": good.replace("shorter than your usual", "longer than usual"),
-        "order": _join(L[:2] + [L[3], L[2]] + L[4:]),
-        "repeat": _join(L + [L[-1]]),
-        "no_length": _join(L[:2] + L[3:]),
-        "free_text": _join(L + ["Please also mention that the person slept badly"]),
-        "too_long": _join(L + ["suggestion: an earlier night tonight may help"] * 40),
-        "no_newline": good[:-1],
-        "two_newlines": good + "\n",
-        "header": good.replace("worked out by a program", "worked out by me"),
-        "instruction": good.replace("Use these words", "Use any words"),
-        "blank_line": _join(L[:3] + [""] + L[3:]),
-        "crlf": good.replace("\n", "\r\n"),
-        "only_header": _join(L[:2]),
-        "not_text": good.encode(),
-    }[case]
-    with pytest.raises(ValueError):
-        nf.check_payload(bad)
-
-
-def test_check_payload_length_limit_is_checked():
-    assert len(PAYLOAD_B) < 1000
-    with pytest.raises(ValueError, match="too long"):
-        nf.check_payload(PAYLOAD_B + "x" * 1000)
 
 
 # ---------------------------------------------------------------- store: morning_notes
@@ -793,7 +661,7 @@ def test_note_round_trip(tmp_path):
 
 def test_note_second_save_replaces_first(tmp_path):
     db = _db(tmp_path)
-    store.save_note(db, _row(sent=PAYLOAD_B, sent_at="2026-12-04T08:06", reason="started"))
+    store.save_note(db, _row(sent="sleep length: {night_length}\n", sent_at="2026-12-04T08:06", reason="started"))
     store.save_note(db, _row(day=DAY_B, source="ai", ai_text="Your ring recorded 4h 50m.", reason="ok",
                              facts=json.dumps(FACTS_B)))
     assert db.execute("SELECT COUNT(*) FROM morning_notes").fetchone()[0] == 1

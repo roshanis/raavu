@@ -1038,8 +1038,6 @@ def test_no_app_text_glues_a_number_to_its_unit_of_time():
     assert [(where.split(":")[0], text) for where, text in kit] == [
         ("Insights.swift", '? "long night (\\(hm(asleep)) vs 7\\u{2013}9h target)"'),
         ("Insights.swift", ': "short night (\\(hm(asleep)) vs 7h+ target)"'),
-        ("NoteWording.swift", 'values: NoteValues(bedtime: "23:30", wakeTime: "06:45", nightLength: "7h 15m", '
-                              'stepsYesterday: "6,000 steps"),'),
         ("Scores.swift", '"\\(Py.floorDiv(minutes, 60))h \\(Py.pad2(Py.floorMod(minutes, 60)))m"'),
     ]
     assert not any("unitGap" in path.read_text(encoding="utf-8") for path in kit_files)   # RingKit has no such name

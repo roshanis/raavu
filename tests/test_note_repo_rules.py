@@ -1,5 +1,5 @@
-"""Morning note: repository rules, tests 55 to 59 of spec 9.2 (test 57 as amended:
-no model name or tier alias anywhere in the note modules, the prompt or any document)."""
+"""Repository rules that began with the morning note: a Mac's own settings files are never tracked, no
+model name or tier alias stands anywhere, and no wording says that code was borrowed."""
 import fnmatch
 import re
 import shutil
@@ -8,18 +8,9 @@ from pathlib import Path
 
 import pytest
 
-import note_ai
-
 REPO = Path(__file__).resolve().parent.parent
-NOTE_MODULES = ["reference/note_facts.py", "reference/note_ai.py"]
-NEW_FILES = NOTE_MODULES + ["reference/note_prompt.txt", "tests/fake_claude.py", "tests/test_note_facts.py",
-                            "tests/test_note_checks.py", "tests/test_note_ai_call.py",
-                            "tests/test_note_dashboard.py",
-                            "tests/test_note_repo_rules.py",
-                            "ios/RingKit/Sources/RingScores/NoteWording.swift",
-                            "ios/RingKit/Tests/RingScoresTests/NoteWordingGoldenTests.swift",
-                            "ios/RingKit/Tests/RingScoresTests/NoteWordingTests.swift",
-                            "tools/make_note_wording_golden.py", "tools/note_trial.py"]
+NOTE_FILES = ["reference/note_facts.py", "ios/RingKit/Sources/RingScores/NoteFacts.swift", "tests/test_note_facts.py",
+              "tests/test_note_dashboard.py", "tests/test_note_repo_rules.py"]
 CHANGED_DOCS = ["README.md", "CHANGELOG.md", "SECURITY.md", "docs/PRIVACY.md", "docs/ACCURACY.md"]
 
 
@@ -57,31 +48,27 @@ _NAMES = ["son" + "net", "op" + "us", "hai" + "ku", "fa" + "ble", "myth" + "os"]
 MODEL_WORDS = re.compile(r"(?i)\b(" + "|".join(_NAMES) + r")\b|claude-[a-z]+-\d|claude-\d")
 
 
-# The phone's code, its build settings, its golden files and the tools, besides the note modules,
-# the prompt, every document and every test. Local.xcconfig is left out: it is git-ignored, never in
+# The phone's code, its build settings, its golden files, the reference modules and the tools, besides
+# every document and every test. Local.xcconfig is left out: it is git-ignored, never in
 # the repository, and is where the owner's Mac keeps the phone's model id (spec section 5).
-PHONE_AND_TOOLS = ["ios/**/*.swift", "ios/**/*.xcconfig*", "ios/**/Info.plist", "ios/**/Golden/*.json", "tools/*.py"]
+PHONE_AND_TOOLS = ["ios/**/*.swift", "ios/**/*.xcconfig*", "ios/**/Info.plist", "ios/**/Golden/*.json", "tools/*.py",
+                   "reference/*.py"]
 NOT_IN_THE_REPOSITORY = {"ios/RingDiary/Config/Local.xcconfig"}
 
 
 def test_no_model_name_or_tier_alias_anywhere():
-    targets = (NOTE_MODULES + ["reference/note_prompt.txt"] + [str(p.relative_to(REPO)) for p in documents()]
+    targets = ([str(p.relative_to(REPO)) for p in documents()]
                + [str(p.relative_to(REPO)) for p in sorted((REPO / "tests").glob("*.py"))]
                + [str(p.relative_to(REPO)) for pattern in PHONE_AND_TOOLS for p in sorted(REPO.glob(pattern))
                   if ".build" not in p.parts and str(p.relative_to(REPO)) not in NOT_IN_THE_REPOSITORY])
     assert "README.md" in targets and "docs/PRIVACY.md" in targets
-    for rel in ("ios/RingKit/Sources/RingScores/NoteWording.swift", "tools/note_trial.py",
-                "tools/make_note_wording_golden.py", "ios/RingKit/Tests/RingScoresTests/Golden/note_wording.json",
+    for rel in ("ios/RingKit/Sources/RingScores/NoteFacts.swift", "reference/note_facts.py",
+                "tools/make_scores_golden.py", "ios/RingKit/Tests/RingScoresTests/Golden/demo.json",
                 "ios/RingDiary/Config/Shared.xcconfig", "ios/RingDiary/Config/Info.plist"):
         assert rel in targets, rel
     for rel in targets:
         found = MODEL_WORDS.search(read(rel))
         assert found is None, f"{rel}: {found.group(0)!r}"
-
-
-def test_no_default_model():
-    assert note_ai.DEFAULT_MODEL is None
-    assert note_ai.command(Path("/x/claude"), note_ai._model({}), Path("/w/p.txt")).count("--model") == 0
 
 
 # ---------------------------------------------------------------- 58
@@ -90,12 +77,6 @@ def test_no_borrowed_code_wording():
     # Built from pieces so this file does not contain the phrases it looks for.
     phrases = ["based" + " on", "ported" + " from", "derived" + " from", "translated" + " from"]
     pattern = re.compile("|".join(phrases), re.IGNORECASE)
-    for rel in NEW_FILES + CHANGED_DOCS:
+    for rel in NOTE_FILES + CHANGED_DOCS:
         found = pattern.search(read(rel))
         assert found is None, f"{rel}: {found.group(0)!r}"
-
-
-# ---------------------------------------------------------------- 59
-
-def test_prompt_has_no_digit():
-    assert re.search(r"\d", read("reference/note_prompt.txt")) is None
