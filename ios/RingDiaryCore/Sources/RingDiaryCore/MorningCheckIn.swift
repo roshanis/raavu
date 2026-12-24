@@ -69,6 +69,9 @@ public enum MorningCheckInFile {
     public static let kind = "ring-diary-morning-checkins"
     public static let schema = 1
     public static let maxDamagedCopies = 99
+    /// Shown above the question when the stored file can't be used.
+    public static let damagedNotice = "Your earlier check-ins could not be read by this version of the app. They are "
+        + "kept on this iPhone, and new check-ins start a new list."
 
     private struct Envelope: Codable {
         let kind: String

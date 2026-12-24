@@ -1124,9 +1124,28 @@ def test_trends_says_why_a_sync_did_not_finish():
     assert {name: n for name, n in shown.items() if n} == {
         "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
     # Not while it looks for rings: the last sync's "couldn't find your ring" would read as the search's result.
-    assert "if !ring.isFinding, let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
+    # Once the search is over its own result stands there, until a sync starts.
+    assert ("if !ring.isFinding, !(ring.searched && ring.syncProblem == .notFound), let problem = ring.syncProblemText {"
+            in _code(APP / "RingSettingsSection.swift"))
+    model = " ".join(_code(APP / "RingSyncModel.swift").split())
+    assert "syncProblem = nil searched = false message = nil syncTask = Task {" in model
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
     assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
+
+
+def test_a_damaged_check_in_file_is_said_on_its_card():
+    # As Daily tags and Personal experiments do: the old answers are kept aside, and the card says so.
+    today = " ".join(_code(APP / "TodayView.swift").split())
+    assert ("if contents.isDamaged { ChartCaption(MorningCheckInFile.damagedNotice) } "
+            'ChartCaption("How did you feel this morning?")') in today
+
+
+def test_the_battery_card_starts_with_the_ring_chosen_last():
+    model = " ".join(_code(APP / "RingSyncModel.swift").split())
+    store = " ".join(_code(APP / "PhoneRingStore.swift").split())
+    assert "defaults.set(Date(), forKey: Key.ringSince) giveRingSince() phoneDataVersion += 1" in model
+    assert "$0 = ownSleepNeed } giveRingSince() } }" in model      # also when the store opens
+    assert "store.batteryOverview(through: today, now: minute, ringSince: since)" in store
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():

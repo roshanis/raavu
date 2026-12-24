@@ -225,7 +225,7 @@ empty reply observed was the 2-byte payload `00 1E`.
 
 | Purpose | Bytes |
 |---|---|
-| Start real-time heart rate | `69, 01, 01` |
+| Start real-time heart rate | `69, 01, 01`; the Mac tool sends `69, 01, 00` |
 | Keep it running (send if no reading for ~2 s) | `1E, 33` |
 | Stop real-time heart rate | `6A, 01, 00, 00` |
 | Start / stop real-time SpO2 | `69, 03, 25` / `6A, 03, 00, 00` |

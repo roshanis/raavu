@@ -1372,6 +1372,9 @@ private struct MorningCheckInCard: View {
                 }
             } else if let contents, let log = contents.shownLog {
                 VStack(alignment: .leading, spacing: Space.m) {
+                    if contents.isDamaged {
+                        ChartCaption(MorningCheckInFile.damagedNotice)
+                    }
                     ChartCaption("How did you feel this morning?")
                     HStack(spacing: Space.s) {
                         ForEach(MorningFeeling.allCases) { feeling in

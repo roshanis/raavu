@@ -5,7 +5,8 @@ allowed. Everything else is refused, explicitly including power-off (0x08),
 factory reset (0xFF) and the other destructive or unknown ids. A packet for
 one of the five settings commands passes only when it is exactly a read or a
 write that docs/PROTOCOL.md records: the recorded operation, a recorded on/off
-value and heart-rate interval, and 00 in every other payload byte. Every packet, sent
+value and heart-rate interval, and 00 in every other payload byte. The three
+live reading commands pass only as the exact packets recorded there. Every packet, sent
 or refused, is appended to logs/ring-tx.log.
 """
 from datetime import datetime
@@ -28,6 +29,12 @@ TEMPERATURE = 0x3A                         # byte 1 = 0x03 sub-command, op is by
 OP_READ = 0x01
 OP_WRITE = 0x02
 OP_DELETE = 0x03
+# Live readings: only the packets docs/PROTOCOL.md section 8 records, every other payload byte 00.
+LIVE = {
+    0x69: {bytes([0x01, 0x00]), bytes([0x01, 0x01]), bytes([0x03, 0x25])},  # start heart rate (two forms), SpO2
+    0x1E: {bytes([0x33, 0x00])},                                            # keep it running
+    0x6A: {bytes([0x01, 0x00]), bytes([0x03, 0x00])},                       # stop heart rate, SpO2
+}
 HR_SETTING = 0x16                          # write: 02, (1 on / 2 off), minutes
 HR_INTERVALS = range(5, 61, 5)             # minutes: 5 to 60 in steps of 5 (docs/PROTOCOL.md)
 
@@ -72,6 +79,8 @@ def _verdict(channel: str, p: bytes) -> str | None:
         return "settings delete (0x3a 03 03) is forbidden"
     if cmd in SETTINGS or cmd == TEMPERATURE:
         return _settings_verdict(cmd, p)
+    if cmd in LIVE and (p[1:3] not in LIVE[cmd] or any(p[3:15])):
+        return f"live reading command 0x{cmd:02x}: not one of the recorded packets"
     return None
 
 

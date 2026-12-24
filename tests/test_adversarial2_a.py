@@ -1,5 +1,5 @@
 import asyncio, json, sqlite3
-from datetime import datetime
+from datetime import date, datetime
 import pytest
 import store, ingest, scores
 
@@ -93,4 +93,5 @@ def test_dashboard_last_sync_ignores_failed(tmp_path):
     db = mem()
     store.record_run(db, datetime(2026, 11, 14, 7, 0), "ok", 40, {})
     store.record_run(db, datetime(2026, 11, 14, 8, 0), "failed", None, {})
-    import inspect; print([n for n in dir(B) if not n.startswith('_')])
+    data = B.build_data(db, date(2026, 11, 14), link_csv=False, now=datetime(2026, 11, 14, 9, 0))
+    assert (data["last_sync"], data["last_battery"]) == ("2026-11-14 07:00", 40)

@@ -64,6 +64,8 @@ actor PhoneRingStore {
     /// it at once (not through the actor's queue), when the store opens and when the setting changes, so the
     /// next page never reads an older value; in sample mode it is never stored in the app's settings.
     nonisolated let ownNeed = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    /// When this ring was chosen in place of another one, set the same way: the battery card starts there.
+    nonisolated let ringSince = OSAllocatedUnfairLock<Date?>(initialState: nil)
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
     private var weekCache: (end: RingDay, generation: Int, review: WeekReview?)?
 
@@ -500,7 +502,8 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute))
+        let since = ringSince.withLock { $0 }.flatMap { WallMinute(instant: $0, timeZone: .current) }
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringSince: since))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }

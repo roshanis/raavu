@@ -59,7 +59,7 @@ final class GuardGoldenTests: XCTestCase {
         case (0x37, .payloadShape), (0x03, .payloadShape): return true   // empty payload
         case (0x15, .payloadShape), (0x15, .dayOutOfRange): return true  // a midnight in the last 8 days
         case (0x01, .payloadShape), (0x01, .clockOutOfRange): return true // valid BCD, within 2 minutes
-        case (0x69, .payloadShape), (0x6A, .payloadShape): return true   // kinds 01 and 03 only
+        case (0x69, .payloadShape): return true   // the Mac tool's own start, 69 01 00
         default: return false
         }
     }
@@ -96,7 +96,7 @@ final class GuardGoldenTests: XCTestCase {
         // Each planned tightening shows up in the golden at least once.
         for key in ["1e/forbiddenCommand", "43/payloadShape", "39/payloadShape", "37/payloadShape",
                     "03/payloadShape", "15/payloadShape", "15/dayOutOfRange", "01/payloadShape",
-                    "01/clockOutOfRange", "69/payloadShape", "6a/payloadShape"] {
+                    "01/clockOutOfRange", "69/payloadShape"] {
             XCTAssertGreaterThan(extra[key, default: 0], 0, key)
         }
         XCTAssertGreaterThan(bothAllow, 0)

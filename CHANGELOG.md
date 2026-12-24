@@ -4,6 +4,17 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.
+
+### Fixed
+
+- **The battery of the ring before.** After you change to another ring, the battery card on the Ring tab no longer shows the old ring's level, chart, nights or time left. It fills again with the new ring's first sync. The old readings stay stored. A ring you changed to before this update keeps its mixed chart until the old readings are too old to count.
+- **Looking for your ring.** When a search has ended, the last sync's "couldn't find your ring" no longer stands next to the search's result. It comes back if the next sync can't find the ring either.
+- **Morning check-in.** If the file with your earlier check-ins can't be read, the card now says so and that a copy is kept, as Daily tags does.
+- **The Mac's ring check.** `read_connected.py` failed on "hr log today" whenever the ring had heart rate readings for the day.
+
 ## 0.6.1 - 2026-12-24
 
 The tenth tagged release, small fixes only. On the iPhone, the first sync after a flight or a daylight saving change now goes by the ring's own date when it can check it, so fewer readings should be filed a day off. This was tested in simulated syncs, not yet on a real ring after a flight. Limits: if the ring has no steps to show its date, or its replies are late or incomplete, readings can still land a day off or be missing. Near midnight some can be left out. Readings already saved a day off are not moved, and the spare Mac sync still goes by the Mac's date (`docs/ACCURACY.md`). The spare Mac sync also reads recent activity again before it sets the ring's clock. When Raavu can't find your ring, it also says to check the ring's charge. App version 0.6.1 (`MARKETING_VERSION`).

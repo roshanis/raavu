@@ -192,7 +192,10 @@ final class RingSyncModel: ObservableObject {
     /// only when they choose the folder or tap Back up now.
     let backups: PhoneBackupModel
     private var store: PhoneRingStore? {
-        didSet { store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed } }
+        didSet {
+            store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed }
+            giveRingSince()
+        }
     }
     private var link: PhoneLink?
     private var log: PhoneSyncLog
@@ -225,6 +228,7 @@ final class RingSyncModel: ObservableObject {
         static let log = "ringsync.log"
         static let lastSync = "ringsync.last-sync"
         static let ringName = "ringsync.ring-name"
+        static let ringSince = "ringsync.ring-since"
         static let reminders = "ringsync.morning-reminder"
         static let holdMeaning = "ringsync.hold-meaning"
         static let phoneHasData = "ringsync.phone-has-data"
@@ -705,6 +709,9 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
+        defaults.set(Date(), forKey: Key.ringSince)
+        giveRingSince()
+        phoneDataVersion += 1   // the Ring tab's battery still shows the other ring
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
@@ -716,6 +723,12 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingUnread)
         PhoneRingStore.forgetRingZone()
         PhoneRingStore.forgetClockSet()
+    }
+
+    /// Tells the store when the ring was changed, so the battery card leaves out the one before (never in sample mode).
+    private func giveRingSince() {
+        let since = isDemo ? nil : defaults.object(forKey: Key.ringSince) as? Date
+        store?.ringSince.withLock { $0 = since }
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.
@@ -929,6 +942,7 @@ final class RingSyncModel: ObservableObject {
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
+        searched = false   // from here on the sync's own result counts, not the search's
         message = nil
         syncTask = Task {
             // What the phone holds of last night right now, looked up for every whole sync just before it

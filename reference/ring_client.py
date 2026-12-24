@@ -188,7 +188,7 @@ class Client:
                     break
         finally:
             self._queues.pop(0x15, None)
-        points = P.parse_hr(packets)
+        points = P.parse_hr_log(packets, target.date())
         if not points:
             return NoData()
         return HeartRateLog(points=points)

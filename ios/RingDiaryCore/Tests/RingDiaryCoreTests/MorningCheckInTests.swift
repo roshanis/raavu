@@ -45,6 +45,8 @@ final class MorningCheckInTests: XCTestCase {
         let bad = Data("corrupt".utf8)
         try bad.write(to: file)
         let damaged = MorningCheckInFile.read(file)
+        XCTAssertTrue(damaged.isDamaged)
+        XCTAssertTrue(MorningCheckInFile.damagedNotice.contains("kept on this iPhone"))
         XCTAssertEqual(damaged, .damaged(bad))
         try MorningCheckInFile.save(MorningCheckInLog(), to: file, was: damaged)
         XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file)), bad)

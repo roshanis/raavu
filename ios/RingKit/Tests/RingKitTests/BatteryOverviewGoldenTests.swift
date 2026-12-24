@@ -210,6 +210,32 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         }
     }
 
+    /// After a change of ring the card starts with the new ring: no level, estimate or night of the one before.
+    func testTheRingBeforeIsLeftOut() throws {
+        let t = { (iso: String) in WallMinute(iso: iso)! }
+        let history = try RingHistory.inMemory()
+        for (hour, percent) in [("08", 60), ("12", 40), ("16", 20)] {
+            try history.database.addBattery(ts: t("2026-04-14T\(hour):00"), percent: percent, charging: false, source: "sync")
+        }
+        let now = t("2026-04-14T20:00"), changed = t("2026-04-14T17:00")
+        func overview() throws -> BatteryOverview {
+            try history.batteryOverview(through: now.ringDay, now: now, ringSince: changed)
+        }
+        XCTAssertEqual(try history.batteryOverview(through: now.ringDay, now: now).lastPercent, 20)
+        let before = try overview()
+        XCTAssertNil(before.lastPercent)
+        XCTAssertEqual(before.levels, [])
+        XCTAssertEqual(before.drainRates, [])
+        XCTAssertEqual(before.projection, .unavailable)
+        try history.database.addBattery(ts: changed, percent: 90, charging: false, source: "sync")
+        let after = try overview()
+        XCTAssertEqual(after.levels, [BatteryLevel(time: changed, percent: 90)])
+        XCTAssertEqual(after.lastPercent, 90)
+        XCTAssertEqual(after.drainRates, [])
+        XCTAssertFalse(after.projection.warn)
+        XCTAssertEqual(try history.batteryReadings().count, 4, "nothing is deleted")
+    }
+
     /// The import route for one row, stated by hand: a recovered row to the second without a level.
     /// With it the latest reading has no level, so the phone does not say "Charge soon" though the last
     /// known level is 20%; without it (the next case of the file) the phone does.

@@ -87,6 +87,24 @@ class _FakeBleak:
             self.notify_cb(None, bytearray(reply))
 
 
+
+def test_todays_heart_rate_log_is_read_from_a_real_reply(tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "LOG", tmp_path / "tx.log")
+    first = [0, 0, 0, 0] + [61] + [0] * 8              # the day stamp, then 00:00 to 00:40
+    packets = [C.make_packet(0x15, bytearray([0, 3, 5])), C.make_packet(0x15, bytearray([1] + first)),
+               C.make_packet(0x15, bytearray([2] + [0] * 3 + [64] + [0] * 9))]
+    client = C.Client(SimpleNamespace(address="made-up"))
+    client.bleak_client = _FakeBleak({0x15: packets})
+
+    async def run():
+        async with client:
+            return await client.get_heart_rate_log(datetime(2026, 11, 18, 9, 30))
+
+    log = asyncio.run(run())
+    assert log.points == [(datetime(2026, 11, 18, 0, 0), 61), (datetime(2026, 11, 18, 1, 0), 64)]
+    assert log.heart_rates_with_times()[0] == (61, datetime(2026, 11, 18, 0, 0))
+
+
 def test_client_roundtrip_with_tap_and_guard(tmp_path):
     replies = {
         0x03: [C.make_packet(0x03, bytearray([82, 1]))],
