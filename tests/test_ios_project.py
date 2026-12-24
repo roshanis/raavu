@@ -133,12 +133,15 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
-                         "NSFaceIDUsageDescription"}
+                         "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
         "only after you turn this on in Raavu's settings.")
+    # Save Image in the share sheet of the tree ring's picture: iOS stops an app that has no text for it. Adding only.
+    assert info["NSPhotoLibraryAddUsageDescription"] == (
+        "Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.")
 
 
 def test_app_entitlements_hold_healthkit():

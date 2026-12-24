@@ -222,6 +222,7 @@ struct TrendsScreen: View {
             )
             WeekendSleepCard(trends: index.trends)
             DataCoverageCard(trends: index.trends, throughISO: index.today)
+            TreeRingCard()
         }
     }
 }

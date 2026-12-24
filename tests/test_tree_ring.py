@@ -1,0 +1,32 @@
+"""The Tree Ring picture (docs/IPHONE.md, "Your tree ring"): no reading in the picture, covered by Privacy mode, and read
+without getting in a sync's way. The shape itself is tested in Swift (TreeRingTests)."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = ROOT / "ios" / "RingDiary" / "RingDiary"
+PAGE = (APP / "TreeRingPage.swift").read_text()
+
+
+def test_the_picture_is_drawn_without_text():
+    drawing = PAGE[PAGE.index("enum TreeRingPicture"):]
+    for word in ("Text(", "NSAttributedString", "NSString", "CTLine", ".iso", "readiness", "asleep"):
+        assert word not in drawing, word
+
+
+def test_privacy_mode_covers_the_picture_and_its_sharing():
+    page = PAGE[PAGE.index("struct TreeRingPage"):PAGE.index("enum TreeRingPicture")]
+    assert "picture\n                    .privacyCover(privacyMode)" in page
+    assert page.count("ShareLink(") == 1
+    shown = page.index("if case .done(_, let square, let tall) = state, !privacyMode {")
+    shares = [k for k in range(len(page)) if page.startswith("share(square,", k) or page.startswith("share(tall,", k)]
+    assert len(shares) == 2 and all(shown < k < shown + 300 for k in shares)
+
+
+def test_a_sync_goes_first_and_nothing_is_kept():
+    store = (APP / "PhoneRingStore.swift").read_text()
+    body = store[store.index("func treeNights("):]
+    body = body[:body.index("\n    }\n")]
+    assert body.split("\n")[1].strip() == "guard !syncing else { throw StoreError.busy }"
+    assert "let count = min(30, left)" in PAGE, "a month at a time, so that a sync or another page can come between"
+    for word in ("write(", "UserDefaults", "FileManager", "temporaryDirectory"):
+        assert word not in PAGE, word

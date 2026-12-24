@@ -251,6 +251,7 @@ for look in light dark; do
   shot "08a4-trends-scores-low-$look" trends-scores-low  # Activity 80, 5, 70, today 1: the hollow dot inside the row
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
+  shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large

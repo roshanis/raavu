@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Added
+
+- **Your tree ring** (the last card on Trends). Your nights as a slice of wood, up to a year of them: one ring for every night with sleep stages, wide for a longer night than your middle one, light for a morning with a Readiness above your middle score, with a knot where you tagged travel. The picture has no numbers, dates or names. It is drawn on the phone and leaves it only when you share it ([#88](https://github.com/roshanis/raavu/issues/88)).
+
 ### Changed
 
 - **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.

@@ -14,6 +14,8 @@
 	<string>Raavu doesn't read anything from Health.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

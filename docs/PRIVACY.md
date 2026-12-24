@@ -101,6 +101,10 @@ The two current PNGs are pinned by path and SHA-256 in `tests/test_repo_privacy.
 New or changed binary files fail the check. Review the visible content and metadata for personal
 information, remove unnecessary metadata, and record the new digest alongside the asset if needed.
 
+### Your tree ring (only when you share it)
+
+Trends > Your tree ring draws a picture of your nights on the phone. It has no numbers, dates or names in it, but someone who knows how it is made can see roughly which nights were longer or shorter than usual, how Readiness compared and where you tagged travel. The app sends it nowhere: the share buttons open the iOS share sheet. iOS asks for permission to add to your photos only if you choose Save Image there; Raavu can't see your photos.
+
 ## Before you share files or open an issue
 
 - Never attach `ring.db`, anything from `backups/` or an old `exports/` folder, the phone's backups (`ring-phone-<date>.db`, `ring-phone-<date>.db.gz` and any `.ring-phone-<date>*.tmp`), `dashboard.html`, `.ring_id`, `ring-pin.local.json`, or screenshots of the Health app.
