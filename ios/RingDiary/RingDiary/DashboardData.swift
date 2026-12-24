@@ -226,8 +226,6 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
-    /// The parts that counted in Readiness, to compare days that rest on the same ones (`UsualComparison`).
-    let readinessParts: [String: Int]
     var activity: Int?
     let restingHR: Double?
     let hrv: Double?
@@ -252,7 +250,6 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         label = DashboardWording.shortDate(d.date.iso)
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
-        readinessParts = Dictionary(d.scores.readiness.parts.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         activity = d.scores.activity.score
         restingHR = m.restingHR
         hrv = m.hrvNight

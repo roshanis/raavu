@@ -160,14 +160,10 @@ public enum UnitFormatting {
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
-    /// The score's parts that counted that day ("sleep", "hrv") with their values, where the caller compares
-    /// days by them (`UsualComparison.inputChange`, `likeForLike`); nil where it does not.
-    public let parts: [String: Int]?
 
-    public init(iso: String, score: Int?, parts: [String: Int]? = nil) {
+    public init(iso: String, score: Int?) {
         self.iso = iso
         self.score = score
-        self.parts = parts
     }
 }
 
