@@ -167,17 +167,14 @@ public struct HealthKept: Equatable, Sendable {
     /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger. Throws when a
     /// ledger that may be whole can't be read, or the note is not certain to be on the disk: then the ledger must stay.
     ///
-    /// `finishing`: the app was closed after the deletion and goes over everything again, maybe days later. The ledger
-    /// goes only after the note is on the disk, so without one the day noted then stands, as the person was told. An
-    /// install that sent before this rule (`beforeAll`) has no such day yet.
-    public static func remember(ledgerPath: String?, note: URL, today: RingDay, finishing: Bool = false) throws {
-        try remember(ledgerPath: ledgerPath, note: note, today: today, finishing: finishing, lastDay: HealthLedger.lastDay)
+    /// `today` is the day the deletion was confirmed, also when it is finished days later: nothing is sent in between, and
+    /// the person was told a date that starts there.
+    public static func remember(ledgerPath: String?, note: URL, today: RingDay) throws {
+        try remember(ledgerPath: ledgerPath, note: note, today: today, lastDay: HealthLedger.lastDay)
     }
 
-    static func remember(ledgerPath: String?, note: URL, today: RingDay, finishing: Bool = false,
-                         lastDay: (String) throws -> RingDay?) throws {
+    static func remember(ledgerPath: String?, note: URL, today: RingDay, lastDay: (String) throws -> RingDay?) throws {
         let noted = try load(note, today: today).through
-        if finishing, ledgerPath == nil, let noted, noted != beforeAll { return }
         let sent = try ledgerPath.flatMap(lastDay)
         try HealthKept(through: [noted, sent, last(today)].compactMap { $0 }.max()).write(note)
     }

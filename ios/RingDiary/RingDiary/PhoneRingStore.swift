@@ -152,6 +152,17 @@ actor PhoneRingStore {
         defer { dataChanged() }
         let pin = UserDefaultsPinStore().load()
         let clockBefore = PhoneRingStore.clockMemory(for: pin)
+        // A sync in the minute of a change of ring: what the ring before left in that minute.
+        let batteryStart = PhoneRingStore.batterySince
+        let changeMinute = batteryStart?.adding(minutes: -1)
+        let batteryBefore = changeMinute == PhoneRingStore.wallNow().minute
+            ? changeMinute.flatMap { try? history.batteryReadings(at: $0) } : nil
+        defer {
+            if let batteryStart, let batteryBefore, PhoneRingStore.batterySince == batteryStart,
+               let start = try? history.batteryStart(batteryStart, before: batteryBefore) {
+                UserDefaults.standard.set(start.iso, forKey: PhoneRingStore.batterySinceKey)
+            }
+        }
         let engine = SyncEngine(link: link, history: history, buildMode: PhoneRingStore.buildMode,
                                 settingsWrites: profile != nil,
                                 markerMode: { PhoneRingStore.markerMode() },
@@ -286,7 +297,11 @@ actor PhoneRingStore {
         return UserDefaults.standard.string(forKey: batterySinceKey).flatMap(WallMinute.init(iso:))
     }
 
-    static func restartBattery() { UserDefaults.standard.set(wallNow().minute.iso, forKey: batterySinceKey) }
+    /// The card starts with the minute after this one (`RingHistory.batteryStart`).
+    static func restartBattery() {
+        let minute = wallNow().minute
+        UserDefaults.standard.set((minute.adding(minutes: 1) ?? minute).iso, forKey: batterySinceKey)
+    }
 
     /// Whether a full sync now should set the ring's clock.
     static func clockDue(now: Date) -> Bool {

@@ -485,6 +485,9 @@ def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
     assert "recordClockWrite" not in choose and "saveClockMemory" not in choose
     text = _swift(APP_DIR / "PhoneRingStore.swift")
     assert "batteryOverview(through: today, now: minute, ringSince: Self.batterySince)" in text
+    # The minute of the change counts only with the new ring's own reading in it (RingHistory.batteryStart).
+    assert "(minute.adding(minutes: 1) ?? minute).iso, forKey: batterySinceKey" in text
+    assert "history.batteryStart(batteryStart, before: batteryBefore)" in text
     assert "static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }" in text
 
 

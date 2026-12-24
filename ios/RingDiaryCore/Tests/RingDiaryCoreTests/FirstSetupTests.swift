@@ -126,9 +126,16 @@ final class FirstSetupTests: XCTestCase {
     func testAProblemThatNeedsTheRingTabSaysHowToGetThere() throws {
         for problem in [SyncProblem.anotherRingPaired, .ringNotRecognised] {
             let usual = try XCTUnwrap(RingWording.text(for: problem))
-            XCTAssertEqual(FirstSetup.problemText(problem, step: .ring),
-                           usual + " On this screen, tap Choose another ring.")
+            // On the setup screen only its own button is named, once.
+            let here = try XCTUnwrap(FirstSetup.problemText(problem, step: .ring))
+            XCTAssertTrue(here.contains(", tap Choose another ring and ") || here.contains(", then tap Choose another ring and "), here)
+            for word in ["Choose my ring", "Ring tab"] { XCTAssertFalse(here.contains(word), here) }
+            XCTAssertEqual(here.prefix(100), usual.prefix(100))
             XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " To get there from here, tap Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
+        }
+        // Somebody else's ring may have been read already: its readings don't go by themselves.
+        for words in ["stays on this iPhone and counts as yours", "someone else's", "Ring tab > Settings > Delete all my data"] {
+            XCTAssertTrue(FirstSetup.chooseAnotherNote.contains(words), words)
         }
         // An answer is missing, but not necessarily one with history.
         let partial = try XCTUnwrap(FirstSetup.problemText(.partial, step: .next))

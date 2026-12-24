@@ -330,6 +330,20 @@ public final class RingHistory {
         return BatteryOverview.compute(readings: readings, since: since, now: now, fallback: fallback)
     }
 
+    /// The battery readings stored for one minute.
+    public func batteryReadings(at minute: WallMinute) throws -> [RingScores.BatteryReading] {
+        try batteryReadings(since: minute).filter { $0.time == minute }
+    }
+
+    /// Where the battery card starts after a sync that began in the very minute of a change of ring. The card starts a
+    /// minute after the change (`since`), because the ring before may have a reading in that minute (`before`). It starts
+    /// with that minute once its readings are all the new ring's.
+    public func batteryStart(_ since: WallMinute, before: [RingScores.BatteryReading]) throws -> WallMinute {
+        guard let minute = since.adding(minutes: -1) else { return since }
+        let now = try batteryReadings(at: minute)
+        return now.isEmpty || now.contains(where: before.contains) ? since : minute
+    }
+
     /// Whether the database holds any reading or night at all.
     public func hasReadings() throws -> Bool { try database.hasReadings() }
 

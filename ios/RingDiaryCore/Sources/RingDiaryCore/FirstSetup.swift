@@ -44,6 +44,13 @@ public enum FirstSetup {
     public static let later = "Do this later"
     /// Under a saved ring, for a tap on the wrong one.
     public static let chooseAnother = "Choose another ring"
+    /// Before the search: what the ring saved now has sent stays, which is right for a new ring and wrong for somebody
+    /// else's.
+    public static let chooseAnotherTitle = "Choose another ring?"
+    public static let chooseAnotherNote =
+        "What Raavu has read from the ring saved now stays on this iPhone and counts as yours. If that ring is yours too, that's fine. "
+        + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Ring tab > Settings > Delete all my data. "
+        + "Raavu then starts from the beginning, and you can choose your own ring."
     /// Above the list while a ring paired to this iPhone stands first in it, ahead of nearer ones.
     public static let pairedFirst = "A ring that is already paired to this iPhone comes first, also when another one is closer. Check that it's the ring you want to set up."
 
@@ -138,8 +145,11 @@ public enum FirstSetup {
     public static func problemText(_ problem: SyncProblem?, step: Step) -> String? {
         guard let text = RingWording.text(for: problem) else { return nil }
         switch problem {
+        case .anotherRingPaired? where step == .ring:
+            return RingWording.anotherRingPaired(then: "tap \(chooseAnother) and choose it again.")
+        case .ringNotRecognised? where step == .ring:
+            return RingWording.ringNotRecognised(then: "tap \(chooseAnother) and pick yours.")
         case .anotherRingPaired?, .ringNotRecognised?:
-            if step == .ring { return text + " On this screen, tap \(chooseAnother)." }
             return text + " To get there from here, tap \(done). Then open the Ring tab and tap Choose my ring again."
         case .partial?:
             return partial

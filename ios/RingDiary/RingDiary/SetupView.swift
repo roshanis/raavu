@@ -78,6 +78,7 @@ private struct SetupWelcome: View {
 
 private struct SetupRing: View {
     @EnvironmentObject var ring: RingSyncModel
+    @State private var askingAnother = false
 
     var body: some View {
         let saved = ring.hasRing
@@ -99,8 +100,14 @@ private struct SetupRing: View {
             .disabled(ring.isFinding)
             if saved {
                 // A sync has the ring until it ends; the search would not start before that.
-                Button(FirstSetup.chooseAnother) { ring.findRing() }
+                Button(FirstSetup.chooseAnother) { askingAnother = true }
                     .disabled(ring.isFinding || ring.isSyncing)
+                    .alert(FirstSetup.chooseAnotherTitle, isPresented: $askingAnother) {
+                        Button(FirstSetup.chooseAnother) { ring.findRing() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(FirstSetup.chooseAnotherNote)
+                    }
             }
             if !saved {
                 Button(FirstSetup.later) { ring.finishSetup() }

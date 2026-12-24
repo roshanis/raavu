@@ -278,8 +278,8 @@ final class DeleteAllFlowTests: XCTestCase {
         /// The stored switch: while it is on, a working app sends.
         var sending = true
         var log: [String] = []
-        /// What each pass over the phone was told: whether it goes on with a deletion from before this run.
-        var finishing: [Bool] = []
+        /// What each pass over the phone was told: when the deletion was confirmed.
+        var confirmed: [Date] = []
         init(_ folder: URL) { self.folder = folder }
 
         func has(_ name: String) -> Bool {
@@ -344,8 +344,8 @@ final class DeleteAllFlowTests: XCTestCase {
             working = false
         }
 
-        func erase(finishing: Bool) async -> [DeleteAllData.Left] {
-            phone.finishing.append(finishing)
+        func erase(confirmed: Date) async -> [DeleteAllData.Left] {
+            phone.confirmed.append(confirmed)
             XCTAssertTrue(phone.has(DeleteAllMark.eraseName), "never without the mark")
             phone.log.append("erase")
             await at?("erase")
@@ -396,11 +396,17 @@ final class DeleteAllFlowTests: XCTestCase {
             // A write that slipped through all the same is gone after the second pass.
             phone.data = ["slipped through"]
             phone.log = []
+            // A week later: the pass that finishes it is told the day it was confirmed.
+            let then = Date(timeIntervalSinceNow: -7 * 86_400)
+            try? FileManager.default.setAttributes([.modificationDate: then],
+                                                   ofItemAtPath: phone.folder.appendingPathComponent(DeleteAllMark.eraseName).path)
             let next = App(phone)
             XCTAssertEqual(next.flow.state, .finishing)
             XCTAssertFalse(next.working)
             await next.flow.retry()
-            XCTAssertEqual(phone.finishing.suffix(2), [false, true])
+            let told = Array(phone.confirmed.suffix(2))
+            XCTAssertEqual(told[0].timeIntervalSinceNow, 0, accuracy: 60)
+            XCTAssertEqual(told[1].timeIntervalSince(then), 0, accuracy: 1)
             XCTAssertEqual(phone.log, ["erase"], "nothing was open, so nothing is opened to be closed")
             XCTAssertEqual(phone.data, [])
             assertOpen(next)
@@ -598,7 +604,8 @@ final class DeleteAllFlowTests: XCTestCase {
         assertOpen(app)
         XCTAssertEqual(phone.data, [])
         XCTAssertEqual(phone.log, ["erase"])
-        XCTAssertEqual(phone.finishing, [false], "confirmed in this run, so its date is today's")
+        XCTAssertEqual(phone.confirmed.count, 1)
+        XCTAssertEqual(phone.confirmed[0].timeIntervalSinceNow, 0, accuracy: 60, "confirmed in this run")
     }
 
     /// Stopped right after the Health mark, with the switch still on (or on again, because it never reached the disk).

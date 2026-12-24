@@ -210,6 +210,24 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         }
     }
 
+    /// Codex on PR 226: ring A said 12% in the minute of the change. Whether B answers in that minute or not, A's level
+    /// never shows; B's own does.
+    func testTheMinuteOfTheChangeCountsOnlyWithTheNewRingsReading() throws {
+        let change = try XCTUnwrap(WallMinute(iso: "2026-04-14T10:00")), since = try XCTUnwrap(change.adding(minutes: 1))
+        func start(before: Int?, after: Int?) throws -> (WallMinute, [Double]) {
+            let history = try RingHistory.inMemory()
+            if let before { try history.recordBattery(percent: before, charging: false, at: change, source: "sync") }
+            let held = try history.batteryReadings(at: change)
+            if let after { try history.recordBattery(percent: after, charging: false, at: change, source: "sync") }
+            let start = try history.batteryStart(since, before: held)
+            return (start, try history.batteryOverview(through: change.ringDay, now: since, ringSince: start).levels.map(\.percent))
+        }
+        XCTAssertTrue(try start(before: 12, after: nil) == (since, []))
+        XCTAssertTrue(try start(before: 12, after: 92) == (change, [92]))
+        XCTAssertTrue(try start(before: nil, after: 92) == (change, [92]))
+        XCTAssertTrue(try start(before: nil, after: nil) == (since, []))
+    }
+
     /// After a change of ring the card starts at the change: no level, estimate, warning or night of the ring before. The
     /// stored rows stay.
     func testTheCardStartsAgainWithAnotherRing() throws {
