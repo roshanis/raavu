@@ -147,4 +147,19 @@ final class ScoreRevisionBuildTests: XCTestCase {
         XCTAssertEqual(SmartNudgePolicy.evaluate(nowMinute: 20 * 60, wakeMinute: 450, batteryPercent: 40,
                                                  isCharging: false, hoursLeft: 5).map(\.kind), [.chargeBeforeBed])
     }
+
+    /// Corrected sleep times change the score, and no sync did: no "latest sync" notice, in either direction.
+    func testCorrectedSleepTimesAreNoRevision() {
+        func snap(_ score: Int, _ correction: String?) -> ScoreRevisionSnapshot {
+            ScoreRevisionSnapshot(day: "2026-11-18", sleepScore: score, readinessScore: 80, asleepMinutes: 400, remMinutes: 60,
+                                  deepMinutes: 80, inBedMinutes: 450, recordedAt: "08:00", build: "1", correction: correction)
+        }
+        var log = ScoreRevisionLog()
+        log.record(snap(70, nil))
+        XCTAssertNil(log.record(snap(82, "a/b")).revision)
+        XCTAssertNil(log.record(snap(85, "a/c")).revision)
+        XCTAssertNotNil(log.record(snap(88, "a/c")).revision, "a sync after it is one")
+        XCTAssertNil(log.record(snap(70, nil)).revision)
+        XCTAssertNil(log.revision(for: "2026-11-18"))
+    }
 }

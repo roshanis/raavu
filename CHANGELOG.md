@@ -7,6 +7,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Added
 
 - **Your tree ring** (the last card on Trends). Your nights as a slice of wood, up to a year of them: one ring for every night with sleep stages, wide for a longer night than your middle one, light for a morning with a Readiness above your middle score, with a knot where you tagged travel. The picture has no numbers, dates or names. It is drawn on the phone and leaves it only when you share it ([#88](https://github.com/roshanis/raavu/issues/88)).
+- **Correct the sleep times.** When the ring began a night while you were still awake, or ended it after you got up, the Last night card lets you pick a later start or an earlier end. Scores, averages and Apple Health then use your times. What the ring recorded is kept, and you can go back to it ([#76](https://github.com/roshanis/raavu/issues/76)).
 
 ### Changed
 

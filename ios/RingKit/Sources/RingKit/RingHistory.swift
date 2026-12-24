@@ -48,6 +48,8 @@ public struct DayReport: Equatable, Sendable {
 public final class RingHistory {
     public let database: RingDatabase
     public let ingestor: RingIngestor
+    /// Sleep times the person corrected. Every read of a night below goes through them; the stored rows don't.
+    public var sleepTimes = SleepTimes()
 
     /// Wraps an open database. `decoder` defaults to the real decoders (RingDecode).
     public init(database: RingDatabase, decoder: RingReplyDecoding = RingDecodeAdapter()) {
@@ -160,12 +162,15 @@ public final class RingHistory {
     /// The night that ended on `day` (`store.sleep_for_day`), as RingScores reads it.
     public func sleepRecord(for day: RingDay) throws -> SleepRecord? {
         guard let session = try database.sleepForDay(day) else { return nil }
-        return Self.night(session)
+        return Self.night(sleepTimes.applied(to: session, on: day))
     }
+
+    /// The night that ended on `day` as the ring recorded it, whatever the person corrected.
+    public func recordedNight(for day: RingDay) throws -> RingStore.SleepSession? { try database.sleepForDay(day) }
 
     /// `store.day_metrics(day)`, computed by RingScores from the stored rows.
     public func metrics(for day: RingDay) throws -> RingScores.DayMetrics {
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         let m = reader.metrics(day)
         if let error = reader.error { throw error }
         return m
@@ -176,7 +181,7 @@ public final class RingHistory {
 
     /// Scores, insights, baseline and the plain note for one wake day.
     public func report(for day: RingDay) throws -> DayReport {
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         if let start = day.adding(days: -Self.reportLookBack) {
             reader.preload(from: start, to: day)
         }
@@ -190,7 +195,7 @@ public final class RingHistory {
     /// the 35-day lookback window per day.
     public func reports(through today: RingDay, count: Int) throws -> [DayReport] {
         guard count > 0 else { return [] }
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         let oldest = today.adding(days: -(count - 1)) ?? today
         if let start = oldest.adding(days: -Self.reportLookBack) {
             reader.preload(from: start, to: today)
@@ -237,7 +242,7 @@ public final class RingHistory {
     /// have data, today always included (`build_data`'s "days", without the intraday series). One pass
     /// over the database: every day's metrics are read once and shared by the scores and baselines.
     public func dashboardDays(through today: RingDay, count: Int = DashboardDay.defaultDays) throws -> [DashboardDay] {
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         let oldest = today.adding(days: -(max(1, count) - 1)) ?? today
         if let start = oldest.adding(days: -Self.reportLookBack) {
             reader.preload(from: start, to: today)
@@ -249,7 +254,7 @@ public final class RingHistory {
 
     /// One day of the dashboard (`build_data`'s entry for that day).
     public func dashboardDay(for day: RingDay) throws -> DashboardDay {
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         if let start = day.adding(days: -Self.reportLookBack) {
             reader.preload(from: start, to: day)
         }
@@ -262,7 +267,7 @@ public final class RingHistory {
     /// `drift`), for the optional notification after a sync. Preloads the days the rule can read: its 14
     /// nights back, each with a usual of 28 days ending 7 days before.
     public func bodyDrift(for day: RingDay) throws -> BodyDrift? {
-        let reader = MetricsReader(database: database)
+        let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         let back = BodyDrift.lookBackNights + BodyDrift.usualGapDays + BodyDrift.usualDays
         if let start = day.adding(days: -back) {
             reader.preload(from: start, to: day)
@@ -278,11 +283,12 @@ public final class RingHistory {
     public func sleepBalance(for day: RingDay, ownNeed: Int? = nil) throws -> RingScores.SleepBalance {
         let start = day.adding(days: -35)
         let preloaded = try start.map { try database.sleepSessions(from: $0, to: day) } ?? [:]
+        func night(_ s: RingStore.SleepSession, _ d: RingDay) -> SleepRecord { RingHistory.night(sleepTimes.applied(to: s, on: d)) }
         var failure: Error?
         let balance = RingScores.SleepBalance.compute(day: day, ownNeed: ownNeed) { d in
-            if let start, d >= start, d <= day { return preloaded[d].map { RingHistory.night($0) } }
+            if let start, d >= start, d <= day { return preloaded[d].map { night($0, d) } }
             do {
-                return try database.sleepForDay(d).map { RingHistory.night($0) }
+                return try database.sleepForDay(d).map { night($0, d) }
             } catch {
                 failure = failure ?? error
                 return nil
@@ -358,7 +364,7 @@ public final class RingHistory {
             ?? last.midnight.adding(minutes: WallMinute.perDay - 1) ?? last.midnight
         let steps = try database.series(kind: "steps", start: window.lowerBound.midnight, end: end)
         let nights = try database.sleepSessions(from: window.lowerBound, to: last)
-        return (steps, nights)
+        return (steps, nights.reduce(into: [:]) { $0[$1.key] = sleepTimes.applied(to: $1.value, on: $1.key) })
     }
 
     // MARK: - Conversions
@@ -393,8 +399,11 @@ final class MetricsReader {
     private var preloadedSampleRange: (start: WallMinute, end: WallMinute)?
     private var preloadedSamples: [String: [Sample]] = [:]
 
-    init(database: RingDatabase) {
+    private let sleepTimes: SleepTimes
+
+    init(database: RingDatabase, sleepTimes: SleepTimes = SleepTimes()) {
         self.database = database
+        self.sleepTimes = sleepTimes
     }
 
     /// The kinds of reading `RingScores.DayMetrics.compute` asks for, which `preload` reads
@@ -414,7 +423,7 @@ final class MetricsReader {
             var earliestSample = (startDay.adding(days: -1) ?? startDay).midnight
             let endExclusive = (endDay.adding(days: 1) ?? endDay).midnight
             for (day, session) in sessions {
-                let record = RingHistory.night(session)
+                let record = RingHistory.night(sleepTimes.applied(to: session, on: day))
                 nights[day] = record
                 if record.start < earliestSample { earliestSample = record.start }
             }
@@ -441,7 +450,7 @@ final class MetricsReader {
             if let range = preloadedSleepRange, range.contains(day) {
                 sleep = preloadedSleeps[day]
             } else {
-                sleep = try database.sleepForDay(day).map { RingHistory.night($0) }
+                sleep = try database.sleepForDay(day).map { RingHistory.night(sleepTimes.applied(to: $0, on: day)) }
             }
             m = RingScores.DayMetrics.compute(day: day, sleep: sleep, series: series)
         } catch {

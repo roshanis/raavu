@@ -933,6 +933,7 @@ struct LastNightCard: View {
                             .foregroundStyle(Ink.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    SleepTimesRow(day: page.iso, recorded: page.recordedNight)
                 }
             } else {
                 EmptyState("No sleep recorded for this night. Wear the ring to bed and sync in the morning.",

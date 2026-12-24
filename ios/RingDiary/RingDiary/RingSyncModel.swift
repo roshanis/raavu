@@ -550,6 +550,20 @@ final class RingSyncModel: ObservableObject {
         phoneDataVersion += 1
     }
 
+    /// The times the "Correct the sleep times" sheet offers for a day; nil without a night, or while a sync runs.
+    func sleepTimeChoices(_ day: String) async -> SleepTimeChoices? {
+        guard let store else { return nil }
+        return try? await store.sleepTimeChoices(day)
+    }
+
+    /// Keeps the corrected times of a night (nil for the ring's own) and has the pages read again. False when it couldn't
+    /// be kept: nothing changed then.
+    func correctSleep(_ day: String, to correction: SleepCorrection?) async -> Bool {
+        guard let store, (try? await store.correctSleep(day, to: correction)) != nil else { return false }
+        await refreshPhoneSummary()   // the widget and the pages, as after a sync
+        return true
+    }
+
     // MARK: choosing the ring
 
     /// Choose my ring: never while a sync runs (its scan would take over the sync's search for the ring).

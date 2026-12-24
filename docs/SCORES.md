@@ -93,6 +93,16 @@ The progress count uses the largest number of valid nights for any one of the th
 
 On the phone, the Readiness card shows one line under the score when less than 85 % of Readiness's weight had a reading (`ios/RingKit/Sources/RingScores/ScoreConfidence.swift`): from 50 % "Moderate data · Missing HRV and temperature.", under 50 % "Limited data · Only part of the data was recorded (missing ...)". The weights are the table's above. A day without temperature (85 %) or without activity balance (90 %) gets no line, and there is none while Readiness is calibrating, where the calibrating pill says so. It changes no score.
 
+## Corrected sleep times
+
+The ring can start a night while you are still sitting on the couch, or end it after you got up. **Correct the sleep times** on the Last night card (iPhone only) lets you pick a later start or an earlier end, at a time where one of the ring's stages begins or ends (`SleepCorrection`). It can only cut, and at least 1 hour must be left.
+
+- Everything that reads the night then uses the corrected one: the Sleep and Readiness scores, overnight averages, sleep debt and regularity, Trends, Last week, Ask, the doctor report and Apple Health (with the next export). Scores of the days after can change too, because the night is part of their history.
+- The ring's rows are not touched. The card says which times the ring recorded, and "Use the ring's times" goes back to them.
+- A side you didn't correct follows the ring, so a lie-in that a later sync adds still counts. A correction that no longer fits the stored night is left out.
+- A score that changes because of a correction doesn't show as "changed by a newer sync".
+- The corrections are in `sleep-times.json` on the phone, not in Your backups' copies.
+
 ## Sleep debt and regularity
 
 The iPhone app shows these under "Last night" (`ios/RingKit/Sources/RingScores/SleepBalance.swift`). They are not part of any score.

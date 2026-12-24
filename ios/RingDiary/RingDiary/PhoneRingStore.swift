@@ -67,9 +67,51 @@ actor PhoneRingStore {
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
     private var weekCache: (end: RingDay, generation: Int, review: WeekReview?)?
 
-    private init(history: RingHistory, reader: RingHistory? = nil) {
+    private init(history: RingHistory, reader: RingHistory? = nil, sleepTimes file: URL? = nil) {
         self.history = history
         self.reader = reader
+        sleepTimesFile = file
+        guard let file else { return }
+        do {
+            let times = try SleepTimes.read(file)
+            history.sleepTimes = times
+            reader?.sleepTimes = times
+        } catch { sleepTimesReadable = false }
+    }
+
+    // MARK: corrected sleep times
+
+    /// Where the corrected sleep times are kept; nil in sample mode, where they last until the app closes.
+    private var sleepTimesFile: URL?
+    /// Whether the file could be read. If not it is left alone: the ring's own times show and nothing is saved over it.
+    private var sleepTimesReadable = true
+
+    private func setSleepTimes(_ times: SleepTimes) {
+        history.sleepTimes = times
+        reader?.sleepTimes = times
+    }
+
+    /// The times to choose from for the night that ended on `iso`, and the ones it has now.
+    func sleepTimeChoices(_ iso: String) throws -> SleepTimeChoices? {
+        guard !syncing else { throw StoreError.busy }
+        guard let day = RingDay(iso: iso), let recorded = try history.recordedNight(for: day),
+              let shown = try history.sleepRecord(for: day) else { return nil }
+        let choices = SleepCorrection.choices(for: recorded)
+        // A corrected time stays on offer when a later sync moved the stages.
+        return SleepTimeChoices(starts: Set(choices.starts + [shown.start]).sorted(), ends: Set(choices.ends + [shown.end]).sorted(),
+                                start: shown.start, end: shown.end, recordedStart: recorded.start, recordedEnd: recorded.end)
+    }
+
+    /// Keeps the corrected times of one night (nil for the ring's own), on the disk first. The ring's rows don't change.
+    func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
+        guard !syncing else { throw StoreError.busy }
+        guard sleepTimesReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
+        var times = history.sleepTimes
+        times[day] = correction
+        guard times != history.sleepTimes else { return }
+        if let sleepTimesFile { try times.write(to: sleepTimesFile) }
+        setSleepTimes(times)
+        dataChanged()
     }
 
     /// Where the four reads that work during a sync read: `history` when no sync runs, as every other
@@ -106,7 +148,7 @@ actor PhoneRingStore {
                 reader = nil  // any other reader failure: the history works as before, without a reader
             }
         }
-        return PhoneRingStore(history: history, reader: reader)
+        return PhoneRingStore(history: history, reader: reader, sleepTimes: try RingFolder.file(SleepTimes.fileName))
     }
 
 #if DEBUG && targetEnvironment(simulator)
@@ -581,6 +623,10 @@ actor PhoneRingStore {
         let entry = try cachedEntry ?? store.dashboardDay(for: day)
         var page = DayPage(entry, intraday: try store.intraday(for: day))
         page.balance = try? store.sleepBalance(for: day, ownNeed: own)
+        if store.sleepTimes[day] != nil, let ring = try store.recordedNight(for: day), let night = page.night,
+           ring.start.iso != night.startISO || ring.end.iso != night.endISO {
+            page.recordedNight = NightTimes(startISO: ring.start.iso, endISO: ring.end.iso)
+        }
         if day == PhoneRingStore.wallNow().minute.ringDay, page.hourly != nil {
             // Today's step pace is worked out on the card, through the last whole hour before the
             // steps were read (`ActivityCard.stepPace`); the store gives it the 14 days before.

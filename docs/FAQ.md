@@ -36,7 +36,7 @@ App folder backups are **separate from the live database** and **separate from A
 - **When backups run:** on iPhone, a backup is written when you first choose a folder and whenever you tap **Back up now** (never automatically in the background, and unchanged days are skipped).
 - **Recovery caveats (read before deleting old copies):**
   1. **Requires its encryption key:** a locked `ring-phone-YYYY-MM-DD.db.gz` file opens only with its matching 256-bit key stored in your **iCloud Keychain**. If iCloud Keychain is turned off on your iPhone, the key stays on that phone only; losing the phone leaves locked copies unreadable.
-  2. **Covers `ring.db` only:** each backup contains your ring database (raw replies, decoded readings, sleep sessions, battery history, and sync runs). It does **not** include your separate local JSON files (`day-tags.json`, `morning-checkins.json`, `experiments.json`) or app settings.
+  2. **Covers `ring.db` only:** each backup contains your ring database (raw replies, decoded readings, sleep sessions, battery history, and sync runs). It does **not** include your separate local JSON files (`day-tags.json`, `morning-checkins.json`, `experiments.json`, `sleep-times.json`) or app settings.
 - **No automatic pruning:** Raavu **never deletes old backup files automatically**. Because each file is a full copy of `ring.db` whose size grows with your history, total folder size depends on how often you tap **Back up now**:
   - **Weekly backups (~52/year):** estimated ~80 to 105 MB in Year 1, ~2.0 to 2.6 GB over 5 years.
   - **Daily backups (365/year):** estimated ~550 to 730 MB in Year 1, ~14 to 18 GB over 5 years (which can outgrow Apple's free 5 GB iCloud tier).
