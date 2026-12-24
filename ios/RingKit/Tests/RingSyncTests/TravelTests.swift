@@ -504,7 +504,7 @@ final class TravelTests: XCTestCase {
 
     /// Midnight falls inside one reply, before or after its first packet. What the ring can't give again (today's stress,
     /// its oldest day) is still filed under its own day, once the same request after midnight shows which day that was.
-    /// The same answer twice is only kept raw. No second answer leaves what came before midnight, as before.
+    /// The same answer twice is only kept raw. Without a sure second answer, what came before midnight stays, as before.
     func testMidnightInsideAReplyKeepsWhatTheRingCannotGiveAgain() async throws {
         let truth = try await ChaosWorld.referenceState(), later = WallSecond(iso: nov11.iso + "T00:30:00")!, zone = west
         // One night and one SpO2 day, also six days back. After midnight that one is gone.
@@ -515,23 +515,57 @@ final class TravelTests: XCTestCase {
         let sleep = [v2(.sleep, [2, 6] + night + [0] + night), v2(.sleep, [1, 1] + night)]
         let spo2 = [v2(.spo2, [6] + hours + [0] + hours), v2(.spo2, [1] + hours)]
         let day6 = ChaosWorld.healthy(.hrv(daysAgo: 6))
-        let cases: [(String, RingCommand, [[FakeRing.Reply]], Bool)] = [
-            ("stress", .stress, [], true), ("hrv", .hrv(daysAgo: 6), [], true), ("temp", .v2(.temperature), [], true),
-            ("sleep", .v2(.sleep), sleep, true), ("spo2", .v2(.spo2), spo2, true),
+        let nothing: [FakeRing.Reply] = [.uart(SyntheticRing.packet(RingCommandID.hrv, [0xFF]))]
+        let zeros = day6.enumerated().map { i, reply -> FakeRing.Reply in
+            i == 0 || i == day6.count - 1 ? reply : .uart(SyntheticRing.packet(RingCommandID.hrv, [UInt8(i)]))
+        }
+        // Readings only at 00:00 and 00:30.
+        let earlyBytes: [[UInt8]] = [[0, 5], [1, 30, 29, 33], [2], [3], [4], [0xFF]]
+        let early = earlyBytes.map { FakeRing.Reply.uart(SyntheticRing.packet(RingCommandID.stress, $0)) }
+        // Worn two days ago, not since.
+        func temperatures(_ oldest: [UInt8]) -> [FakeRing.Reply] {
+            let empty = [UInt8](repeating: 0, count: 48)
+            return [(UInt8(2), oldest), (1, empty), (0, empty)].map { ago, values in
+                .bigData(SyntheticRing.frame(type: BigDataType.temperature.rawValue, payload: [ago, 0x1E] + values))
+            }
+        }
+        let warm: [UInt8] = (0..<48).map { UInt8(130 + $0 % 20) }
+        let worn = temperatures(warm), unworn = temperatures([UInt8](repeating: 0, count: 48))
+        enum Keeps { case all, none, beforeMidnight }
+        struct Case {
+            var name: String, command: RingCommand, replies: [[FakeRing.Reply]] = [], keeps = Keeps.all
+            var others: [(RingCommand, [FakeRing.Reply])] = [], noStepsOnDay5 = false, lastCheckFails = false
+        }
+        let hrv6 = RingCommand.hrv(daysAgo: 6), hrv5 = RingCommand.hrv(daysAgo: 5)
+        let cases = [
+            Case(name: "stress", command: .stress), Case(name: "hrv", command: hrv6), Case(name: "temp", command: .v2(.temperature)),
+            Case(name: "sleep", command: .v2(.sleep), replies: sleep), Case(name: "spo2", command: .v2(.spo2), replies: spo2),
+            Case(name: "stress", command: .stress, replies: [early]),
+            Case(name: "temp", command: .v2(.temperature), replies: [worn, unworn]),
+            // The next day has no HRV, or no steps to show the date.
+            Case(name: "hrv", command: hrv6, replies: [day6, nothing], others: [(hrv5, nothing)]),
+            Case(name: "hrv", command: hrv6, replies: [day6, zeros], others: [(hrv5, zeros)]),
+            Case(name: "hrv", command: hrv6, noStepsOnDay5: true),
             // The same readings twice: the first reply was already the new day's.
-            ("hrv", .hrv(daysAgo: 6), [day6, day6], false),
-            // Nothing the second time.
-            ("hrv", .hrv(daysAgo: 6), [day6, []], false),
-            ("spo2", .v2(.spo2), [spo2[0], spo2[0]], false), ("sleep", .v2(.sleep), [sleep[0], sleep[0]], false),
+            Case(name: "hrv", command: hrv6, replies: [day6, day6], keeps: .none),
+            Case(name: "spo2", command: .v2(.spo2), replies: [spo2[0], spo2[0]], keeps: .none),
+            Case(name: "sleep", command: .v2(.sleep), replies: [sleep[0], sleep[0]], keeps: .none),
+            // Nothing the second time, a "no data" that can't be right, an unfinished HRV request, or no last date.
+            Case(name: "hrv", command: hrv6, replies: [day6, []], keeps: .beforeMidnight),
+            Case(name: "hrv", command: hrv6, replies: [day6, nothing], keeps: .beforeMidnight),
+            Case(name: "hrv", command: hrv6, keeps: .beforeMidnight, others: [(.hrv(daysAgo: 2), [])]),
+            Case(name: "hrv", command: hrv6, keeps: .beforeMidnight, lastCheckFails: true),
+            Case(name: "stress", command: .stress, keeps: .beforeMidnight, lastCheckFails: true),
         ]
-        for (name, command, scripts, kept) in cases {
-            for (after, hint) in [(10, west), (50, west), (10, nil), (50, nil)] as [(Int, Int?)] {
-                // A short V2 reply comes in one piece.
-                if after == 50, name == "sleep" { continue }
-                let at = "\(name) \(after) \(hint ?? 0) \(scripts.count) \(kept)"
+        for (number, test) in cases.enumerated() {
+            let name = test.name, command = test.command, kept = test.keeps == .all
+            for (after, hint) in [(10, west), (name == "sleep" ? 30 : 50, west), (10, nil), (name == "sleep" ? 30 : 50, nil)] as [(Int, Int?)] {
+                let at = "\(number) \(name) \(after) \(hint ?? 0)"
                 let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
                 let clock = fake.clock, sent = ElapsedBox(), rolled = CancelFlag()
-                for replies in scripts { fake.script(command, replies) }
+                for replies in test.replies { fake.script(command, replies) }
+                for (other, replies) in test.others { fake.script(other, replies) }
+                if test.noStepsOnDay5 { fake.emptyActivityDays = [5] }
                 let wall: @Sendable () -> WallSecond = {
                     let passed = sent.value.map { clock.elapsed >= $0 + .milliseconds(after) } ?? false
                     return WallSecond(secondsSince1970: SyncFixture.day(-1).timegm - (passed ? 0 : 1))!
@@ -540,8 +574,15 @@ final class TravelTests: XCTestCase {
                                               ringClock: RingClockZone(ringOffsetSeconds: hint, phoneNow: {
                                                   PhoneTime(wall: wall(), offsetSeconds: zone)
                                               }), clock: clock, timeouts: SyncFixture.timeouts, onProgress: { progress in
-                    if progress.stage == .request(command), sent.value == nil { sent.set(clock.elapsed) }
-                    if !rolled.isSet, wall().secondsSince1970 >= SyncFixture.day(-1).timegm { rolled.set(); fake.passMidnight() }
+                    if progress.stage == .request(command) {
+                        if sent.value != nil, test.lastCheckFails { for ago in 0...6 { fake.script(.activity(daysAgo: ago), []) } }
+                        sent.set(clock.elapsed)
+                    }
+                    if !rolled.isSet, wall().secondsSince1970 >= SyncFixture.day(-1).timegm {
+                        rolled.set()
+                        fake.passMidnight()
+                        if test.noStepsOnDay5 { fake.emptyActivityDays = [6] }
+                    }
                 }).run(SyncOptions(setClock: true))
                 XCTAssertEqual(result.outcome, .partial, at)
                 XCTAssertNil(result.clockWrite, at)
@@ -550,7 +591,7 @@ final class TravelTests: XCTestCase {
                     if step == "next sync" {
                         let next = FakeRing(today: SyncFixture.today)
                         next.passMidnight()
-                        if name == "sleep" || name == "spo2" { next.script(command, scripts[1]) }
+                        if name == "sleep" || name == "spo2" { next.script(command, test.replies[1]) }
                         _ = await pull(next, history, wall: later.iso, phone: west, hint: hint).run()
                     } else if step != "live" { XCTAssertEqual(try history.reparse().errors, []) }
                     let got = try ChaosState.read(history.database), oldest = SyncFixture.day(6).iso
@@ -560,14 +601,22 @@ final class TravelTests: XCTestCase {
                         XCTAssertEqual(got.samples.filter { $0.kind == name && $0.ts.hasPrefix(oldest) }.count, kept ? 24 : 0, "\(at) \(step)")
                     default:
                         let day = command == .stress ? SyncFixture.today.iso : name == "temp" ? SyncFixture.day(2).iso : oldest
-                        let expected = truth.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
+                        var expected = truth.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
                         XCTAssertEqual(expected.count, 48)
+                        if name == "stress", !test.replies.isEmpty {
+                            expected = [.init(kind: name, ts: day + "T00:00", value: 29), .init(kind: name, ts: day + "T00:30", value: 33)]
+                        } else if name == "temp", !test.replies.isEmpty {
+                            expected = Set(warm.enumerated().map { slot, value in
+                                let time = String(format: "T%02d:%02d", slot / 2, slot % 2 * 30)
+                                return ChaosState.Sample(kind: name, ts: day + time, value: Double(value) / 10 + 20)
+                            })
+                        }
                         let saved = got.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
-                        if scripts.last?.isEmpty == true {
+                        if test.keeps == .beforeMidnight {
                             XCTAssertEqual(saved.count, after == 50 ? 12 : 0, "\(at) \(step)")
                             XCTAssertTrue(saved.isSubset(of: expected), "\(at) \(step)")
                         } else { XCTAssertEqual(saved, kept ? expected : [], "\(at) \(step)") }
-                        if kept, name != "temp" { XCTAssertTrue(got.samples.filter { $0.kind == name }.isSubset(of: truth.samples), "\(at) \(step)") }
+                        if kept, test.replies.isEmpty, name != "temp" { XCTAssertTrue(got.samples.filter { $0.kind == name }.isSubset(of: truth.samples), "\(at) \(step)") }
                     }
                 }
             }

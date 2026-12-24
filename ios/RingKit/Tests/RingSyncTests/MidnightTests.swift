@@ -165,11 +165,12 @@ final class MidnightTests: XCTestCase {
 
     /// The final HRV is the only series sent after the boundary. A date
     /// check is not evidence if it is silent, empty or cut off mid-reply.
+    /// After an empty one, one more day is asked for, and its date counts.
     func testFailedTailDoesNotSetClockAndOnlyHoldsPossibleMidnights() async throws {
         let last = RingCommand.activity(daysAgo: 6)
         let packets = ChaosWorld.healthy(last)
         let empty = SyntheticRing.activity(day: nil).map { FakeRing.Reply.uart($0) }
-        for failure in [[], empty, Array(packets.prefix(2))] {
+        for (failure, otherDay) in [([], false), (empty, false), (Array(packets.prefix(2)), false), (empty, true)] {
             for (time, zone, hold) in [("12:14:59", west, false), ("23:59:59", west - 7200, true),
                                         ("21:59:59", west + 7200, true), ("23:58:59", west, true),
                                         ("23:58:59", west - 7200, true)] {
@@ -183,6 +184,11 @@ final class MidnightTests: XCTestCase {
                 let phone = west
                 fake.script(last, packets)
                 fake.script(last, failure)
+                let other = RingCommand.activity(daysAgo: 5)
+                if !failure.isEmpty, !otherDay {
+                    fake.script(other, ChaosWorld.healthy(other))
+                    fake.script(other, empty)
+                }
                 fake.onWrite = { command in
                     if command == .hrLog(day: SyncFixture.day(6)) {
                         start.set(clock.elapsed)
@@ -196,6 +202,13 @@ final class MidnightTests: XCTestCase {
                 let result = await engine.run()
                 fake.onWrite = nil
                 XCTAssertEqual(fake.commands.filter { $0 == last }.count, 2, time)
+                if otherDay {
+                    XCTAssertEqual(fake.commands.filter { $0 == other }.count, 2, time)
+                    // With a saved zone two hours ahead the date contradicts it, so that sync stays partial.
+                    XCTAssertEqual(result.outcome, zone > west ? .partial : .complete, time)
+                    try await checkHRV(h, days: 0...6)
+                    continue
+                }
                 XCTAssertEqual(result.outcome, .partial, time)
                 XCTAssertFalse(fake.commands.contains(where: isSetTime), time)
                 try await checkHRV(h, days: hold ? 0...5 : 0...6)

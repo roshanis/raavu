@@ -798,9 +798,10 @@ public actor SyncEngine {
 
     private func confirmTail(_ state: RunState, session: RingSyncSession) async throws {
         guard !state.dates.pending.isEmpty, let ago = state.dates.evidenceAgo else { return }
-        // Prefer a day which actually supplied a date. If today just became
-        // empty after midnight, yesterday can still show that the day changed.
-        for check in (ago == 0 ? [0, 1] : [ago]) {
+        // Prefer a day which actually supplied a date. If that is empty now, midnight may have moved it
+        // one further back. The oldest day is gone then, so look where another day that had a date went.
+        let moved = ago < 6 ? ago + 1 : state.dates.dated.filter { $0 < 5 }.max().map { $0 + 1 }
+        for check in [ago] + (moved.map { [$0] } ?? []) {
             state.planned += 1
             let command = RingCommand.activity(daysAgo: check)
             let step = try await exchange(command, state: state, session: session, dateCheck: true)
@@ -886,6 +887,7 @@ public actor SyncEngine {
             if state.dates.observed == nil, state.stepsOnly || !state.activityUnfinished { state.dates.conflict = true }
             return
         }
+        state.dates.dated.insert(ago)
         let now = reply.receipt
         let previous = state.dates.observed
         let changed = previous != nil && previous != day
@@ -894,7 +896,7 @@ public actor SyncEngine {
         // several show the same wrong day. So after such a request the replies of the pull don't settle the
         // first date: only `confirmFirstDate` does. Steps carry their own dates, so a steps-only sync doesn't need this.
         if previous == nil, !state.stepsOnly, state.activityUnfinished {
-            state.dates.unproven[ago] = day
+            state.dates.unproven[ago] = min(day, state.dates.unproven[ago] ?? day)
             guard state.dates.firstAgain == day, PullDates.activitySlots(reply.packets).whole else { return }
         }
         if changed && (state.dates.dateOnly || contradicted) {
@@ -975,10 +977,15 @@ public actor SyncEngine {
             return true
         }
         let proven = !sure ? [] : originals.filter { original in
-            if case .hrv = original.command, !hrvSure { return false }
             guard state.steps[original.step].status == .complete,
                   let current = repeats.last(where: { $0.command == original.command }),
                   state.steps[current.step].status == .complete else { return false }
+            if case .hrv(let ago) = original.command {
+                // Only the oldest day needs this. "No data" now must fit what the day after it had before midnight.
+                let empty = (state.steps[current.step].rows["hrv"] ?? 0) == 0
+                let had = state.steps.contains { $0.command == .hrv(daysAgo: ago - 1) && ($0.rows["hrv"] ?? 0) > 0 }
+                guard ago == 6, hrvSure, !(empty && had) else { return false }
+            }
             return original.rolledForward(to: current)
         }.map(\.step)
         let last = proven.max() ?? -1
