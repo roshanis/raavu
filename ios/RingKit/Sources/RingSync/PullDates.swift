@@ -152,6 +152,8 @@ struct PullDates {
     var candidate: RingDay?
     /// After an activity request that did not finish: the ring's date by each later reply, by its days ago.
     var unproven: [Int: RingDay] = [:]
+    /// The first of the two dates `confirmFirstDate` compares.
+    var firstAgain: RingDay?
     var reread: [TimedReply] = []
     var recovering = false
     var conflict = false
@@ -181,12 +183,33 @@ struct PullDates {
         })
     }
 
-    /// The places missing from an activity reply that ended with its last packet. Each data packet says its
-    /// place and how many there are (docs/PROTOCOL.md 6.1).
-    static func activityGap(_ packets: [[UInt8]]) -> Set<Int> {
-        let data = packets.filter { $0.count == 16 && $0[1] != 0xF0 && $0[1] != 0xFF }
-        guard let total = data.last.map({ Int($0[6]) }), total > 0 else { return [] }
-        return Set(0..<total).subtracting(data.map { Int($0[5]) })
+    struct ActivitySlots: Equatable {
+        /// Date and slot of each data packet, and the places the packets say they have.
+        var slots: Set<[UInt8]> = []
+        var places: Set<Int> = []
+        /// A packet had a date or a slot that can't be right.
+        var damaged = false
+        var whole = false
+    }
+
+    /// What an activity reply holds of its day. Each data packet says its place and how many there are
+    /// (docs/PROTOCOL.md 6.1). A stray packet of another date doesn't count. A "no data" answer is whole.
+    static func activitySlots(_ packets: [[UInt8]]) -> ActivitySlots {
+        var out = ActivitySlots(), days: [[UInt8]: [[UInt8]]] = [:]
+        for packet in packets where packet.count == 16 && packet[1] != 0xF0 && packet[1] != 0xFF {
+            if RingDay(bcdYear: packet[1], month: packet[2], day: packet[3]) != nil, packet[4] < 96 {
+                days[Array(packet[1...3]), default: []].append(packet)
+            } else { out.damaged = true }
+        }
+        guard let day = days.values.max(by: { $0.count < $1.count }) else {
+            out.whole = !out.damaged
+            return out
+        }
+        out.slots = Set(day.map { Array($0[1...4]) })
+        out.places = Set(day.map { Int($0[5]) })
+        out.whole = !out.damaged && Set(day.map { $0[6] }) == [UInt8(out.slots.count)]
+            && out.places == Set(0..<out.slots.count)
+        return out
     }
 
     /// If both dates are possible, ask first for days common to the two weeks.
