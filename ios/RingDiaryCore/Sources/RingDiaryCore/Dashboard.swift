@@ -704,18 +704,21 @@ extension Freshness {
     /// A Mac summary older than this many days means the Mac stopped syncing the ring.
     public static let macStoppedAfterDays = 2
 
+    /// The button under `macNote` when this phone holds ring data.
+    public static let showPhoneData = "Show this phone's data"
+
     /// The line above the Mac's scores: nothing for today's summary. When this phone holds ring data it
     /// syncs the ring itself, so an older Mac summary never promises the Mac's 08:00 sync: it points to
-    /// This phone, and after 2 days says the Mac stopped syncing. Without phone data, the usual "not
+    /// the button under it, and after 2 days says the Mac stopped syncing. Without phone data, the usual "not
     /// made yet" line for a day or two, then the note that the Mac stopped syncing.
     public func macNote(phoneHasData: Bool) -> String? {
         guard case .olderBy(let days) = self else { return message }
         guard days > Freshness.macStoppedAfterDays else {
             guard phoneHasData else { return message }
             let when = days == 1 ? "yesterday" : "\(days) days ago"
-            return "This is your Mac's summary from \(when). This phone syncs the ring now: choose This phone for the latest."
+            return "This is your Mac's summary from \(when). This phone syncs the ring now: tap Show this phone's data for the latest."
         }
-        let tail = phoneHasData ? " This phone syncs the ring now: choose This phone for the latest."
+        let tail = phoneHasData ? " This phone syncs the ring now: tap Show this phone's data for the latest."
             : " Sync the ring from this phone (the Ring tab) to see newer days."
         return "Your Mac stopped syncing the ring: its last summary is from \(days) days ago." + tail
     }

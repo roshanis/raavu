@@ -61,7 +61,7 @@ public enum SettingsLayout {
     /// The About card's paragraphs, in order. The app's expiry line (developer builds only, see
     /// `AppExpiry`) is shown above them when there is one.
     public static let about: [String] = [
-        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, once a day and again if travel or daylight saving changes the local time. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)",
+        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)",
         "Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.",
         "Deleting this app deletes everything stored inside it: folder backups save your ring history (ring.db, locked with a key in iCloud Keychain), not tags, check-ins, experiments or settings. Updating Raavu keeps your data.",
         Wording.notMedical,

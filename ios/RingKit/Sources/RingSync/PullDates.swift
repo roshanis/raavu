@@ -91,30 +91,78 @@ struct TimedReply {
         }
     }
 
-    /// The documented R09 window, in wire order (2, 1, 0). Use only
-    /// complete, checksum-checked day frames. Never infer a rollover
-    /// from an empty, partial, duplicated or flat window.
-    private var temperatureDays: [[UInt8]]? {
-        guard command == .v2(.temperature) else { return nil }
-        var frames = BigDataReassembler()
-        var days: [[UInt8]] = []
+    /// What a whole reply holds, by days ago as the ring counts them (docs/PROTOCOL.md 6.3 and 7). Nil when
+    /// anything is missing, damaged or there twice. HRV and stress hold one day of half hours, all zero for "no data".
+    private var dayBlocks: [Int: [UInt8]]? {
+        guard case .v2(let type) = command else {
+            let data = packets.filter { $0.count == 16 && $0[1] != 0 && $0[1] != 0xFF }
+            if data.isEmpty { return packets.contains { $0.count == 16 && $0[1] == 0xFF } ? [0: [UInt8](repeating: 0, count: 48)] : nil }
+            guard data.map({ $0[1] }) == [1, 2, 3, 4] else { return nil }
+            return [0: Array(data.flatMap { $0[1] == 1 ? $0[3...14] : $0[2...14] }.prefix(48))]
+        }
+        var frames = BigDataReassembler(), found: [[UInt8]] = []
         for chunk in packets {
             for event in frames.append(chunk) {
-                guard case .frame(let frame) = event, frame.type == .temperature,
-                      frame.payload.count == 50, Int(frame.payload[0]) == 2 - days.count else { return nil }
-                days.append(Array(frame.payload.dropFirst()))
+                guard case .frame(let frame) = event, frame.type == type else { return nil }
+                found.append([UInt8](frame.payload))
             }
         }
-        guard !frames.isMidFrame, days.count == 3, Set(days).count == 3 else { return nil }
-        return days
+        // The R09 sends temperature as one frame a day, two days ago first.
+        let order = type == .temperature ? [2, 1, 0] : [0]
+        guard !frames.isMidFrame, found.count == order.count else { return nil }
+        var days: [Int: [UInt8]] = [:]
+        for payload in found {
+            var at = type == .sleep ? 1 : 0
+            while at < payload.count {
+                guard at + 1 < payload.count else { return nil }
+                let ago = Int(payload[at]), length = type == .sleep ? Int(payload[at + 1]) + 2 : type == .temperature ? 50 : 49
+                guard at + length <= payload.count, type == .sleep || days[ago] == nil else { return nil }
+                days[ago, default: []] += payload[(at + 1)..<(at + length)]
+                at += length
+            }
+        }
+        return type != .temperature || Set(days.keys) == Set(order) ? days : nil
     }
 
-    /// The ring's two overlapping blocks must have moved back exactly
-    /// one slot, byte for byte, with distinct readings across both days.
+    /// `later` still has every reading of `before`. It may have more.
+    private static func kept(_ before: [UInt8], in later: [UInt8]?) -> Bool {
+        guard let later, later.count == before.count else { return false }
+        return zip(before, later).allSatisfy { $0 == 0 || $0 == $1 }
+    }
+
+    /// The same answer after midnight: this one can be the new day's already.
+    func sameAnswer(as later: TimedReply) -> Bool {
+        guard let before = dayBlocks, let after = later.dayBlocks else { return false }
+        return before.allSatisfy { ago, block in
+            guard let current = after[ago] else { return false }
+            // Before today's first steps, both reads may already be on the new day. A night
+            // can be revised (PROTOCOL.md 7.3), and an occupied slot can change in place.
+            if command == .v2(.sleep) { return true }
+            if ago == 0, command == .stress || command == .v2(.spo2) {
+                return zip(block, current).allSatisfy { $0 == 0 || $1 != 0 }
+            }
+            return Self.kept(block, in: current)
+        }
+    }
+
+    /// Does the same request, sent again after the ring's midnight, show that this reply was made before it?
+    /// Had it been made after, the second answer would still have all of it. Sleep, SpO2 and temperature
+    /// say how many days ago each day is, so there every day must also have moved back by one.
     func rolledForward(to later: TimedReply) -> Bool {
-        guard let before = temperatureDays, let after = later.temperatureDays,
-              before[1] == after[0], before[2] == after[1] else { return false }
-        return before.suffix(2).allSatisfy { Set($0.dropFirst().filter { $0 != 0 }).count > 1 }
+        guard let before = dayBlocks, let after = later.dayBlocks, !sameAnswer(as: later) else { return false }
+        guard case .v2 = command else { return true }
+        // The ring no longer has the oldest day.
+        return before.allSatisfy { ago, block in
+            Self.kept(block, in: after[ago + 1]) || (ago == before.keys.max() && after[ago + 1] == nil)
+        }
+    }
+
+    /// Midnight fell inside this reply, and the next sync can't get all of it again.
+    func splitForGood(offset: Int?) -> Bool {
+        switch command {
+        case .stress, .v2, .hrv(daysAgo: 6): return safeCount(offset: offset) < packets.count
+        default: return false
+        }
     }
 
     /// A suffix whose date might differ stays raw. Ingest reassembles only complete
@@ -133,6 +181,13 @@ struct TimedReply {
     }
 }
 
+/// The ring's date with its zone unknown, the day after it, and when activity last showed it.
+struct SettledDate: Sendable {
+    let day: RingDay
+    let next: RingDay
+    let evidence: PhoneTime
+}
+
 struct PullDates {
     var lastEvidence: PhoneTime?
     var evidenceAgo: Int?
@@ -143,7 +198,15 @@ struct PullDates {
     /// A single 43 may belong to the previous request. Check an unexpected
     /// switch once, before choosing another heart-rate day.
     var candidate: RingDay?
+    /// After an activity request that did not finish: the ring's date by each later reply, by its days ago.
+    var unproven: [Int: RingDay] = [:]
+    /// The first of the two dates `confirmFirstDate` compares, once it may settle the date.
+    var firstAgain: RingDay?
     var reread: [TimedReply] = []
+    /// The steps in `reread` that a midnight between two dated replies cut in two.
+    var split: Set<Int> = []
+    /// The days ago whose activity reply had a date.
+    var dated: Set<Int> = []
     var recovering = false
     var conflict = false
     var invalidated = false
@@ -170,6 +233,41 @@ struct PullDates {
                   !RingIngestor.notFuture([slot], at: at, when: { $0.start }).isEmpty else { return nil }
             return day
         })
+    }
+
+    struct ActivitySlots: Equatable {
+        /// Date and slot of each data packet of the day, and how many the packets say there are.
+        var slots: Set<[UInt8]> = []
+        var total = 0
+        /// Date, slot, place and total of every data packet, in the order they came.
+        var sent: [[UInt8]] = []
+        /// A packet had a date or a slot that can't be right.
+        var damaged = false
+        var whole = false
+    }
+
+    /// What an activity reply holds of its day. Each data packet says its place and how many there are
+    /// (docs/PROTOCOL.md 6.1). A stray packet of another date doesn't count. A "no data" answer is whole.
+    static func activitySlots(_ packets: [[UInt8]]) -> ActivitySlots {
+        var out = ActivitySlots(), days: [[UInt8]: [[UInt8]]] = [:]
+        for packet in packets where packet.count == 16 && packet[1] != 0xF0 && packet[1] != 0xFF {
+            out.sent.append(Array(packet[1...6]))
+            if RingDay(bcdYear: packet[1], month: packet[2], day: packet[3]) != nil, packet[4] < 96 {
+                days[Array(packet[1...3]), default: []].append(packet)
+            } else {
+                out.damaged = true
+                out.total = max(out.total, Int(packet[6]))
+            }
+        }
+        guard let day = days.values.max(by: { $0.count < $1.count }) else {
+            out.whole = !out.damaged
+            return out
+        }
+        out.slots = Set(day.map { Array($0[1...4]) })
+        out.total = max(out.total, day.map { Int($0[6]) }.max() ?? 0)
+        out.whole = !out.damaged && Set(day.map { $0[6] }) == [UInt8(out.slots.count)]
+            && Set(day.map { Int($0[5]) }) == Set(0..<out.slots.count)
+        return out
     }
 
     /// If both dates are possible, ask first for days common to the two weeks.

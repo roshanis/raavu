@@ -11,15 +11,13 @@ public struct ReleaseNotes: Equatable, Sendable {
     public let changes: [String]
 
     public static let current = ReleaseNotes(
-        version: "0.6.0",
-        day: "2026-12-23",
+        version: "0.6.1",
+        day: "2026-12-24",
         changes: [
-            "First setup is three short screens and needs only your ring and this iPhone.",
-            "The Ring tab now has a Settings button for display, notifications, backups and more.",
-            "Times follow your iPhone. Its measurement system sets the default units. Change them under Display.",
-            "Delete all my data is one page that lists what goes and what stays.",
-            "Setup check has a result you can send when you ask for help.",
-            "Known limit: after a flight to another date, the first sync can save some readings a day off.",
+            "After a flight, the first sync uses your ring's date when it can, so fewer readings should land a day off.",
+            "Tested in simulated syncs only. In some cases, readings may still be missing or a day off.",
+            "When Raavu can't find your ring, the message also says to check its charge.",
+            "While you search for a ring, the last sync's message no longer stays up as if it were the result.",
         ])
 
     public static let versionLabel = "Version"

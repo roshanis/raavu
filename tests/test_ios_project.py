@@ -251,7 +251,7 @@ def test_widget_target_is_an_embedded_app_extension():
                                                                 ("7A000000000000000000002A", "RingWidget")]
     # The versions match the app's, or Xcode warns that they differ.
     for config in [*_configurations(text, "RingDiary").values(), *_configurations(text, "RingWidget").values()]:
-        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.6.0;" in config
+        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.6.1;" in config
     for config in _configurations(text, "RingWidget").values():
         assert "APPLICATION_EXTENSION_API_ONLY = YES;" in config and "SKIP_INSTALL = YES;" in config
         assert 'INFOPLIST_FILE = "Config/RingWidget-Info.plist";' in config
@@ -1123,7 +1123,8 @@ def test_trends_says_why_a_sync_did_not_finish():
     shown = {path.name: _code(path).count("syncProblemText") for path in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in shown.items() if n} == {
         "RingSettingsSection.swift": 1, "RingSyncModel.swift": 1, "TodayView.swift": 1, "TrendsScreen.swift": 1}
-    assert "if let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
+    # Not while it looks for rings: the last sync's "couldn't find your ring" would read as the search's result.
+    assert "if !ring.isFinding, let problem = ring.syncProblemText {" in _code(APP / "RingSettingsSection.swift")
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
     assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 

@@ -250,7 +250,8 @@ public struct RingPin: Hashable, Sendable, Codable {
 
     /// Whether `other` is surely this ring for this phone: the same identifier, and no two known addresses that differ.
     /// Stricter than `isSameRing`: any device can advertise an address, so an equal one alone shows nothing (as in
-    /// `sighting`). Decides only whether choosing a ring asks first and how its row is marked. The sync state goes by
+    /// `sighting`). Decides whether choosing a ring asks first, how its row is marked and whether the saved
+    /// time zone is this ring's (`RingZoneBinding`). The sync state goes by
     /// `isSameRing`: starting over makes the next sync read all days again, which after a flight can move more of
     /// them to a wrong date (raavu issue 206).
     public func isSurely(_ other: RingPin) -> Bool {
@@ -356,7 +357,9 @@ public enum RingZoneBinding {
     public static func isOpen(for pin: RingPin?, defaults: UserDefaults = .standard) -> Bool {
         guard defaults.object(forKey: openKey) as? Bool == false,
               let pin, let bound = UserDefaultsPinStore(defaults: defaults, key: key).load() else { return true }
-        return pin != bound
+        // A ring chosen without an address gets it when it is first seen advertising, and stays the same ring.
+        // An equal address alone is not enough: any device can advertise it.
+        return pin != bound && !bound.isSurely(pin)
     }
 
     public static func save(open: Bool, for pin: RingPin?, defaults: UserDefaults = .standard) {

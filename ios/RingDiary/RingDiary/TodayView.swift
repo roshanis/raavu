@@ -705,8 +705,8 @@ struct TodayView: View {
                    updating: model.state == .loading)
         banners
         if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
-            // The note asks the person to choose This phone: the banner's button does exactly that.
-            Banner(text: msg, symbol: "clock", actionTitle: ring.phoneHasData ? "Show this phone's data" : nil,
+            // The note names the banner's button.
+            Banner(text: msg, symbol: "clock", actionTitle: ring.phoneHasData ? Freshness.showPhoneData : nil,
                    action: { ring.preferredSource = .ring })
         }
         if case .problem(let text) = model.state {

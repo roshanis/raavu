@@ -96,7 +96,7 @@ public enum FirstSetup {
             if timeSent {
                 lines.append("Raavu sent the time to your ring.")
             } else if !isRunning {
-                lines.append("The clock update is still pending. Raavu sends the time once it has read all the ring has stored.")
+                lines.append("The clock update is still pending. Raavu tries again at the next sync that reads more than steps.")
             }
             if !readInWhole && !isRunning { lines.append("Raavu hasn't finished a full sync yet.") }
             return lines

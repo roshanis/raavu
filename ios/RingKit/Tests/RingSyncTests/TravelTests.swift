@@ -63,6 +63,225 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// A ring chosen without an address keeps its zone once its address is seen. No other ring takes it over.
+    func testTheZoneStaysWithARingThatGetsItsAddress() throws {
+        let name = "travel-tests-" + UUID().uuidString
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let id = UUID()
+        let address = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 1]))
+        let other = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 2]))
+        RingZoneBinding.save(open: false, for: RingPin(address: nil, peripheralID: id), defaults: d)
+        XCTAssertFalse(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: id), defaults: d))
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: UUID()), defaults: d))
+        RingZoneBinding.save(open: false, for: RingPin(address: address, peripheralID: id), defaults: d)
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: UUID()), defaults: d),
+                      "any device can advertise the address")
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: other, peripheralID: id), defaults: d))
+        XCTAssertTrue(RingZoneBinding.isOpen(for: RingPin(address: address), defaults: d))
+    }
+
+    /// The address is first seen on the sync after a flight, with no steps yet that day. The kept zone asks for the
+    /// ring's own week and sets the clock after it; without it, the phone's date comes first and the clock is left alone.
+    func testAFlightRightAfterTheRingGetsItsAddress() async throws {
+        let name = "travel-tests-" + UUID().uuidString
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let id = UUID(), address = try XCTUnwrap(RingAddress(bytes: [2, 0, 0, 0, 0, 1]))
+        RingZoneBinding.save(open: false, for: RingPin(address: nil, peripheralID: id), defaults: d)
+        let hint = RingZoneBinding.isOpen(for: RingPin(address: address, peripheralID: id), defaults: d) ? nil : west
+        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+        fake.emptyActivityDays = [0]
+        let result = await pull(fake, history, wall: "2026-11-11T01:06:00", phone: east, hint: hint)
+            .run(SyncOptions(setClock: true))
+        XCTAssertEqual(result.outcome, .complete)
+        XCTAssertEqual(result.clockWrite?.outcome, .sent)
+        let set = try XCTUnwrap(fake.commands.firstIndex { if case .setTime = $0 { return true } else { return false } })
+        let lastHeart = try XCTUnwrap(fake.commands.lastIndex { if case .hrLog = $0 { return true } else { return false } })
+        XCTAssertLessThan(lastHeart, set)
+        let asked = fake.commands.compactMap { if case .hrLog(let day) = $0 { return day } else { return nil } }
+        XCTAssertEqual(asked.first, SyncFixture.today, "the ring's day, not the phone's")
+        XCTAssertEqual(Set(asked), Set((0...6).compactMap { SyncFixture.today.adding(days: -$0) }))
+        let hrv = try ChaosState.read(history.database).samples.filter { $0.kind == "hrv" }
+        XCTAssertEqual(hrv.map { String($0.ts.prefix(10)) }.max(), SyncFixture.today.iso)
+    }
+
+    /// The limit in docs/ACCURACY.md: a saved zone that is wrong but gives the phone's date, and no dated activity.
+    /// Nothing shows the ring's own day, so its readings go under the phone's.
+    func testAWrongZoneWithThePhonesDateAndNoActivityFilesUnderThePhonesDate() async throws {
+        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+        fake.emptyActivityDays = Set(0...6)
+        let result = await pull(fake, history, wall: "2026-11-11T08:00:00", phone: east, hint: east - 3600).run()
+        XCTAssertEqual(result.outcome, .complete)
+        for replay in [false, true] {
+            if replay { XCTAssertEqual(try history.reparse().errors, []) }
+            let hrv = try ChaosState.read(history.database).samples.filter { $0.kind == "hrv" }
+            XCTAssertEqual(hrv.count, 336)
+            XCTAssertEqual(hrv.map { String($0.ts.prefix(10)) }.max(), nov11.iso)
+        }
+    }
+
+    /// With no saved zone (an update from 0.6.0, a new ring, a clock set that failed), a ring on another date still
+    /// gets its clock set once everything is read, at any hour. It used to be refused for as long as the dates differed.
+    func testARingOnAnotherDateWithNoSavedZoneGetsItsClock() async throws {
+        let yesterday = SyncFixture.day(1).iso, tomorrow = nov11.iso
+        for wall in [yesterday + "T08:05:00", yesterday + "T12:05:00", yesterday + "T23:50:00", tomorrow + "T01:05:00", tomorrow + "T01:15:00"] {
+            let phone = wall.hasPrefix(yesterday) ? west : east
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+            let result = await pull(fake, history, wall: wall, phone: phone, hint: nil).run(SyncOptions(setClock: true))
+            XCTAssertEqual(result.outcome, .complete, wall)
+            XCTAssertEqual(result.clockWrite?.outcome, .sent, wall)
+            XCTAssertEqual(result.clockWrite?.ringOffsetSeconds, phone, wall)
+            XCTAssertNil(result.clockWrite?.previousOffsetSeconds, wall)
+            XCTAssertEqual(fake.clockSetTo?.minute.ringDay.iso, String(wall.prefix(10)), wall)
+            let set = try XCTUnwrap(fake.commands.firstIndex { if case .setTime = $0 { return true } else { return false } })
+            let lastHistory = try XCTUnwrap(fake.commands.lastIndex {
+                switch $0 {
+                case .activity, .hrLog, .hrv, .stress, .v2: return true
+                default: return false
+                }
+            })
+            XCTAssertLessThan(lastHistory, set, "history first: \(wall)")
+            try await checkWeek(fake, history)
+        }
+    }
+
+    /// The clock would go back, and the ring's next midnight could be here in some zone: this sync leaves it.
+    func testAnUnknownZoneNearAPossibleMidnightDoesNotMoveTheClockBack() async throws {
+        for (time, sets) in [("T23:14:30", false), ("T23:07:00", true)] {
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+            let result = await pull(fake, history, wall: SyncFixture.day(1).iso + time, phone: -12 * 3600, hint: nil)
+                .run(SyncOptions(setClock: true))
+            XCTAssertEqual(result.clockWrite != nil, sets, time)
+            XCTAssertEqual(fake.clockSetTo != nil, sets, time)
+        }
+    }
+
+    /// Steps lost or damaged on the way are asked for again, and the clock waits while some the ring has are missing.
+    /// An undamaged answer that stays the same is the ring's way, and doesn't hold the clock back for good.
+    func testStepsMissingFromTodayOrYesterdayHoldTheClock() async throws {
+        for ago in [0, 1] {
+            let whole = SyntheticRing.activity(day: SyncFixture.day(ago))
+            let at = try XCTUnwrap(whole.firstIndex { $0[1] != 0xF0 && $0[5] == 1 })
+            var gap = whole, badSum = whole, badMonth = whole
+            gap.remove(at: at)
+            badSum[at][15] ^= 0xFF
+            badMonth[at] = SyntheticRing.packet(RingCommandID.activity, [whole[at][1], 0x13] + Array(whole[at][3...14]))
+            let fewer = whole.filter { $0[1] == 0xF0 } + whole.filter { $0[1] != 0xF0 && $0[5] == 0 }.map {
+                SyntheticRing.packet(RingCommandID.activity, Array($0[1...5]) + [1] + Array($0[7...14]))
+            }
+            let none = [SyntheticRing.packet(RingCommandID.activity, [0xFF])]
+            let other = SyntheticRing.activity(day: SyncFixture.day(3))
+            // The packets that were left, now said to be the whole day.
+            let left = gap.filter { $0[1] != 0xF0 }
+            let renumbered = gap.filter { $0[1] == 0xF0 } + left.enumerated().map { i, packet in
+                SyntheticRing.packet(RingCommandID.activity, Array(packet[1...4]) + [UInt8(i), UInt8(left.count)] + Array(packet[7...14]))
+            }
+            // Something else in the place of the lost packet.
+            var doubled = whole, stray = whole
+            doubled[at] = whole[at - 1]
+            stray[at] = try XCTUnwrap(other.first { $0[1] != 0xF0 && $0[5] == 1 })
+            for (name, first, second, sets) in [
+                ("gap, then whole", gap, whole, true), ("bad checksum, then whole", badSum, whole, true),
+                ("bad month, then whole", badMonth, whole, true), ("gap twice", gap, gap, true),
+                ("bad checksum twice", badSum, badSum, false), ("bad month twice", badMonth, badMonth, false),
+                ("then fewer", gap, fewer, false), ("then nothing", gap, none, false), ("then another day", gap, other, false),
+                ("bad checksum, then the rest renumbered", badSum, renumbered, false),
+                ("gap, then the rest renumbered", gap, renumbered, false),
+                ("gap, then one packet doubled", gap, doubled, false), ("gap, then a packet of another day", gap, stray, false),
+            ] {
+                let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+                fake.script(.activity(daysAgo: ago), first.map { .uart($0) })
+                fake.script(.activity(daysAgo: ago), second.map { .uart($0) })
+                let result = await pull(fake, history, wall: SyncFixture.today.iso + "T16:07:00", phone: west, hint: west)
+                    .run(SyncOptions(scope: .todayAndYesterday, setClock: true))
+                XCTAssertEqual(result.clockWrite != nil, sets, "\(ago) \(name)")
+                XCTAssertEqual(fake.clockSetTo != nil, sets, "\(ago) \(name)")
+                XCTAssertEqual(result.outcome, sets ? .complete : .partial, "\(ago) \(name)")
+                XCTAssertEqual(fake.commands.filter { $0 == .activity(daysAgo: ago) }.count, 2, "\(ago) \(name)")
+            }
+        }
+    }
+
+    /// A saved zone that proves wrong is dropped and the clock left alone. The next sync sets it.
+    func testTheSyncAfterAWrongSavedZoneSetsTheClock() async throws {
+        let history = try RingHistory.inMemory(), lost = CancelFlag(), wall = SyncFixture.day(1).iso + "T12:05:00"
+        let first = await pull(FakeRing(today: SyncFixture.today), history, wall: wall, phone: west, hint: west, lost: lost)
+            .run(SyncOptions(setClock: true))
+        XCTAssertNil(first.clockWrite)
+        XCTAssertTrue(lost.isSet)
+        let next = await pull(FakeRing(today: SyncFixture.today), history, wall: wall, phone: west, hint: nil)
+            .run(SyncOptions(setClock: true))
+        XCTAssertEqual(next.clockWrite?.outcome, .sent)
+    }
+
+    /// Today's activity doesn't finish and later replies are late, so they can look a day ahead: what is left of
+    /// today's, once, twice or in parts, or whole replies that each answer the request before, for a while or to the end.
+    /// The two date checks at the end can also get late, repeated or cut replies.
+    /// That must not move the week, live, replayed or after a clean sync.
+    func testLateRepliesAsTheFirstDateDoNotMoveTheWeek() async throws {
+        let today = SyncFixture.today, slots = SyntheticRing.activity(day: today)
+        let late = try XCTUnwrap(slots.last), yesterday = SyntheticRing.activity(day: SyncFixture.day(1))
+        func uart(_ packets: [[UInt8]]) -> [FakeRing.Reply] { packets.map { .uart($0) } }
+        func lagging(_ days: ClosedRange<Int>) -> [Int: [FakeRing.Reply]] {
+            Dictionary(uniqueKeysWithValues: days.map { ($0, uart(SyntheticRing.activity(day: SyncFixture.day($0 - 1)))) })
+        }
+        let parts = uart(slots.dropLast()) + [.pause(.milliseconds(4100)), .uart(late)] + uart(yesterday)
+        let day6 = SyntheticRing.activity(day: SyncFixture.day(6)), good = [1: uart(yesterday)]
+        // The replies to the date checks are given where the date can't be settled.
+        let ways: [(String, [Int: [FakeRing.Reply]], [[[UInt8]]])] = [
+            ("one", [1: uart([late] + yesterday)], []), ("twice", [1: uart([late, late] + yesterday)], []),
+            ("parts", [1: parts], []), ("lag 1 to 2", lagging(1...2), []), ("lag 1 to 5", lagging(1...5), []),
+            ("1 and 3", lagging(1...1).merging(lagging(3...3)) { a, _ in a }, []),
+            ("lag to the end", lagging(1...6), [day6]), ("lag, then two dates", lagging(1...6), [yesterday, slots]),
+            ("lag, then a cut repeat", lagging(1...6), [slots, [late]]),
+            ("late check, cut repeat", good, [slots, [late]]), ("late check, repeated", good, [slots, slots]),
+        ]
+        let here = today.iso + "T16:07:00", there = nov11.iso + "T08:05:00"
+        for (name, scripts, checks) in ways {
+            for (wall, phone, hint) in [(here, west, west), (here, west, nil), (here, west, east),
+                                        (there, east, west), (there, east, nil), (there, east, east)] as [(String, Int, Int?)] {
+                // Without a trusted date at all, a ring on another date goes by the phone's, as in 0.6.0.
+                if !checks.isEmpty, wall == there { continue }
+                let at = "\(name) \(wall) \(hint ?? 0)"
+                let history = try RingHistory.inMemory(), fake = FakeRing(today: today)
+                fake.script(.activity(daysAgo: 0), [])
+                for (ago, replies) in scripts { fake.script(.activity(daysAgo: ago), replies) }
+                for packets in checks { fake.script(.activity(daysAgo: 1), uart(packets)) }
+                let result = await pull(fake, history, wall: wall, phone: phone, hint: hint).run(SyncOptions(setClock: true))
+                XCTAssertEqual(result.outcome, .partial, at)
+                XCTAssertNil(result.clockWrite, at)
+                let raw = !checks.isEmpty && hint == east
+                for step in ["live", "replay", "clean", "replay again"] {
+                    if step == "clean" {
+                        _ = await pull(FakeRing(today: today), history, wall: here, phone: west, hint: west).run()
+                    } else if step != "live" { XCTAssertEqual(try history.reparse().errors, []) }
+                    let got = try ChaosState.read(history.database)
+                    XCTAssertFalse(got.samples.contains { $0.ts.prefix(10) > today.iso }, "\(at) \(step): nothing dated tomorrow")
+                    XCTAssertFalse(got.nights.contains { "\($0)".contains(nov11.iso) }, "\(at) \(step)")
+                    if raw, step == "live" || step == "replay" { continue }
+                    XCTAssertEqual(got.samples.filter { $0.kind == "hr" }.count, 154, "\(at) \(step)")
+                    XCTAssertEqual(got.samples.filter { $0.kind == "hrv" }.count, 336, "\(at) \(step)")
+                }
+            }
+        }
+    }
+
+    /// The logged duration ends before the ring is let go, also in a sync that sets the clock and so lets go first.
+    func testTheLoggedDurationLeavesOutLettingGoAfterAClockSet() async throws {
+        let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+        let clock = fake.clock, wall = SyncFixture.start
+        let engine = SyncEngine(link: fake, history: history, buildMode: .owner, settingsWrites: false,
+                                markerMode: { .owner }, wallNow: { wall }, clock: clock, timeouts: SyncFixture.timeouts,
+                                onProgress: { if case .disconnecting = $0.stage { clock.advance(by: .seconds(60)) } })
+        let result = await engine.run(SyncOptions(setClock: true, trigger: .manual))
+        XCTAssertNotNil(result.clockWrite)
+        let rows = try history.database.connection.query("SELECT notes FROM sync_runs")
+        let notes = try XCTUnwrap(rows.last?[0].string)
+        let telemetry = try XCTUnwrap(SyncRunTelemetry.decode(notesJSON: notes))
+        XCTAssertEqual(.milliseconds(telemetry.durationMs), clock.elapsed - .seconds(60))
+    }
+
     func testStoppedInsideTheWriteAndLegacyRingSwitch() async throws {
         let name = "travel-tests-" + UUID().uuidString
         let d = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -201,6 +420,8 @@ final class TravelTests: XCTestCase {
         fake.emptyActivityDays = Set(1...6)
         var activity = SyntheticRing.activity(day: SyncFixture.today)
         activity[2] = SyntheticRing.activity(day: nov11)[2]
+        // Both times: a mixed reply is asked for again before the clock.
+        fake.script(.activity(daysAgo: 0), activity.map { .uart($0) })
         fake.script(.activity(daysAgo: 0), activity.map { .uart($0) })
         let result = await pull(fake, history, wall: "2026-11-10T17:05:00", phone: west, hint: west)
             .run(SyncOptions(setClock: true))
@@ -281,6 +502,171 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// Just after midnight, yesterday's steps are the first date. Both reads are already on the new day.
+    /// A revised night and updates to the open stress and oxygen slots must not create an earlier copy.
+    func testRevisionsAfterMidnightDoNotAddAnEarlierDay() async throws {
+        func answer(_ fake: FakeRing, revised: Bool) {
+            var night = Array(SyntheticRing.sleepFrame(midnights: 1).dropFirst(BigDataFrame.headerLength))
+            if revised {
+                night[3] -= 3    // start three minutes earlier
+                night[8] += 3    // extend the first stage
+            }
+            let oxygen: [UInt8] = [0, revised ? 93 : 95, 97] + Array(repeating: 0, count: 46)
+            for (type, payload) in [(BigDataType.sleep, night), (.spo2, oxygen)] {
+                let frame = SyntheticRing.frame(type: type.rawValue, payload: payload)
+                fake.script(.v2(type), SyntheticRing.chunks(frame).map { .bigData($0) })
+            }
+            let stress: [[UInt8]] = [[0, 4], [1, 30, revised ? 35 : 33], [2], [3], [4], [0xFF]]
+            fake.script(.stress, stress.map { .uart(SyntheticRing.packet(RingCommandID.stress, $0)) })
+        }
+        for hint in [west, nil] as [Int?] {
+            let history = try RingHistory.inMemory()
+            for later in [false, true] {
+                let fake = FakeRing(today: nov11)
+                fake.emptyActivityDays = [0]
+                if !later { answer(fake, revised: false) }
+                answer(fake, revised: true)
+                let time = nov11.iso + (later ? "T00:31:00" : "T00:01:00")
+                _ = await pull(fake, history, wall: time, phone: west, hint: hint).run()
+                for command in [RingCommand.stress, .v2(.sleep), .v2(.spo2)] {
+                    XCTAssertEqual(fake.commands.filter { $0 == command }.count, later ? 1 : 2)
+                }
+                for replay in [false, true] {
+                    if replay { XCTAssertEqual(try history.reparse().errors, []) }
+                    let saved = try ChaosState.read(history.database)
+                    XCTAssertEqual(saved.nights.map(\.start), ["2026-11-09T22:57"])
+                    XCTAssertEqual(saved.nights.map(\.end), ["2026-11-10T07:00"])
+                    let readings = saved.samples.filter { $0.kind == "stress" || $0.kind == "spo2" }
+                    XCTAssertEqual(readings.sorted(), [
+                        .init(kind: "spo2", ts: nov11.iso + "T00:00", value: 95),
+                        .init(kind: "stress", ts: nov11.iso + "T00:00", value: 35)
+                    ])
+                }
+            }
+        }
+    }
+
+    /// Midnight falls inside one reply, before or after its first packet. What the ring can't give again (today's stress,
+    /// its oldest day) is still filed under its own day, once the same request after midnight shows which day that was.
+    /// The same answer twice is only kept raw. Without a sure second answer, what came before midnight stays, as before.
+    func testMidnightInsideAReplyKeepsWhatTheRingCannotGiveAgain() async throws {
+        let truth = try await ChaosWorld.referenceState(), later = WallSecond(iso: nov11.iso + "T00:30:00")!, zone = west
+        // One night and one SpO2 day, also six days back. After midnight that one is gone.
+        let night = Array(SyntheticRing.sleepFrame()[8...]), hours = [UInt8](repeating: 95, count: 47) + [96]
+        func v2(_ type: BigDataType, _ payload: [UInt8]) -> [FakeRing.Reply] {
+            SyntheticRing.chunks(SyntheticRing.frame(type: type.rawValue, payload: payload)).map { .bigData($0) }
+        }
+        let sleep = [v2(.sleep, [2, 6] + night + [0] + night), v2(.sleep, [1, 1] + night)]
+        let spo2 = [v2(.spo2, [6] + hours + [0] + hours), v2(.spo2, [1] + hours)]
+        let day6 = ChaosWorld.healthy(.hrv(daysAgo: 6))
+        let nothing: [FakeRing.Reply] = [.uart(SyntheticRing.packet(RingCommandID.hrv, [0xFF]))]
+        let zeros = day6.enumerated().map { i, reply -> FakeRing.Reply in
+            i == 0 || i == day6.count - 1 ? reply : .uart(SyntheticRing.packet(RingCommandID.hrv, [UInt8(i)]))
+        }
+        // Readings only at 00:00 and 00:30.
+        let earlyBytes: [[UInt8]] = [[0, 5], [1, 30, 29, 33], [2], [3], [4], [0xFF]]
+        let early = earlyBytes.map { FakeRing.Reply.uart(SyntheticRing.packet(RingCommandID.stress, $0)) }
+        // Worn two days ago, not since.
+        func temperatures(_ oldest: [UInt8]) -> [FakeRing.Reply] {
+            let empty = [UInt8](repeating: 0, count: 48)
+            return [(UInt8(2), oldest), (1, empty), (0, empty)].map { ago, values in
+                .bigData(SyntheticRing.frame(type: BigDataType.temperature.rawValue, payload: [ago, 0x1E] + values))
+            }
+        }
+        let warm: [UInt8] = (0..<48).map { UInt8(130 + $0 % 20) }
+        let worn = temperatures(warm), unworn = temperatures([UInt8](repeating: 0, count: 48))
+        enum Keeps { case all, none, beforeMidnight }
+        struct Case {
+            var name: String, command: RingCommand, replies: [[FakeRing.Reply]] = [], keeps = Keeps.all
+            var others: [(RingCommand, [FakeRing.Reply])] = [], noStepsOnDay5 = false, lastCheckFails = false
+        }
+        let hrv6 = RingCommand.hrv(daysAgo: 6), hrv5 = RingCommand.hrv(daysAgo: 5)
+        let cases = [
+            Case(name: "stress", command: .stress), Case(name: "hrv", command: hrv6), Case(name: "temp", command: .v2(.temperature)),
+            Case(name: "sleep", command: .v2(.sleep), replies: sleep), Case(name: "spo2", command: .v2(.spo2), replies: spo2),
+            Case(name: "stress", command: .stress, replies: [early]),
+            Case(name: "temp", command: .v2(.temperature), replies: [worn, unworn]),
+            // The next day has no HRV, or no steps to show the date.
+            Case(name: "hrv", command: hrv6, replies: [day6, nothing], others: [(hrv5, nothing)]),
+            Case(name: "hrv", command: hrv6, replies: [day6, zeros], others: [(hrv5, zeros)]),
+            Case(name: "hrv", command: hrv6, noStepsOnDay5: true),
+            // The same readings twice: the first reply was already the new day's.
+            Case(name: "hrv", command: hrv6, replies: [day6, day6], keeps: .none),
+            Case(name: "spo2", command: .v2(.spo2), replies: [spo2[0], spo2[0]], keeps: .none),
+            Case(name: "sleep", command: .v2(.sleep), replies: [sleep[0], sleep[0]], keeps: .none),
+            // Nothing the second time, a "no data" that can't be right, an unfinished HRV request, or no last date.
+            Case(name: "hrv", command: hrv6, replies: [day6, []], keeps: .beforeMidnight),
+            Case(name: "hrv", command: hrv6, replies: [day6, nothing], keeps: .beforeMidnight),
+            Case(name: "hrv", command: hrv6, keeps: .beforeMidnight, others: [(.hrv(daysAgo: 2), [])]),
+            Case(name: "hrv", command: hrv6, keeps: .beforeMidnight, lastCheckFails: true),
+            Case(name: "stress", command: .stress, keeps: .beforeMidnight, lastCheckFails: true),
+        ]
+        for (number, test) in cases.enumerated() {
+            let name = test.name, command = test.command, kept = test.keeps == .all
+            for (after, hint) in [(10, west), (name == "sleep" ? 30 : 50, west), (10, nil), (name == "sleep" ? 30 : 50, nil)] as [(Int, Int?)] {
+                let at = "\(number) \(name) \(after) \(hint ?? 0)"
+                let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()
+                let clock = fake.clock, sent = ElapsedBox(), rolled = CancelFlag()
+                for replies in test.replies { fake.script(command, replies) }
+                for (other, replies) in test.others { fake.script(other, replies) }
+                if test.noStepsOnDay5 { fake.emptyActivityDays = [5] }
+                let wall: @Sendable () -> WallSecond = {
+                    let passed = sent.value.map { clock.elapsed >= $0 + .milliseconds(after) } ?? false
+                    return WallSecond(secondsSince1970: SyncFixture.day(-1).timegm - (passed ? 0 : 1))!
+                }
+                let result = await SyncEngine(link: fake, history: history, buildMode: .owner, markerMode: { .owner }, wallNow: wall,
+                                              ringClock: RingClockZone(ringOffsetSeconds: hint, phoneNow: {
+                                                  PhoneTime(wall: wall(), offsetSeconds: zone)
+                                              }), clock: clock, timeouts: SyncFixture.timeouts, onProgress: { progress in
+                    if progress.stage == .request(command) {
+                        if sent.value != nil, test.lastCheckFails { for ago in 0...6 { fake.script(.activity(daysAgo: ago), []) } }
+                        sent.set(clock.elapsed)
+                    }
+                    if !rolled.isSet, wall().secondsSince1970 >= SyncFixture.day(-1).timegm {
+                        rolled.set()
+                        fake.passMidnight()
+                        if test.noStepsOnDay5 { fake.emptyActivityDays = [6] }
+                    }
+                }).run(SyncOptions(setClock: true))
+                XCTAssertEqual(result.outcome, .partial, at)
+                XCTAssertNil(result.clockWrite, at)
+                XCTAssertEqual(fake.commands.filter { $0 == command }.count, 2, at)
+                for step in ["live", "replay", "next sync", "replay again"] {
+                    if step == "next sync" {
+                        let next = FakeRing(today: SyncFixture.today)
+                        next.passMidnight()
+                        if name == "sleep" || name == "spo2" { next.script(command, test.replies[1]) }
+                        _ = await pull(next, history, wall: later.iso, phone: west, hint: hint).run()
+                    } else if step != "live" { XCTAssertEqual(try history.reparse().errors, []) }
+                    let got = try ChaosState.read(history.database), oldest = SyncFixture.day(6).iso
+                    switch name {
+                    case "sleep": XCTAssertEqual(got.nights.contains { $0.end.hasPrefix(oldest) }, kept, "\(at) \(step)")
+                    case "spo2":
+                        XCTAssertEqual(got.samples.filter { $0.kind == name && $0.ts.hasPrefix(oldest) }.count, kept ? 24 : 0, "\(at) \(step)")
+                    default:
+                        let day = command == .stress ? SyncFixture.today.iso : name == "temp" ? SyncFixture.day(2).iso : oldest
+                        var expected = truth.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
+                        XCTAssertEqual(expected.count, 48)
+                        if name == "stress", !test.replies.isEmpty {
+                            expected = [.init(kind: name, ts: day + "T00:00", value: 29), .init(kind: name, ts: day + "T00:30", value: 33)]
+                        } else if name == "temp", !test.replies.isEmpty {
+                            expected = Set(warm.enumerated().map { slot, value in
+                                let time = String(format: "T%02d:%02d", slot / 2, slot % 2 * 30)
+                                return ChaosState.Sample(kind: name, ts: day + time, value: Double(value) / 10 + 20)
+                            })
+                        }
+                        let saved = got.samples.filter { $0.kind == name && $0.ts.hasPrefix(day) }
+                        if test.keeps == .beforeMidnight {
+                            XCTAssertEqual(saved.count, after == 50 ? 12 : 0, "\(at) \(step)")
+                            XCTAssertTrue(saved.isSubset(of: expected), "\(at) \(step)")
+                        } else { XCTAssertEqual(saved, kept ? expected : [], "\(at) \(step)") }
+                        if kept, test.replies.isEmpty, name != "temp" { XCTAssertTrue(got.samples.filter { $0.kind == name }.isSubset(of: truth.samples), "\(at) \(step)") }
+                    }
+                }
+            }
+        }
+    }
+
     func testDueClockDoesNotPromoteANightRetryToAFullPull() async throws {
         let fake = FakeRing(today: SyncFixture.today)
         fake.script(where: isSetTime, [.uart(SyntheticRing.errorReply(RingCommandID.setTime))])
@@ -319,7 +705,7 @@ final class TravelTests: XCTestCase {
             .activity(daysAgo: 0), .hrLog(day: nov11), .hrv(daysAgo: 0), .activity(daysAgo: 1),
             .stress, .v2(.temperature), .activity(daysAgo: 1), .hrLog(day: SyncFixture.today)])
         XCTAssertEqual(result.rows["hr"], 22)
-        XCTAssertNil(result.clockWrite)
+        XCTAssertEqual(result.clockWrite?.outcome, .sent, "the clock goes forward")
         let reference = try await ChaosWorld.referenceState()
         let want = reference.samples.filter {
             ($0.kind == "hr" || $0.kind == "hrv" || $0.kind == "stress") && $0.ts.hasPrefix(SyncFixture.today.iso)
@@ -407,7 +793,7 @@ extension TravelTests {
             fake.onWrite = nil
             XCTAssertGreaterThan(result.duration, .seconds(5))
             XCTAssertEqual(result.outcome, .complete, wall)
-            XCTAssertNil(result.clockWrite)
+            XCTAssertEqual(result.clockWrite?.outcome, hint == nil ? .sent : nil, "forward, with no saved zone: \(wall)")
             try await checkWeek(fake, history)
         }
     }
@@ -583,7 +969,7 @@ extension TravelTests {
             fake.script(.activity(daysAgo: ago), SyntheticRing.activity(day: SyncFixture.day(ago - 1)).map { .uart($0) })
             let result = await pull(fake, history, wall: "2026-11-11T01:00:05", phone: east, hint: nil).run()
             XCTAssertEqual(result.outcome, .complete)
-            XCTAssertNil(result.clockWrite)
+            XCTAssertEqual(result.clockWrite?.outcome, .sent, "the clock goes forward")
             try await checkWeek(fake, history)
         }
     }

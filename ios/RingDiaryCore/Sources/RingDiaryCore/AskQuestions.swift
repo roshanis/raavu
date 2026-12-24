@@ -265,7 +265,10 @@ public enum AskQuestions {
     /// get is a button for a question about the person's own nights, never advice.
     static func asksWhatToTake(_ normalizedText: String) -> Bool {
         // "Can you take a look at my sleep?" takes nothing.
-        let marked = withMarkedTagPhrases(normalizedText).replacingOccurrences(of: " take a look ", with: " look ")
+        var marked = withMarkedTagPhrases(normalizedText)
+        for look in ["look", "good look", "quick look", "close look", "closer look"] {
+            marked = marked.replacingOccurrences(of: " take a \(look) ", with: " look ")
+        }
         let adverbs: Set<String> = ["really", "usually", "still", "also", "just", "ever", "always"]
         let words = marked.split(separator: " ").map(String.init).filter { !adverbs.contains($0) }
         /// Whether a tag's name (or "anything") comes next, past "more", "a cup of" and the like.
@@ -274,9 +277,20 @@ public enum AskQuestions {
                                       "usual", "cup", "cups", "glass"]
             return ["#", "anything"].contains(rest.first { !small.contains($0) })
         }
+        /// "is enough", "would be good", "is a normal" after "how much", but not "is good sleep".
+        func asksHowMuchIsRight(_ rest: ArraySlice<String>) -> Bool {
+            let rest = rest.drop { ["is", "would", "be", "a"].contains($0) }
+            guard let word = rest.first, ["enough", "good", "normal"].contains(word) else { return false }
+            return !["sleep", "rest", "night", "nights"].contains(rest.dropFirst().first)
+        }
         for (i, w) in words.enumerated() {
             var next = words[(i + 1)...]
             if w == "how", ["much", "many"].contains(next.first), next.count == 1 || namesTag(next.dropFirst()) {
+                return true
+            }
+            // "I take magnesium for sleep. How much is enough?": the name stands elsewhere.
+            if w == "how", ["much", "many"].contains(next.first), words.contains("#"),
+               asksHowMuchIsRight(next.dropFirst()) {
                 return true
             }
             guard ["should", "can", "could", "would", "may", "do", "to"].contains(w) else { continue }
@@ -287,7 +301,8 @@ public enum AskQuestions {
             }
             if next.first == "take" || next.first == "drink" { return true }
             // "can I have a beer", and "what should I have" with nothing named; "do I have" is mostly about nights.
-            if next.first == "have", w != "do" {
+            // "What would I have to change to sleep better?" is about doing; a "to take" further on is still seen.
+            if next.first == "have", w != "do", !(w == "would" && next.dropFirst().first == "to") {
                 let open = i > 0 && ["what", "much", "many", "more"].contains(words[i - 1])
                 if open || namesTag(next.dropFirst()) { return true }
             }

@@ -120,7 +120,8 @@ struct RingSettingsSection: View {
                     .font(.footnote)
                     .foregroundStyle(Ink.secondary)
             }
-            if let problem = ring.syncProblemText {
+            // Not during a search: the last sync's "couldn't find your ring" would read as its result.
+            if !ring.isFinding, let problem = ring.syncProblemText {
                 Label {
                     Text(problem).foregroundStyle(Status.fairInk)
                 } icon: {
@@ -209,7 +210,7 @@ struct RingSettingsSection: View {
         } header: {
             Text("Ring").foregroundStyle(Ink.secondary)
         } footer: {
-            Text("Raavu syncs with the ring paired to this iPhone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time once a day and again if travel or daylight saving changes it.")
+            Text("Raavu syncs with the ring paired to this iPhone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time, usually once a day, and again if travel or daylight saving changes it, or after an update or an interrupted sync.")
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

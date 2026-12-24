@@ -436,7 +436,12 @@ final class AskQuestionsTests: XCTestCase {
                   "Should I have more than a cup of tea before bed?", "Can I really drink coffee before bed?",
                   "How much of the magnesium is good for sleep?", "How late can I have my last coffee before bed?",
                   "Can you take a look at my sleep and tell me if I should take magnesium?",
-                  "Do I have to take magnesium to sleep better?", "How many hours before bed should I have coffee?"] {
+                  "Do I have to take magnesium to sleep better?", "How many hours before bed should I have coffee?",
+                  "If I take magnesium for sleep, how much is enough?", "Magnesium for sleep, how much is enough?",
+                  "How much is good for sleep if I take magnesium?", "I take magnesium at night. How much is normal?",
+                  "I take magnesium before bed. How much is a good idea?", "How much would be enough magnesium for sleep?",
+                  "Would I have to take magnesium to sleep better?",
+                  "Can you take a good look at my sleep and tell me if I should take magnesium?"] {
             XCTAssertFalse(AskQuestions.mayGetSuggestion(q), q)
             XCTAssertFalse(AskQuestions.needsModel(q, tapped: nil), q)
             XCTAssertEqual(AskQuestions.outcome(for: q, tapped: nil, model: .query(.tag(.magnesium))),
@@ -468,7 +473,14 @@ final class AskQuestionsTests: XCTestCase {
                   "Can you take a look at how much I slept this week?", "Can you take a look at my sleep after coffee?",
                   "Would I sleep better after a workout?", "Do I have coffee before bed or in the morning?",
                   "Do I have a problem with my sleep?", "How many days did I have good sleep last week?",
-                  "Do I sleep better when I take more magnesium?", "How much of the night did I have in bed?"] {
+                  "Do I sleep better when I take more magnesium?", "How much of the night did I have in bed?",
+                  "I take magnesium for sleep. How much sleep did I get last week?",
+                  "I take magnesium before bed. How much better is my sleep?",
+                  "How much is good sleep after a rest day?", "How much sleep is enough?",
+                  "How much sleep is enough after a workout?",
+                  "What would I have to do to sleep better?", "What would I have to change to get more sleep?",
+                  "What would I have to do to improve my sleep after a workout?",
+                  "Can you take a good look at how I slept this week?"] {
             XCTAssertTrue(AskQuestions.mayGetSuggestion(q), q)
         }
         // Questions on the list that name taking something are still answered.
@@ -496,6 +508,15 @@ final class AskQuestionsTests: XCTestCase {
         }
         for thing in ["magnesium", "coffee", "more wine"] {
             for tail in tails { assertStopped("how much \(thing)\(tail)") }
+        }
+
+        for before in ["I take magnesium for sleep", "If I drink wine at night", "Coffee before bed"] {
+            for amount in ["is", "would be", "is a"] {
+                for right in ["enough", "good", "normal", "good idea"] {
+                    assertStopped("\(before), how much \(amount) \(right)?")
+                    assertStopped("How much \(amount) \(right)? \(before)")
+                }
+            }
         }
 
         let when = ["", " after coffee", " when I take magnesium", " when I have a beer", " if I drink wine",

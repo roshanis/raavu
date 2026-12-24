@@ -1626,9 +1626,14 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertFalse(line.contains("holding the ring"), line)
         }
         let notFound = RingWording.text(for: .notFound) ?? ""
-        XCTAssertTrue(notFound.contains("While another phone or computer is connected to the ring"))
-        XCTAssertFalse(notFound.contains("Mac"))
-        XCTAssertTrue(notFound.contains("keep the ring close to the phone"))
+        for line in [notFound, RingWording.nothingFound] {
+            XCTAssertFalse(line.contains("Mac"))
+            // The likely causes come first: too far away, an empty battery, then another device.
+            let parts = ["close to the phone", "charge it if the battery may be empty", "connected to another phone or computer"]
+            let places = parts.compactMap { line.range(of: $0)?.lowerBound }
+            XCTAssertEqual(places.count, parts.count, line)
+            XCTAssertEqual(places, places.sorted(), line)
+        }
         // App permission lives under the app's own page in Settings, not under Bluetooth.
         XCTAssertTrue((RingWording.text(for: .bluetoothNotAllowed) ?? "").contains("iPhone Settings > Privacy & Security > Bluetooth"))
         XCTAssertNotEqual(RingWording.text(for: .bluetoothOff), RingWording.text(for: .bluetoothNotAllowed))
