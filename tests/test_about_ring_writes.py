@@ -17,7 +17,7 @@ def test_about_names_the_clock_and_the_logging_settings():
         encoding="utf-8")
     assert "The only thing it changes on the ring" not in text
     line = next(l for l in text.splitlines() if "reads your ring over Bluetooth" in l)
-    assert "its clock, after reading your data, once a day" in line
+    assert "its clock, after reading your data, usually once a day" in line
     assert "again if travel or daylight saving changes the local time" in line
     assert "logging settings" in line
     assert "heart rate" in line and "blood oxygen" in line and "stress" in line

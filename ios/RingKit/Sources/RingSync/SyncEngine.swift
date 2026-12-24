@@ -304,6 +304,18 @@ public actor SyncEngine {
             if case .activity = command, !options.scope.isStepsOnly {
                 try await checkChange(command, state: state, session: session)
             }
+            // Moving the clock back can erase activity. A reply with a gap is asked for once more first. The same
+            // gap twice is how this ring answers, and doesn't hold the clock back for good.
+            if options.setClock, case .activity(let ago) = command, ago <= 1, step.status == .complete {
+                let gap = PullDates.activityGap(step.packets)
+                if !gap.isEmpty {
+                    state.planned += 1
+                    let again = try await exchange(command, state: state, session: session, dateCheck: true)
+                    try await checkChange(command, state: state, session: session)
+                    let left = PullDates.activityGap(again.packets)
+                    if again.status != .complete || (!left.isEmpty && left != gap) { historyComplete = false }
+                }
+            }
             // Every reply that was asked for, an extra's too, must be in whole before the clock is set.
             if step.status != .complete { historyComplete = false }
             if extra && step.unanswered { extraUnanswered = true }
@@ -367,7 +379,7 @@ public actor SyncEngine {
         if zoneUnknown, state.dates.dateOnly, !state.dates.conflict, state.dates.candidate == nil,
            state.dates.pending.isEmpty, state.dates.reread.isEmpty,
            let day = state.dates.observed, let evidence = state.dates.lastEvidence, let next = day.adding(days: 1) {
-            state.settledDate = SettledDate(next: next, evidence: evidence)
+            state.settledDate = SettledDate(day: day, next: next, evidence: evidence)
         }
         state.historyPulled = historyComplete && !options.scope.isStepsOnly &&
             !state.ringDateChanged && (!state.dates.invalidated || state.settledDate != nil)
@@ -578,8 +590,9 @@ public actor SyncEngine {
                           abs(instant.wall.secondsSince1970 - pending.wall.secondsSince1970) <= 120
                     else { return false }
                     if let settled {
-                        // Only the ring's date is known, not its zone: no zone may have reached the next date.
-                        guard !instant.spansMidnight(of: settled.next, since: settled.evidence, hint: nil,
+                        // Only the ring's date is known, not its zone. Moving its clock forward erases nothing. To move
+                        // it back, no zone may have reached the next date since the activity was read.
+                        guard settled.day < instant.wall.minute.ringDay || !instant.spansMidnight(of: settled.next, since: settled.evidence, hint: nil,
                                                      otherZones: true) else { return false }
                     } else {
                         guard self.ringDay(from: start, to: instant, ringOffset: offset,
@@ -743,7 +756,6 @@ public actor SyncEngine {
     /// once, without recursing through the history plan.
     private func checkChange(_ command: RingCommand, state: RunState, session: RingSyncSession) async throws {
         guard let candidate = state.dates.candidate else { return }
-        let first = state.dates.observed == nil
         // A timeout on this retry cannot turn an impossible midday jump into
         // evidence of midnight. Only hold data whose day really is in doubt.
         let possible = state.dates.couldAdvance(to: candidate, at: phoneNow(), hint: runRingOffset)
@@ -751,7 +763,7 @@ public actor SyncEngine {
         let check = try await exchange(command, state: state, session: session, dateCheck: true)
         if state.dates.candidate != nil || check.status != .complete {
             state.ringDateChanged = true
-            state.dates.conflict = (possible || first) && state.dates.candidate != nil
+            state.dates.conflict = possible && state.dates.candidate != nil
             state.dates.candidate = nil
             invalidate(state)
         }
@@ -851,15 +863,15 @@ public actor SyncEngine {
         let previous = state.dates.observed
         let changed = previous != nil && previous != day
         let contradicted = day != ringWall(now).minute.ringDay
-        // After an activity request that did not finish, one of its late packets can pose as the next reply.
-        // A first date that disagrees with the expected one then needs a second reading. Steps carry their
-        // own dates, so a steps-only sync doesn't ask again.
-        if previous == nil, contradicted, !state.stepsOnly, state.dates.candidate != day,
-           state.steps.contains(where: {
-               if case .activity = $0.command { return $0.status != .complete } else { return false }
-           }) {
-            state.dates.candidate = day
-            return
+        // Late packets of an activity request that did not finish can pass for the next reply, once or in parts,
+        // and then show another day. They can't do so for two requests in a row of different days. So after such
+        // a request the first date needs two of them to agree, also when it is the expected one. No request is
+        // added. Steps carry their own dates, so a steps-only sync doesn't need this.
+        if previous == nil, !state.stepsOnly, state.steps.contains(where: {
+            if case .activity = $0.command { return $0.status != .complete } else { return false }
+        }) {
+            state.dates.unproven[ago] = day
+            guard state.dates.unproven.contains(where: { $0.key != ago && $0.value == day }) else { return }
         }
         if changed && (state.dates.dateOnly || contradicted) {
             guard let candidate = state.dates.candidate else {

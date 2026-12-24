@@ -133,8 +133,9 @@ struct TimedReply {
     }
 }
 
-/// The ring's date with its zone unknown: the day after it, and when activity last showed it.
+/// The ring's date with its zone unknown, the day after it, and when activity last showed it.
 struct SettledDate: Sendable {
+    let day: RingDay
     let next: RingDay
     let evidence: PhoneTime
 }
@@ -149,6 +150,8 @@ struct PullDates {
     /// A single 43 may belong to the previous request. Check an unexpected
     /// switch once, before choosing another heart-rate day.
     var candidate: RingDay?
+    /// After an activity request that did not finish: the ring's date by each later reply, by its days ago.
+    var unproven: [Int: RingDay] = [:]
     var reread: [TimedReply] = []
     var recovering = false
     var conflict = false
@@ -176,6 +179,14 @@ struct PullDates {
                   !RingIngestor.notFuture([slot], at: at, when: { $0.start }).isEmpty else { return nil }
             return day
         })
+    }
+
+    /// The places missing from an activity reply that ended with its last packet. Each data packet says its
+    /// place and how many there are (docs/PROTOCOL.md 6.1).
+    static func activityGap(_ packets: [[UInt8]]) -> Set<Int> {
+        let data = packets.filter { $0.count == 16 && $0[1] != 0xF0 && $0[1] != 0xFF }
+        guard let total = data.last.map({ Int($0[6]) }), total > 0 else { return [] }
+        return Set(0..<total).subtracting(data.map { Int($0[5]) })
     }
 
     /// If both dates are possible, ask first for days common to the two weeks.

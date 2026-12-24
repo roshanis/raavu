@@ -125,7 +125,7 @@ final class TravelTests: XCTestCase {
     /// gets its clock set once everything is read, at any hour. It used to be refused for as long as the dates differed.
     func testARingOnAnotherDateWithNoSavedZoneGetsItsClock() async throws {
         let yesterday = SyncFixture.day(1).iso, tomorrow = nov11.iso
-        for wall in [yesterday + "T08:05:00", yesterday + "T12:05:00", yesterday + "T23:50:00", tomorrow + "T01:05:00"] {
+        for wall in [yesterday + "T08:05:00", yesterday + "T12:05:00", yesterday + "T23:50:00", tomorrow + "T01:05:00", tomorrow + "T01:15:00"] {
             let phone = wall.hasPrefix(yesterday) ? west : east
             let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
             let result = await pull(fake, history, wall: wall, phone: phone, hint: nil).run(SyncOptions(setClock: true))
@@ -146,13 +146,38 @@ final class TravelTests: XCTestCase {
         }
     }
 
-    /// The ring's next midnight could be here in some zone: this sync leaves the clock, a later one sets it.
-    func testAnUnknownZoneNearAPossibleMidnightLeavesTheClock() async throws {
-        let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
-        let result = await pull(fake, history, wall: nov11.iso + "T01:14:30", phone: east, hint: nil)
-            .run(SyncOptions(setClock: true))
-        XCTAssertNil(result.clockWrite)
-        XCTAssertNil(fake.clockSetTo)
+    /// The clock would go back, and the ring's next midnight could be here in some zone: this sync leaves it.
+    func testAnUnknownZoneNearAPossibleMidnightDoesNotMoveTheClockBack() async throws {
+        for (time, sets) in [("T23:14:30", false), ("T23:07:00", true)] {
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+            let result = await pull(fake, history, wall: SyncFixture.day(1).iso + time, phone: -12 * 3600, hint: nil)
+                .run(SyncOptions(setClock: true))
+            XCTAssertEqual(result.clockWrite != nil, sets, time)
+            XCTAssertEqual(fake.clockSetTo != nil, sets, time)
+        }
+    }
+
+    /// A lost activity packet is asked for again before the clock is set. A gap that stays the same is the ring's way.
+    func testAGapInTodaysActivityIsAskedForAgainBeforeTheClock() async throws {
+        let whole = SyntheticRing.activity(day: SyncFixture.today)
+        let middle = try XCTUnwrap(whole.firstIndex { $0[1] != 0xF0 && $0[5] == 1 })
+        var gappy = whole
+        gappy.remove(at: middle)
+        for (always, wantsSlots) in [(false, true), (true, false)] {
+            let history = try RingHistory.inMemory(), fake = FakeRing(today: SyncFixture.today)
+            fake.script(.activity(daysAgo: 0), gappy.map { .uart($0) })
+            if always { fake.script(.activity(daysAgo: 0), gappy.map { .uart($0) }) }
+            let result = await pull(fake, history, wall: SyncFixture.today.iso + "T16:07:00", phone: west, hint: west)
+                .run(SyncOptions(scope: .todayOnly, setClock: true))
+            XCTAssertEqual(result.outcome, .complete)
+            XCTAssertNotNil(result.clockWrite)
+            XCTAssertEqual(fake.commands.filter { $0 == .activity(daysAgo: 0) }.count, 2)
+            let reference = try RingHistory.inMemory()
+            _ = await pull(FakeRing(today: SyncFixture.today), reference, wall: SyncFixture.today.iso + "T16:07:00",
+                           phone: west, hint: west).run(SyncOptions(scope: .todayOnly))
+            let steps = { (h: RingHistory) in try ChaosState.read(h.database).samples.filter { $0.kind == "steps" } }
+            XCTAssertEqual(try steps(history) == steps(reference), wantsSlots)
+        }
     }
 
     /// A saved zone that proves wrong is dropped and the clock left alone. The next sync sets it.
@@ -167,28 +192,35 @@ final class TravelTests: XCTestCase {
         XCTAssertEqual(next.clockWrite?.outcome, .sent)
     }
 
-    /// Today's activity times out and its last packet arrives with yesterday's reply, so it looks a day ahead.
-    /// One such packet must not move the week, live or replayed.
-    func testOneLatePacketAsTheFirstDateDoesNotMoveTheWeek() async throws {
-        let today = SyncFixture.today
-        for hint in [west, nil] {
-            let history = try RingHistory.inMemory(), fake = FakeRing(today: today)
-            fake.script(.activity(daysAgo: 0), [])
-            let late = try XCTUnwrap(SyntheticRing.activity(day: today).last)
-            let yesterday = SyntheticRing.activity(day: SyncFixture.day(1))
-            fake.script(.activity(daysAgo: 1), ([late] + yesterday).map { .uart($0) })
-            let result = await pull(fake, history, wall: today.iso + "T16:07:00", phone: west, hint: hint)
-                .run(SyncOptions(setClock: true))
-            XCTAssertEqual(result.outcome, .partial)
-            XCTAssertNil(result.clockWrite)
-            let asked = Set(fake.commands.compactMap { if case .hrLog(let day) = $0 { return day } else { return nil } })
-            XCTAssertEqual(asked, Set((0...6).compactMap { today.adding(days: -$0) }))
-            for replay in [false, true] {
-                if replay { XCTAssertEqual(try history.reparse().errors, []) }
-                let got = try ChaosState.read(history.database)
-                XCTAssertFalse(got.samples.contains { $0.ts.prefix(10) > today.iso }, "nothing dated tomorrow")
-                XCTAssertEqual(got.samples.filter { $0.kind == "hr" }.count, 154)
-                XCTAssertEqual(got.samples.filter { $0.kind == "hrv" }.count, 336)
+    /// Today's activity doesn't finish and what is left of it arrives with yesterday's reply, so it looks a day ahead.
+    /// That must not move the week, live or replayed: whether or not the saved zone or the phone expects that date,
+    /// and also when the rest comes in two parts.
+    func testLatePacketsAsTheFirstDateDoNotMoveTheWeek() async throws {
+        let today = SyncFixture.today, slots = SyntheticRing.activity(day: today)
+        let late = try XCTUnwrap(slots.last), yesterday = SyntheticRing.activity(day: SyncFixture.day(1))
+        let one: [FakeRing.Reply] = ([late] + yesterday).map { .uart($0) }
+        let twice: [FakeRing.Reply] = ([late, late] + yesterday).map { .uart($0) }
+        let parts: [FakeRing.Reply] = slots.dropLast().map { .uart($0) } + [.pause(.milliseconds(4100)), .uart(late)]
+            + yesterday.map { .uart($0) }
+        let here = today.iso + "T16:07:00", there = nov11.iso + "T08:05:00"
+        for (name, replies) in [("one", one), ("twice", twice), ("parts", parts)] {
+            for (wall, phone, hint) in [(here, west, west), (here, west, nil), (here, west, east),
+                                        (there, east, west), (there, east, nil), (there, east, east)] as [(String, Int, Int?)] {
+                let at = "\(name) \(wall) \(hint ?? 0)"
+                let history = try RingHistory.inMemory(), fake = FakeRing(today: today)
+                fake.script(.activity(daysAgo: 0), [])
+                fake.script(.activity(daysAgo: 1), replies)
+                let result = await pull(fake, history, wall: wall, phone: phone, hint: hint).run(SyncOptions(setClock: true))
+                XCTAssertEqual(result.outcome, .partial, at)
+                XCTAssertNil(result.clockWrite, at)
+                for replay in [false, true] {
+                    if replay { XCTAssertEqual(try history.reparse().errors, []) }
+                    let got = try ChaosState.read(history.database)
+                    XCTAssertFalse(got.samples.contains { $0.ts.prefix(10) > today.iso }, "\(at): nothing dated tomorrow")
+                    XCTAssertFalse(got.nights.contains { "\($0)".contains(nov11.iso) }, at)
+                    XCTAssertGreaterThanOrEqual(got.samples.filter { $0.kind == "hr" }.count, wall == here ? 154 : 132, at)
+                    XCTAssertEqual(got.samples.filter { $0.kind == "hrv" }.count, 336, at)
+                }
             }
         }
     }
@@ -464,7 +496,7 @@ final class TravelTests: XCTestCase {
             .activity(daysAgo: 0), .hrLog(day: nov11), .hrv(daysAgo: 0), .activity(daysAgo: 1),
             .stress, .v2(.temperature), .activity(daysAgo: 1), .hrLog(day: SyncFixture.today)])
         XCTAssertEqual(result.rows["hr"], 22)
-        XCTAssertNil(result.clockWrite)
+        XCTAssertEqual(result.clockWrite?.outcome, .sent, "the clock goes forward")
         let reference = try await ChaosWorld.referenceState()
         let want = reference.samples.filter {
             ($0.kind == "hr" || $0.kind == "hrv" || $0.kind == "stress") && $0.ts.hasPrefix(SyncFixture.today.iso)
@@ -552,7 +584,7 @@ extension TravelTests {
             fake.onWrite = nil
             XCTAssertGreaterThan(result.duration, .seconds(5))
             XCTAssertEqual(result.outcome, .complete, wall)
-            XCTAssertNil(result.clockWrite)
+            XCTAssertEqual(result.clockWrite?.outcome, hint == nil ? .sent : nil, "forward, with no saved zone: \(wall)")
             try await checkWeek(fake, history)
         }
     }
@@ -728,7 +760,7 @@ extension TravelTests {
             fake.script(.activity(daysAgo: ago), SyntheticRing.activity(day: SyncFixture.day(ago - 1)).map { .uart($0) })
             let result = await pull(fake, history, wall: "2026-11-11T01:00:05", phone: east, hint: nil).run()
             XCTAssertEqual(result.outcome, .complete)
-            XCTAssertNil(result.clockWrite)
+            XCTAssertEqual(result.clockWrite?.outcome, .sent, "the clock goes forward")
             try await checkWeek(fake, history)
         }
     }
