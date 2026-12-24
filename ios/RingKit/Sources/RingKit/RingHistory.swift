@@ -48,8 +48,6 @@ public struct DayReport: Equatable, Sendable {
 public final class RingHistory {
     public let database: RingDatabase
     public let ingestor: RingIngestor
-    /// Which ring a sync's battery readings are stored for (`BatteryRing.startSync`).
-    public var batteryRing = 1
 
     /// Wraps an open database. `decoder` defaults to the real decoders (RingDecode).
     public init(database: RingDatabase, decoder: RingReplyDecoding = RingDecodeAdapter()) {
@@ -221,12 +219,9 @@ public final class RingHistory {
     }
 
     /// Battery readings in `store.battery_history` order (ts, then source), as RingScores reads them.
-    /// Rows whose time is not readable are left out, and so are the readings of other rings than `ring`
-    /// (`BatteryRing.number`; nil: the highest number stored).
-    public func batteryReadings(ring: Int? = nil) throws -> [RingScores.BatteryReading] {
-        let rows = try database.batteryHistory()
-        let current = ring ?? rows.reduce(1) { max($0, RingDatabase.batteryRing(of: $1.source)) }
-        return rows.filter { RingDatabase.batteryRing(of: $0.source) == current }.compactMap { r in
+    /// Rows whose time is not readable are left out.
+    public func batteryReadings(since: WallMinute? = nil) throws -> [RingScores.BatteryReading] {
+        try database.batteryHistory(since: since).compactMap { r in
             r.second.map { RingScores.BatteryReading(second: $0, percent: r.percent, charging: r.charging) }
         }
     }
@@ -318,21 +313,17 @@ public final class RingHistory {
     /// The dashboard's battery section at `now`: the levels of the `count` calendar days up to `today`
     /// (from midnight `count` days before), the level label, the projection over every reading, the
     /// drain between readings and the nights whose evening reading is in the window. The Mac's link
-    /// hours are left out: the phone has no link logger. `ring`: the ring the phone has now. One that was just chosen, or
-    /// has no reading yet, gives an empty section.
+    /// hours are left out: the phone has no link logger.
     public func batteryOverview(through today: RingDay, count: Int = DashboardDay.defaultDays,
-                                now: WallMinute, ring: BatteryRing = BatteryRing()) throws -> BatteryOverview {
-        guard !ring.changed, let since = today.adding(days: -count)?.midnight,
-              let after = today.adding(days: 1)?.midnight else {
+                                now: WallMinute) throws -> BatteryOverview {
+        guard let since = today.adding(days: -count)?.midnight, let after = today.adding(days: 1)?.midnight else {
             return BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
                                    projection: .unavailable, drainRates: [])
         }
-        let readings = try batteryReadings(ring: ring.number)
+        let readings = try batteryReadings()
         let nowSecond = WallSecond(minute: now), sinceSecond = WallSecond(minute: since)
         let inWindow = readings.contains { $0.second >= sinceSecond && $0.second <= nowSecond }
-        // The older kind of reading can't tell which ring it was, so after a change of ring it doesn't count.
-        let oneRing = try (ring.number ?? database.latestBatteryRing()) == 1
-        let fallback: [Sample] = try inWindow || !oneRing ? [] : database.series(kind: "battery", start: since, end: after)
+        let fallback: [Sample] = try inWindow ? [] : database.series(kind: "battery", start: since, end: after)
             .map { Sample(time: $0.ts, value: $0.value) }
         return BatteryOverview.compute(readings: readings, since: since, now: now, fallback: fallback)
     }

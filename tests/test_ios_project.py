@@ -1140,27 +1140,6 @@ def test_a_damaged_check_in_file_is_said_on_its_card():
             'ChartCaption("How did you feel this morning?")') in today
 
 
-def test_the_battery_card_starts_with_the_ring_chosen_last():
-    """The rule itself: BatteryOverviewGoldenTests.testTheRingBeforeIsLeftOut. Here, its wiring in the app."""
-    model = " ".join(_code(APP / "RingSyncModel.swift").split())
-    store = " ".join(_code(APP / "PhoneRingStore.swift").split())
-    assert "defaults.set(true, forKey: PhoneRingStore.ringChangedKey) giveBatteryRing() phoneDataVersion += 1" in model
-    assert "$0 = ownSleepNeed } giveBatteryRing() } }" in model      # also when the store opens, after a restart
-    assert ("BatteryRing(number: defaults.object(forKey: PhoneRingStore.batteryRingKey) as? Int, "
-            "changed: defaults.bool(forKey: PhoneRingStore.ringChangedKey)) "
-            "store?.batteryRing.withLock { $0 = ring }") in model
-    assert "now: minute, ring: batteryRing.withLock { $0 })" in store
-    # The number is given to the history before the engine can store the new ring's first reading, and is this phone's own
-    # once a reading is stored.
-    sync = store[store.index("func sync(link: any RingLink"):]
-    assert ("let ringNumber = numberBatteryRing() history.batteryRing = ringNumber" in sync
-            and sync.index("history.batteryRing = ringNumber") < sync.index("engine.run(options)")
-            < sync.index("if result.battery != nil { keepBatteryRing(ringNumber) }"))
-    number = store[store.index("private func numberBatteryRing()"):]
-    assert ("if isNew { UserDefaults.standard.set(number, forKey: Self.batteryRingKey) "
-            "UserDefaults.standard.removeObject(forKey: Self.ringChangedKey) }") in number
-
-
 def test_trends_words_its_spinner_while_no_day_is_loaded():
     # With no day list yet, the Trends header has no subtitle. While a sync runs it then says so in the words
     # Today's header uses for that state, so its small spinner never turns without a word beside it.

@@ -10,7 +10,6 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Fixed
 
-- **The battery of the ring before.** After you change to another ring, the battery card on the Ring tab no longer shows the old ring's level, chart, nights or time left. It fills again once the new ring reports its level. The old readings stay stored. New ones carry the number of their ring. A ring you changed to before this update keeps its mixed chart until the old readings are too old to count.
 - **Looking for your ring.** When a search has ended, the last sync's "couldn't find your ring" no longer stands next to the search's result. It comes back if the next sync can't find the ring either. When Bluetooth is off, only that is said.
 - **Morning check-in.** If the file with your earlier check-ins can't be read, the card now says so and that a copy is kept, as Daily tags does.
 - **The Mac's ring check.** `read_connected.py` failed on "hr log today" whenever the ring had heart rate readings for the day.
