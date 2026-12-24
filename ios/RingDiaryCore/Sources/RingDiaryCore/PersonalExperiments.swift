@@ -253,9 +253,9 @@ public enum ExperimentFile {
 public enum ExperimentConfidence: String, Equatable, Sendable {
     /// Fewer than 4 tagged or 4 comparison nights so far.
     case early
-    /// At least 4 nights in both groups, but under 7 in at least one group.
+    /// At least 4 nights in both groups, but not enough for `clear`.
     case moderate
-    /// At least 7 nights in both groups.
+    /// At least 7 nights in both groups, and 7 pairs of nights from the same kind of day.
     case clear
 
     public var label: String {
@@ -281,8 +281,10 @@ public struct ExperimentMetricResult: Equatable, Sendable {
     public let limit: Int
     /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
     public var direction: TagComparison.Direction
-    /// Set only for a difference that reaches the limit.
+    /// Set for a difference that reaches the limit, and for a smaller one when the nights can't be compared fairly.
     public var dayType: DayTypeCheck? = nil
+    /// Pairs of nights from the same kind of day, weekday or weekend (`DayTypeCheck`).
+    var likePairs = 0
 }
 
 /// Evaluated progress and results for one `PersonalExperiment`.
@@ -385,7 +387,7 @@ public enum ExperimentEvaluator {
         if taggedCount < minNightsPerGroup || otherCount < minNightsPerGroup {
             confidence = .early
         } else if taggedCount < clearNightsPerGroup || otherCount < clearNightsPerGroup
-                    || inBedResult?.dayType?.note != nil || rhrResult?.dayType?.note != nil {
+                    || (inBedResult?.likePairs ?? 0) < clearNightsPerGroup || inBedResult?.dayType?.note != nil || rhrResult?.dayType?.note != nil {
             confidence = .moderate
         } else {
             confidence = .clear
@@ -422,15 +424,16 @@ public enum ExperimentEvaluator {
         )
     }
 
-    /// `compare`, and a difference that would be named has to hold between like days (`DayTypeCheck`).
+    /// `compare`, and a difference that would be named, clearly or not, has to be fair and one named clearly has to hold between like days (`DayTypeCheck`).
     static func compareAlike(_ measure: TagComparison.Measure, tagged: [DayTypeCheck.Reading],
                              other: [DayTypeCheck.Reading]) -> ExperimentMetricResult? {
         guard var r = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
-        guard r.direction == .higher || r.direction == .lower else { return r }
         let check = DayTypeCheck.of(difference: r.difference, tagged: tagged, other: other,
                                     floor: TagComparison.gapFloor(measure), noiseFactor: noiseFactor)
+        r.likePairs = check.pairs
+        guard r.direction != .aboutTheSame, r.direction != .notClear || !check.canCompare else { return r }
         r.dayType = check
-        if check != .holds { r.direction = .notClear }
+        if check.verdict != .holds { r.direction = .notClear }
         return r
     }
 
@@ -503,6 +506,7 @@ public enum ExperimentEvaluator {
         }
 
         var details: [String] = []
+        if let basis = bed.dayType?.basis { details.append(basis) }
         if let hr = restingHR {
             switch hr.direction {
             case .notClear where hr.dayType != nil:

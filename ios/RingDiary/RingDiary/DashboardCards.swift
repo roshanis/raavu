@@ -424,7 +424,7 @@ struct ScoreHero: View {
     /// the score on the page: right after a sync the day's trend row can already be a newer one.
     private func unlike(for s: HeroScore) -> UsualComparison.Unlike? {
         guard s.title == "Readiness", s.score != nil, let dayISO, usualWindowLoaded, let leadBlock else { return nil }
-        return UsualComparison.unlike(day: dayISO, parts: Set(leadBlock.parts.map(\.name)), points: points(for: s))
+        return UsualComparison.unlike(day: dayISO, parts: leadBlock.counted, points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days

@@ -75,10 +75,11 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "unlike(for: s) == nil" in usual
     assert "unlike(for: lead) == nil" in _body(HERO, "private var isBest: Bool")
     unlike = _body(HERO, "func unlike(for s: HeroScore)")
-    assert "parts: Set(leadBlock.parts.map(\\.name))" in unlike and "trends.first" not in unlike
+    assert "parts: leadBlock.counted" in unlike and "trends.first" not in unlike
     assert 's.title == "Readiness"' in unlike
     assert 'parts: s.title == "Readiness" ? d.readinessParts : nil' in _body(HERO, "func points(for s: HeroScore)")
-    assert "readinessParts = Set(d.scores.readiness.parts.map(\\.name))" in _code(APP / "DashboardData.swift")
+    assert "readinessParts = d.scores.readiness.countedParts" in _code(APP / "DashboardData.swift")
+    assert "counted: s.readiness.countedParts" in _code(APP / "DashboardData.swift")
     assert "notCompared: unlike(for: lead)?.detail" in _body(HERO, "var leadPoints: ScorePointsRequest?")
     assert "?? request.notCompared" in _code(APP / "ScorePointsSheet.swift")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")

@@ -12,6 +12,7 @@ public struct WeekDay: Equatable, Sendable {
     public var readiness: Int?
     public var readinessCalibrating: Bool
     public var readinessLearning: Bool     // either normal range was .learning that day
+    public var readinessParts: Set<String> // what counted in Readiness, and how
     public var activity: Int?
     public var steps: Int?
     public var restingHR: Double?
@@ -22,7 +23,8 @@ public struct WeekDay: Equatable, Sendable {
     public var stageMinutes: [String: Int] // per stage name
 
     public init(iso: String, hasData: Bool, sleep: Int? = nil, readiness: Int? = nil,
-                readinessCalibrating: Bool = false, readinessLearning: Bool = false, activity: Int? = nil,
+                readinessCalibrating: Bool = false, readinessLearning: Bool = false,
+                readinessParts: Set<String> = [], activity: Int? = nil,
                 steps: Int? = nil, restingHR: Double? = nil, hrvNight: Double? = nil, nightMinutes: Int? = nil,
                 nightStartMinute: Int? = nil, nightEndMinute: Int? = nil, stageMinutes: [String: Int] = [:]) {
         self.iso = iso
@@ -31,6 +33,7 @@ public struct WeekDay: Equatable, Sendable {
         self.readiness = readiness
         self.readinessCalibrating = readinessCalibrating
         self.readinessLearning = readinessLearning
+        self.readinessParts = readinessParts
         self.activity = activity
         self.steps = steps
         self.restingHR = restingHR
@@ -52,6 +55,9 @@ public struct WeekFact: Equatable, Sendable {
     public var limit: Int?         // the "about the same" limit, when both values exist
     public var direction: Direction?   // nil unless both values exist
     public var difference: Int?        // abs(week - before) when both exist
+    /// Readiness only: a difference that is not there between days on which the same parts counted, so it is not
+    /// named (`direction` and `difference` are nil).
+    public var unlike = false
 }
 
 /// A day of the week and its Readiness, for the highest and lowest.
@@ -169,6 +175,11 @@ public struct WeekReview: Equatable, Sendable {
             review.facts[kind] = fact(kind, week: week.compactMap { value(kind, $0) },
                                       before: before.compactMap { value(kind, $0) })
         }
+        if let shown = review.facts[.readiness]?.direction, shown != .same, !holdsBetweenLikeDays(shown, week: week, before: before) {
+            review.facts[.readiness]?.direction = nil
+            review.facts[.readiness]?.difference = nil
+            review.facts[.readiness]?.unlike = true
+        }
         review.readinessLeftOut = week.filter {
             $0.readiness != nil && ($0.readinessCalibrating || $0.readinessLearning)
         }.count
@@ -216,6 +227,19 @@ public struct WeekReview: Equatable, Sendable {
             out.direction = abs(d) < l ? .same : (d > 0 ? .higher : .lower)
         }
         return out
+    }
+
+    /// Whether Readiness moved the same way between days with the same parts: a score without last night's sleep can be
+    /// 12 points higher for the same night. The parts are those of most of the week's days, and both sides need as many
+    /// of those days as an average needs.
+    static func holdsBetweenLikeDays(_ direction: WeekFact.Direction, week: [WeekDay], before: [WeekDay]) -> Bool {
+        let week = week.filter { value(.readiness, $0) != nil }, before = before.filter { value(.readiness, $0) != nil }
+        guard Set((week + before).map(\.readinessParts)).count > 1 else { return true }
+        let counts = Dictionary(grouping: week, by: \.readinessParts).mapValues(\.count)
+        guard let parts = counts.first(where: { $0.value == counts.values.max() })?.key, counts[parts]! >= minWeekDays
+        else { return false }
+        func values(_ days: [WeekDay]) -> [Double] { days.filter { $0.readinessParts == parts }.compactMap { value(.readiness, $0) } }
+        return fact(.readiness, week: values(week), before: values(before)).direction == direction
     }
 
     /// The value a day or night gives `kind`, or nil when it does not count.

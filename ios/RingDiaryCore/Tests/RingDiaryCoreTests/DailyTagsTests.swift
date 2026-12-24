@@ -275,7 +275,9 @@ final class DailyTagsTests: XCTestCase {
             TagComparison.Comparison(measure: .inBed, tagged: 400, other: 450, taggedNights: 7, otherNights: 14,
                                      limit: 51, direction: .notClear),
             TagComparison.Comparison(measure: .restingHR, tagged: 57, other: 55, taggedNights: 7, otherNights: 14,
-                                     limit: 2, direction: .higher, dayType: .holds),
+                                     limit: 2, direction: .higher,
+                                     dayType: DayTypeCheck(verdict: .holds, weekdays: .init(tagged: 5, other: 10),
+                                                           weekends: .init(tagged: 2, other: 4))),
         ])
         XCTAssertTrue(rows(alcohol(inBed: 400, rhr: 57, tagged: 6)).isEmpty)
         XCTAssertTrue(rows(alcohol(inBed: 400, rhr: 57, other: 13)).isEmpty)

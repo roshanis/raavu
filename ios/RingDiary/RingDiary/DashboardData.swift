@@ -18,6 +18,15 @@ struct ChartPoint: Identifiable, Sendable, Equatable {
     var segment: Int = 0
 }
 
+extension ReadinessScore {
+    /// The parts that counted, and for HRV and resting heart rate how: against the 14 days before or, once there are
+    /// enough nights, against the normal range (`UsualComparison.rangePart`). The same night gets other points then.
+    var countedParts: Set<String> {
+        let methods = ["hrv": ranges?.hrv.method, "resting_hr": ranges?.restingHR.method]
+        return Set(parts.map { (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? UsualComparison.rangePart($0.name) : $0.name })
+    }
+}
+
 /// One score card: the score, its contributors and the one-line reason.
 struct ScoreBlock: Sendable, Equatable {
     struct Part: Identifiable, Sendable, Equatable {
@@ -41,10 +50,12 @@ struct ScoreBlock: Sendable, Equatable {
     /// Readiness only: how much of the score rests on readings, when part of its weight had none
     /// (`ScoreConfidence.readiness`).
     let confidence: ScoreConfidence?
+    /// Readiness only: what counted (`ReadinessScore.countedParts`).
+    let counted: Set<String>
 
     init(score: Int?, parts: [ScorePart], insight: String, notes: [String: String] = [:],
          methodTitle: String? = nil, method: [String] = [], flagged: [String] = [],
-         confidence: ScoreConfidence? = nil) {
+         confidence: ScoreConfidence? = nil, counted: Set<String> = []) {
         self.score = score
         self.parts = parts.map { Part(name: $0.name, value: $0.value) }
         // The reason arrives worded ("7h 05m asleep."): shown with the phone's own gap ("7 h 05 m").
@@ -54,6 +65,7 @@ struct ScoreBlock: Sendable, Equatable {
         self.method = method
         self.flagged = flagged
         self.confidence = confidence
+        self.counted = counted
     }
 }
 
@@ -165,7 +177,8 @@ struct DayPage: Sendable, Equatable {
                                flagged: Scores.flaggedParts(s.readiness.ranges),
                                confidence: ScoreConfidence.readiness(score: s.readiness.score,
                                                                      parts: s.readiness.parts,
-                                                                     calibrating: s.readiness.calibrating))
+                                                                     calibrating: s.readiness.calibrating),
+                               counted: s.readiness.countedParts)
         activity = ScoreBlock(score: s.activity.score, parts: s.activity.parts, insight: DashboardWording.activityInsight(d.insights.activity))
         calibrating = s.readiness.calibrating
         nights = s.readiness.nights
@@ -226,7 +239,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
-    /// The parts that counted in Readiness, by name.
+    /// What counted in Readiness (`ReadinessScore.countedParts`).
     let readinessParts: Set<String>
     var activity: Int?
     let restingHR: Double?
@@ -252,7 +265,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         label = DashboardWording.shortDate(d.date.iso)
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
-        readinessParts = Set(d.scores.readiness.parts.map(\.name))
+        readinessParts = d.scores.readiness.countedParts
         activity = d.scores.activity.score
         restingHR = m.restingHR
         hrv = m.hrvNight
@@ -293,6 +306,7 @@ extension WeekDay {
             readiness: d.scores.readiness.score,
             readinessCalibrating: d.scores.readiness.calibrating,
             readinessLearning: d.scores.readiness.ranges.map { $0.hrv.state == .learning || $0.restingHR.state == .learning } ?? true,
+            readinessParts: d.scores.readiness.countedParts,
             activity: d.scores.activity.score,
             steps: m.steps,
             restingHR: m.restingHR,

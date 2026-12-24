@@ -142,7 +142,7 @@ final class UsualComparisonTests: XCTestCase {
     func testAScoreWithoutItsSleepIsNotCompared() throws {
         let noSleep = all.subtracting(["sleep"])
         let lost = try XCTUnwrap(unlike(noSleep, scored(Array(repeating: (88, all), count: 10))))
-        XCTAssertEqual(lost.line, "Learning your usual with these readings: 0 of 7 days")
+        XCTAssertEqual(lost.line, "Not compared: other readings counted than before")
         XCTAssertEqual(lost.detail, "Previous night doesn't count in this score, unlike on 10 of your last 10 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
         let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (100, noSleep), count: 10))))
@@ -168,7 +168,7 @@ final class UsualComparisonTests: XCTestCase {
         let noSleep = all.subtracting(["sleep"])
         let split = scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (100, noSleep) })
         for parts in [all, noSleep] {
-            XCTAssertEqual(unlike(parts, split)?.line, "Not compared: many days counted other readings")
+            XCTAssertEqual(unlike(parts, split)?.line, "Not compared: your usual differs with these readings")
         }
         // The same split with scores that hardly differ is no problem.
         XCTAssertNil(unlike(all, scored((0..<28).map { $0 % 2 == 0 ? (88, all) : (90, noSleep) })))
@@ -185,9 +185,10 @@ final class UsualComparisonTests: XCTestCase {
             let earlier = scored((1..<day).map { $0 < 8 ? (62, ["sleep"]) : (73, now) })
             let line = unlike(now, earlier)?.line
             if day < 15 {
-                XCTAssertEqual(line, "Learning your usual with these readings: \(day - 8) of 7 days")
+                XCTAssertEqual(line, day == 8 ? "Not compared: other readings counted than before"
+                                   : "Learning your usual with these readings: \(day - 8) of 7 days")
             } else if day == 15 {
-                XCTAssertEqual(line, "Not compared: many days counted other readings")
+                XCTAssertEqual(line, "Not compared: your usual differs with these readings")
             } else {
                 XCTAssertNil(line, "\(day)")
                 XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 73, points: earlier)?.delta, 0)
@@ -195,6 +196,28 @@ final class UsualComparisonTests: XCTestCase {
         }
         // Yesterday's steps are missing: 94 becomes 96 with the same night.
         XCTAssertNotNil(unlike(night, scored(Array(repeating: (94, all), count: 20))))
+    }
+
+    /// From day 28 on, HRV and resting heart rate are scored against the normal range: the same nights go from 92 to 99.
+    func testANewWayOfScoringIsNoGain() throws {
+        let ranged = Set(all.map { ["hrv", "resting_hr"].contains($0) ? UsualComparison.rangePart($0) : $0 })
+        let first = try XCTUnwrap(unlike(ranged, scored(Array(repeating: (92, all), count: 27))))
+        XCTAssertEqual(first.line, "Not compared: scored in another way than before")
+        XCTAssertEqual(unlike(ranged, scored(Array(repeating: (92, all), count: 25) + Array(repeating: (99, ranged), count: 3)))?.line,
+                       "Learning your usual with these readings: 3 of 7 days")
+        XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now, unlike on 27 of your last 27 scored days. "
+                       + "Resting heart rate is scored against your usual range now, unlike on 27 of your last 27 scored days. "
+                       + "That alone can move the score, so it is not compared with your usual.")
+        XCTAssertEqual(unlike(ranged, scored((0..<28).map { $0 < 18 ? (92, all) : (99, ranged) }))?.line,
+                       "Not compared: your usual differs with these readings")
+        XCTAssertNil(unlike(ranged, scored((0..<28).map { $0 < 8 ? (92, all) : (99, ranged) })))
+        // Back to the 14 days before, after nights without HRV.
+        let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (99, all.subtracting(["hrv"]).union([UsualComparison.rangePart("hrv")])), count: 20))))
+        XCTAssertTrue(back.detail.hasPrefix("HRV balance is scored against your last 14 days now, unlike on 20 of"), back.detail)
+        // A part that is gone is said as before, whichever way it was scored.
+        let lost = try XCTUnwrap(unlike(ranged.subtracting(["sleep"]), scored(Array(repeating: (92, ranged), count: 9))))
+        XCTAssertEqual(lost.line, "Not compared: other readings counted than before")
+        XCTAssertTrue(lost.detail.hasPrefix("Previous night doesn't count in this score, unlike on 9 of"), lost.detail)
     }
 
     /// Days outside the window, without a score, and the day itself never count.
