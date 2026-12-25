@@ -98,14 +98,14 @@ public struct DashboardDay: Equatable, Sendable {
     }
 
     /// `build_data`'s list: the `count` calendar days up to `today`, oldest first, leaving out days
-    /// without data. Today is always kept, so the page has a day to show.
-    public static func days(through today: RingDay, count: Int = defaultDays,
+    /// without data unless `keepEmpty`. Today is always kept, so the page has a day to show.
+    public static func days(through today: RingDay, count: Int = defaultDays, keepEmpty: Bool = false,
                             metricsFor: (RingDay) -> DayMetrics) -> [DashboardDay] {
         var out: [DashboardDay] = []
         for back in stride(from: count - 1, through: 0, by: -1) {
             guard let day = today.adding(days: -back) else { continue }
             let entry = compute(day: day, metricsFor: metricsFor)
-            if entry.hasData || back == 0 { out.append(entry) }
+            if keepEmpty || entry.hasData || back == 0 { out.append(entry) }
         }
         return out
     }
@@ -222,14 +222,14 @@ public struct BatteryLevel: Equatable, Sendable {
 }
 
 /// What the phone shows of the ring's battery (`build_data`'s battery_label and battery_proj, and the last
-/// point of its battery chart). The Mac's page also draws that chart, the drain and the link hours.
+/// point of its battery chart, which nothing draws any more).
 public struct BatteryOverview: Equatable, Sendable {
     /// The last known level in the window: of the last reading in (time as stored, source) order, so a
     /// later second wins whatever its source, and within one stored time the last source name. From the
     /// stored "battery" samples in databases from before the battery log.
     public var latest: BatteryLevel?
-    /// `battery_stats.level_label` of the last known level in the window. The Mac's page goes on to the
-    /// last sync's level when the window has none (`build_data`); this stays "unknown" then.
+    /// `battery_stats.level_label` of the last known level in the window. `build_data` goes on to the
+    /// last sync's level when the window has none; this stays "unknown" then.
     public var label: String
     /// The last known level in the battery log's window; nil when it has none (no fallback to the last sync
     /// or the stored samples, see `label`).

@@ -89,14 +89,18 @@ public struct SyncRunTelemetry: Sendable, Equatable {
     public var trigger: SyncTrigger
     public var scope: String
     public var packets: Int
+    /// The days before the ring's today whose steps came in whole ("2026-11-15"), oldest first: nothing can be added to
+    /// them any more. Nil in a run logged before this was written (0.7.0).
+    public var wholeStepDays: [String]?
 
     public init(version: Int = SyncRunTelemetry.currentVersion, durationMs: Int, trigger: SyncTrigger,
-                scope: String, packets: Int) {
+                scope: String, packets: Int, wholeStepDays: [String]? = nil) {
         self.version = version
         self.durationMs = max(0, durationMs)
         self.trigger = trigger
         self.scope = scope
         self.packets = max(0, packets)
+        self.wholeStepDays = wholeStepDays
     }
 
     /// Parses `"v": 1` telemetry fields out of a `sync_runs.notes` JSON object, returning nil for
@@ -106,13 +110,44 @@ public struct SyncRunTelemetry: Sendable, Equatable {
         guard let notes = try? JSONDecoder().decode(Notes.self, from: Data(notesJSON.utf8)), notes.v == currentVersion,
               let trigger = SyncTrigger(rawValue: notes.trigger) else { return nil }
         return SyncRunTelemetry(version: notes.v, durationMs: notes.duration_ms, trigger: trigger, scope: notes.scope,
-                                packets: notes.packets)
+                                packets: notes.packets, wholeStepDays: notes.whole_step_days)
     }
 
     /// The fields as they are named in the JSON.
     private struct Notes: Decodable {
         let v, duration_ms, packets: Int
         let trigger, scope: String
+        let whole_step_days: [String]?
+    }
+}
+
+extension RingHistory {
+    /// The days from `first` to `last` whose steps came in whole after they were over, by the runs logged in `sync_runs`.
+    /// Each run says it with the ring's own dates, so neither a trip nor a request that got no answer can make a day whole.
+    /// The log comes along with a backup and an import, so their days count too.
+    ///
+    /// A run logged before 0.7.0 says so only by ending well. A full pull reads the six days before its own, and a run
+    /// that asks for yesterday the one before. Before 0.6.0, and on the Mac, the log doesn't name what was read, but a day's
+    /// first run reads yesterday, so one that ended well stands for the day before it.
+    public func wholeStepDays(from first: RingDay, through last: RingDay) throws -> Set<RingDay> {
+        let runs = try database.connection.query("SELECT synced_at, notes, COALESCE(status,'ok') FROM sync_runs WHERE synced_at >= ?",
+                                                 [.text(first.iso)])
+        var out: Set<RingDay> = []
+        for run in runs {
+            let told = run[1].string.flatMap(SyncRunTelemetry.decode(notesJSON:))
+            if let days = told?.wholeStepDays {
+                out.formUnion(days.compactMap { RingDay(iso: $0) })
+            } else if run[2].string == "ok", let day = run[0].string.flatMap({ RingDay(iso: String($0.prefix(10))) }) {
+                let back: Int
+                switch told?.scope {
+                case "full": back = 6
+                case nil, "today_and_yesterday", "steps_and_yesterday": back = 1
+                default: back = 0
+                }
+                out.formUnion((0..<back).compactMap { day.adding(days: -1 - $0) })
+            }
+        }
+        return out.filter { $0 >= first && $0 <= last }
     }
 }
 
@@ -195,6 +230,9 @@ public final class RingSyncSession {
             entries.append(("packets", "\(t.packets)"))
             entries.append(("scope", Self.jsonString(t.scope)))
             entries.append(("trigger", Self.jsonString(t.trigger.rawValue)))
+            if let days = t.wholeStepDays {
+                entries.append(("whole_step_days", "[" + days.map(Self.jsonString).joined(separator: ", ") + "]"))
+            }
         }
         if let error {
             entries.append(("error", Self.jsonString(error)))

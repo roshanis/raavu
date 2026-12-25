@@ -17,14 +17,16 @@ public enum AllDaysWording {
     public static let busy = "Your ring is syncing. Try again when the sync ends."
     public static let empty = "There are no readings on this iPhone yet."
     public static let failed = "The file could not be made. Try again."
-    /// When the tags or check-ins can't be read, no file is made: it would look as if there were none.
-    public static let unreadable = "Your tags or check-ins can't be read, so the file would be missing them. Restart your iPhone and try again."
+    /// When the tags, check-ins or corrected sleep times can't be read, no file is made: it would look as if there were none.
+    public static let unreadable = "Your tags, check-ins or corrected sleep times can't be read, so the file would be missing them. Restart your iPhone and try again."
+    /// A damaged list, or one from a newer build: the app keeps it, and goes on with a new one from the next entry.
+    public static let damaged = "Your earlier tags, check-ins or corrected sleep times can't be read by this version of the app, so the file would be missing them. Once you add a new entry, a new list starts and the file can be made."
 
     /// "Making the file… 60 of 400 days".
     public static func progress(_ done: Int, of days: Int) -> String { "\(making) \(done) of \(days) days" }
 
     /// Every text, for the tests' word scan.
     public static var all: [String] {
-        [sectionHeader, title, entryFooter, button] + about + [privacyFooter, making, busy, empty, failed, unreadable, progress(60, of: 400)]
+        [sectionHeader, title, entryFooter, button] + about + [privacyFooter, making, busy, empty, failed, unreadable, damaged, progress(60, of: 400)]
     }
 }

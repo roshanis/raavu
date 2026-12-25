@@ -94,8 +94,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 - **D4** When a file is moved or upgraded, the old copy stays until the new one reads back.
 - **D5** Temporary copies and exports are removed after sharing, cancelling or a failure, or at
   the next launch.
-- **D6** Export files hold no name, ring or device identifier; one row per day, at most 90 days and
-  256 KB; a missing value is left empty, never zero.
+- **D6** Export files hold no name, ring or device identifier; one row per day; a missing value is left
+  empty, never zero. The plain data files hold at most 90 days and 256 KB. "All your days in one file"
+  holds every day since your first, so it has no such limit.
 - **D7** Restoring a backup only adds history: it never overwrites or deletes, and a locked backup
   without its key is refused with "nothing was changed".
 - **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone, or says

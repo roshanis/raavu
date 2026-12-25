@@ -408,6 +408,8 @@ struct DashboardIndex: Sendable, Equatable {
     /// Days with data in the last 30 (today always), oldest first.
     let days: [String]
     let trends: [TrendDay]
+    /// Those of the days whose steps the ring has sent in whole (`RingHistory.wholeStepDays`).
+    let wholeStepDays: Set<String>
     let battery: BatteryPage
 }
 

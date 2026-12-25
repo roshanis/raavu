@@ -75,7 +75,7 @@ public struct AskNight: Equatable, Sendable {
     public var bedtimeMinute: Int?
     public var wakeMinute: Int?
     public var restingHR: Double?
-    /// The steps of `day` itself, once the whole day is counted (`AskRaavu.wholeDaySteps`).
+    /// The steps of `day` itself, once the ring has sent the whole day (`RingHistory.wholeStepDays`). Nil until then.
     public var steps: Int?
     public var readiness: AskReadiness?
 

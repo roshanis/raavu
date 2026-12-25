@@ -33,10 +33,10 @@ public struct NightPreview: Equatable, Sendable {
     public static let minimumNights = 7
     /// A night is similar when it began at most this many minutes earlier or later.
     public static let window = 30
-    /// The most mornings the range is checked on.
-    public static let checkedMornings = 30
+    /// The most nights the range is checked on.
+    public static let checkedNights = 30
 
-    /// Most scores were in here: the lowest and the highest tenth are left out.
+    /// Most scores were in here (`range(of:)`).
     public let range: ClosedRange<Int>
     /// The similar nights, newest first.
     public let nights: [PreviewNight]
@@ -62,22 +62,24 @@ public struct NightPreview: Equatable, Sendable {
         let alike = near.filter { StepPaceComparison.isWeekend($0.iso) == weekend }
         let used = alike.count >= minimumNights ? alike : near
         guard used.count >= minimumNights else { return nil }
-        let scores = used.map(\.readiness).sorted()
-        let cut = scores.count / 10
-        return NightPreview(range: scores[cut]...scores[scores.count - 1 - cut], nights: used,
+        return NightPreview(range: range(of: used[...]), nights: used,
                             sameKindOfDay: used.count == alike.count, weekend: weekend)
     }
 
-    /// How often it would have been right: for each of the newest of these mornings, the range from the nights before it alone, and
-    /// whether that morning's score was in it. Nil when it could be checked on fewer than `minimumNights`.
-    public static func record(nights: [PreviewNight]) -> (inRange: Int, of: Int)? {
-        var hits = 0, checked = 0
-        for night in nights.prefix(checkedMornings) {
-            guard let p = compute(bedMinute: night.bedMinute, wakeDay: night.iso, nights: nights) else { continue }
-            checked += 1
-            if p.range.contains(night.readiness) { hits += 1 }
-        }
-        return checked >= minimumNights ? (hits, checked) : nil
+    /// Most of these scores were in here: the lowest and the highest tenth are left out.
+    private static func range(of nights: ArraySlice<PreviewNight>) -> ClosedRange<Int> {
+        let scores = nights.map(\.readiness).sorted()
+        let cut = scores.count / 10
+        return scores[cut]...scores[scores.count - 1 - cut]
+    }
+
+    /// How often the range was right: for each of the newest of `nights`, the range of those before it alone, and whether
+    /// its score was in it. Nil when it could be checked on fewer than `minimumNights`.
+    public var record: (inRange: Int, of: Int)? {
+        let checked = min(Self.checkedNights, nights.count - Self.minimumNights)
+        guard checked >= Self.minimumNights else { return nil }
+        let hits = (0..<checked).filter { Self.range(of: nights[($0 + 1)...]).contains(nights[$0].readiness) }
+        return (hits.count, checked)
     }
 
     /// The day the night after `evening` ends on.
@@ -102,7 +104,7 @@ public enum NightPreviewWording {
     public static let bedtime = "Going to bed at"
     public static let notNow = "Your nights can't be read right now. If a sync is running, try again when it has ended."
     public static let footer = "This looks back at your own nights, and only at those whose score counted the same readings. "
-        + "It isn't a forecast: how you sleep, train and feel changes the score too."
+        + "It isn't a forecast, and the bedtime need not be the reason for a score."
 
     /// "After 14 weekday nights that began within 30 minutes of 23:00, your Readiness was mostly 78 to 88."
     public static func line(_ p: NightPreview, bedtime: String) -> String {
@@ -123,7 +125,7 @@ public enum NightPreviewWording {
     }
 
     public static func record(_ r: (inRange: Int, of: Int)) -> String {
-        "Checked on \(r.of) earlier mornings, using only the nights before each: \(r.inRange) scores were in the range."
+        "Checked on the newest \(r.of) of these nights, each against the range of the ones before it. In range: \(r.inRange) of \(r.of)."
     }
 
     public static func nightsTitle(_ count: Int) -> String { "The \(count) nights" }

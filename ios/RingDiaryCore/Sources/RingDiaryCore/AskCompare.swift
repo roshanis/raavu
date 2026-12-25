@@ -17,22 +17,13 @@ public struct AskReadiness: Equatable, Sendable {
 }
 
 extension AskRaavu {
-    /// Fewest pairs of the same weekday an answer rests on: with less than four of the seven weekdays, one odd day decides.
+    /// Fewest pairs of the same weekday an answer rests on.
     public static let minPairs = 4
     /// Averages closer than this are "about the same": the ring's own nights and step counts are no more exact.
     static let nearMinutes = 10
     static let nearSteps = 500
     /// Two days differ in steps only from this gap on, so a pair of near equal days says nothing about steps.
     static let stepGap = 1_000
-
-    /// A day's steps once the whole day is counted: the ring was read on a later day, or that day at or after 21:00
-    /// (`DashboardWording.dayEndHour`). Nil for a day still going on. `readAt` is a wall-clock minute ("2026-11-16T21:05").
-    public static func wholeDaySteps(_ steps: Int?, day: String, readAt: String?) -> Int? {
-        guard let steps, steps >= 0, let readAt else { return nil }
-        let readDay = String(readAt.prefix(10))
-        if readDay > day { return steps }
-        return DashboardWording.activityInProgress(day: day, today: readDay, stepsReadAt: readAt) || readDay < day ? nil : steps
-    }
 
     // MARK: Readiness since yesterday
 
@@ -82,9 +73,14 @@ extension AskRaavu {
         } else if delta == 0 {
             lines.append("Every part gave the same points.")
         }
-        if now.basis.own != then.basis.own {
+        let own = (now.basis.own, then.basis.own)
+        if own.0.isSubset(of: own.1) != own.1.isSubset(of: own.0) {
             lines.append("Up to \(UsualComparison.nearPoints) points of this can come from how the score is worked out: "
                          + "it uses more of your own history on one of the two days.")
+        } else if own.0 != own.1 {
+            // Each day has a yardstick the other lacks, and each can move its own score by that much.
+            lines.append("Up to \(2 * UsualComparison.nearPoints) points of this can come from how the score is worked out: "
+                         + "it uses another part of your own history on each of the two days.")
         }
         return AskFacts(title: title, lines: lines, numbers: numbers)
     }
@@ -124,19 +120,20 @@ extension AskRaavu {
         guard let t = IsoDay.days(today) else { return AskFacts(title: title, lines: ["There are no nights to compare yet."]) }
         let asleep = usable(nights, today: today, lastNightIn: lastNightIn).compactMapValues(\.asleepMinutes)
         return weekFacts(title: title, values: asleep, last: lastNightIn ? t : t - 1, near: nearMinutes,
-                         what: "nights", ends: "Nights that ended ", noun: "Estimated time asleep", more: "longer", less: "shorter",
+                         what: "nights", gone: "is missing", ends: "Nights that ended ", noun: "Estimated time asleep", more: "longer", less: "shorter",
                          note: lastNightIn ? nil : pendingLine, locale: locale) { DashboardWording.shortDuration($0) }
     }
 
     static func stepsWeekFacts(nights: [AskNight], today: String, locale: Locale) -> AskFacts {
         let title = "Steps against the week before"
         guard let t = IsoDay.days(today) else { return AskFacts(title: title, lines: ["There are no days to compare yet."]) }
-        return weekFacts(title: title, values: wholeSteps(nights), last: t - 1, near: nearSteps, what: "days", ends: "",
+        return weekFacts(title: title, values: wholeSteps(nights), last: t - 1, near: nearSteps, what: "days",
+                         gone: "is missing or wasn't read to its end", ends: "",
                          noun: "Steps a day", more: "more", less: "fewer", note: "Today isn't counted: it isn't over yet.",
                          locale: locale) { Wording.steps($0) ?? "0" }
     }
 
-    /// Each day's steps, by day number (whole days only: see `wholeDaySteps`).
+    /// Each day's steps, by day number (whole days only: see `AskNight.steps`).
     static func wholeSteps(_ nights: [AskNight]) -> [Int: Int] {
         Dictionary(nights.compactMap { n in
             guard let d = IsoDay.days(n.day), let s = n.steps, s >= 0 else { return nil }
@@ -144,7 +141,7 @@ extension AskRaavu {
         }, uniquingKeysWith: { _, last in last })
     }
 
-    private static func weekFacts(title: String, values: [Int: Int], last: Int, near: Int, what: String, ends: String,
+    private static func weekFacts(title: String, values: [Int: Int], last: Int, near: Int, what: String, gone: String, ends: String,
                                   noun: String, more: String, less: String, note: String?, locale: Locale,
                                   text: (Int) -> String) -> AskFacts {
         func name(_ d: Int) -> String { IsoDay.iso(d).map { DashboardWording.longDay($0, locale: locale) } ?? "" }
@@ -155,7 +152,7 @@ extension AskRaavu {
         guard pairs.count >= minPairs else {
             return AskFacts(title: title, lines: [
                 span + ": \(pairs.count) of 7 weekdays have both \(what).",
-                "Raavu compares them once \(minPairs) do, so that one odd day doesn't decide.",
+                "Raavu compares them once \(minPairs) do.",
             ] + tail, numbers: numbers)
         }
         let now = average(pairs.map(\.now)), before = average(pairs.map(\.before))
@@ -166,7 +163,7 @@ extension AskRaavu {
                         : "\(text(abs(gap))) \(gap > 0 ? more : less) than the week before (\(text(before)))."))
         if pairs.count < 7 {
             let left = 7 - pairs.count
-            lines.append("\(left) \(left == 1 ? "weekday is" : "weekdays are") left out, because one of the two \(what) is missing.")
+            lines.append("\(left) \(left == 1 ? "weekday is" : "weekdays are") left out, because one of the two \(what) \(gone).")
         }
         return AskFacts(title: title, lines: lines + tail, numbers: numbers)
     }
@@ -182,12 +179,13 @@ extension AskRaavu {
         var afterHigh: Int, afterLow: Int
     }
 
-    /// Pairs of the same weekday at least `stepGap` steps apart, each day used once, oldest first. Which days are
-    /// paired depends on their steps alone, never on the nights after them.
+    /// Pairs of the same weekday at least `stepGap` steps apart, each day used once, oldest first, in the last
+    /// `windowDays` days: today, the day after `last`, is one of them. Which days are paired depends on their steps alone,
+    /// never on the nights after them.
     static func stepPairs(steps: [Int: Int], asleep: [Int: Int], through last: Int) -> [StepPair] {
         var out: [StepPair] = []
         for weekday in 0..<7 {
-            let days = steps.keys.filter { $0 <= last && $0 > last - windowDays && IsoDay.weekday(days: $0) == weekday && asleep[$0 + 1] != nil }
+            let days = steps.keys.filter { $0 <= last && $0 > last + 1 - windowDays && IsoDay.weekday(days: $0) == weekday && asleep[$0 + 1] != nil }
                 .sorted()
             var i = 0
             while i + 1 < days.count {
@@ -218,8 +216,7 @@ extension AskRaavu {
             + "\(pairs.count == 1 ? "was" : "were") at least \(gap) steps apart, with the night after both days recorded"
         let tail = lastNightIn ? [] : [pendingLine]
         guard pairs.count >= minPairs else {
-            return AskFacts(title: title, lines: [intro + ".", "Raavu compares them from \(minPairs) pairs on, so that one odd day doesn't decide."]
-                            + tail, numbers: numbers)
+            return AskFacts(title: title, lines: [intro + ".", "Raavu compares them from \(minPairs) pairs on."] + tail, numbers: numbers)
         }
         let longer = pairs.filter { $0.afterHigh - $0.afterLow >= nearMinutes }.count
         let shorter = pairs.filter { $0.afterLow - $0.afterHigh >= nearMinutes }.count

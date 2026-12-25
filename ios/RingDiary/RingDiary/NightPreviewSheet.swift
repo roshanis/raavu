@@ -12,7 +12,6 @@ struct NightPreviewSheet: View {
     /// The nights with a score, and those of them that can be put together.
     @State private var scored = 0
     @State private var nights: [PreviewNight]?
-    @State private var record: String?
     @State private var looked = false
 
     var body: some View {
@@ -41,7 +40,6 @@ struct NightPreviewSheet: View {
         .task {
             if let all = await ring.previewNights() {
                 let comparable = NightPreview.comparable(all)
-                record = NightPreview.record(nights: comparable).map(NightPreviewWording.record)
                 scored = all.count
                 nights = comparable
             }
@@ -69,7 +67,7 @@ struct NightPreviewSheet: View {
         } footer: {
             VStack(alignment: .leading, spacing: Space.s) {
                 Text(NightPreviewWording.footer)
-                if let record { Text(record) }
+                if let record = preview?.record { Text(NightPreviewWording.record(record)) }
             }
             .foregroundStyle(Ink.secondary)
         }

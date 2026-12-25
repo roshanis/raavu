@@ -55,7 +55,7 @@ actor PhoneRingStore {
     /// dashboard caches below.
     private var generation = 0
     /// The dashboard's days, worked out once per day and generation.
-    private var dashboardCache: (today: RingDay, generation: Int, days: [DashboardDay])?
+    private var dashboardCache: (today: RingDay, generation: Int, days: [DashboardDay], wholeSteps: Set<RingDay>)?
     /// The pages already worked out for this generation, by day, so moving between days stays fast.
     private var pageCache: [String: DayPage] = [:]
     /// The own sleep need the cached pages were worked out with (`ownNeed`).
@@ -87,7 +87,7 @@ actor PhoneRingStore {
     private var sleepTimesFile: URL?
     /// Why the file could not be read; the ring's own times show then. A damaged one is kept beside the next file, one that
     /// can't be opened now is left alone and nothing is saved.
-    private var sleepTimesProblem: SleepTimes.FileError?
+    private(set) var sleepTimesProblem: SleepTimes.FileError?
 
     private func setSleepTimes(_ times: SleepTimes) {
         history.sleepTimes = times
@@ -565,16 +565,17 @@ actor PhoneRingStore {
         let store = try readHistory()
         let minute = WallMinute(instant: now, timeZone: .current) ?? PhoneRingStore.wallNow().minute
         let today = minute.ringDay
-        let days: [DashboardDay]
+        let days: [DashboardDay], wholeSteps: Set<RingDay>
         if let cached = dashboardCache, cached.today == today, cached.generation == generation {
-            days = cached.days
+            (days, wholeSteps) = (cached.days, cached.wholeSteps)
         } else {
             days = try store.dashboardDays(through: today)
-            if !syncing { dashboardCache = (today, generation, days) }
+            wholeSteps = try store.wholeStepDays(from: days.first?.date ?? today, through: today)
+            if !syncing { dashboardCache = (today, generation, days, wholeSteps) }
         }
         let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
-                              battery: battery)
+                              wholeStepDays: Set(wholeSteps.map(\.iso)), battery: battery)
     }
 
     /// The summary of the last full Monday-to-Sunday week before today ("today" as `dashboardIndex` takes
@@ -608,11 +609,7 @@ actor PhoneRingStore {
     /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The file is made a month at a time.
     func allDaysRows(through end: RingDay, count: Int) throws -> [AllDaysRow] {
         guard !syncing else { throw StoreError.busy }
-        let days = Dictionary(try history.dashboardDays(through: end, count: count).map { ($0.date, $0) },
-                              uniquingKeysWith: { _, last in last })
-        return (0..<count).reversed().compactMap { back in
-            end.adding(days: -back).map { day in days[day].map(AllDaysRow.init) ?? AllDaysRow(numbers: ReportDay(date: day)) }
-        }
+        return try history.dashboardDays(through: end, count: count, keepEmpty: true).map(AllDaysRow.init)
     }
 
     /// The nights of the `count` calendar days up to `end`, for the Tree Ring picture (`TreeRing`), without its travel
@@ -625,13 +622,14 @@ actor PhoneRingStore {
         }
     }
 
-    /// The nights "Before you go to bed" looks back on: up to `NightPreview.historyDays`, newest first. Read when its page
-    /// opens, not kept. Refused (`busy`) while a sync runs.
+    /// The nights "Before you go to bed" looks back on: up to `NightPreview.historyDays`, oldest first, without those
+    /// under 3 or over 16 hours, as everywhere in Raavu. Read when its page opens, not kept. Refused (`busy`) while a sync runs.
     func previewNights(now: Date) throws -> [PreviewNight] {
         guard !syncing else { throw StoreError.busy }
         let today = (WallMinute(instant: now, timeZone: .current) ?? PhoneRingStore.wallNow().minute).ringDay
         return try history.dashboardDays(through: today, count: NightPreview.historyDays).compactMap { d in
-            guard let night = d.night, let score = d.scores.readiness.score else { return nil }
+            guard let night = d.night, ReportNight.validMinutes.contains(night.lengthMinutes),
+                  let score = d.scores.readiness.score else { return nil }
             return PreviewNight(iso: d.date.iso, bedDay: night.start.ringDay.iso, bedMinute: night.start.minuteOfDay,
                                 readiness: score, basis: d.scores.readinessBasis)
         }

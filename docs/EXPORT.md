@@ -51,7 +51,8 @@ These are wellness estimates from a consumer ring, not medical measurements (see
 # All your days in one file
 
 Ring tab > Settings > Your data > **All your days in one file** makes one CSV file with a row for every calendar day from the
-first day with a reading to today. Any spreadsheet opens it, and it can be read as plain text without Raavu.
+first day with a reading to today. Any spreadsheet opens it, and it can be read as plain text without Raavu. It has no limit of
+days or size, unlike the plain data export above: ten years are about half a megabyte (promise D6 in `docs/PROMISES.md`).
 
 Code: `ios/RingKit/Sources/RingReport/AllDaysExport.swift` (the file), `ios/RingDiary/RingDiary/AllDaysPage.swift` (the page).
 Tests: `AllDaysExportTests`, `FirstDayTests`, `AllDaysWordingTests`, `tests/test_all_days_export.py`.
@@ -64,14 +65,14 @@ Tests: `AllDaysExportTests`, `FirstDayTests`, `AllDaysWordingTests`, `tests/test
 
 ## The file, layout 1
 
-`Raavu all days to <last day>.csv`: ASCII text, commas between cells, CRLF line ends. First the column names, then one row per day (oldest first, days without a reading too), then one empty line, then the explanation. A program reads up to the empty line. An empty cell means no reading or no score, never zero. A night under 3 hours or over 16 hours has no sleep times and no minutes in it; its other readings and its scores are there.
+`Raavu all days to <last day>.csv`: ASCII text (a tag from a newer Raavu that this one doesn't know is written as it is, in UTF-8), commas between cells, CRLF line ends. First the column names, then one row per day (oldest first, days without a reading too), then one empty line, then the explanation. A program reads up to the empty line. An empty cell means no reading or no score, never zero. A night under 3 hours or over 16 hours has no sleep times and no minutes in it; its other readings and its scores are there.
 
 The columns `date` to `steps` that are also in the plain data export above have the same names, rounding and rules, except that `bed_start` and `bed_end` have a space where the plain data export has a `T` (`YYYY-MM-DD HH:MM`), so that a spreadsheet reads them as times. The others:
 
 | Column | Meaning |
 |---|---|
 | `asleep_min`, `light_min`, `deep_min`, `rem_min`, `awake_min` | Minutes per sleep stage as the ring estimates them; `asleep_min` is light, deep and REM together |
-| `stress` | The ring's own stress value over the day, 0 to 100 |
+| `stress` | The ring's own stress value over the day, 1 to 100; empty when the ring gave none |
 | `distance_m` | Distance walked, in metres |
 | `active_hours` | Hours of the day with at least 250 steps |
 | `sleep_score`, `readiness_score`, `activity_score` | Raavu's scores (`docs/SCORES.md`), worked out again by the version that makes the file |

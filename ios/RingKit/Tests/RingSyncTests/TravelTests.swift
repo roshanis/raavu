@@ -267,6 +267,18 @@ final class TravelTests: XCTestCase {
         }
     }
 
+    /// The phone is in Paris at 02:35, the ring still on Chicago's evening before: that evening isn't whole, although the
+    /// phone's date says it is over.
+    func testAfterAFlightTheRingsOwnDateSaysWhichStepsAreWhole() async throws {
+        let ringDay = SyncFixture.today, next = ringDay.adding(days: 1)!
+        let fake = FakeRing(today: ringDay), history = try RingHistory.inMemory()
+        _ = await pull(fake, history, wall: next.iso + "T02:35:00", phone: 3600, hint: -21_600)
+            .run(SyncOptions(scope: .full, trigger: .manual))
+        let whole = try history.wholeStepDays(from: ringDay.adding(days: -30)!, through: next)
+        XCTAssertFalse(whole.contains(ringDay))
+        XCTAssertEqual(whole, Set((1...6).map { ringDay.adding(days: -$0)! }))
+    }
+
     /// The logged duration ends before the ring is let go, also in a sync that sets the clock and so lets go first.
     func testTheLoggedDurationLeavesOutLettingGoAfterAClockSet() async throws {
         let fake = FakeRing(today: SyncFixture.today), history = try RingHistory.inMemory()

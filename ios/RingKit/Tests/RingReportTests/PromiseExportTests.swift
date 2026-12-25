@@ -1,5 +1,6 @@
 // RingReportTests: the data promise D6 (docs/PROMISES.md): export files hold no name, ring or device
-// identifier; one row per day, at most 90 days and 256 KB; a missing value is left empty, never zero.
+// identifier; one row per day; a missing value is left empty, never zero. The plain data files hold at most 90 days
+// and 256 KB; "All your days in one file" holds every day since the first.
 // Random made-up days from a fixed seed. Limits are written out here, never read from DataExport.
 import Foundation
 import XCTest
@@ -84,6 +85,50 @@ final class PromiseExportTests: XCTestCase {
                         XCTAssertEqual(cells[column], "", "\(day.date.iso) \(field) should be empty")
                     }
                 }
+            }
+        }
+    }
+
+    /// The file of all days: no limit of days or size, and the rest of the promise as above.
+    func test_D6_allDaysHoldsEveryDayWithoutIdentifiersAndLeavesMissingValuesEmpty() throws {
+        state = 6
+        let first = RingDay(iso: "2020-01-01")!, count = 3_650
+        let rows = (0..<count).map { n -> AllDaysRow in
+            let day = first.adding(days: n)!
+            guard next(10) > 0 else { return AllDaysRow(numbers: ReportDay(date: day)) }
+            let start = day.adding(days: -1)!.midnight.adding(minutes: 22 * 60 + next(120))!
+            let night = next(3) > 0 ? ReportNight(start: start, end: start.adding(minutes: 300 + next(300))!) : nil
+            return AllDaysRow(numbers: ReportDay(date: day, night: night, restingHR: maybe(45, 30), hrv: maybe(15, 80), spo2: maybe(90, 9),
+                                                 skinTempC: maybe(33, 3), steps: next(4) == 0 ? nil : (next(40) == 0 ? -5 : next(20000))),
+                              stages: night == nil ? [:] : ["light": 200, "deep": 60, "rem": 70, "awake": next(30)], stress: maybe(20, 60),
+                              distanceM: next(3) == 0 ? nil : next(12_000), activeHours: next(3) == 0 ? nil : next(16),
+                              sleep: next(3) == 0 ? nil : next(101), readiness: next(3) == 0 ? nil : next(101), activity: next(3) == 0 ? nil : next(101),
+                              tags: next(3) == 0 ? ["Alcohol", "Late meal"] : [], felt: next(3) == 0 ? "Good" : nil)
+        }
+        let text = try XCTUnwrap(AllDaysExport.csv(rows, made: first.adding(days: count - 1)!.midnight))
+        XCTAssertGreaterThan(text.utf8.count, 256 * 1024, "longer than the plain data files may be")
+        XCTAssertNil(text.range(of: mac, options: .regularExpression))
+        XCTAssertNil(text.range(of: uuid, options: .regularExpression))
+        for word in ["R09", "Colmi", "Patient"] { XCTAssertFalse(text.lowercased().contains(word.lowercased()), word) }
+        let lines = text.components(separatedBy: "\r\n")
+        let end = try XCTUnwrap(lines.firstIndex(of: ""))
+        XCTAssertEqual(end, count + 1, "a row for every day")
+        let header = lines[0].components(separatedBy: ",")
+        for (i, row) in rows.enumerated() {
+            let cells = lines[i + 1].components(separatedBy: ","), day = row.numbers
+            XCTAssertEqual(cells.count, header.count)
+            XCTAssertEqual(cells[0], day.date.iso)
+            let given: [String: Double?] = [
+                "resting_hr_bpm": day.restingHR, "hrv_ms": day.hrv, "spo2_pct": day.spo2, "skin_temp_c": day.skinTempC, "stress": row.stress,
+                "steps": day.steps.map(Double.init), "distance_m": row.distanceM.map(Double.init), "active_hours": row.activeHours.map(Double.init),
+                "sleep_score": row.sleep.map(Double.init), "readiness_score": row.readiness.map(Double.init),
+                "activity_score": row.activity.map(Double.init), "time_in_bed_min": day.night.map { _ in 1 },
+            ]
+            for (field, value) in given {
+                let cell = cells[try XCTUnwrap(header.firstIndex(of: field), field)]
+                let body = ["resting_hr_bpm", "hrv_ms", "spo2_pct", "skin_temp_c", "stress"].contains(field)
+                let there = value.map { $0.isFinite && (body ? $0 > 0 : $0 >= 0) } ?? false
+                XCTAssertEqual(!cell.isEmpty, there, "\(day.date.iso) \(field)")
             }
         }
     }

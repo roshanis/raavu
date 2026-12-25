@@ -15,7 +15,8 @@ EXPORT = (ROOT / "ios/RingKit/Sources/RingReport/AllDaysExport.swift").read_text
 def test_the_file_is_made_only_after_the_owner_confirms_and_only_with_every_part():
     write = PAGE[PAGE.index("private func write("):PAGE.index("/// The page closed or Privacy mode")]
     assert write.index("DeviceOwner.confirm(") < write.index("store.firstDay()") < write.index("TempExport.write(into: dir")
-    assert "DayTagStore.read().shownLog, let felt = MorningCheckInStore.read().shownLog else { throw Stop.unreadable }" in write
+    assert "let felt = checkedIn.shownLog, times != .notReadable else { throw Stop.unreadable }" in write
+    assert "guard !tagged.isDamaged, !checkedIn.isDamaged, times == nil else { throw Stop.damaged }" in write
     assert ".completeFileProtection]" in write and "FileProtectionType.complete" in write
     make = PAGE[PAGE.index("func make(store:"):PAGE.index("private func write(")]
     # Made-up rings and a running deletion make no file, and the deletion waits for one being made.

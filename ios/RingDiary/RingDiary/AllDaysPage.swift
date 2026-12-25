@@ -97,7 +97,7 @@ final class AllDaysModel: ObservableObject {
     /// The request whose file may still be shown (`TempExport.Ticket`); closing the page ends it.
     private var ticket = TempExport.Ticket()
 
-    private enum Stop: Error { case ended, empty, unreadable, notConfirmed }
+    private enum Stop: Error { case ended, empty, unreadable, damaged, notConfirmed }
 
     /// Asks for Face ID, Touch ID or the passcode, reads every day, a month at a time, writes the file and opens the
     /// share sheet.
@@ -119,6 +119,8 @@ final class AllDaysModel: ObservableObject {
                 problem = AllDaysWording.empty
             } catch Stop.unreadable {
                 problem = AllDaysWording.unreadable
+            } catch Stop.damaged {
+                problem = AllDaysWording.damaged
             } catch Stop.notConfirmed {
                 problem = AppLockWording.notShared
             } catch PhoneRingStore.StoreError.busy {
@@ -137,7 +139,9 @@ final class AllDaysModel: ObservableObject {
         guard result == .goAhead else { throw result == .notConfirmed ? Stop.notConfirmed : Stop.ended }
         progress = AllDaysWording.making
         guard let first = try await store.firstDay() else { throw Stop.empty }
-        guard let tags = DayTagStore.read().shownLog, let felt = MorningCheckInStore.read().shownLog else { throw Stop.unreadable }
+        let tagged = DayTagStore.read(), checkedIn = MorningCheckInStore.read(), times = await store.sleepTimesProblem
+        guard let tags = tagged.shownLog, let felt = checkedIn.shownLog, times != .notReadable else { throw Stop.unreadable }
+        guard !tagged.isDamaged, !checkedIn.isDamaged, times == nil else { throw Stop.damaged }
         let last = DoctorReportModel.today()
         let total = last.days(since: first) + 1
         guard total > 0 else { throw Stop.empty }

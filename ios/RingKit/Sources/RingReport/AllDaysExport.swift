@@ -73,7 +73,7 @@ public enum AllDaysExport {
         Column(name: "hrv_ms", meaning: "Heart rate variability of the night, milliseconds.") { report(.hrv, 1, $0) },
         Column(name: "spo2_pct", meaning: "Blood oxygen of the night, percent.") { report(.spo2, 1, $0) },
         Column(name: "skin_temp_c", meaning: "Skin temperature of the night, degrees Celsius.") { report(.skinTemp, 2, $0) },
-        Column(name: "stress", meaning: "The ring's own stress value over the day, 0 to 100.") { row in
+        Column(name: "stress", meaning: "The ring's own stress value over the day, 1 to 100.") { row in
             row.stress.flatMap { $0.isFinite && $0 > 0 ? ReportFormat.number($0, decimals: 0) : nil }
         },
         Column(name: "steps", meaning: "Steps from midnight to midnight.") { report(.steps, 0, $0) },
@@ -128,12 +128,16 @@ public enum AllDaysExport {
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
-    /// One cell: quoted when it has to be, and never something a spreadsheet would run as a formula.
+    /// One cell: quoted when it has to be, and never something a spreadsheet would run as a formula. By Unicode scalar,
+    /// as the programs that read it do: a comma with an accent after it is one `Character`, and still a comma.
     static func cell(_ text: String) -> String {
-        var t = text
-        if let c = t.first, "=+-@\t\r".contains(c) { t = "'" + t }
-        guard t.contains(where: { ",\"\n\r\r\n".contains($0) }) else { return t }
-        return "\"" + t.split(separator: "\"", omittingEmptySubsequences: false).joined(separator: "\"\"") + "\""
+        var t = text.unicodeScalars
+        if let c = t.first, "=+-@\t\r".unicodeScalars.contains(c) { t.insert("'", at: t.startIndex) }
+        guard t.contains(where: { ",\"\n\r".unicodeScalars.contains($0) }) else { return String(t) }
+        var out = "\"".unicodeScalars
+        for c in t { out.append(contentsOf: c == "\"" ? [c, c] : [c]) }
+        out.append("\"")
+        return String(out)
     }
 
     /// "Raavu all days to 2026-12-24.csv".

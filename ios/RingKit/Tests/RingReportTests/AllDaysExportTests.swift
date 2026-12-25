@@ -64,6 +64,10 @@ final class AllDaysExportTests: XCTestCase {
         XCTAssertEqual(AllDaysExport.cell("a,b"), "\"a,b\"")
         XCTAssertEqual(AllDaysExport.cell("say \"hi\""), "\"say \"\"hi\"\"\"")
         XCTAssertEqual(AllDaysExport.cell("a\r\nb"), "\"a\r\nb\"")
+        // A comma or a quote with an accent after it is one character, and still ends or opens a cell.
+        XCTAssertEqual(AllDaysExport.cell("a,\u{301}b"), "\"a,\u{301}b\"")
+        XCTAssertEqual(AllDaysExport.cell("a\"\u{301}b"), "\"a\"\"\u{301}b\"")
+        XCTAssertEqual(AllDaysExport.cell("=\u{301}1"), "'=\u{301}1")
         for bad in ["=1+1", "+1", "-1", "@x"] { XCTAssertEqual(AllDaysExport.cell(bad), "'" + bad) }
     }
 

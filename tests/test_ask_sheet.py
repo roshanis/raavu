@@ -85,6 +85,10 @@ def test_a_comparison_shows_its_numbers_and_gets_whole_days_only():
     assert "numbersOpen = false" in asked[:asked.index("job = Task")]
     assert '.id("answer")' in sheet and 'proxy.scrollTo("answer", anchor: .top)' in sheet
     today = (APP / "TodayView.swift").read_text()
-    assert "steps: AskRaavu.wholeDaySteps($0.steps, day: $0.iso, readAt: ring.stepsAsOf)," in today
+    assert "steps: ring.isDemo || whole.contains($0.iso) ? $0.steps : nil," in today
+    # A day is whole by the sync log's own word for that day, never by the time of the last read.
+    store = (APP / "PhoneRingStore.swift").read_text()
+    assert "wholeSteps = try store.wholeStepDays(from: days.first?.date ?? today, through: today)" in store
+    assert "wholeStepDays: Set(wholeSteps.map(\\.iso))" in store
     data = (APP / "DashboardData.swift").read_text()
     assert ".map { AskReadiness(points: $0, basis: d.scores.readinessBasis) }" in data

@@ -350,8 +350,9 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run. When
   `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.automatic` / `"auto"`, `.background`, `.unknown`),
   `SyncEngine` attaches `SyncRunTelemetry` so `sync_runs.notes` JSON records `"v": 1`, `"duration_ms"`,
-  `"trigger"`, `"scope"`, and `"packets"` alongside row counts (and `"error"` on failed runs), with no
-  timezone or location fields. The packet count includes each accepted reply packet once,
+  `"trigger"`, `"scope"`, `"packets"` and `"whole_step_days"` alongside row counts (and `"error"` on failed runs), with no
+  timezone or location fields. `whole_step_days` lists the days before the ring's today whose steps came in whole, by the
+  ring's own dates; `RingHistory.wholeStepDays(from:through:)` reads them back (and says what an older log stands for). The packet count includes each accepted reply packet once,
   including retries, date checks and a late clock rejection during the battery read or at
   disconnect. It excludes raw copies, unrelated notifications and discarded queue contents.
   `SyncRunTelemetry.decode(notesJSON:)` returns `nil` for legacy rows.

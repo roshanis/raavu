@@ -78,6 +78,10 @@ final class AskCompareTests: XCTestCase {
                              with: [["sleep_hours"]: 88, []: 87])
         XCTAssertTrue(lines(near, fixed)[0].hasPrefix("Readiness is 88 today, 9 more than"))
         XCTAssertTrue(lines(near, fixed).last!.hasPrefix("Up to 2 points of this can come from how"))
+        // With another yardstick on each of the two days, each can move its own score by 2.
+        let other = readiness(84, [("resting_hr", 100), ("hrv", 100), ("sleep", 52)], own: ["temperature"],
+                              with: [["temperature"]: 84, []: 85])
+        XCTAssertTrue(lines(near, other).last!.hasPrefix("Up to 4 points of this can come from how"), "\(lines(near, other))")
     }
 
     func testReadinessThatIsMissingOrUnchangedSaysSo() {
@@ -141,15 +145,15 @@ final class AskCompareTests: XCTestCase {
         }
     }
 
-    func testOnlyWholeDaysOfStepsCount() {
-        let day = "2026-12-15"
-        XCTAssertEqual(AskRaavu.wholeDaySteps(4_000, day: day, readAt: "2026-12-16T07:42"), 4_000)
-        XCTAssertEqual(AskRaavu.wholeDaySteps(4_000, day: day, readAt: "2026-12-15T21:00"), 4_000)
-        // Read at 19:35 and not since: the evening is missing, also on the next morning.
-        XCTAssertNil(AskRaavu.wholeDaySteps(4_000, day: day, readAt: "2026-12-15T19:35"))
-        XCTAssertNil(AskRaavu.wholeDaySteps(4_000, day: day, readAt: "2026-12-14T23:00"))
-        XCTAssertNil(AskRaavu.wholeDaySteps(4_000, day: day, readAt: nil))
-        XCTAssertNil(AskRaavu.wholeDaySteps(nil, day: day, readAt: "2026-12-16T07:42"))
+    /// A day the ring hasn't sent to its end has no steps here (`RingHistory.wholeStepDays`), so it moves neither answer.
+    func testADayNotReadToItsEndIsLeftOutOfBothStepAnswers() {
+        let week = ask(.stepsWeek, days { k, n in n.steps = k == -1 ? nil : 8_000 })
+        XCTAssertEqual(week.lines[1], "Steps a day: 8,000 on average, about the same as the week before (8,000).")
+        XCTAssertEqual(week.lines[2], "1 weekday is left out, because one of the two days is missing or wasn't read to its end.")
+        XCTAssertEqual(week.numbers.count, 6)
+        let sleep = ask(.stepsSleep, days { k, n in n.steps = k == -1 ? nil : (-k - 1) / 7 % 2 == 0 ? 9_000 : 5_000 })
+        XCTAssertFalse(sleep.numbers.contains { $0.contains("Tue 15 Dec") }, "\(sleep.numbers)")
+        XCTAssertGreaterThan(sleep.numbers.count, 10)
     }
 
     // MARK: steps and the night after
@@ -180,6 +184,11 @@ final class AskCompareTests: XCTestCase {
         XCTAssertEqual(AskRaavu.stepPairs(steps: steps, asleep: nights.filter { $0.key != mon + 15 }, through: t - 1).count, 0)
         XCTAssertEqual(AskRaavu.stepPairs(steps: steps.merging([mon + 21: 7_500]) { $1 }, asleep: nights.filter { $0.key != mon + 15 },
                                           through: t - 1).map { [$0.high, $0.low] }, [[mon + 21, mon + 7]])
+        // The 30 days count today, so the day before the first of them is out.
+        for (first, pairs) in [(t - 30, 0), (t - 29, 1)] {
+            XCTAssertEqual(AskRaavu.stepPairs(steps: [first: 9_000, first + 7: 5_000], asleep: [first + 1: 400, first + 8: 400],
+                                              through: t - 1).count, pairs)
+        }
         XCTAssertTrue(ask(.stepsSleep, days()).lines[0].contains(" 0 pairs of the same weekday were"))
         XCTAssertTrue(ask(.stepsSleep, days()).lines[1].contains("from 4 pairs on"))
     }

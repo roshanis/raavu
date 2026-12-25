@@ -151,7 +151,8 @@ public actor SyncEngine {
                             durationMs: ms,
                             trigger: trigger,
                             scope: options.scope.label,
-                            packets: state.packetsReceived
+                            packets: state.packetsReceived,
+                            wholeStepDays: self.wholeStepDays(state).map(\.iso)
                         )
                     }
                 }
@@ -696,6 +697,10 @@ public actor SyncEngine {
         let rows = try store(command, packets: wait.packets, sent: stamp.value ?? now, times: times,
                              state: state, session: session, acceptDate: !dateCheck || status == .complete)
         finish(command, status, packets: wait.packets.count, rows: rows, extra: extra, state: state)
+        if case .activity(let ago) = command, ago > 0 {
+            let days = Set(history.ingestor.decoder.steps(wait.packets).map(\.start.ringDay))
+            state.stepDays[ago] = status == .complete && days.count == 1 ? days.first : nil
+        }
         if let ending { throw ending }
 
         let step = Step(status: status, packets: wait.packets, written: true)
@@ -709,6 +714,16 @@ public actor SyncEngine {
         // A silent extra is left out of the row: it neither adds to it nor breaks it, so as far as the
         // ring's silence goes the sync ends as it would have ended without the extra.
         return step
+    }
+
+    /// The days before the ring's today whose steps came in whole, oldest first: the reply was complete and holds that
+    /// day's date, and nothing speaks against the ring's date being the same all through the pull. A day without a step
+    /// is not in it.
+    private func wholeStepDays(_ state: RunState) -> [RingDay] {
+        guard !state.ringDateChanged, !state.stepsMissing, !state.dates.conflict, state.dates.candidate == nil,
+              state.dates.pending.isEmpty, let start = state.pullStart, let today = state.dates.observed ?? state.ringToday,
+              state.dates.dateOnly || ringDay(from: start, to: phoneNow()) == today else { return [] }
+        return state.stepDays.filter { today.adding(days: -$0.key) == $0.value }.map(\.value).sorted()
     }
 
     /// The ring's date, when it is the same all through `from` to `to`, also with the ring's
@@ -1179,6 +1194,8 @@ final class RunState: @unchecked Sendable {
     /// set goes out.
     var pullStart: PhoneTime?
     var stepsOnly = false
+    /// The date in each whole activity reply for a day before today, by its days ago (`wholeStepDays`).
+    var stepDays: [Int: RingDay] = [:]
     /// Steps of today or yesterday that the ring has did not arrive, also when asked again: the clock waits.
     var stepsMissing = false
     var activityUnfinished: Bool {

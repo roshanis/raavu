@@ -256,15 +256,17 @@ public final class RingHistory {
     // MARK: - The dashboard (build_dashboard.build_data)
 
     /// The dashboard's days up to `today`, oldest first: the `count` calendar days up to `today` that
-    /// have data, today always included (`build_data`'s "days", without the intraday series). One pass
-    /// over the database: every day's metrics are read once and shared by the scores and baselines.
-    public func dashboardDays(through today: RingDay, count: Int = DashboardDay.defaultDays) throws -> [DashboardDay] {
+    /// have data, today always included (`build_data`'s "days", without the intraday series), or, with
+    /// `keepEmpty`, all of them. One pass over the database: every day's metrics are read once and shared by
+    /// the scores and baselines.
+    public func dashboardDays(through today: RingDay, count: Int = DashboardDay.defaultDays,
+                              keepEmpty: Bool = false) throws -> [DashboardDay] {
         let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
         let oldest = today.adding(days: -(max(1, count) - 1)) ?? today
         if let start = oldest.adding(days: -Self.reportLookBack) {
             reader.preload(from: start, to: today)
         }
-        let days = DashboardDay.days(through: today, count: count, metricsFor: reader.metrics)
+        let days = DashboardDay.days(through: today, count: count, keepEmpty: keepEmpty, metricsFor: reader.metrics)
         if let error = reader.error { throw error }
         return days
     }

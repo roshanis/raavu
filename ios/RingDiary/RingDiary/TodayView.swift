@@ -310,14 +310,14 @@ struct TodayView: View {
     /// Ask Raavu with the trend days (the last 30 days) and the Daily tags. In sample mode the tags are
     /// made up (`AskRaavu.sampleTags`) and never saved, as the trend days are.
     @ViewBuilder func askSheet() -> some View {
-        let trends = dash.index?.trends ?? []
+        let trends = dash.index?.trends ?? [], whole = dash.index?.wholeStepDays ?? []
         let now = Date()
         let tags = ring.isDemo ? AskRaavu.sampleTags(days: trends.map(\.iso))
             : (DayTagStore.read().shownLog ?? DayTagLog())
         AskSheet(nights: trends.map {
                     AskNight(day: $0.iso, asleepMinutes: $0.asleepMinutes, inBedMinutes: $0.nightMinutes,
                              bedtimeMinute: $0.bedtimeMinute, wakeMinute: $0.wakeMinute, restingHR: $0.restingHR,
-                             steps: AskRaavu.wholeDaySteps($0.steps, day: $0.iso, readAt: ring.stepsAsOf),
+                             steps: ring.isDemo || whole.contains($0.iso) ? $0.steps : nil,
                              readiness: $0.askReadiness)
                  },
                  tags: tags, today: DashboardDates.wallDay(now) ?? dash.index?.today ?? "",

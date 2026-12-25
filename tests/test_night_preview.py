@@ -17,7 +17,8 @@ def test_the_docs_name_the_limits():
     assert f"needs {_number('minimumHistory')} nights with a Readiness score" in text
     assert f"at least {_number('minimumAlike')} nights" in text
     assert f"needs {_number('minimumNights')} of them that began within {_number('window')} minutes" in text
-    assert f"those mornings, {_number('checkedMornings')} at most" in text
+    assert f"in that list, {_number('checkedNights')} at most" in text
+    assert f"until {_number('minimumNights')} of them can be checked" in text
 
 
 def test_it_stores_and_sends_nothing():
@@ -28,6 +29,8 @@ def test_it_stores_and_sends_nothing():
     body = store[store.index("func previewNights("):]
     body = body[:body.index("\n    }\n")]
     assert "guard !syncing" in body and "basis: d.scores.readinessBasis" in body
+    # A night of 90 minutes, or one cut to two hours, is no night to look back on.
+    assert "ReportNight.validMinutes.contains(night.lengthMinutes)" in body
 
 
 def test_the_page_counts_every_scored_night_before_it_waits():
@@ -35,6 +38,11 @@ def test_the_page_counts_every_scored_night_before_it_waits():
     assert "scored = all.count" in SHEET and "if scored < NightPreview.minimumHistory" in SHEET
     assert "NightPreviewWording.learning(scored)" in SHEET
     assert ".groupedPage()" in SHEET and ".listRowBackground(Surface.card)" in SHEET
+
+
+def test_the_check_stands_only_under_the_range_it_checks():
+    """One check of every night at its own bedtime stood under each picked time, also where there was no range."""
+    assert "if let record = preview?.record { Text(NightPreviewWording.record(record)) }" in SHEET
 
 
 def test_a_listed_night_shows_the_evening_it_began():

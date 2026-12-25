@@ -28,7 +28,7 @@ final class NightPreviewTests: XCTestCase {
         XCTAssertNil(NightPreview.compute(bedMinute: 21 * 60, wakeDay: "2026-11-30", nights: all), "no night near it")
         let line = NightPreviewWording.line(early, bedtime: "22:45")
         XCTAssertTrue(line.hasPrefix("After \(early.nights.count) weekday nights that began within 30 minutes of 22:45, your Readiness was mostly 85 to 89"), line)
-        XCTAssertEqual(NightPreview.record(nights: all)?.inRange, NightPreview.record(nights: all)?.of)
+        XCTAssertNotNil(early.record)
     }
 
     func testTheLimits() throws {
@@ -36,8 +36,13 @@ final class NightPreviewTests: XCTestCase {
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: same))
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-07", nights: same), "7 nights before it")
         XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-06", nights: same), "6 nights before it")
-        XCTAssertEqual(NightPreview.record(nights: same)?.of, 23, "each has 7 nights before it")
-        XCTAssertNil(NightPreview.record(nights: Array(same.prefix(13))), "only 6 have")
+        // Each night checked has 7 of the listed ones before it, and 7 checks are the fewest that say anything.
+        func checked(_ count: Int) -> Int? {
+            NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: nights(count) { _, _ in (23 * 60, 80) })?.record?.of
+        }
+        XCTAssertEqual(checked(30), 13, "20 of the 30 are weekday nights")
+        XCTAssertNil(checked(18), "12 are")
+        XCTAssertEqual(checked(100), NightPreview.checkedNights)
         // Exactly 30 minutes away counts, 31 doesn't.
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60 + 30, wakeDay: "2026-11-30", nights: same))
         XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60 + 31, wakeDay: "2026-11-30", nights: same))
@@ -55,8 +60,24 @@ final class NightPreviewTests: XCTestCase {
     func testASingleOddMorning() throws {
         let all = nights(42) { back, _ in (23 * 60, back == 2 ? 20 : 80) }
         XCTAssertEqual(try XCTUnwrap(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: all)).range, 80...80)
-        let r = try XCTUnwrap(NightPreview.record(nights: all))
+        let p = try XCTUnwrap(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: all))
+        let r = try XCTUnwrap(p.record)
         XCTAssertEqual(r.of - r.inRange, 1)
+    }
+
+    /// The check is of the nights in the list: it once told of 20:00 nights under a range for 23:00, and under no range.
+    func testTheCheckIsOfTheNightsShown() throws {
+        // 30 newer nights at 20:00, every third 60 and the others 90, and 20 older ones at 23:00, all 50.
+        let all = nights(50) { back, _ in back < 30 ? (20 * 60, back % 3 == 0 ? 60 : 90) : (23 * 60, 50) }
+        func preview(_ minute: Int) -> NightPreview? { NightPreview.compute(bedMinute: minute, wakeDay: "2026-11-30", nights: all) }
+        let late = try XCTUnwrap(preview(23 * 60))
+        XCTAssertEqual(late.range, 50...50)
+        XCTAssertEqual([late.record?.inRange, late.record?.of], [late.nights.count - 7, late.nights.count - 7])
+        XCTAssertNil(preview(8 * 60 + 20), "no range, so nothing to check")
+        // A score outside the range of those before it is told.
+        let better = nights(28) { back, _ in (23 * 60, back < 7 ? 90 : 70) }
+        let r = try XCTUnwrap(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: better)?.record)
+        XCTAssertLessThan(r.inRange, r.of)
     }
 
     /// A score without HRV isn't put next to one with it.
@@ -105,6 +126,7 @@ final class NightPreviewTests: XCTestCase {
     func testWordsPromiseNothing() {
         let texts = [NightPreviewWording.title, NightPreviewWording.open, NightPreviewWording.footer, NightPreviewWording.tooFew(bedtime: "23:00"),
                      NightPreviewWording.learning(12), NightPreviewWording.record((20, 24))]
+        XCTAssertTrue(NightPreviewWording.record((1, 9)).hasSuffix("In range: 1 of 9."))
         for text in texts {
             for word in ["will ", "should", "predict", "better", "improve", "because", "\u{2014}"] { XCTAssertFalse(text.contains(word), text) }
         }
