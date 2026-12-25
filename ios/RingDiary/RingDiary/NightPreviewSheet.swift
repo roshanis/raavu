@@ -15,8 +15,6 @@ struct NightPreviewSheet: View {
     @State private var record: String?
     @State private var looked = false
 
-    private static let step = 15
-
     var body: some View {
         NavigationStack {
             Form {
@@ -55,8 +53,16 @@ struct NightPreviewSheet: View {
         let clock = ClockText.minute(bedMinute)
         let preview = NightPreview.wakeDay(after: today).flatMap { NightPreview.compute(bedMinute: bedMinute, wakeDay: $0, nights: nights) }
         Section {
-            Stepper(value: Binding(get: { bedMinute }, set: { bedMinute = ($0 % 1440 + 1440) % 1440 }), step: Self.step) {
-                LabeledContent(NightPreviewWording.bedtime, value: clock)
+            Stepper {
+                // One above the other, so both stay whole beside the buttons at the largest text size.
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(NightPreviewWording.bedtime).foregroundStyle(Ink.secondary)
+                    Text(clock).foregroundStyle(Ink.primary)
+                }
+            } onIncrement: {
+                bedMinute = NightPreview.bedtime(from: bedMinute, later: true)
+            } onDecrement: {
+                bedMinute = NightPreview.bedtime(from: bedMinute, later: false)
             }
             Text(preview.map { NightPreviewWording.line($0, bedtime: clock) } ?? NightPreviewWording.tooFew(bedtime: clock))
                 .foregroundStyle(Ink.primary)
@@ -65,13 +71,20 @@ struct NightPreviewSheet: View {
                 Text(NightPreviewWording.footer)
                 if let record { Text(record) }
             }
+            .foregroundStyle(Ink.secondary)
         }
         if let preview {
-            Section(NightPreviewWording.nightsTitle(preview.nights.count)) {
+            Section {
                 ForEach(preview.nights, id: \.iso) { night in
-                    LabeledContent("\(DashboardWording.shortDate(night.iso)), \(ClockText.minute(night.bedMinute))",
-                                   value: "Readiness \(night.readiness)")
+                    LabeledContent {
+                        Text("Readiness \(night.readiness)").foregroundStyle(Ink.secondary)
+                    } label: {
+                        Text("\(DashboardWording.shortDate(night.bedDay)), \(ClockText.minute(night.bedMinute))")
+                            .foregroundStyle(Ink.primary)
+                    }
                 }
+            } header: {
+                Text(NightPreviewWording.nightsTitle(preview.nights.count)).foregroundStyle(Ink.secondary)
             }
         }
     }

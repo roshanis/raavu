@@ -627,7 +627,8 @@ actor PhoneRingStore {
         let today = (WallMinute(instant: now, timeZone: .current) ?? PhoneRingStore.wallNow().minute).ringDay
         return try history.dashboardDays(through: today, count: NightPreview.historyDays).compactMap { d in
             guard let night = d.night, let score = d.scores.readiness.score else { return nil }
-            return PreviewNight(iso: d.date.iso, bedMinute: night.start.minuteOfDay, readiness: score, basis: d.scores.readinessBasis)
+            return PreviewNight(iso: d.date.iso, bedDay: night.start.ringDay.iso, bedMinute: night.start.minuteOfDay,
+                                readiness: score, basis: d.scores.readinessBasis)
         }
     }
 

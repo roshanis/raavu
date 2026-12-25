@@ -35,3 +35,10 @@ def test_the_page_counts_every_scored_night_before_it_waits():
     assert "scored = all.count" in SHEET and "if scored < NightPreview.minimumHistory" in SHEET
     assert "NightPreviewWording.learning(scored)" in SHEET
     assert ".groupedPage()" in SHEET and ".listRowBackground(Surface.card)" in SHEET
+
+
+def test_a_listed_night_shows_the_evening_it_began():
+    """The list showed the morning's date next to the evening's time, so every night read a day late."""
+    assert "DashboardWording.shortDate(night.bedDay)" in SHEET and "shortDate(night.iso)" not in SHEET
+    store = (ROOT / "ios/RingDiary/RingDiary/PhoneRingStore.swift").read_text()
+    assert "bedDay: night.start.ringDay.iso, bedMinute: night.start.minuteOfDay" in store

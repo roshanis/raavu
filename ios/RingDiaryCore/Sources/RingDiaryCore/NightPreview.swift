@@ -6,14 +6,16 @@
 public struct PreviewNight: Equatable, Sendable {
     /// The day it ended on, which is also the day of the score.
     public let iso: String
-    /// When it began, minutes after midnight.
+    /// The date and the time it began at: mostly the evening before `iso`, or `iso` itself after midnight.
+    public let bedDay: String
     public let bedMinute: Int
     public let readiness: Int
     /// What the score rests on. Only nights whose score counted the same parts are put together.
     public let basis: ScoreBasis
 
-    public init(iso: String, bedMinute: Int, readiness: Int, basis: ScoreBasis) {
+    public init(iso: String, bedDay: String, bedMinute: Int, readiness: Int, basis: ScoreBasis) {
         self.iso = iso
+        self.bedDay = bedDay
         self.bedMinute = bedMinute
         self.readiness = readiness
         self.basis = basis
@@ -80,6 +82,12 @@ public struct NightPreview: Equatable, Sendable {
 
     /// The day the night after `today` ends on.
     public static func wakeDay(after today: String) -> String? { IsoDay.days(today).flatMap { IsoDay.iso($0 + 1) } }
+
+    /// The bedtime one tap on plus or minus away: the next quarter of an hour, round midnight too.
+    public static func bedtime(from minute: Int, later: Bool) -> Int {
+        let next = later ? minute / 15 * 15 + 15 : (minute + 14) / 15 * 15 - 15
+        return (next + 1440) % 1440
+    }
 
     /// Minutes between two times of day, the short way round midnight.
     static func apart(_ a: Int, _ b: Int) -> Int {

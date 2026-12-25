@@ -11,7 +11,7 @@ final class NightPreviewTests: XCTestCase {
         return (0..<count).map { back in
             let iso = IsoDay.iso(last - back)!
             let n = make(back, iso)
-            return PreviewNight(iso: iso, bedMinute: n.bed, readiness: n.score, basis: basis)
+            return PreviewNight(iso: iso, bedDay: iso, bedMinute: n.bed, readiness: n.score, basis: basis)
         }
     }
 
@@ -80,7 +80,15 @@ final class NightPreviewTests: XCTestCase {
     /// Nights scoring 80 where `counted` says so, and the others 99, without HRV.
     private func split(_ count: Int, _ counted: (Int) -> Bool) -> [PreviewNight] {
         nights(count) { _, _ in (23 * 60, 80) }.enumerated().map { back, night in
-            counted(back) ? night : PreviewNight(iso: night.iso, bedMinute: night.bedMinute, readiness: 99, basis: ScoreBasis(parts: ["sleep"]))
+            counted(back) ? night : PreviewNight(iso: night.iso, bedDay: night.iso, bedMinute: night.bedMinute, readiness: 99, basis: ScoreBasis(parts: ["sleep"]))
+        }
+    }
+
+    /// Plus and minus land on quarters of an hour, wherever the page starts, and go round midnight.
+    func testTheBedtimeMovesByQuartersOfAnHour() {
+        for (from, later, next) in [(23 * 60, true, 23 * 60 + 15), (23 * 60 + 5, true, 23 * 60 + 15), (23 * 60 + 5, false, 23 * 60),
+                                    (23 * 60, false, 22 * 60 + 45), (23 * 60 + 50, true, 0), (0, false, 23 * 60 + 45), (5, false, 0)] {
+            XCTAssertEqual(NightPreview.bedtime(from: from, later: later), next, "\(from) \(later)")
         }
     }
 
