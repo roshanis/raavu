@@ -387,6 +387,8 @@ struct DreamQuestionCard: View {
 struct NewDream: Identifiable {
     let id = UUID()
     let told = DreamDiary.Told(Date(), calendar: .current)
+    /// From the night page: the editor is dark like it, whatever the iPhone's own look is.
+    var dark = false
 }
 
 /// Write it down, Record it, and the running recording. The same on Today and in the diary. The editor belongs to the page
@@ -447,6 +449,7 @@ extension View {
             DreamEditor(title: DreamWording.title, text: "", mayBeEmpty: false) {
                 DreamDiaryModel.shared.write($0, told: dream.told)
             }
+            .preferredColorScheme(dream.dark ? .dark : nil)
         }
     }
 }

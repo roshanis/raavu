@@ -464,7 +464,9 @@ struct TodayView: View {
                               wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
         // A recording that runs keeps its Stop button when the question's time ends.
         if asks || (dreams.recordingSince != nil && !ring.isDemo) {
-            DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: { newDream = NewDream() }) {
+            DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: {
+                newDream = NewDream(dark: shownMoment(now: DashboardDates.fixedNow ?? momentClock).nightPage)
+            }) {
                 dreamSkippedDay = day
                 ring.planDreamNotices()
             }

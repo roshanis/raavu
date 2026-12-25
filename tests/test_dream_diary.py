@@ -54,6 +54,18 @@ def test_the_editor_is_not_part_of_the_card():
     assert ".dreamEditor($writing)" in _body(PAGE, "struct DreamDiaryPage")
 
 
+def test_the_editor_is_dark_on_the_night_page():
+    """It hangs above the part of Today that the night page turns dark, so it opened white in the middle of the night."""
+    shown = "shownMoment(now: DashboardDates.fixedNow ?? momentClock)"
+    assert f"newDream = NewDream(dark: {shown}.nightPage)" in _body(TODAY, "var dreamCard")
+    assert ".environment(\\.colorScheme, shown.nightPage ? .dark : colorScheme)" in TODAY and f"let shown = {shown}" in TODAY
+    assert ".preferredColorScheme(dream.dark ? .dark : nil)" in _body(PAGE, "func dreamEditor(")
+
+
+def test_add_another_closes_by_itself():
+    assert ".onChange(of: diary.log?.dreams(on: day).count) { _, _ in adding = false }" in _body(PAGE, "struct DreamQuestionCard")
+
+
 def test_a_text_belongs_to_the_morning_it_was_begun():
     """An editor left open until the next day filed yesterday's dream under today."""
     assert "let told = DreamDiary.Told(Date(), calendar: .current)" in _body(PAGE, "struct NewDream")
