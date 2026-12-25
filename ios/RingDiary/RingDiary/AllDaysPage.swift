@@ -49,7 +49,8 @@ struct AllDaysPage: View {
                 } label: {
                     HStack(spacing: Space.s) {
                         if export.making { ProgressView() }
-                        Label(export.progress ?? AllDaysWording.button, systemImage: "square.and.arrow.up")
+                        Image(systemName: "square.and.arrow.up").accessibilityHidden(true)
+                        Text(export.progress ?? AllDaysWording.button)
                     }
                     .frame(maxWidth: .infinity)
                 }

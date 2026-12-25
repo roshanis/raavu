@@ -40,8 +40,12 @@ extension AskRaavu {
         let title = "Readiness since yesterday"
         func on(_ day: String?) -> AskReadiness? { nights.first { $0.day == day }?.readiness }
         let before = IsoDay.days(today).flatMap { IsoDay.iso($0 - 1) }
-        guard lastNightIn, let now = on(today) else {
+        guard let now = on(today) else {
             return AskFacts(title: title, lines: ["There is no Readiness for today yet." + (lastNightIn ? "" : " " + pendingLine)])
+        }
+        // Today can show a score by then, from what the ring has sent so far.
+        guard lastNightIn else {
+            return AskFacts(title: title, lines: ["Today's Readiness isn't compared yet. " + pendingLine])
         }
         let score = now.points.score
         guard let before, let then = on(before) else {

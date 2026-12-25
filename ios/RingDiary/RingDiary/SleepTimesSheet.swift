@@ -40,8 +40,8 @@ struct SleepTimesSheet: View {
                 Group {
                     if let choices, let start, let end {
                         Section {
-                            picker(SleepTimesWording.fellAsleep, choices.starts, start) { self.start = $0 }
-                            picker(SleepTimesWording.wokeUp, choices.ends, end) { self.end = $0 }
+                            picker(SleepTimesWording.fellAsleep, choices.starts, start) { (self.start, failed) = ($0, false) }
+                            picker(SleepTimesWording.wokeUp, choices.ends, end) { (self.end, failed) = ($0, false) }
                         } footer: {
                             Text(footer(choices)).foregroundStyle(Ink.secondary)
                         }

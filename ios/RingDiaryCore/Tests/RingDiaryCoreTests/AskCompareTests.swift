@@ -85,7 +85,10 @@ final class AskCompareTests: XCTestCase {
         XCTAssertEqual(ask(.readiness, days()).lines, ["There is no Readiness for today yet."])
         XCTAssertEqual(ask(.readiness, days { k, n in if k == 0 { n.readiness = r } }).lines,
                        ["Readiness is 88 today. Yesterday has none, so there is nothing to compare it with."])
-        XCTAssertTrue(ask(.readiness, days { _, n in n.readiness = r }, lastNightIn: false).plain.contains(AskRaavu.pendingLine))
+        XCTAssertEqual(ask(.readiness, days(), lastNightIn: false).lines,
+                       ["There is no Readiness for today yet. " + AskRaavu.pendingLine])
+        XCTAssertEqual(ask(.readiness, days { _, n in n.readiness = r }, lastNightIn: false).lines,
+                       ["Today's Readiness isn't compared yet. " + AskRaavu.pendingLine])
         XCTAssertEqual(ask(.readiness, days { _, n in n.readiness = r }).lines,
                        ["Readiness is 88 today, the same as yesterday (Tue 15 Dec).", "Every part gave the same points."])
     }

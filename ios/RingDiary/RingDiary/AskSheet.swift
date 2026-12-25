@@ -167,6 +167,7 @@ struct AskSheet: View {
                             .textSelection(.enabled)
                         }
                         .font(DashFont.body)
+                        .multilineTextAlignment(.leading)
                     }
                 } else {
                     Text(AskQuestions.notOnList)

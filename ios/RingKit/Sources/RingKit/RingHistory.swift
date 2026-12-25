@@ -236,7 +236,7 @@ public final class RingHistory {
                                        bodySignals: note.facts.bodySignals || drift != nil)
         let baseline = DayBaseline.compute(day: day, metricsFor: reader.metrics)
         return DayReport(scores: daily, insights: insights, baseline: baseline, note: note,
-                         noteText: RingScores.MorningNote.plainText(note),
+                         noteText: RingScores.MorningNote.plainText(note, corrected: reader.isCorrected(day)),
                          noteFixedSentence: RingScores.MorningNote.fixedSentence(note))
     }
 
@@ -475,6 +475,13 @@ final class MetricsReader {
         }
         cache[day] = m
         return m
+    }
+
+    /// Whether the night of `day` has a start or an end that the person chose. A choice that doesn't fit the night any
+    /// more changes nothing (`SleepCorrection.applied`), so it doesn't count.
+    func isCorrected(_ day: RingDay) -> Bool {
+        guard let chosen = sleepTimes[day], let night = metrics(day).sleep else { return false }
+        return night.start == chosen.start || night.end == chosen.end
     }
 
     private func series(_ kind: String, _ start: WallMinute, _ end: WallMinute) -> [Sample] {
