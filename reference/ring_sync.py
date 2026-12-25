@@ -183,6 +183,13 @@ def clock_is_due(path: Path | None = None) -> bool:
     return _clock_note(path).get("due") is True
 
 
+def clock_zone_changed(path: Path | None = None) -> bool:
+    """Whether this Mac is in another time zone (or on another side of daylight saving) than when it last set
+    the ring's clock, so the ring can still be on another date."""
+    before = _clock_note(path).get("utc_offset_min")
+    return type(before) is int and before != utc_offset_min()
+
+
 def _write_clock_note(note: dict, path: Path | None = None) -> None:
     """Through a temp file of its own (mode 0600) and a rename, so a link put in its place is replaced,
     never followed."""
@@ -257,10 +264,20 @@ async def ask_missing_again(client, tap, db, counts, errors, missing: dict[int, 
 
 
 def ring_day(today: set[date], yesterday: set[date]) -> date | None:
-    """The ring's own date, from the dates in its answers about today and yesterday."""
-    if len(today) == 1:
-        return min(today)
-    return min(yesterday) + timedelta(days=1) if not today and len(yesterday) == 1 else None
+    """The ring's own date, from the dates in its answers about today and yesterday. None when they don't fit."""
+    days = today | {day + timedelta(days=1) for day in yesterday}
+    return min(days) if len(days) == 1 else None
+
+
+def relative_label(kind: str, days_ago: int, at: datetime, today: date | None = None) -> str | None:
+    """The label (ingest.py) that files a reply about `days_ago`, counted back from `today`, the ring's own date,
+    or from the Mac's when that is not given. None when the two are more than a day apart: no time zone does
+    that, so the ring's clock was plainly wrong."""
+    ahead = (today - at.date()).days if today else 0
+    if abs(ahead) > 1:
+        return None
+    day = at.date() + timedelta(days=ahead - days_ago)
+    return (kind if kind.startswith("big:") else f"{kind}:{day}") + (f"@ring{ahead * 24 * 60:+d}" if ahead else "")
 
 
 async def activity_at_risk_is_stored(client, tap, db, errors, seen_today: set[date],
@@ -306,23 +323,20 @@ async def sync(db, started: datetime) -> dict:
         activity_missing: dict[int, set[date]] = {}
         seen: set[date] = set()
         recent: list[set[date]] = []  # the dates in the first answers about today and yesterday
-        # After a sync that did not get to set the clock, the ring can still be on another date than the Mac.
-        # HRV, stress, SpO2, sleep and temperature come as "days ago", so they are kept raw first. They are
-        # filed at the end if the ring's activity had the Mac's date both before and after they were read.
-        # Otherwise the next sync, with the clock right, reads again what the ring still has.
-        due = clock_is_due()
+        # HRV, stress, SpO2, sleep and temperature come as "days ago" on the ring's calendar, and the ring can be on
+        # another date than the Mac: after a flight, or after a sync that did not get to set the clock. Its activity
+        # has real dates. When those show the Mac's date, the readings are filed as they come. Otherwise they are
+        # kept raw first, and filed by the ring's own date at the end if that was the same before and after they
+        # were read. If it was not, the next sync, with the clock right, reads again what the ring still has.
+        unsure = clock_is_due() or clock_zone_changed()
+        hold = True
         day_before: date | None = None  # the ring's own date, once its activity tells it
-        waiting: list[tuple[str, list[bytes], datetime]] = []
-        undated_left = False
+        waiting: list[tuple[str, int, list[bytes], datetime]] = []
 
-        def keep_relative(label: str, day: datetime, days_ago: int, packets: list[bytes]) -> None:
-            nonlocal undated_left
-            at = datetime.now()
-            _keep(db, counts, errors, f"held:{label}" if due else label, packets, at)
-            if due and day_before == day.date() + timedelta(days=days_ago):
-                waiting.append((label, packets, at))
-            elif due:
-                undated_left = True
+        def keep_relative(kind: str, days_ago: int, packets: list[bytes], at: datetime) -> None:
+            _keep(db, counts, errors, ("held:" if hold else "") + relative_label(kind, days_ago, at), packets, at)
+            if hold and packets:
+                waiting.append((kind, days_ago, packets, at))
 
         for n in range(DAYS):
             # Each day is computed at request time, so crossing midnight mid-sync is safe.
@@ -334,14 +348,21 @@ async def sync(db, started: datetime) -> dict:
             if n < 2:
                 recent.append(dates)
                 day_before = day_before or ring_day(recent[0], dates if n else set())
+                # A ring that was not worn on either day tells no date: the Mac's is used, unless there is reason
+                # to doubt the ring's clock.
+                if hold and not unsure and (day_before == datetime.now().date() or n == 1 and day_before is None):
+                    hold = False
+                    for kind, days_ago, packets, at in waiting:
+                        _keep(db, counts, errors, relative_label(kind, days_ago, at), packets, at)
+                    waiting.clear()
             day = ingest.day_for(n, datetime.now())
             _keep(db, counts, errors, f"hr:{day.date()}",
                   await uart(client, tap, 0x15, list(struct.pack("<L", calendar.timegm(day.timetuple())))))
-            day = ingest.day_for(n, datetime.now())
-            keep_relative(f"hrv:{day.date()}", day, n, await uart(client, tap, 0x39, list(struct.pack("<L", n))))
+            asked = datetime.now()
+            keep_relative("hrv", n, await uart(client, tap, 0x39, list(struct.pack("<L", n))), asked)
 
-        day = ingest.day_for(0, datetime.now())
-        keep_relative(f"stress:{day.date()}", day, 0, await uart(client, tap, 0x37, []))
+        asked = datetime.now()
+        keep_relative("stress", 0, await uart(client, tap, 0x37, []), asked)
 
         # Big-data V2 channel
         chunks: list[bytes] = []
@@ -371,7 +392,7 @@ async def sync(db, started: datetime) -> dict:
                     else:
                         await asyncio.sleep(0.5)
                         break
-            keep_relative(f"big:{name}", ingest.day_for(0, datetime.now()), 0, P.reassemble_bigdata(chunks) or list(chunks))
+            keep_relative(f"big:{name}", 0, P.reassemble_bigdata(chunks) or list(chunks), datetime.now())
         # Set the ring's clock ONLY after pulling history so stepping the clock backward
         # (traveling west or DST fall-back) never discards today's unsynced activity data. An older
         # day that is still missing doesn't hold the clock back: a clock left wrong would put the next sync's
@@ -380,26 +401,31 @@ async def sync(db, started: datetime) -> dict:
         activity_missing.pop(0, None)
         remember_clock_due()
         still_missing = await ask_missing_again(client, tap, db, counts, errors, activity_missing)
-        gap = None
+        gaps = []
         stored, day_after = await activity_at_risk_is_stored(client, tap, db, errors, *recent)
         if stored:
-            if day_after is not None and day_after == day_before:
-                for label, packets, at in waiting:
+            undated_left = False
+            for kind, days_ago, packets, at in waiting:
+                sure = day_before is not None and day_after == day_before
+                label = relative_label(kind, days_ago, at, day_before) if sure else None
+                if label:
                     _keep(db, counts, errors, label, packets, at)
-            elif waiting:
-                undated_left = True
+                else:
+                    undated_left = True
             await set_clock(client)
             if still_missing:
                 days = ", ".join("yesterday" if n == 1 else f"{n} days ago" for n in still_missing)
-                gap = f"activity did not arrive in full for {days}"
-            elif undated_left:
-                gap = ("the ring's clock may have been on another date, so some sleep, HRV, stress, SpO2 or temperature "
-                       "readings are not in your history yet. The clock is set now, and the next sync reads again what the ring "
-                       "still has. Sync again before midnight: the ring only gives today's stress")
+                gaps.append(f"activity did not arrive in full for {days}")
+            if undated_left:
+                gaps.append("the ring's clock may have been on another date, so some sleep, HRV, stress, SpO2 or "
+                            "temperature readings are not in your history yet. The clock is set now, and the next sync "
+                            "reads again what the ring still has. Sync again before midnight: the ring only gives today's "
+                            "stress")
         else:
-            gap = "today's and yesterday's activity did not arrive in full, so the ring's clock was not set"
+            gaps.append("today's and yesterday's activity did not arrive in full, so the ring's clock was not set")
         bat_end = await _battery(client, db, "sync-end")
     notes = {**counts, "errors": errors}
+    gap = ". Also, ".join(gaps) or None
     if gap is not None:
         notes["incomplete"] = gap
     store.record_run(db, started, "ok" if gap is None else "incomplete", bat_end.battery_level, notes)
