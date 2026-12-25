@@ -69,23 +69,27 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "UsualComparison.windowIsLoaded(day: dayISO, today: todayISO, loadedDays: DashboardDay.defaultDays)" in HERO
     assert "todayISO: today," in _code(APP / "TodayView.swift")
     assert "static let defaultDays = 30" in (HERE / "ios/RingKit/Sources/RingScores/Dashboard.swift").read_text()
-    assert "UsualComparison.compute(day: dayISO, score: s.score, basis: basis(for: s), points: points(for: s))" in usual
+    assert "UsualComparison.compute(day: dayISO, score: s.score, basis: s.basis, points: points(for: s))" in usual
     # Readiness is compared, tinted and praised only among days that counted the same readings (issue 147).
     # Its parts are those of the score on the page, not of the trend row, which a sync can renew first.
-    assert "basis: basis(for: lead)" in _body(HERO, "private var isBest: Bool")
-    assert "basis: basis(for: s)" in _body(HERO, "func unlike(for s: HeroScore)")
-    parts = _body(HERO, "func basis(for s: HeroScore)")
-    assert 's.title == "Readiness" ? leadBlock?.basis : nil' in parts and "trends" not in parts
+    assert "basis: lead.basis" in _body(HERO, "private var isBest: Bool")
+    assert "basis: s.basis" in _body(HERO, "func unlike(for s: HeroScore)")
+    today = _code(APP / "TodayView.swift")
+    assert "basis: page.readiness.basis)" in today and "basis: page.sleep.basis)" in today
     # A part scored against the normal range is named so, on the page and in the trend rows alike.
     basis = _code(APP / "DashboardData.swift").split("var readinessBasis: ScoreBasis")[1][:800]
     assert "== ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name" in basis
-    assert "own: Set(ownYardsticks.map(" in basis and "scoreWithOnly: Dictionary(uniqueKeysWithValues: readinessWithOnly.map" in basis
+    assert "own: Set(ownYardsticks.map(" in basis and "scoreWithOnly: Self.byName(readinessWithOnly)" in basis
+    # Sleep: only the person's own sleep hours set its nights apart (issue 234).
+    assert "ownYardsticks.intersection([.sleepHours])" in basis and "scoreWithOnly: Self.byName(sleepWithOnly)" in basis
     # The names the sentences look for are the scorer's.
     scorer = (HERE / "ios" / "RingKit" / "Sources" / "RingScores" / "Scores.swift").read_text()
     assert 'case sleepHours = "sleep_hours"' in scorer and 'own == "sleep_hours"' in USUAL
-    assert 'basis: s.title == "Readiness" ? d.readinessBasis : nil' in _body(HERO, "func points(for s: HeroScore)")
-    assert "readinessBasis = d.scores.readinessBasis" in _code(APP / "DashboardData.swift")
-    assert "basis: s.readinessBasis" in _code(APP / "DashboardData.swift")
+    points = _body(HERO, "func points(for s: HeroScore)")
+    assert "score: d.readiness, basis: d.readinessBasis)" in points and "score: d.sleep, basis: d.sleepBasis)" in points
+    data = _code(APP / "DashboardData.swift")
+    for name in ["readinessBasis", "sleepBasis"]:
+        assert f"{name} = d.scores.{name}" in data and f"basis: s.{name}" in data
     assert "notCompared: unlike(for: lead)?.detail" in _body(HERO, "var leadPoints: ScorePointsRequest?")
     assert "?? request.notCompared" in _code(APP / "ScorePointsSheet.swift")
     lead = _body(HERO, "func leadLine(_ s: HeroScore)")

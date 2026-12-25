@@ -76,7 +76,7 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// The comparison for `day`, from days strictly before it and no older than `windowDays` days. Nil when
     /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score. With
-    /// `basis` (Readiness) only the days that were scored alike make the usual (`ScoreBasis.fits`, `Unlike`).
+    /// `basis` (Readiness, Sleep) only the days that were scored alike make the usual (`ScoreBasis.isLike`, `Unlike`).
     public static func compute(day: String, score: Int?, basis: ScoreBasis? = nil,
                                points: [TrendScorePoint]) -> UsualComparison? {
         guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
@@ -106,11 +106,12 @@ public struct UsualComparison: Equatable, Sendable {
         let groups = Dictionary(grouping: same) { day in
             day.basis.map { basis.own.intersection($0.own) } ?? basis.own
         }
+        func scoreOf(_ day: TrendScorePoint, by method: Set<String>) -> Int? {
+            day.basis?.own == method ? day.score : day.basis?.scoreWithOnly[method]
+        }
         let changed = groups.keys.contains { method in
-            guard method != basis.own, let score = basis.scoreWithOnly[method] else { return false }
-            let scores = same.compactMap { day in
-                day.basis?.own == method ? day.score : day.basis?.scoreWithOnly[method]
-            }
+            guard let score = basis.scoreWithOnly[method] else { return false }
+            let scores = same.compactMap { scoreOf($0, by: method) }
             let middle = scores.count == same.count ? Self.median(scores) : usual
             return Self.standing(delta: score - middle) != standing
         }
@@ -119,14 +120,14 @@ public struct UsualComparison: Equatable, Sendable {
         // Keep the number if every group independently shows the same direction.
         return !groups.allSatisfy { method, days in
             guard days.count >= Self.minimumDays, let score = basis.scoreWithOnly[method] else { return false }
-            return Self.standing(delta: score - Self.median(days.compactMap(\.score))) == standing
+            return Self.standing(delta: score - Self.median(days.compactMap { scoreOf($0, by: method) ?? $0.score })) == standing
         }
     }
 
     /// The days of `earlier` that were scored alike; all of them when the basis is not known.
     static func like(_ basis: ScoreBasis?, _ earlier: [TrendScorePoint], within points: Int = nearPoints) -> [TrendScorePoint] {
         guard let basis else { return earlier }
-        return earlier.filter { $0.basis.map { basis.fits($0, within: points) } ?? false }
+        return earlier.filter { $0.basis.map { basis.isLike($0, within: points) } ?? false }
     }
 
     /// The scored days of `day`'s window, nil when the date can't be read.
@@ -160,7 +161,7 @@ public struct UsualComparison: Equatable, Sendable {
 
         // Which days are like this one depends on this score, so the count can go down too: it isn't called learning.
         let line: String
-        if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.fits(last) {
+        if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.isLike(last) {
             line = last.names == basis.names
                 ? "Scored in another way than before, so not compared" : "Different readings counted this time, so not compared"
         } else {
@@ -189,6 +190,13 @@ public struct UsualComparison: Equatable, Sendable {
                 : ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")
             // Only days on which the reading counted were scored against anything.
             found.append((others.filter { $0.part(part) != nil && !$0.own.contains(own) }.count, text))
+        }
+        // The other way round: a yardstick this day lacks, because readings are missing or the sleep times vary too much.
+        for (own, part, text) in [
+            ("sleep_hours", "sleep", "Previous night's times are scored against fixed hours now. They were scored against your own usual hours"),
+            ("temperature", "temperature", "Skin temperature is scored against a fixed swing now. It was scored against your own usual one"),
+        ] where !basis.own.contains(own) && basis.part(part) != nil {
+            found.append((others.filter { $0.ownThatMatter.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }
             .map { "\($0.text) on \($0.days) of your last \(earlier.count) scored days." }

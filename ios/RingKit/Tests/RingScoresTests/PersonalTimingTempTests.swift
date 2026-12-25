@@ -76,6 +76,11 @@ final class PersonalTimingTempTests: XCTestCase {
         XCTAssertEqual(late.readinessWithOnly[late.ownYardsticks], late.readiness.score)
         XCTAssertEqual(late.readinessWithOnly[[.temperature]], late.readinessWithOnly[[]])
         XCTAssertEqual([late.readinessWithOnly[[]], late.readiness.score], [90, 92])
+        // Issue 234: the Sleep score by itself. 15 nights from 16:40: 90 with the fixed hours, 100 with the person's own.
+        XCTAssertEqual(early.sleepWithOnly, [[]: early.sleep.score!])
+        let before = scores(nights: 13, bed: (16, 40), stages: (70, 90)), after = scores(bed: (16, 40), stages: (70, 90))
+        XCTAssertEqual([before.sleep.score, after.sleep.score], [90, 100])
+        XCTAssertEqual(after.sleepWithOnly, [[]: 90, [.sleepHours]: 100])
         // Codex, round 5: here the own temperature swing alone gives 2 points. `UsualComparisonTests` has what follows.
         let two = scores(bed: (23, 30), temps: [34.5, 34.8, 34.4, 34.2, 34.4, 34.6, 33.9, 34.8, 34.4, 34.1, 35.0, 34.9, 34.6,
                                                  34.5, 34.8], stages: (60, 80))

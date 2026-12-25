@@ -285,6 +285,53 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual(own(85, hours: 84, temperature: 86, neither: 85).ownThatMatter, [])
     }
 
+    private func sleep(_ score: Int, fixed: Int? = nil) -> ScoreBasis {
+        ScoreBasis(parts: ["total", "timing"], own: fixed == nil ? [] : ["sleep_hours"],
+                   scoreWithOnly: fixed.map { [["sleep_hours"]: score, []: $0] } ?? [[]: score])
+    }
+
+    /// Issue 234: 15 equal nights from 16:40 to 00:10. On day 15 the timing is scored against the person's own hours and
+    /// the same night gives 100 in place of 90. That is no "10 above usual".
+    func testOwnSleepHoursAreNoGainForSleep() {
+        let fixed = Array(repeating: (90, sleep(90)), count: 14), now = sleep(100, fixed: 90)
+        XCTAssertNil(UsualComparison.compute(day: "2026-11-29", score: 100, basis: now, points: days(fixed)))
+        // With 7 days of the new way there is a usual again, made of those alone.
+        for n in [6, 7] {
+            let later = days(fixed + Array(repeating: (100, now), count: n))
+            let c = UsualComparison.compute(day: "2026-11-29", score: 96, basis: sleep(96, fixed: 86), points: later)
+            XCTAssertEqual(c?.shortLine, n == 7 ? "4 below usual" : nil)
+        }
+        // Someone who sleeps inside the fixed hours keeps the line all along.
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 93, basis: sleep(93, fixed: 93), points: days(fixed))?.shortLine,
+                       "3 above usual")
+        // A gap of 3 that is 1 with fixed hours isn't called one.
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 93, basis: sleep(93, fixed: 91), points: days(fixed))?.shortLine,
+                       "about usual")
+    }
+
+    /// The other way round: when the sleep times vary too much, the fixed hours come back and the same night loses points.
+    func testALostYardstickIsNoLoss() throws {
+        let before = days(Array(repeating: (100, sleep(100, fixed: 90)), count: 14))
+        XCTAssertNil(UsualComparison.compute(day: "2026-11-29", score: 90, basis: sleep(90), points: before))
+        // 2 points less for the earlier nights by themselves: 3 below the usual is 1 below under the fixed hours.
+        let near = days(Array(repeating: (92, sleep(92, fixed: 90)), count: 14))
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 89, basis: sleep(89), points: near)?.shortLine, "about usual")
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 86, basis: sleep(86), points: near)?.shortLine, "6 below usual")
+
+        // Readiness says what changed.
+        for (was, text) in [(own(92, hours: 92, temperature: 88, neither: 88),
+                             "Previous night's times are scored against fixed hours now. They were scored against your own usual hours"),
+                            (own(92, hours: 88, temperature: 92, neither: 88),
+                             "Skin temperature is scored against a fixed swing now. It was scored against your own usual one")] {
+            let now = ScoreBasis(parts: all, scoreWithOnly: [[]: 88]), points = days(Array(repeating: (92, was), count: 10))
+            XCTAssertNil(UsualComparison.compute(day: "2026-11-29", score: 88, basis: now, points: points))
+            let unlike = try XCTUnwrap(UsualComparison.unlike(day: "2026-11-29", basis: now, points: points))
+            XCTAssertEqual(unlike.line, "Scored in another way than before, so not compared")
+            XCTAssertEqual(unlike.detail, text + " on 10 of your last 10 scored days. That alone can move the score, so it is not "
+                           + "compared with your usual.")
+        }
+    }
+
     /// Codex, round 5: on day 15 the own temperature swing gives 2 points more today, and the 7 days with activity balance
     /// have a usual of 89 where today's way would give them 91. "3 above" was only the change of yardstick.
     func testATwoPointGainAndALowerUsualDontAddUp() throws {

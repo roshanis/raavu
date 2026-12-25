@@ -92,6 +92,8 @@ WEEK_DAY_COPY = {
     "iso": "d.date.iso",
     "hasData": "d.hasData",
     "sleep": "d.scores.sleep.score",
+    "sleepOwnHours": "d.scores.ownYardsticks.contains(.sleepHours)",
+    "sleepWithFixedHours": "d.scores.sleepWithOnly[[]]",
     "readiness": "d.scores.readiness.score",
     "readinessCalibrating": "d.scores.readiness.calibrating",
     # Learning when either range was learning that day, and on a day without ranges (scored on version 1).

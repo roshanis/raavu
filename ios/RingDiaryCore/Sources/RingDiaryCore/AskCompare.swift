@@ -49,8 +49,7 @@ extension AskRaavu {
         } + then.points.rows.filter { old in !now.points.rows.contains { $0.name == old.name } }
             .map { "\($0.label): not counted today, \($0.earned) of \($0.available) points yesterday" }
         let dates = " (\(DashboardWording.longDay(before, locale: locale)))"
-        // Alike both ways: yesterday may have had a yardstick of the person's own that today lacks.
-        guard now.basis.fits(then.basis), then.basis.fits(now.basis) else {
+        guard now.basis.isLike(then.basis) else {
             return AskFacts(title: title, lines: [
                 "Readiness is \(score) today and was \(then.points.score) yesterday\(dates), but the two were not scored alike.",
             ] + scoredApart(now.basis, then.basis) + ["That alone can move the score, so Raavu doesn't compare them."],

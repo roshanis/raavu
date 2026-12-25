@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import ring_pin
-from ring_pin import RingNotPinned, pick_unpair_target, tool_target
+from ring_pin import RingNotPinned, looks_like_ring, pick_unpair_target, tool_target
 
 HERE = Path(__file__).resolve().parent.parent
 # Made up, and built in pieces so the privacy check never mistakes them for a real ring's.
@@ -110,6 +110,16 @@ def test_diag_with_a_pin_uses_the_pinned_ring(pin_file, monkeypatch):
 A, B = object(), object()
 PEERS = [(A, NAME_A, "11111111-2222-3333-4444-555555555555"),
          (B, NAME_B, "66666666-7777-8888-9999-000000000000")]
+
+
+def test_unpair_knows_a_rings_name():
+    """A new R09 calls itself "COLMI Ring 2" and was "No ring is held by this Mac" (issue 213)."""
+    for name in (NAME_A, "R10" + "_EE01", "COLMI Ring 2", "COLMI RING 2", "Colmi Ring", "COLMI " + NAME_A):
+        assert looks_like_ring(name), name
+    for name in (None, "", "Magic Mouse", "Ring Doorbell", "COLMI P28", "COLMI Ringtone", "MX Keys R09"):
+        assert not looks_like_ring(name), name
+    tool = (HERE / "tools" / "unpair_ring.py").read_text()
+    assert tool.count("looks_like_ring(") == 2 and 'startswith(("R0"' not in tool
 
 
 def test_unpair_takes_the_pinned_ring_by_this_macs_identifier():

@@ -52,6 +52,10 @@ public enum WeekReviewWording {
                 return "Readiness can't be compared this week, because other readings counted on some days. "
                     + "Each number is last week's average."
             }
+            if fact(r, .sleep).unlike {
+                return "Sleep can't be compared this week, because Raavu scored some nights against your own usual hours "
+                    + "and some against fixed ones. Each number is last week's average."
+            }
             return "Too few days last week or in the 4 weeks before to compare with. "
                 + "Each number is last week's average."
         }
@@ -186,8 +190,10 @@ public enum WeekReviewWording {
                     + " than the 4 weeks before (\(amount(kind, b)))."
             }
         } else if f.unlike {
-            caption = "Not compared with the 4 weeks before (\(amount(kind, f.before ?? 0))): other readings counted on some "
-                + "days, and that alone can move the score."
+            caption = "Not compared with the 4 weeks before (\(amount(kind, f.before ?? 0))): "
+                + (kind == .sleep ? "some nights were scored against your own usual hours and some against fixed ones, "
+                    : "other readings counted on some days, ")
+                + "and that alone can move the score."
         } else if kind == .readiness {
             caption = "Not enough to compare with: \(f.beforeCount) of the \(WeekReview.minBeforeDays) "
                 + "days needed in the 4 weeks before. Calibrating and learning days do not count."

@@ -98,6 +98,9 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
             rows.append((sl["start"] + timedelta(minutes=k), base - round(7 * (1 - abs(2 * x - 1))) + rnd.randint(-1, 2)))
         store.upsert_series(db, "hr", rows)
     off_the_average(db, day)
+    # An evening walk yesterday: the Activity card's picture shows a day well past its step target (issue 168).
+    walk = datetime.combine(day - timedelta(days=1), time(18, 0))
+    store.upsert_steps(db, [(walk + timedelta(minutes=15 * q), 900, 18000, 640) for q in range(6)])
     # Today so far: demo_data writes the whole day, but the sample sync was at 07:42.
     if sync is not None:
         # demo_data ends today's steps at 15:00: carry them on to a later sample sync, a quarter hour at

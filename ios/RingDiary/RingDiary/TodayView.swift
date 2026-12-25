@@ -574,9 +574,9 @@ struct TodayView: View {
                 ScoreHero(heading: TodayMoment.heroFolds(moment) ? TodayMoment.morningTitle : screenTitle,
                           scores: [
                               HeroScore(title: "Readiness", score: page.readiness.score, color: Metric.readiness,
-                                        band: Self.heroBand(page.readiness.score)),
+                                        band: Self.heroBand(page.readiness.score), basis: page.readiness.basis),
                               HeroScore(title: "Sleep", score: page.sleep.score, color: Metric.sleep,
-                                        band: Self.heroBand(page.sleep.score)),
+                                        band: Self.heroBand(page.sleep.score), basis: page.sleep.basis),
                               HeroScore(title: "Activity", score: page.activity.score, color: Metric.activity,
                                         band: activityLabel.muted ? activityLabel.text : Self.heroBand(page.activity.score),
                                         inProgress: activityLabel.muted,
@@ -654,7 +654,9 @@ struct TodayView: View {
             case .night:
                 // The Ring tab's wake-up time, for today's bedtime line only. Open by itself in the morning.
                 FoldCard(key: "night", alwaysOpen: open || TodayMoment.nightOpens(moment)) {
-                    LastNightCard(page: page, wakeMinute: isToday ? ring.wakeMinute : nil)
+                    LastNightCard(page: page, wakeMinute: isToday ? ring.wakeMinute : nil,
+                                  evening: isToday && sameOrderAllDay
+                                      ? evening(page, today: today, minute: minute, now: now) : nil)
                 }
                 .id("night")
             case .vitals:
@@ -693,10 +695,8 @@ struct TodayView: View {
                 YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted)
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
-                    // After midnight, until the wake-up time, tonight is still the evening before, as for the tags above.
-                    let evening = TagComparison.tagDay(page: page.iso, today: DashboardDates.wallDay(now) ?? today,
-                                                       minuteOfDay: minute, wakeMinute: ring.wakeMinute).day
-                    TonightCard(line: line, wakeMinute: ring.wakeMinute, evening: evening)
+                    TonightCard(line: line, wakeMinute: ring.wakeMinute,
+                                evening: evening(page, today: today, minute: minute, now: now))
                 }
             case .battery:
                 if let line = tonightBattery(minute: minute, now: now) {
@@ -711,6 +711,12 @@ struct TodayView: View {
             }
         }
         }
+    }
+
+    /// The day tonight belongs to: after midnight, until the wake-up time, still the evening before, as for the tags.
+    private func evening(_ page: DayPage, today: String, minute: Int, now: Date) -> String {
+        TagComparison.tagDay(page: page.iso, today: DashboardDates.wallDay(now) ?? today,
+                             minuteOfDay: minute, wakeMinute: ring.wakeMinute).day
     }
 
     /// The ring's battery for the evening card and the night page: its level, and "enough through morning"

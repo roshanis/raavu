@@ -155,6 +155,9 @@ struct HeroScore: Identifiable {
     let score: Int?
     let color: Color
     let band: String
+    /// What Readiness or Sleep rests on (`ScoreBlock.basis`), so it is only compared with days scored alike. That of
+    /// the score on the page: right after a sync the day's trend row can already be a newer one.
+    var basis: ScoreBasis? = nil
     /// Today's Activity until its steps were read at or after 21:00: "In progress", faded ring, never a
     /// band colour.
     var inProgress = false
@@ -259,7 +262,7 @@ struct ScoreHero: View {
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
               let lead = scores.first, !lead.inProgress else { return false }
-        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, basis: basis(for: lead), points: points(for: lead))
+        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, basis: lead.basis, points: points(for: lead))
     }
 
     /// The sentence under the scores: what changed overnight, or from 18:00 on today's page in the
@@ -414,22 +417,16 @@ struct ScoreHero: View {
     }
 
     /// The day's score next to the person's own usual (the 28 days before), or nil: no score, a score
-    /// still in progress, too few earlier days, or a Readiness that rests on readings that too few of them counted.
+    /// still in progress, too few earlier days, or a Readiness or Sleep that too few of them were scored like.
     private func usual(for s: HeroScore) -> UsualComparison? {
         guard let dayISO, !s.inProgress, usualWindowLoaded else { return nil }
-        return UsualComparison.compute(day: dayISO, score: s.score, basis: basis(for: s), points: points(for: s))
-    }
-
-    /// What Readiness rests on, nil for the other scores. That of the score on the page: right after a sync the
-    /// day's trend row can already be a newer one.
-    private func basis(for s: HeroScore) -> ScoreBasis? {
-        s.title == "Readiness" ? leadBlock?.basis : nil
+        return UsualComparison.compute(day: dayISO, score: s.score, basis: s.basis, points: points(for: s))
     }
 
     /// Set when Readiness can't be put next to a usual because too few days counted the same parts.
     private func unlike(for s: HeroScore) -> UsualComparison.Unlike? {
         guard s.score != nil, let dayISO, usualWindowLoaded else { return nil }
-        return UsualComparison.unlike(day: dayISO, basis: basis(for: s), points: points(for: s))
+        return UsualComparison.unlike(day: dayISO, basis: s.basis, points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days
@@ -441,14 +438,12 @@ struct ScoreHero: View {
 
     private func points(for s: HeroScore) -> [TrendScorePoint] {
         trends.map { d in
-            let value: Int?
             switch s.title {
-            case "Readiness": value = d.readiness
-            case "Sleep": value = d.sleep
-            case "Activity": value = d.activity
-            default: value = nil
+            case "Readiness": return TrendScorePoint(iso: d.iso, score: d.readiness, basis: d.readinessBasis)
+            case "Sleep": return TrendScorePoint(iso: d.iso, score: d.sleep, basis: d.sleepBasis)
+            case "Activity": return TrendScorePoint(iso: d.iso, score: d.activity)
+            default: return TrendScorePoint(iso: d.iso, score: nil)
             }
-            return TrendScorePoint(iso: d.iso, score: value, basis: s.title == "Readiness" ? d.readinessBasis : nil)
         }
     }
 
@@ -855,6 +850,9 @@ struct LastNightCard: View {
     /// The wake-up time from Ring tab > Settings on today's page, nil on any other day: "Tonight's bedtime" shows only
     /// with it.
     var wakeMinute: Int? = nil
+    /// The day this evening belongs to, with "Same order all day" on: that page has no Tonight card, so "Before you go
+    /// to bed" opens from here.
+    var evening: String? = nil
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 160
     @ScaledMetric(relativeTo: .body) var hrHeight: CGFloat = 160
     /// The width of a night chart's clock label ("02:00"), grown with the text size as the label's
@@ -954,7 +952,12 @@ struct LastNightCard: View {
                            symbol: "moon.zzz")
             }
             if let balance = page.balance { sleepBalance(balance) }
-            if let bedtime = tonightBedtime { bedtimeModule(bedtime) }
+            if let bedtime = tonightBedtime {
+                VStack(alignment: .leading, spacing: 0) {
+                    bedtimeModule(bedtime)
+                    if let evening { NightPreviewButton(evening: evening, bedMinute: bedtime.minute) }
+                }
+            }
             overnightHeartRate
         }
     }
@@ -1560,6 +1563,7 @@ struct ActivityCard: View {
     @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
 
     /// `stepsReadAt`, on today's card only.
@@ -1594,6 +1598,7 @@ struct ActivityCard: View {
                     }
                     if let target {
                         PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
+                        if target.isWellPast(steps: steps), !redactionReasons.contains(.placeholder) { wellPastLine }
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
@@ -1626,6 +1631,17 @@ struct ActivityCard: View {
                 if let asOf { asOfLine(asOf) }
             }
         }
+    }
+
+    /// The quiet "nice" on a day well past its target, today's and any earlier day's (issue 168). A record, not a
+    /// prompt: it never moves in when a sync brings more steps, and nothing counts it. VoiceOver reads the words.
+    private var wellPastLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: "sparkles").accessibilityHidden(true)
+            Text(CardioStrainWording.wellPastLine).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote).foregroundStyle(Metric.activityInk)
+        .transition(.identity)
     }
 
     /// Today's steps against the same hours of the 14 days before (`StepPaceComparison`), through the last

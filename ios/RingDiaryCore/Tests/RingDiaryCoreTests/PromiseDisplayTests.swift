@@ -147,6 +147,12 @@ final class PromiseDisplayTests: XCTestCase {
             XCTAssertNotEqual(DynamicDailyTarget.forDay(readiness: r, earlyWarning: true).tier, .push, "nudge, readiness \(r)")
         }
         XCTAssertEqual(DynamicDailyTarget.forDay(readiness: 95).tier, .push)
+        // Nor a sparkle for walking far past the target on such a day (issue 168).
+        for r in [40, 69, 70, 84, 85, 100] {
+            XCTAssertFalse(DynamicDailyTarget.forDay(readiness: r, flagged: true).isWellPast(steps: 30_000), "flagged \(r)")
+            XCTAssertFalse(DynamicDailyTarget.forDay(readiness: r, earlyWarning: true).isWellPast(steps: 30_000), "nudge \(r)")
+            XCTAssertEqual(DynamicDailyTarget.forDay(readiness: r).isWellPast(steps: 30_000), r >= 70, "\(r)")
+        }
     }
 
     func test_S13_comparedWithYouUsesOnlyYourOwn28DaysBefore() throws {
@@ -171,6 +177,13 @@ final class PromiseDisplayTests: XCTestCase {
         for (fixed, compared) in [(83, true), (82, false)] {
             let own = ScoreBasis(parts: all.parts, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 85, []: fixed])
             XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: readiness) != nil, compared)
+        }
+        // Sleep: a change from fixed hours to the person's own can give the same night 10 points more (issue 234).
+        let fixedHours = ScoreBasis(parts: ["timing"], scoreWithOnly: [[]: 76])
+        let sleep = week.map { TrendScorePoint(iso: $0.0, score: $0.1, basis: fixedHours) }
+        for (fixed, compared) in [(84, true), (75, false)] {
+            let own = ScoreBasis(parts: ["timing"], own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 85, []: fixed])
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: sleep)?.delta, compared ? 9 : nil)
         }
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])

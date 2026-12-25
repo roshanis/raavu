@@ -144,4 +144,27 @@ final class CardioStrainTests: XCTestCase {
         XCTAssertEqual(DynamicDailyTarget(tier: .steady, stepGoal: 0, strainLow: 0, strainHigh: 0, title: "")
             .barPercent(steps: 100), 0)
     }
+
+    /// Issue 168: the small sparkle, from 120% of the day's own target up.
+    func testSparkleFrom120PercentOfTheDaysTarget() {
+        let steady = DynamicDailyTarget.forDay(readiness: 78)
+        XCTAssertEqual(steady.stepGoal, 9_000)
+        XCTAssertFalse(steady.isWellPast(steps: 9_000))
+        XCTAssertFalse(steady.isWellPast(steps: 10_799))
+        XCTAssertTrue(steady.isWellPast(steps: 10_800))
+        XCTAssertTrue(steady.isWellPast(steps: 30_000))
+        let push = DynamicDailyTarget.forDay(readiness: 90)
+        XCTAssertFalse(push.isWellPast(steps: push.stepGoal))
+        XCTAssertTrue(push.isWellPast(steps: push.stepGoal * 6 / 5))
+        // A recovery day says "Take it a bit easier today.", so far more steps than its low target are no "nice".
+        XCTAssertFalse(DynamicDailyTarget.forDay(readiness: 60).isWellPast(steps: 30_000))
+        // No steps, an impossible count, or no target: nothing.
+        XCTAssertFalse(steady.isWellPast(steps: nil))
+        XCTAssertFalse(steady.isWellPast(steps: 0))
+        XCTAssertFalse(steady.isWellPast(steps: -5))
+        XCTAssertFalse(DynamicDailyTarget(tier: .steady, stepGoal: 0, strainLow: 0, strainHigh: 0, title: "")
+            .isWellPast(steps: 100))
+        // A line without a number, so it never becomes something to beat.
+        XCTAssertFalse(CardioStrainWording.wellPastLine.contains(where: \.isNumber))
+    }
 }

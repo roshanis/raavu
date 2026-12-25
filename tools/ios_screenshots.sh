@@ -79,11 +79,11 @@ xcrun simctl install "$UDID" "$APP"
 # A freshly booted Simulator shows a system notification banner for a few seconds: let it go first.
 sleep 30
 
-shot() {   # shot NAME [SCREEN]: launch, wait for it to settle, take a picture
+shot() {   # shot NAME [SCREEN] [ARGUMENTS]: launch, wait for it to settle, take a picture
   if [ -n "${DEMO:-}" ]; then
     SIMCTL_CHILD_RING_DIARY_DEMO_FILE="$DEMO" SIMCTL_CHILD_RING_DIARY_DEMO_SCREEN="${2:-}" \
       SIMCTL_CHILD_RING_DIARY_DEMO_DB="${DEMO_DB:-}" \
-      xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" >/dev/null
+      xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" "${@:3}" >/dev/null
   else
     xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" >/dev/null
   fi
@@ -224,8 +224,10 @@ for look in light dark; do
   shot "03-score-cards-$look" scores        # the Readiness, Sleep and Activity cards with their contributors
   shot "04-last-night-$look" night          # hypnogram, stage totals, overnight heart rate
   shot "04b-sleep-need-$look" sleep-need    # Sleep debt, Regularity and the last 14 nights picture
+  # The same with "Same order all day" on (TodayMoment.sameOrderKey, for this launch only): "Before you go to bed" is here.
+  shot "04d-same-order-night-$look" sleep-need -display.same-order-all-day YES
   shot "05-vitals-$look" vitals             # vitals against the 14-day baseline
-  shot "06-activity-$look" activity         # yesterday (a whole day): steps per hour, calories estimate
+  shot "06-activity-$look" activity         # yesterday (a whole day): the sparkle, steps per hour, calories estimate
   # Today so far at 10:15 (the app's sample "now" for this screen too): "As of 07:42", and 07:42 to 10:15
   # shaded as not synced yet, wide enough to see.
   xcrun simctl status_bar "$UDID" override --time "10:15"

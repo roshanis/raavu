@@ -156,6 +156,35 @@ final class WeekReviewRuleTests: XCTestCase {
         }
     }
 
+    /// Issue 234: for someone who sleeps far outside the fixed hours, the same nights score 10 points more once their own
+    /// usual hours count.
+    func testOwnSleepHoursAreNoGainOfTheWeek() throws {
+        func week(_ value: @escaping (Int) -> (score: Int, fixed: Int, own: Bool)) -> WeekReview {
+            review((0..<35).map { back in
+                day(back) { let v = value(back); ($0.sleep, $0.sleepWithFixedHours, $0.sleepOwnHours) = (v.score, v.fixed, v.own) }
+            })
+        }
+        let jump = week { $0 < 10 ? (92, 82, true) : (82, 82, false) }
+        let f = try XCTUnwrap(jump.facts[.sleep])
+        XCTAssertTrue(f.unlike)
+        XCTAssertNil(f.direction)
+        XCTAssertNil(f.difference)
+        let row = try XCTUnwrap(WeekReviewWording.mainRows(jump).first { $0.id == "sleep" })
+        XCTAssertEqual(row.caption, "Not compared with the 4 weeks before (83): some nights were scored against your own usual hours "
+                       + "and some against fixed ones, and that alone can move the score.")
+        XCTAssertEqual(WeekReviewWording.headline(jump), "Sleep can't be compared this week, because Raavu scored some nights against "
+                       + "your own usual hours and some against fixed ones. Each number is last week's average.")
+        // The same when the own hours are lost again.
+        XCTAssertEqual(week { $0 < 7 ? (82, 82, false) : (92, 82, true) }.facts[.sleep]?.unlike, true)
+        // "About the same" can hide a worse week behind the gain.
+        XCTAssertEqual(week { $0 < 7 ? (82, 72, true) : (82, 82, false) }.facts[.sleep]?.unlike, true)
+        // A change that the fixed hours show too is named, and so is any once every night was scored alike.
+        XCTAssertEqual(week { $0 < 7 ? (92, 90, true) : (82, 82, false) }.facts[.sleep]?.direction, .higher)
+        XCTAssertEqual(week { $0 < 7 ? (92, 82, true) : (82, 82, true) }.facts[.sleep]?.direction, .higher)
+        // Most people sleep inside the fixed hours: nothing changes for them.
+        XCTAssertEqual(week { (82, 82, $0 < 10) }.facts[.sleep]?.direction, .same)
+    }
+
     /// What "Sleep times" says of a night cut to under 3 hours (`SleepTimesWording.shortNight`): its length is left out, its
     /// scores and overnight readings count, and Ask skips it. The report's side: `testDayFromMetricsKeepsOnlyValidNights`.
     func testAShortNightLosesOnlyItsLength() throws {
