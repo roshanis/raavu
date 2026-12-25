@@ -59,8 +59,9 @@ public enum TagKind: String, CaseIterable, Sendable {
 }
 
 /// What was tapped for each day, as the ids in day-tags.json: a day ("2026-11-19") and its tags in the
-/// order tapped, or `nothing`. An id this build does not know (from another version of the app) is kept as
-/// it is, whatever is tapped on that day, so a changed tag list never loses a day.
+/// order tapped, or `nothing`. An answer about a tag's amount is an id of its own, "alcohol:2" (`TagAnswer`). An id this
+/// build does not know (from another version of the app) is kept as it is, whatever is tapped on that day, so a changed
+/// tag list never loses a day.
 public struct DayTagLog: Equatable, Sendable {
     /// "Nothing to tag": the day was looked at and none of the card's tags happened.
     public static let nothing = "nothing"
@@ -85,7 +86,7 @@ public struct DayTagLog: Equatable, Sendable {
 
     /// The ids for `day` that this build does not know, in their order.
     public func unknownIDs(on day: String) -> [String] {
-        (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil }
+        (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil && Self.isEntry($0) }
     }
 
     /// What was tapped for `day`, by name, in the card's order: "Nothing to tag" too, and ids this build does not know as
@@ -99,32 +100,42 @@ public struct DayTagLog: Equatable, Sendable {
         days[day]?.contains(Self.nothing) ?? false
     }
 
-    /// Whether `day` has an entry: a tag, "Nothing to tag", or an id this build does not know.
+    /// Whether `day` has an entry: a tag, "Nothing to tag", or an id this build does not know. An answer about one tag
+    /// alone (`TagAnswer`) is none.
     public func hasEntry(_ day: String) -> Bool {
-        !(days[day] ?? []).isEmpty
+        (days[day] ?? []).contains(where: Self.isEntry)
     }
 
-    /// Taps `tag` on or off for `day`. Tapping a tag ends "Nothing to tag" for that day.
+    /// Taps `tag` on or off for `day`. Tapping a tag ends "Nothing to tag" for that day, and what was said about its
+    /// amount.
     public mutating func toggle(_ tag: TagKind, on day: String) {
-        var ids = (days[day] ?? []).filter { $0 != Self.nothing }
-        if let k = ids.firstIndex(of: tag.rawValue) {
-            ids.remove(at: k)
-        } else {
-            ids.append(tag.rawValue)
-        }
-        days[day] = ids.isEmpty ? nil : ids
+        let was = days[day] ?? []
+        var ids = was.filter { $0 != Self.nothing && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
+        if !was.contains(tag.rawValue) { ids.append(tag.rawValue) }
+        setIDs(ids, on: day)
     }
 
     /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list. Ids this
     /// build does not know are kept either way.
     public mutating func toggleNothing(on day: String) {
         let unknown = unknownIDs(on: day)
-        let ids = isNothing(on: day) ? unknown : unknown + [Self.nothing]
+        setIDs(isNothing(on: day) ? unknown : unknown + [Self.nothing], on: day)
+    }
+
+    /// Puts `day` back as it is in `other`, for Undo. Every other day stays.
+    public mutating func restore(_ day: String, from other: DayTagLog) {
+        setIDs(other.days[day] ?? [], on: day)
+    }
+
+    /// Adds the days of `other` that have nothing here, and changes no day that has.
+    public mutating func add(_ other: DayTagLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
+
+    mutating func setIDs(_ ids: [String], on day: String) {
         days[day] = ids.isEmpty ? nil : ids
     }
 }
 
-/// day-tags.json: `{"days": {"2026-11-19": ["alcohol"]}, "kind": "ring-diary-tags", "schema": 1}`, in the
+/// day-tags.json: `{"days": {"2026-11-19": ["alcohol", "alcohol:2"]}, "kind": "ring-diary-tags", "schema": 1}`, in the
 /// folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
 /// written over. A damaged one, or one written by a newer build, is kept in a copy before the next save,
 /// and a copy is never written over.

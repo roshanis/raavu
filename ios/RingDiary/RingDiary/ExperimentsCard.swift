@@ -98,6 +98,7 @@ struct PersonalExperimentsCard: View {
             }
         }
         .onAppear { load() }
+        .onChange(of: ring.entriesVersion) { _, _ in load() }
         .task(id: OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
                             attempt: attempt)) {
             await readOlder()
@@ -294,12 +295,18 @@ struct PersonalExperimentsCard: View {
     }
 
     private func mutate(_ edit: (inout ExperimentLog) -> Void) {
-        guard let was = contents, var log = was.shownLog else { return }
+        // To what the file has now: a restored backup may have added experiments since the card read it.
+        guard let was = sample ? contents : ExperimentStore.read(), var log = was.shownLog else {
+            saveFailed = true
+            return
+        }
         edit(&log)
         do {
             if !sample { try ExperimentFile.save(log, to: try ExperimentStore.url(), was: was) }
             contents = .log(log)
             saveFailed = false
+            // Daily tags on Today asks about a running one.
+            if !sample { ring.entriesChanged() }
         } catch {
             saveFailed = true
         }

@@ -540,7 +540,8 @@ saying the card is for yesterday), then the tags as outlined buttons that wrap i
 `DashFont.body`/`Ink.primary`, `Radius.inner` continuous corners, a 1pt `Surface.hairline` edge, at least 44pt tall with `Space.xs` above and
 below the text. A tag that is on shows `checkmark` in place of its symbol (both are laid out, one hidden, so a tap never changes the button's
 width or moves a tag to another row) and a 1.5pt `Ink.primary` edge, and VoiceOver says "Selected", so on and off never differ by colour
-alone. No fills: nothing in a card has a fill of its own. "Nothing to tag" is the last button. Under the buttons, in `caption`, a line when
+alone. No fills: nothing in a card has a fill of its own. "Nothing to tag" is the last button. A running experiment on a tag has a row under
+them (`ExperimentAskRow`): "Alcohol experiment · day 6 of 14" in `caption` and, once it asks, its question and four of the same buttons. Under the buttons, in `caption`, a line when
 the day has tags from another version of the app, and a line when a tap could not be saved (VoiceOver also reads it out). Above the prompt, in
 `caption`, a notice while the file is damaged or from a newer version. Then each tag with enough nights: its name in `moduleTitle`, then one
 sentence for each measure in `DashFont.body`, one VoiceOver element, then the footer in `caption`/`Ink.secondary`. Before any tag has enough

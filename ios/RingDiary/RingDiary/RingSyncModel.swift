@@ -143,6 +143,9 @@ final class RingSyncModel: ObservableObject {
     /// Goes up each time the phone's summary is read again (after a sync or an import), so the
     /// dashboard reloads.
     @Published private(set) var phoneDataVersion = 0
+    /// Goes up when a restored backup brought tags, check-ins or experiments, and when an experiment was started or
+    /// changed, so the cards that show them read again.
+    @Published private(set) var entriesVersion = 0
     @Published private(set) var remindersOn: Bool
     /// The Monday notification of the weekly summary is on (Ring tab > Settings > Notifications > Weekly summary). Off until
     /// the person turns it on.
@@ -1736,7 +1739,7 @@ final class RingSyncModel: ObservableObject {
                     let keys = BackupKeychain.all()
                     let report = try await store.importPhoneBackup(atPath: copy.path, keys: keys,
                                                                    sealer: AESGCMBackupSealer(), now: Date())
-                    restoreSummary = Self.summary(of: report, from: .phoneBackup)
+                    restoreSummary = Self.summary(of: report, from: .phoneBackup, entries: restoreEntries(report.files))
                     imported = true
                 } catch PhoneRingStore.StoreError.busy {
                     restoreSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
@@ -1754,6 +1757,21 @@ final class RingSyncModel: ObservableObject {
             if imported { HealthExportModel.shared.trigger(.importEnded) }
         }
     }
+
+    /// Adds the tags, check-ins and experiments of a backup, once its readings are in. On the main thread, where the
+    /// cards save theirs too, so that no tap falls between reading a file and writing it. Restoring the same backup again
+    /// tries again what could not be saved.
+    private func restoreEntries(_ files: [String: Data]) -> [SavedEntries.Restored] {
+        guard !files.isEmpty else { return [] }
+        guard let folder = try? RingFolder.url() else {
+            return SavedEntries.Kind.allCases.filter { files[$0.fileName] != nil }.map { .init(kind: $0, outcome: .notSaved) }
+        }
+        let restored = SavedEntries.restore(files, to: folder)
+        entriesChanged()
+        return restored
+    }
+
+    func entriesChanged() { entriesVersion += 1 }
 
     static func restoreText(for error: BackupLockError) -> String {
         switch error {
@@ -1815,10 +1833,11 @@ final class RingSyncModel: ObservableObject {
         await store?.databaseBytes() ?? 0
     }
 
-    static func summary(of report: HistoryImportReport, from source: HistoryImportWording.Source) -> ImportSummary {
+    static func summary(of report: HistoryImportReport, from source: HistoryImportWording.Source,
+                        entries: [SavedEntries.Restored] = []) -> ImportSummary {
         if report.alreadyImported {
-            return ImportSummary(title: HistoryImportWording.title(added: "0", alreadyImported: true, from: source),
-                                 lines: [])
+            return ImportSummary(title: HistoryImportWording.title(added: "0", alreadyImported: true, from: source, entries: entries),
+                                 lines: entries.map(\.line))
         }
         let added = Wording.steps(report.rowsAdded) ?? "\(report.rowsAdded)"
         var lines: [String] = []
@@ -1830,7 +1849,7 @@ final class RingSyncModel: ObservableObject {
             lines.append(line)
         }
         return ImportSummary(title: HistoryImportWording.title(added: added, alreadyImported: false, from: source),
-                             lines: lines)
+                             lines: lines + entries.map(\.line))
     }
 
     static func text(for error: HistoryImportError) -> String {

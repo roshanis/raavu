@@ -63,7 +63,7 @@ public enum SettingsLayout {
     public static let about: [String] = [
         "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. \(PhoneBackupWording.aboutInternet) \(HealthWording.aboutSentence)",
         "Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.",
-        "Deleting this app deletes everything stored inside it: folder backups save your ring history (ring.db, locked with a key in iCloud Keychain), not tags, check-ins, dreams, experiments or settings. Updating Raavu keeps your data.",
+        "Deleting this app deletes everything stored inside it: folder backups save your ring history, tags, check-ins and experiments (locked with a key in iCloud Keychain), not dreams, corrected sleep times or settings. Updating Raavu keeps your data.",
         Wording.notMedical,
     ]
 }

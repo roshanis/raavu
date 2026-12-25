@@ -64,6 +64,43 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
 
 
+def test_a_running_experiment_asks_on_the_daily_tags_card():
+    card = CARDS[CARDS.index("struct DailyTagsCard"):CARDS.index("private struct ExperimentAskRow")]
+    assert "ForEach(ExperimentAsk.all(experiments, on: day)) { ask in" in card
+    assert "isOpen: ask.isOpen(log, on: day, evening: evening)" in card
+    assert "change { $0.pick(answer, for: ask.tag, on: day) }" in card
+    row = CARDS[CARDS.index("private struct ExperimentAskRow"):]
+    assert "ForEach(ask.tag.amountChoices" in row and "isOn: answer == choice.answer" in row
+
+
+def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
+    # Your backups takes the files as they are, or saves nothing when one of them can't be read.
+    model = (APP / "PhoneBackupModel.swift").read_text(encoding="utf-8")
+    backup = _body(model, "func backUpNow(")
+    assert "entries: try SavedEntries.files(in: try RingFolder.url())" in backup
+    unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]
+    unread = unread[:unread.index("\n            } catch")]
+    assert ".noEntries" in unread and "isSaving = false" in unread and unread.rstrip().endswith("return")
+    # A restore adds them after the readings are in, on the main thread like every tap, and the cards read them again.
+    sync = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
+    assert "@MainActor\nfinal class RingSyncModel" in sync
+    restore = _body(sync, "func restorePhoneBackup(")
+    assert restore.index("store.importPhoneBackup(") < restore.index("restoreEntries(report.files)")
+    entries = _body(sync, "private func restoreEntries(")
+    assert entries.index("SavedEntries.restore(files, to: folder)") < entries.index("entriesChanged()")
+    assert "await" not in entries and "Task" not in entries
+    assert "func entriesChanged() { entriesVersion += 1 }" in sync
+    assert "version: ring.entriesVersion" in TODAY
+    assert TODAY.count(".onChange(of: ring.entriesVersion) { _, _ in load() }") == 1
+    assert EXPERIMENTS.count(".onChange(of: ring.entriesVersion) { _, _ in load() }") == 1
+    # A tap changes what the file has now, not what the card read before the restore.
+    assert "saves ? MorningCheckInStore.read() : contents" in TODAY
+    assert "sample ? contents : ExperimentStore.read()" in EXPERIMENTS
+    # Starting an experiment reaches the card on Today that asks about it.
+    mutate = _body(EXPERIMENTS, "private func mutate(")
+    assert mutate.index("ExperimentFile.save(") < mutate.index("if !sample { ring.entriesChanged() }")
+
+
 def test_weekend_sleep_and_coverage_are_on_trends():
     assert "WeekendSleepCard(trends: index.trends)" in TRENDS
     assert "DataCoverageCard(trends: index.trends, throughISO: index.today)" in TRENDS

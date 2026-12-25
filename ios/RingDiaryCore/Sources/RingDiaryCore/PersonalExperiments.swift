@@ -147,6 +147,20 @@ public struct ExperimentLog: Equatable, Sendable {
         experiments.removeAll { $0.id == id }
     }
 
+    /// Adds the experiments of `other` that are not here, after the ones that are, and changes none of these.
+    public mutating func add(_ other: ExperimentLog) -> AddedEntries {
+        var counts = AddedEntries()
+        for e in other.experiments {
+            if let mine = experiments.first(where: { $0.id == e.id }) {
+                if mine == e { counts.same += 1 } else { counts.kept += 1 }
+            } else {
+                experiments.append(e)
+                counts.new += 1
+            }
+        }
+        return counts
+    }
+
     /// Days to read from the ring's history, both included.
     public struct DayRange: Hashable, Sendable {
         public let first: String

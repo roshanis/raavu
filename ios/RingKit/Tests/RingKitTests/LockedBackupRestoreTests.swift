@@ -90,6 +90,28 @@ final class LockedBackupRestoreTests: XCTestCase {
         XCTAssertEqual(try heartRates(fresh), 12)
     }
 
+    /// The app's own files come back with a locked backup, also when its ring data is already here. A backup imported as
+    /// the Mac's brings none.
+    func testTheAppsFilesComeBackWithTheBackup() throws {
+        let phone = try RingHistory(path: path("ring.db"))
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-18"))
+        try phone.database.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: day.midnight, value: 55)])
+        let files = ["day-tags.json": Data("tags".utf8), "experiments.json": Data("experiments".utf8)]
+        let plain = try phone.writeBackup(toPath: path(PhoneBackupName(day: day).fileName), files: files)
+        let locked = try BackupLock.lockCopy(plain, key: key, sealer: StandInSealer())
+        XCTAssertNil(try Data(contentsOf: URL(fileURLWithPath: locked.path)).range(of: Data("experiments.json".utf8)))
+        let fresh = try RingHistory(path: path("new-phone.db"))
+        let first = try fresh.importPhoneBackup(atPath: locked.path, keys: [key], sealer: StandInSealer(), now: now)
+        XCTAssertEqual(first.files, files)
+        XCTAssertFalse(first.alreadyImported)
+        let again = try fresh.importPhoneBackup(atPath: locked.path, keys: [key], sealer: StandInSealer(), now: now)
+        XCTAssertTrue(again.alreadyImported)
+        XCTAssertEqual(again.files, files)
+        XCTAssertEqual(try fresh.database.connection.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'app_files'")?.int, 0)
+        XCTAssertEqual(try fresh.importMacBackup(atPath: plain.path, now: now).files, [:])
+        XCTAssertThrowsError(try fresh.importPhoneBackup(atPath: locked.path, keys: [otherKey], sealer: StandInSealer(), now: now))
+    }
+
     func testALockedZippedBackupFromANewerVersionIsRefusedEvenWhenListed() throws {
         let phone = try RingHistory(path: path("newer.db"))
         let day = try XCTUnwrap(RingDay(iso: "2026-11-18"))

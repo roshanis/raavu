@@ -362,7 +362,7 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertNil(early.headline)
         XCTAssertEqual(early.confidence, .early)
         XCTAssertEqual(early.summaryLine, "Needs at least 4 nights after a morning walk and 4 without one to compare.")
-        XCTAssertEqual(early.detailNote, "Still needed: 1 more with it and 2 more without. A day without it counts once you tap any other tag, or Nothing to tag, on Today.")
+        XCTAssertEqual(early.detailNote, "Still needed: 1 more with it and 2 more without. Today asks about it from the evening on. A day without it also counts once you tap any other tag, or Nothing to tag.")
         // The night before is missing until the ring is read; then there are 4 on each side, of which 2 pairs are alike.
         for (inYet, without, verdict) in [(false, 3, nil), (true, 4, .tooFew)] as [(Bool, Int, DayTypeCheck.Verdict?)] {
             let out = run(.tag(.morningWalk), days: 14, with: { $0 < 4 }, today: 8, lastNightIn: inYet) { night($0) }
@@ -582,7 +582,7 @@ final class ExperimentResultsTests: XCTestCase {
 
     // MARK: sample mode
 
-    /// The pictures show one running experiment with an answer, and a finished one whose change begins at a step.
+    /// The pictures show one running experiment and a finished one, both with a step where the change begins.
     func testTheSampleShowsBothKinds() throws {
         for today in ["2026-12-26", "2026-12-28", "2027-01-01", "2026-03-01"] {
             let sample = ExperimentSample(today: today)
@@ -592,7 +592,8 @@ final class ExperimentResultsTests: XCTestCase {
             }
             XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps])
             XCTAssertEqual(found.map(\.isComplete), [false, true])
-            XCTAssertEqual(found.map { $0.headline?.steps.count }, [2, 3], today)
+            XCTAssertEqual(found.map { $0.headline?.steps.count }, [3, 3], today)
+            XCTAssertEqual(found[0].headline?.steps.map(\.name), ["Without", "Before 8", "8 or later"])
             XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true], "\(found.map(\.summaryLine))")
             XCTAssertNotNil(found[0].answer(.felt))
         }

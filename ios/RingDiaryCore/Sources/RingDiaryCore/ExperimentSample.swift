@@ -16,17 +16,19 @@ public struct ExperimentSample: Equatable, Sendable {
             let walk = [2, 0, 1, 1, 2, 0, 2, 1, 0][back % 9], walkBefore = [2, 0, 1, 1, 2, 0, 2, 1, 0][(back + 1) % 9]
             let late = [true, false, false, true, false][back % 5]
             let jitter = [0, 7, -6, 3, -9, 5, -2][(back * 3) % 7]
-            tags.toggle(late ? .lateMeal : .morningWalk, on: before)
-            let feelings: [MorningFeeling] = late ? [.okay, .low, .good, .okay] : [.good, .great, .good, .okay, .good]
+            // Late meals before 8 change nothing here, later ones do.
+            let hour = back % 5 == 0 ? 0 : 1 + back / 5 % 2, later = late && hour > 0
+            if late { tags.pick(.yes(hour), for: .lateMeal, on: before) } else { tags.toggle(.morningWalk, on: before) }
+            let feelings: [MorningFeeling] = later ? [.okay, .low, .good, .okay] : [.good, .great, .good, .okay, .good]
             if back % 6 != 1 { checkIns.select(feelings[back % feelings.count], on: day) }
             let minutes = 432 + [0, 4, 31][walkBefore] + jitter
             days.append(ExperimentDay(
                 day: day, inBedMinutes: minutes, asleepMinutes: minutes - 38 - abs(jitter),
                 bedtimeMinute: (23 * 60 + 5 + jitter * 3 + 1440) % 1440,
-                restingHR: Double((late ? 59 : 55) + jitter / 4), hrv: Double((late ? 41 : 46) + jitter / 3),
+                restingHR: Double((later ? 60 : 55) + jitter / 4), hrv: Double((later ? 40 : 46) + jitter / 3),
                 steps: back == 0 ? nil : 3_900 + walk * 3_100 + (jitter + 9) * 40))
         }
         _ = log.start(.steps, today: IsoDay.iso(now - 3) ?? today)
-        if let start = IsoDay.iso(now - 18) { log.start(.tag(.lateMeal), today: start) }
+        if let start = IsoDay.iso(now - 23) { log.start(.tag(.lateMeal), today: start) }
     }
 }

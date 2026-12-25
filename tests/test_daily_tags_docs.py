@@ -141,7 +141,7 @@ def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
     privacy = _flat((ROOT / "docs" / "PRIVACY.md").read_text())
     assert "`Library/Application Support/Ring/day-tags.json` in the app" in privacy
     assert "`day-tags.json.damaged`" in privacy
-    assert "The tags are not in the copies Your backups saves." in privacy
+    assert "The copies Your backups saves hold the tags, the morning check-ins and the personal experiments since 0.7.1." in privacy
     card = _card()
     # The folder ring.db is in, made as ring.db's is.
     store = card[card.index("enum DayTagStore"):card.index("struct DailyTagsCard")]
@@ -168,16 +168,24 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     assert ".sorted" not in card and "sorted(" not in card
     change = card[card.index("private func change("):]
     change = change[:change.index("\n    }\n")]
-    # The screen changes only after a save that worked, and not at all from a file that could not be read.
-    assert "guard let was = contents, var log = was.shownLog else { return }" in change
+    # The change is made to what the file has now (a restored backup may have added days since the card read it). The
+    # screen changes only after a save that worked, and not at all from a file that could not be read.
+    assert "guard let was = saves ? DayTagStore.read() : contents, var log = was.shownLog else { return failed() }" in change
     assert change.index("guard saves else") < change.index("DayTagFile.save(")
     assert change.index("DayTagFile.save(") < change.rindex("contents = .log(log)")
+    # Undo puts back this day alone, not the whole list as it was.
+    assert "change({ $0.restore(day, from: previous) }, recordUndo: false)" in card
     # In sample mode the file is not read either (and no folder is made): the card starts from no file.
     assert card.count("DayTagStore.read()") == 2
-    assert "contents = readsFile ? DayTagStore.read() : DayTagFile.Contents.none" in card
+    load = card[card.index("private func load() {"):]
+    load = load[:load.index("\n    }\n")]
+    assert load.index("guard readsFile else {") < load.index("return") < load.index("DayTagStore.read()")
+    assert "contents = contents ?? DayTagFile.Contents.none" in load
+    # Read when the card appears and when a restored backup added entries.
+    assert ".onAppear { load() }" in card and ".onChange(of: version) { _, _ in load() }" in card
     retry = card[card.index("} else if contents == .unreadable {"):]
     retry = retry[:retry.index('Text("Try again")')]
-    assert "Button { contents = DayTagStore.read() } label: {" in retry
+    assert "Button { load() } label: {" in retry
     # The button's whole 44-point frame takes the tap, not only its text.
     label = card[card.index('Text("Try again")'):]
     label = label[:label.index("\n                    }")]
@@ -195,7 +203,9 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
             "let tags = TagComparison.tagDay(page: page.iso, today: clockDay, "
             "minuteOfDay: minute, wakeMinute: ring.wakeMinute) "
             "DailyTagsCard(day: tags.day, note: tags.note, today: clockDay, lastNightIn: ring.lastNightIn(at: now), "
-            "trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo) } "
+            "trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo, "
+            "evening: ExperimentAsk.asks(day: tags.day, today: clockDay, minuteOfDay: minute), "
+            "version: ring.entriesVersion) } "
             '.id("tags")') in today
     model = _flat((APP / "RingSyncModel.swift").read_text())
     assert "func lastNightIn(at now: Date) -> Bool { policy.lastNightSynced(log, now: now, nightEnd: night.end) }" in model

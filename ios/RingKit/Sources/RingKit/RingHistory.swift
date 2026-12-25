@@ -170,9 +170,9 @@ public final class RingHistory {
     }
 
     /// A checked copy of the whole history in the new file `path`, made through SQLite's own backup
-    /// (`RingDatabase.writeBackup`). It only reads: no row changes.
-    public func writeBackup(toPath path: String) throws -> PhoneBackupCopy {
-        try database.writeBackup(toPath: path)
+    /// (`RingDatabase.writeBackup`), with the app's own `files` beside it. It only reads: no row changes.
+    public func writeBackup(toPath path: String, files: [String: Data] = [:]) throws -> PhoneBackupCopy {
+        try database.writeBackup(toPath: path, files: files)
     }
 
     /// Rebuilds all derived rows from the stored replies (`ingest.reparse`). Like the live path, V2

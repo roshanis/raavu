@@ -215,6 +215,10 @@ public enum ExperimentEvaluator {
         var more = "The more, the bigger the change."
         /// How a weekday or weekend night of a step is named in a `DayTypeCheck` note.
         var side = "after"
+        /// What the steps are compared with in a sentence, when it isn't the base's own phrase: "with none".
+        var stepsAgainst: String?
+        /// Nights with the habit that are in none of the steps, because no amount was given.
+        var unsorted = 0
         /// Why there is no answer, when it isn't the number of nights on each side.
         var missing: String?
     }
@@ -242,7 +246,7 @@ public enum ExperimentEvaluator {
         // Only a night whose day counts, so that no other one moves the average bedtime.
         func dayCounts(_ number: Int) -> Bool {
             switch experiment.habit {
-            case .tag: return IsoDay.iso(number).map(log.hasEntry) == true
+            case .tag(let tag): return IsoDay.iso(number).map { log.counts(for: tag, on: $0) } == true
             case .steps: return byDay[number]?.steps.map { $0 > 0 } == true
             case .bedtime: return true
             }
@@ -263,9 +267,12 @@ public enum ExperimentEvaluator {
         let sorted: Sorted
         switch experiment.habit {
         case .tag(let tag):
-            let with = Set(log.days(with: tag).compactMap(IsoDay.days))
-            sorted = sort(tag, with: nights.filter { with.contains($0.day) }.map(\.night),
-                          without: nights.filter { !with.contains($0.day) }.map(\.night))
+            var with: [(amount: Int?, night: Night)] = [], without: [Night] = []
+            for n in nights {
+                guard let day = IsoDay.iso(n.day) else { continue }
+                if case .yes(let amount) = log.answer(for: tag, on: day) { with.append((amount, n.night)) } else { without.append(n.night) }
+            }
+            sorted = sort(tag, with: with, without: without)
         case .steps:
             sorted = sortBySteps(nights.compactMap { n in byDay[n.day]?.steps.map { ($0, n.night) } })
         case .bedtime:
@@ -293,8 +300,9 @@ public enum ExperimentEvaluator {
                                    sorted: sorted, locale: locale),
             summaryLine: headline?.sentence ?? sorted.missing
                 ?? "Needs at least \(minNightsPerGroup) nights \(sorted.all.name.phrase) and \(minNightsPerGroup) \(sorted.base.name.phrase) to compare.",
-            detailNote: headline.map { [$0.basis, caveat].compactMap { $0 }.joined(separator: " ") }
-                ?? needed(experiment, sorted: sorted, complete: complete)
+            detailNote: headline.map { answer in
+                [answer.basis, answer.steps.count > 2 ? leftOut(sorted.unsorted) : nil, caveat].compactMap { $0 }.joined(separator: " ")
+            } ?? needed(experiment, sorted: sorted, complete: complete)
         )
     }
 
@@ -317,10 +325,28 @@ public enum ExperimentEvaluator {
 
     // MARK: the steps
 
-    static func sort(_ tag: TagKind, with: [Night], without: [Night]) -> Sorted {
-        let words = tag.experimentWords
-        return Sorted(base: Group(name: .init(row: "Without", phrase: words.without), nights: without),
-                      all: Group(name: .init(row: tag.label, phrase: words.after), nights: with))
+    /// The nights with the habit by their amount (its place in the tag's dial, nil for a plain yes). Three amounts make
+    /// two steps, cut where the two hold the most even numbers of nights, and lower down when both cuts are as even. How
+    /// the nights went has no part in it. There are steps only when most of the nights have an amount.
+    static func sort(_ tag: TagKind, with: [(amount: Int?, night: Night)], without: [Night]) -> Sorted {
+        let words = tag.experimentWords, dial = tag.dial
+        var out = Sorted(base: Group(name: .init(row: "Without", phrase: words.without), nights: without),
+                         all: Group(name: .init(row: tag.label, phrase: words.after), nights: with.map(\.night)))
+        let given = with.compactMap { w in w.amount.map { (amount: $0, night: w.night) } }
+        func part(_ keep: (Int) -> Bool) -> [Night] { given.filter { keep($0.amount) }.map(\.night) }
+        let first = (low: part { $0 < 1 }, high: part { $0 >= 1 }), second = (low: part { $0 < 2 }, high: part { $0 >= 2 })
+        let lower = min(first.low.count, first.high.count) >= min(second.low.count, second.high.count)
+        let (cut, names) = lower ? (first, dial.afterFirst) : (second, dial.afterSecond)
+        guard given.count * 2 > with.count, min(cut.low.count, cut.high.count) >= minNightsPerStep else { return out }
+        out.steps = [Group(name: names.low, nights: cut.low), Group(name: names.high, nights: cut.high)]
+        out.more = dial.more
+        out.stepsAgainst = dial.without
+        out.unsorted = with.count - given.count
+        return out
+    }
+
+    private static func leftOut(_ nights: Int) -> String? {
+        nights == 0 ? nil : nights == 1 ? "1 night without an amount is left out." : "\(nights) nights without an amount are left out."
     }
 
     /// The person's own days in thirds by their steps. Days with the same number go to the same step.
@@ -401,10 +427,11 @@ public enum ExperimentEvaluator {
             return (readings, compare(measure, readings, with: base, side: sorted.side))
         }
         let ladder = sorted.steps.compactMap { change($0, least: minNightsPerStep) }
-        var names = sorted.steps.map(\.name), found = ladder
+        var names = sorted.steps.map(\.name), found = ladder, against = sorted.base.name
+        if let phrase = sorted.stepsAgainst { against.phrase = phrase }
         if ladder.count < 2 || ladder.contains(where: { $0.change.dayType?.canCompare == false }) {
             guard let both = change(sorted.all, least: minNightsPerGroup) else { return nil }
-            (names, found) = ([sorted.all.name], [both])
+            (names, found, against) = ([sorted.all.name], [both], sorted.base.name)
         }
         let every = (base + found.flatMap(\.readings)).map(\.value)
         let low = every.min() ?? 0, width = (every.max() ?? 0) - low
@@ -420,7 +447,7 @@ public enum ExperimentEvaluator {
         }
         // The last step against the one before it: what is said about the two of them rests on their own nights.
         let rise = found.count == 2 ? compare(measure, found[1].readings, with: found[0].readings, side: sorted.side) : nil
-        let story = ExperimentWording.story(measure, base: sorted.base.name, steps: Array(zip(names, found.map(\.change))),
+        let story = ExperimentWording.story(measure, base: against, steps: Array(zip(names, found.map(\.change))),
                                             rise: rise, values: steps.map(\.value), more: sorted.more)
         if let begins = story.begins { steps[begins + 1].begins = true }
         return ExperimentAnswer(measure: measure, steps: steps, sentence: story.sentence,
@@ -508,8 +535,8 @@ public enum ExperimentEvaluator {
         let with = max(0, minNightsPerGroup - sorted.all.nights.count)
         let without = max(0, minNightsPerGroup - sorted.base.nights.count)
         let parts = [with > 0 ? "\(with) more with it" : nil, without > 0 ? "\(without) more without" : nil].compactMap { $0 }
-        return "Still needed: \(parts.joined(separator: " and ")). A day without it counts once you tap any other tag, or "
-            + "\(DayTagLog.nothingLabel), on Today."
+        return "Still needed: \(parts.joined(separator: " and ")). Today asks about it from the evening on. A day without it "
+            + "also counts once you tap any other tag, or \(DayTagLog.nothingLabel)."
     }
 }
 

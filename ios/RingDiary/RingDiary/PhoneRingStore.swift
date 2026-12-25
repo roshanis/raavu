@@ -474,14 +474,16 @@ actor PhoneRingStore {
     /// backup on this actor's writing connection (`RingHistory.writeBackup`), start to finish without waiting,
     /// so no write happens during it. It only reads: no row changes, and nothing here is cached anew.
     /// `PhoneBackupFiles.save` removes the folder afterwards; on a failure here it is removed at once.
-    func writeBackup(day: RingDay) throws -> PhoneBackupCopy {
+    /// `entries` are the tags, check-ins and experiments that go with it (`SavedEntries.files`).
+    func writeBackup(day: RingDay, entries: [String: Data]) throws -> PhoneBackupCopy {
         guard !syncing else { throw StoreError.busy }
         let fm = FileManager.default
         let work = fm.temporaryDirectory
             .appendingPathComponent(PhoneBackupFiles.snapshotFolderPrefix + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: work, withIntermediateDirectories: false)
         do {
-            return try history.writeBackup(toPath: work.appendingPathComponent(PhoneBackupName(day: day).fileName).path)
+            return try history.writeBackup(toPath: work.appendingPathComponent(PhoneBackupName(day: day).fileName).path,
+                                           files: entries)
         } catch {
             try? fm.removeItem(at: work)
             throw error

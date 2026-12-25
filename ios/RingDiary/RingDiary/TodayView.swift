@@ -685,7 +685,9 @@ struct TodayView: View {
                     let tags = TagComparison.tagDay(page: page.iso, today: clockDay,
                                                     minuteOfDay: minute, wakeMinute: ring.wakeMinute)
                     DailyTagsCard(day: tags.day, note: tags.note, today: clockDay, lastNightIn: ring.lastNightIn(at: now),
-                                  trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo)
+                                  trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo,
+                                  evening: ExperimentAsk.asks(day: tags.day, today: clockDay, minuteOfDay: minute),
+                                  version: ring.entriesVersion)
                 }
                 .id("tags")
             case .stepsNow:
@@ -1400,6 +1402,7 @@ private struct MorningCheckInCard: View {
     var onAnswer: (CheckInFirst.Answer) -> Void = { _ in }
     var onSkip: () -> Void = {}
 
+    @EnvironmentObject private var ring: RingSyncModel
     @State private var contents: MorningCheckInFile.Contents? = nil
     @State private var saveFailed = false
     /// Open again after an answer, to change it.
@@ -1487,8 +1490,10 @@ private struct MorningCheckInCard: View {
             }
         }
         .onAppear { load() }
-        // A new day (midnight with the app open) reads again, so Today learns that day's answer.
+        // A new day (midnight with the app open) reads again, so Today learns that day's answer; and so does a restored
+        // backup that added answers.
         .onChange(of: day) { _, _ in load() }
+        .onChange(of: ring.entriesVersion) { _, _ in load() }
     }
 
     private func load() {
@@ -1503,7 +1508,11 @@ private struct MorningCheckInCard: View {
     }
 
     private func pick(_ feeling: MorningFeeling) {
-        guard let was = contents, var log = was.shownLog else { return }
+        // To what the file has now: a restored backup may have added answers since the card read it.
+        guard let was = saves ? MorningCheckInStore.read() : contents, var log = was.shownLog else {
+            saveFailed = true
+            return
+        }
         log.select(feeling, on: day)
         changing = false
         guard saves else {

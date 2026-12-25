@@ -3,7 +3,8 @@ import RingDiaryCore
 import RingKit
 import UIKit
 
-/// Ring tab > Settings > Your backups: a copy of the phone's ring history in a folder its owner chose, saved when the
+/// Ring tab > Settings > Your backups: a copy of the phone's ring history, with the tags, check-ins and experiments
+/// (`SavedEntries`), in a folder its owner chose, saved when the
 /// folder is chosen and each time the person taps Back up now. Nothing runs by itself, nothing runs in the
 /// background, the ring is never asked for anything, and nothing in the folder is ever removed.
 ///
@@ -247,7 +248,12 @@ final class PhoneBackupModel: ObservableObject {
             }
             let copy: PhoneBackupCopy
             do {
-                copy = try await store.writeBackup(day: day)
+                copy = try await store.writeBackup(day: day, entries: try SavedEntries.files(in: try RingFolder.url()))
+            } catch is SavedEntries.Unreadable {
+                problem = PhoneBackupWording.problem(.noEntries)
+                keep(state.recordingFailure(at: Date()))
+                isSaving = false
+                return
             } catch PhoneRingStore.StoreError.busy {
                 finishBusy()
                 return
