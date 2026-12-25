@@ -38,7 +38,7 @@ def test_the_page_draws_every_part_once_in_the_layouts_order():
 
 
 def test_the_ring_tab_keeps_the_ring_and_opens_settings_with_a_labelled_button():
-    for part in ("RingStatusHeader(", "BatteryHistory(", "RingSettingsSection()"):
+    for part in ("RingStatusHeader(", "RingSettingsSection()"):
         assert part in RING, part
         assert part not in PAGE, part
     button = RING[RING.index("ToolbarItem("):]

@@ -26,7 +26,7 @@ def test_the_score_row_draws_the_finished_days_and_todays_dot_apart():
 
 
 def test_the_steps_chart_says_and_fades_what_the_rules_decide():
-    steps = " ".join(_view("StepsTrend", "BatteryHistory").split())
+    steps = " ".join(_view("StepsTrend", "SleepNightsPicture").split())
     assert ("StepsTrendDays(steps: days.map(\\.steps), labels: days.map(\\.label), inProgress: inProgress)" in steps)
     assert "value: trend.title(chosen: scrub)" in steps and ".accessibilityValue(trend.spoken)" in steps
     assert "trend.isFaded(b.id) ? inProgressOpacity(colorScheme) : 1" in steps
