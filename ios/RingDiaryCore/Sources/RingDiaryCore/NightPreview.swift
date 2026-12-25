@@ -80,8 +80,8 @@ public struct NightPreview: Equatable, Sendable {
         return checked >= minimumNights ? (hits, checked) : nil
     }
 
-    /// The day the night after `today` ends on.
-    public static func wakeDay(after today: String) -> String? { IsoDay.days(today).flatMap { IsoDay.iso($0 + 1) } }
+    /// The day the night after `evening` ends on.
+    public static func wakeDay(after evening: String) -> String? { IsoDay.days(evening).flatMap { IsoDay.iso($0 + 1) } }
 
     /// The bedtime one tap on plus or minus away: the next quarter of an hour, round midnight too.
     public static func bedtime(from minute: Int, later: Bool) -> Int {

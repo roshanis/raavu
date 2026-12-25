@@ -42,3 +42,13 @@ def test_a_listed_night_shows_the_evening_it_began():
     assert "DashboardWording.shortDate(night.bedDay)" in SHEET and "shortDate(night.iso)" not in SHEET
     store = (ROOT / "ios/RingDiary/RingDiary/PhoneRingStore.swift").read_text()
     assert "bedDay: night.start.ringDay.iso, bedMinute: night.start.minuteOfDay" in store
+
+
+def test_after_midnight_the_page_looks_at_the_night_that_is_starting():
+    """Opened at 00:30 it took the night after the coming one, so a Sunday's night counted as one before a weekday."""
+    today = (ROOT / "ios/RingDiary/RingDiary/TodayView.swift").read_text()
+    card = today[today.index("case .lightsOut:"):]
+    card = " ".join(card[:card.index("case .battery:")].split())
+    assert "TagComparison.tagDay(page: page.iso, today: DashboardDates.wallDay(now) ?? today, minuteOfDay: minute, " \
+           "wakeMinute: ring.wakeMinute).day" in card
+    assert "TonightCard(line: line, wakeMinute: ring.wakeMinute, evening: evening)" in card

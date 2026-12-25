@@ -4,8 +4,8 @@ import SwiftUI
 /// "Before you go to bed": pick a bedtime and see what the person's own Readiness was after nights that began around it
 /// (`NightPreview`). It looks back only.
 struct NightPreviewSheet: View {
-    /// Today; the night ends on the next day.
-    let today: String
+    /// The day this evening belongs to, also after midnight; the night ends on the next one.
+    let evening: String
     @State var bedMinute: Int
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.dismiss) private var dismiss
@@ -51,7 +51,7 @@ struct NightPreviewSheet: View {
 
     @ViewBuilder private func found(_ nights: [PreviewNight]) -> some View {
         let clock = ClockText.minute(bedMinute)
-        let preview = NightPreview.wakeDay(after: today).flatMap { NightPreview.compute(bedMinute: bedMinute, wakeDay: $0, nights: nights) }
+        let preview = NightPreview.wakeDay(after: evening).flatMap { NightPreview.compute(bedMinute: bedMinute, wakeDay: $0, nights: nights) }
         Section {
             Stepper {
                 // One above the other, so both stay whole beside the buttons at the largest text size.

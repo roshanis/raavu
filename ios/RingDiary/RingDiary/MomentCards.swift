@@ -290,8 +290,8 @@ struct YourDayCard: View {
 struct TonightCard: View {
     let line: TonightBedtime.Line
     let wakeMinute: Int
-    /// The page's day; the night ends on the next one.
-    let today: String
+    /// The day this evening belongs to, also after midnight; the night ends on the next one.
+    let evening: String
     @State private var previewOpen = false
 
     var body: some View {
@@ -313,7 +313,7 @@ struct TonightCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashCard()
         .id("lightsOut")
-        .sheet(isPresented: $previewOpen) { NightPreviewSheet(today: today, bedMinute: line.minute) }
+        .sheet(isPresented: $previewOpen) { NightPreviewSheet(evening: evening, bedMinute: line.minute) }
     }
 }
 

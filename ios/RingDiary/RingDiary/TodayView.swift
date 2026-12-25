@@ -684,7 +684,10 @@ struct TodayView: View {
                 YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted)
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
-                    TonightCard(line: line, wakeMinute: ring.wakeMinute, today: page.iso)
+                    // After midnight, until the wake-up time, tonight is still the evening before, as for the tags above.
+                    let evening = TagComparison.tagDay(page: page.iso, today: DashboardDates.wallDay(now) ?? today,
+                                                       minuteOfDay: minute, wakeMinute: ring.wakeMinute).day
+                    TonightCard(line: line, wakeMinute: ring.wakeMinute, evening: evening)
                 }
             case .battery:
                 if let line = tonightBattery(minute: minute, now: now) {
