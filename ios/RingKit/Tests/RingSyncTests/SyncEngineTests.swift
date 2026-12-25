@@ -358,44 +358,6 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertFalse(result.yesterdaysStepsRead)
     }
 
-    // MARK: Which days of steps came in whole
-
-    private func whole(_ history: RingHistory, _ back: Int = 30) throws -> [Int] {
-        try history.wholeStepDays(from: today.adding(days: -back)!, through: today).map { today.days(since: $0) }.sorted()
-    }
-
-    func testTheLogSaysWhichDaysOfStepsCameInWhole() async throws {
-        let cases: [(SyncOptions, [Int])] = [
-            (SyncOptions(scope: .full, trigger: .manual), [1, 2, 3, 4, 5, 6]),
-            (SyncOptions(scope: .todayAndYesterday, trigger: .manual), [1]),
-            (SyncOptions.stepsOnly(yesterday: true, trigger: .appOpen), [1]),
-            (SyncOptions(scope: .todayOnly, trigger: .manual), []),
-        ]
-        for (options, days) in cases {
-            let h = try SyncHarness()
-            let result = await h.run(options)
-            XCTAssertEqual(result.outcome, .complete)
-            XCTAssertEqual(try whole(h.history), days, options.scope.label)
-        }
-    }
-
-    func testADayWhoseStepsTimedOutIsNotWhole() async throws {
-        for (scope, days) in [(SyncScope.todayAndYesterday, [Int]()), (.full, [2, 3, 4, 5, 6])] {
-            let h = try SyncHarness()
-            h.fake.script(.activity(daysAgo: 1), [])
-            let result = await h.run(SyncOptions(scope: scope, trigger: .manual))
-            XCTAssertEqual(result.outcome, .partial)
-            XCTAssertFalse(try whole(h.history).contains(1), scope.label)
-            XCTAssertTrue(Set(try whole(h.history)).isSubset(of: Set(days)), scope.label)
-        }
-        // Another request without an answer takes nothing from the steps.
-        let h = try SyncHarness()
-        h.fake.script(.stress, [])
-        let result = await h.run(SyncOptions(scope: .todayAndYesterday, trigger: .manual))
-        XCTAssertEqual(result.outcome, .partial)
-        XCTAssertEqual(try whole(h.history), [1])
-    }
-
     // MARK: Reading last night again
 
     /// A night as the ring sends it (§7.3) for today: from `startMinute` (23:00 unless given) to

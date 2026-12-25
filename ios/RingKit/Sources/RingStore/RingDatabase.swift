@@ -340,7 +340,19 @@ public final class RingDatabase {
 
     /// Every raw_packets row in id order.
     public func rawPackets() throws -> [RawPacketRow] {
-        try connection.query("SELECT id, synced_at, label, hex, batch FROM raw_packets ORDER BY id").map { r in
+        Self.rawRows(try connection.query("SELECT id, synced_at, label, hex, batch FROM raw_packets ORDER BY id"))
+    }
+
+    /// The rows of the activity replies that came on `day` or later and were for a day before the ring's today, in id order.
+    public func rawActivityOfEarlierDays(since day: RingDay) throws -> [RawPacketRow] {
+        Self.rawRows(try connection.query("""
+            SELECT id, synced_at, label, hex, batch FROM raw_packets \
+            WHERE synced_at >= ? AND label LIKE 'steps:%' AND label NOT LIKE 'steps:0%' ORDER BY id
+            """, [.text(day.iso)]))
+    }
+
+    private static func rawRows(_ rows: [[SQLValue]]) -> [RawPacketRow] {
+        rows.map { r in
             let hex: String
             let payload: [UInt8]?
             if case .blob(let bytes) = r[3] {

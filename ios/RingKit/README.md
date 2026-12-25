@@ -350,9 +350,8 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   nil. `session.recordBattery(percent:charging:at:)` stores a "sync" battery reading for the run. When
   `SyncOptions.trigger` is set (`SyncTrigger`: `.manual`, `.appOpen` / `"open"`, `.automatic` / `"auto"`, `.background`, `.unknown`),
   `SyncEngine` attaches `SyncRunTelemetry` so `sync_runs.notes` JSON records `"v": 1`, `"duration_ms"`,
-  `"trigger"`, `"scope"`, `"packets"` and `"whole_step_days"` alongside row counts (and `"error"` on failed runs), with no
-  timezone or location fields. `whole_step_days` lists the days before the ring's today whose steps came in whole, by the
-  ring's own dates; `RingHistory.wholeStepDays(from:through:)` reads them back (and says what an older log stands for). The packet count includes each accepted reply packet once,
+  `"trigger"`, `"scope"`, and `"packets"` alongside row counts (and `"error"` on failed runs), with no
+  timezone or location fields. The packet count includes each accepted reply packet once,
   including retries, date checks and a late clock rejection during the battery read or at
   disconnect. It excludes raw copies, unrelated notifications and discarded queue contents.
   `SyncRunTelemetry.decode(notesJSON:)` returns `nil` for legacy rows.
@@ -360,6 +359,9 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   by RingScores from the stored rows), `report(for:)` → `DayReport` (scores with contributors and
   hypnogram, insights, the 14-day baseline, the plain note and its fixed sentence),
   `batteryReadings(since:)` and `batteryProjection(now:)`.
+- `wholeStepDays(from:through:)` → the days whose stored steps are all there will be: a stored `steps:1` to `steps:6` reply
+  that lacks no packet (`ActivityReply`), came in after the day was over, and says the same as the stored rows. The Mac
+  has no such reader.
 - The dashboard (`build_dashboard.build_data`): `dashboardDays(through:count:)` → the last `count` (30)
   calendar days that have data, today always, each a `DashboardDay` (scores, insights, baseline,
   stage totals, the night), read in one pass; `dashboardDay(for:)`; `intraday(for:)` → `DayIntraday`

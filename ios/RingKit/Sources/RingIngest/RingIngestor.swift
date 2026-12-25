@@ -217,10 +217,13 @@ public struct RingIngestor {
     /// 2026-11-15; older rows fall back to contiguous runs of the same (synced_at, label). Grouping by
     /// (synced_at, label) alone would merge two same-minute batches, and one "no data" reply would then
     /// wipe a good one.
-    public static func rawBatches(in store: RingDatabase) throws -> [RawBatch] {
+    public static func rawBatches(in store: RingDatabase) throws -> [RawBatch] { batches(try store.rawPackets()) }
+
+    /// `rows` as the reply batches they came in.
+    public static func batches(_ rows: [RawPacketRow]) -> [RawBatch] {
         var batches: [RawBatch] = []
         var unreadable = false
-        for row in try store.rawPackets() {
+        for row in rows {
             let bytes = row.payload ?? PacketHex.decode(row.hex)
             if let last = batches.last, last.batch == row.batch, last.syncedAt == row.syncedAt,
                last.label == row.label {

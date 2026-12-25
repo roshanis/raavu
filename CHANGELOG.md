@@ -18,7 +18,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - **Sharing and restoring ask who you are.** Share report, Share plain data, the file with all your days, the tree ring's share buttons, restoring a backup and importing history from your Mac now ask for Face ID, Touch ID or the passcode each time. After a no, or when you leave Raavu before it is done asking, nothing is made, shared or restored. An iPhone without a passcode has nothing to ask, so there they go on. Choosing a backup folder and Back up now don't ask, because those copies are locked ([#143](https://github.com/roshanis/raavu/issues/143)).
 - **The Mac's ring guard is stricter for live readings.** `ring_guard.py` let any payload through after `69`, `1E` and `6A`. It now lets through only the exact packets that `docs/PROTOCOL.md` section 8 records. The tools send the same bytes as before, and the iPhone's guard doesn't change.
-- **The guides match the code.** `docs/ARCHITECTURE.md` starts with the whole code on one page, in plain words. The design plan of November 2026 says that it is history. A new test fails when a guide names a file or a piece of code that is gone.
+- **The guides match the code.** `docs/ARCHITECTURE.md` starts with the whole code on one page, in plain words. The design plan of November 2026 says that it is history. A new test fails when a guide names a file that is gone, or a piece of code whose name is nowhere in the code any more.
 
 ### Removed
 

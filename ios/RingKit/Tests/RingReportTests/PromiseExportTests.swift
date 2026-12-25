@@ -112,7 +112,7 @@ final class PromiseExportTests: XCTestCase {
         for word in ["R09", "Colmi", "Patient"] { XCTAssertFalse(text.lowercased().contains(word.lowercased()), word) }
         let lines = text.components(separatedBy: "\r\n")
         let end = try XCTUnwrap(lines.firstIndex(of: ""))
-        XCTAssertEqual(end, count + 1, "a row for every day")
+        guard end == count + 1 else { return XCTFail("\(end - 1) rows for \(count) days") }
         let header = lines[0].components(separatedBy: ",")
         for (i, row) in rows.enumerated() {
             let cells = lines[i + 1].components(separatedBy: ","), day = row.numbers

@@ -205,52 +205,6 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertNotEqual(try stages(history), night)
     }
 
-    // MARK: whole days of steps
-
-    private func log(_ history: RingHistory, _ at: String, scope: String, status: String = "ok", whole: String? = nil) throws {
-        let notes = #"{"duration_ms": 9, "packets": 5, "scope": "\#(scope)", "trigger": "manual", "v": 1"#
-            + (whole.map { #", "whole_step_days": [\#($0)]"# } ?? "") + "}"
-        try history.database.recordRun(ts: WallMinute(iso: at)!, status: status, battery: nil, notesJSON: notes)
-    }
-
-    private func whole(_ history: RingHistory) throws -> [String] {
-        try history.wholeStepDays(from: RingDay(iso: "2026-12-01")!, through: RingDay(iso: "2026-12-31")!).map(\.iso).sorted()
-    }
-
-    func testOnlyTheLogOfThatDayMakesItsStepsWhole() throws {
-        let history = try RingHistory.inMemory()
-        // Read on the evening of the 23rd, then on the 24th while yesterday's request got no answer.
-        try log(history, "2026-12-23T19:35", scope: "today", whole: "")
-        try log(history, "2026-12-24T07:30", scope: "today_and_yesterday", status: "failed", whole: "")
-        XCTAssertEqual(try whole(history), [])
-        // A full pull weeks later says nothing about days it didn't read.
-        try log(history, "2026-12-31T07:30", scope: "full", whole: #""2026-12-25", "2026-12-29", "2026-12-30""#)
-        XCTAssertEqual(try whole(history), ["2026-12-25", "2026-12-29", "2026-12-30"])
-    }
-
-    func testARunLoggedBeforeThisSaysItByEndingWell() throws {
-        let history = try RingHistory.inMemory()
-        try log(history, "2026-12-10T07:30", scope: "full")
-        try log(history, "2026-12-12T07:30", scope: "steps_and_yesterday")
-        try log(history, "2026-12-20T07:30", scope: "full", status: "failed")
-        try log(history, "2026-12-21T07:30", scope: "today")
-        try history.database.recordRun(ts: WallMinute(iso: "2026-12-22T07:30")!, status: "ok", battery: 80, notesJSON: #"{"steps": 96}"#)
-        XCTAssertEqual(try whole(history), (4...9).map { "2026-12-0\($0)" } + ["2026-12-11", "2026-12-21"])
-        // Without a word on what was read, a run that didn't end well stands for nothing.
-        try history.database.recordRun(ts: WallMinute(iso: "2026-12-25T07:30")!, status: "failed", battery: nil, notesJSON: #"{"error": "gone"}"#)
-        XCTAssertFalse(try whole(history).contains("2026-12-24"))
-    }
-
-    /// While a sync runs, also once it has shown today, its log isn't written: the day before isn't whole yet.
-    func testNothingIsWholeBeforeTheSyncHasEnded() throws {
-        let history = try RingHistory.inMemory()
-        try history.syncSession(at: WallMinute(iso: "2026-12-24T07:30")!) { session in
-            session.telemetry = SyncRunTelemetry(durationMs: 1, trigger: .manual, scope: "full", packets: 1, wholeStepDays: ["2026-12-23"])
-            XCTAssertEqual(try whole(history), [])
-        }
-        XCTAssertEqual(try whole(history), ["2026-12-23"])
-    }
-
     /// Every day of the file of all days, also one with a sleep record and nothing else, wherever it stands.
     func testDaysWithoutAReadingAreKeptWhenAskedFor() throws {
         let history = try RingHistory.inMemory()

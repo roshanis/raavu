@@ -73,6 +73,33 @@ public final class RingHistory {
         RingHistory(database: try RingDatabase.inMemory())
     }
 
+    // MARK: - Which steps are whole
+
+    /// The days from `first` to `last` whose stored steps are all there will be. A reply for a day that was over, by the
+    /// ring's clock and by the phone's, came in with nothing missing, and what is stored for its date is what it said. The
+    /// replies are kept for good and come along with a backup and an import, so this holds for days read by an earlier
+    /// version too. A day that got more steps since (a flight west over midnight), or has some of another ring, isn't whole.
+    public func wholeStepDays(from first: RingDay, through last: RingDay) throws -> Set<RingDay> {
+        guard let end = last.midnight.adding(days: 1) else { return [] }
+        var stored: [RingDay: [WallMinute: Double]] = [:]
+        for slot in try database.series(kind: "steps", start: first.midnight, end: end) where slot.value != 0 {
+            stored[slot.ts.ringDay, default: [:]][slot.ts] = slot.value
+        }
+        var out: Set<RingDay> = []
+        for batch in RingIngestor.batches(try database.rawActivityOfEarlierDays(since: first)) {
+            guard let packets = batch.packets else { continue }
+            let reply = ActivityReply(packets)
+            guard reply.whole, let day = reply.day, !out.contains(day), String(batch.syncedAt.prefix(10)) > day.iso,
+                  let have = stored[day] else { continue }
+            var said: [WallMinute: Double] = [:]
+            for slot in ingestor.decoder.steps(packets) where slot.start.ringDay == day && slot.steps != 0 {
+                said[slot.start] = Double(slot.steps)
+            }
+            if said == have { out.insert(day) }
+        }
+        return out
+    }
+
     // MARK: - Writing
 
     /// The live path for one reply batch: stores the packets verbatim, then decodes and upserts them,
