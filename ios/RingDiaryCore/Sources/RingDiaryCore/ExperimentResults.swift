@@ -1,0 +1,631 @@
+import Foundation
+
+// ExperimentResults: what a personal experiment found (docs/SCORES.md "Personal experiments"). The nights of its days
+// are put in up to three steps, none, some and a lot, and each step is compared with the first. A difference is named
+// only when it passes the floor and the spread of the nights, and still holds between like days (`DayTypeCheck`). How
+// the nights are split into steps depends on how many there are, never on how they went.
+
+/// A day as the ring read it: its steps, and the night that ended that morning.
+public struct ExperimentDay: Equatable, Sendable {
+    public var day: String
+    /// Start to end of the sleep record, awake minutes included.
+    public var inBedMinutes: Int?
+    /// Light, deep and REM minutes.
+    public var asleepMinutes: Int?
+    /// Minute of day (0..<1440) the sleep record started.
+    public var bedtimeMinute: Int?
+    public var restingHR: Double?
+    public var hrv: Double?
+    /// The steps of `day` itself, once the ring has sent the whole day (`RingHistory.wholeStepDays`). Nil until then.
+    public var steps: Int?
+
+    public init(day: String, inBedMinutes: Int?, asleepMinutes: Int? = nil, bedtimeMinute: Int? = nil,
+                restingHR: Double?, hrv: Double? = nil, steps: Int? = nil) {
+        self.day = day
+        self.inBedMinutes = inBedMinutes
+        self.asleepMinutes = asleepMinutes
+        self.bedtimeMinute = bedtimeMinute
+        self.restingHR = restingHR
+        self.hrv = hrv
+        self.steps = steps
+    }
+}
+
+/// What a night is judged on.
+public enum ExperimentMeasure: String, CaseIterable, Sendable {
+    case restingHR, felt, inBed, asleep, bedtime, hrv
+
+    public var title: String {
+        switch self {
+        case .restingHR: return "Resting heart rate"
+        case .felt: return "Mornings you felt Good or Great"
+        case .inBed: return "Time in bed"
+        case .asleep: return "Time asleep"
+        case .bedtime: return "Bedtime"
+        case .hrv: return "HRV"
+        }
+    }
+
+    /// The smallest difference not called "about the same": 2 bpm, 20 minutes and 3 ms as elsewhere on the phone, and
+    /// a quarter of the mornings.
+    var floor: Int {
+        switch self {
+        case .restingHR: return TagComparison.restingHRFloor
+        case .felt: return 25
+        case .inBed, .asleep, .bedtime: return TagComparison.inBedFloor
+        case .hrv: return WeekReview.hrvFloor
+        }
+    }
+
+    /// The readings in the order the headline takes them: the first one with enough nights. The order is fixed for
+    /// each habit, so the headline is never the reading that happened to move.
+    public static func order(for habit: ExperimentHabit) -> [ExperimentMeasure] {
+        let first: [ExperimentMeasure]
+        switch habit {
+        case .tag(.alcohol), .tag(.highStress): first = [.restingHR, .felt, .inBed]
+        case .tag(.lateMeal), .tag(.workout), .tag(.restDay): first = [.restingHR, .inBed, .felt]
+        case .tag(.lateScreen): first = [.bedtime, .inBed, .felt]
+        case .steps, .bedtime, .tag: first = [.inBed, .felt, .restingHR]
+        }
+        // Bedtime is what a bedtime experiment sorts by, so it is no finding there.
+        return first + allCases.filter { !first.contains($0) && !(habit == .bedtime && $0 == .bedtime) }
+    }
+}
+
+/// How sure an answer is, by the number of nights alone.
+public enum ExperimentConfidence: String, Equatable, Sendable {
+    /// Not enough nights for an answer.
+    case early
+    /// An answer, but not enough nights for `clear`.
+    case moderate
+    /// At least 7 nights in every step, and 7 pairs of nights from the same kind of day.
+    case clear
+
+    public var label: String {
+        switch self {
+        case .early: return "Collecting nights"
+        case .moderate: return "Early answer"
+        case .clear: return "Enough nights"
+        }
+    }
+}
+
+/// A step against the first one.
+public struct ExperimentChange: Equatable, Sendable {
+    /// Signed, this step minus the first, as shown: whole minutes, bpm or ms; percentage points for `felt`.
+    public let difference: Int
+    /// The smallest difference named for these nights.
+    public let limit: Int
+    /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
+    public var direction: TagComparison.Direction
+    /// Set for a difference that reaches the limit, and always when the nights can't be compared fairly.
+    public var dayType: DayTypeCheck? = nil
+    /// Pairs of nights from the same kind of day, weekday or weekend (`DayTypeCheck`).
+    var likePairs = 0
+
+    public var named: Bool { direction == .higher || direction == .lower }
+}
+
+/// One step of an answer, as a row: "2 or more", "61 bpm", "4 bpm higher".
+public struct ExperimentStep: Equatable, Sendable {
+    public let name: String
+    /// Where the step begins or ends, "from 9,300 steps", when the name doesn't say.
+    public let detail: String?
+    public let nights: Int
+    /// The average as shown.
+    public let value: String
+    /// Against the first step; empty on the first step itself.
+    public let note: String
+    /// Nil on the first step.
+    public let change: ExperimentChange?
+    /// The step where the change begins.
+    public var begins = false
+    /// Where each night sits between the lowest and the highest of all steps, 0 to 1. Empty for how you felt.
+    public let dots: [Double]
+}
+
+/// One reading over the steps, two or three of them.
+public struct ExperimentAnswer: Equatable, Sendable {
+    public let measure: ExperimentMeasure
+    /// The first is what the others are compared with.
+    public let steps: [ExperimentStep]
+    public let sentence: String
+    /// What a named difference rests on, when nights of one kind of day are on one side alone.
+    public let basis: String?
+}
+
+/// Evaluated progress and results for one `PersonalExperiment`.
+public struct ExperimentOutcome: Equatable, Sendable {
+    public let experiment: PersonalExperiment
+    public let daysElapsed: Int
+    public let isComplete: Bool
+    /// Nights that count, without the habit (or its first step) and with it.
+    public let otherNights: Int
+    public let habitNights: Int
+    /// The habit's own reading (`ExperimentMeasure.order`), nil without enough nights.
+    public let headline: ExperimentAnswer?
+    /// Every other reading with enough nights, for "Show the numbers".
+    public let others: [ExperimentAnswer]
+    public let confidence: ExperimentConfidence
+    public let progressLine: String
+    public let summaryLine: String
+    public let detailNote: String
+
+    public func answer(_ measure: ExperimentMeasure) -> ExperimentAnswer? {
+        ([headline].compactMap { $0 } + others).first { $0.measure == measure }
+    }
+}
+
+/// How one step is worded: the row, "after a late meal" in a sentence, and, on the first step, what the others are
+/// compared with, after "than" and "as": "without one".
+struct ExperimentStepName: Equatable, Sendable {
+    var row: String
+    var detail: String? = nil
+    var phrase: String
+}
+
+/// Evaluates personal experiments over the tags, the morning check-ins and the ring's days.
+public enum ExperimentEvaluator {
+    /// Nights the first step needs, and the only other one.
+    public static let minNightsPerGroup = 4
+    /// Nights each of two further steps needs. With fewer they are put together.
+    public static let minNightsPerStep = 3
+    /// Nights for `ExperimentConfidence.clear`.
+    public static let clearNightsPerGroup = 7
+    /// Single-experiment chance allowance (matches Weekly Summary's 2x spread factor).
+    public static let noiseFactor = 2.0
+    /// Nights needed to sort the person's own days into lighter, usual and bigger ones.
+    public static let minNightsToSort = 12
+    /// The least the bigger days must be above the lighter ones: steps as in Ask Raavu, and minutes of bedtime.
+    static let stepsApart = AskRaavu.stepGap, bedtimeApart = 30
+
+    public static let caveat = "Other factors may explain part of this difference."
+    public static let chanceNote = "The more readings you look at, the more likely it is that one of them differs by chance."
+    public static let damagedNotice = "Your earlier experiments could not be read by this version of the app. "
+        + "They are kept on this iPhone, and new experiments start a new list."
+    public static let unreadableNotice = "Your experiments could not be read just now."
+    public static let saveFailedNotice = "That change could not be saved. Try again."
+
+    /// A night that counts: its length is within 3 to 16 hours, and it ended by `today`.
+    struct Night: Equatable {
+        var weekend: Bool
+        var values: [ExperimentMeasure: Double]
+
+        func reading(_ measure: ExperimentMeasure) -> DayTypeCheck.Reading? {
+            values[measure].map { DayTypeCheck.Reading(value: $0, weekend: weekend) }
+        }
+    }
+
+    struct Group {
+        var name: ExperimentStepName
+        var nights: [Night]
+    }
+
+    /// The nights sorted: `base` against `steps`, or against `all` of them together when there are too few for steps.
+    struct Sorted {
+        var base: Group
+        var all: Group
+        var steps: [Group] = []
+        /// "The more, the bigger the change."
+        var more = "The more, the bigger the change."
+        /// How a weekday or weekend night of a step is named in a `DayTypeCheck` note.
+        var side = "after"
+        /// Why there is no answer, when it isn't the number of nights on each side.
+        var missing: String?
+    }
+
+    public static func evaluate(
+        _ experiment: PersonalExperiment,
+        log: DayTagLog,
+        checkIns: MorningCheckInLog = MorningCheckInLog(),
+        days: [ExperimentDay],
+        today: String,
+        lastNightIn: Bool,
+        locale: Locale = .current
+    ) -> ExperimentOutcome {
+        let span = experiment.span ?? 0...0
+        let now = IsoDay.days(today) ?? span.lowerBound - 1
+        let complete = experiment.isOver(today: today, lastNightIn: lastNightIn)
+        let elapsed = max(0, min(now, span.upperBound) - span.lowerBound + 1)
+
+        // By the morning each night ended on; today's only once last night is in.
+        var byDay: [Int: ExperimentDay] = [:]
+        for d in days {
+            if let number = IsoDay.days(d.day), span.lowerBound...(span.upperBound + 1) ~= number { byDay[number] = d }
+        }
+        let lastMorning = min(span.upperBound + 1, lastNightIn ? now : now - 1)
+        let mornings = byDay.filter { number, d in
+            number > span.lowerBound && number <= lastMorning
+                && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true
+        }
+        let bedtimes = mornings.values.compactMap(\.bedtimeMinute).filter { (0..<1440).contains($0) }
+        let center = AskRaavu.meanClock(bedtimes)
+        var nights: [(day: Int, night: Night)] = []
+        for (number, d) in mornings.sorted(by: { $0.key < $1.key }) {
+            nights.append((number - 1, Night(weekend: StepPaceComparison.isWeekend(d.day),
+                                             values: values(d, feeling: checkIns.feeling(on: d.day), center: center))))
+        }
+
+        let sorted: Sorted
+        switch experiment.habit {
+        case .tag(let tag):
+            let tapped = nights.filter { IsoDay.iso($0.day).map(log.hasEntry) == true }
+            let with = Set(log.days(with: tag).compactMap(IsoDay.days))
+            sorted = sort(tag, with: tapped.filter { with.contains($0.day) }.map(\.night),
+                          without: tapped.filter { !with.contains($0.day) }.map(\.night))
+        case .steps:
+            sorted = sortBySteps(nights.compactMap { n in
+                byDay[n.day]?.steps.flatMap { $0 > 0 ? ($0, n.night) : nil }
+            })
+        case .bedtime:
+            sorted = sortByBedtime(nights.compactMap { n in
+                n.night.values[.bedtime].map { (WeekReview.wholeNumber($0) + (center ?? 0), n.night) }
+            })
+        }
+
+        let answers = sorted.missing != nil ? [] : ExperimentMeasure.order(for: experiment.habit).compactMap {
+            answer($0, sorted, center: center ?? 0)
+        }
+        let headline = answers.first
+        return ExperimentOutcome(
+            experiment: experiment,
+            daysElapsed: elapsed,
+            isComplete: complete,
+            otherNights: sorted.base.nights.count,
+            habitNights: sorted.all.nights.count,
+            headline: headline,
+            others: Array(answers.dropFirst()),
+            confidence: confidence(headline),
+            progressLine: progress(experiment, elapsed: elapsed, complete: complete, now: now, span: span,
+                                   sorted: sorted, locale: locale),
+            summaryLine: headline?.sentence ?? sorted.missing
+                ?? "Needs at least \(minNightsPerGroup) nights \(sorted.all.name.phrase) and \(minNightsPerGroup) \(sorted.base.name.phrase) to compare.",
+            detailNote: headline.map { [$0.basis, caveat].compactMap { $0 }.joined(separator: " ") }
+                ?? needed(experiment, sorted: sorted, complete: complete)
+        )
+    }
+
+    /// The night's readings that can be used. A night with more time asleep than in bed keeps no time asleep, as in
+    /// Ask Raavu. Bedtime is kept as minutes from the average bedtime, so that times on both sides of midnight add up.
+    static func values(_ d: ExperimentDay, feeling: MorningFeeling?, center: Int?) -> [ExperimentMeasure: Double] {
+        var out: [ExperimentMeasure: Double] = [:]
+        if let minutes = d.inBedMinutes {
+            out[.inBed] = Double(minutes)
+            if let asleep = d.asleepMinutes, asleep > 0, asleep <= minutes { out[.asleep] = Double(asleep) }
+        }
+        if let bpm = d.restingHR, bpm.isFinite, bpm > 0 { out[.restingHR] = bpm }
+        if let ms = d.hrv, ms.isFinite, ms > 0 { out[.hrv] = ms }
+        if let feeling { out[.felt] = feeling == .good || feeling == .great ? 100 : 0 }
+        if let bed = d.bedtimeMinute, (0..<1440).contains(bed), let center {
+            out[.bedtime] = Double(AskRaavu.offsets([bed], from: center)[0])
+        }
+        return out
+    }
+
+    // MARK: the steps
+
+    static func sort(_ tag: TagKind, with: [Night], without: [Night]) -> Sorted {
+        let words = tag.experimentWords
+        return Sorted(base: Group(name: .init(row: "Without", phrase: words.without), nights: without),
+                      all: Group(name: .init(row: tag.label, phrase: words.after), nights: with))
+    }
+
+    /// The person's own days in thirds by their steps. Days with the same number go to the same step.
+    static func sortBySteps(_ nights: [(value: Int, night: Night)]) -> Sorted {
+        // The cuts are rounded outwards to whole hundreds, as "up to 5,300 steps" reads better than 5,214.
+        sortByOwn(nights, apart: stepsApart, cut: 100, tooFew: "days with steps",
+                  cutText: { (Wording.steps($0) ?? "\($0)") + " steps" }) { low, high in
+            (base: .init(row: "Lighter days", detail: "up to \(low)", phrase: "after lighter ones"),
+             all: .init(row: "Other days", phrase: "after your other days"),
+             middle: .init(row: "Usual days", phrase: "after your usual days"),
+             top: .init(row: "Bigger days", detail: "from \(high)", phrase: "after your bigger days"),
+             alike: "Most of your days were too much alike to compare lighter with bigger ones.")
+        }
+    }
+
+    /// The person's own nights in thirds by bedtime, earliest first. A bedtime after midnight is over 1440 here.
+    static func sortByBedtime(_ nights: [(value: Int, night: Night)]) -> Sorted {
+        var out = sortByOwn(nights, apart: bedtimeApart, cut: 5, tooFew: "nights with a bedtime",
+                            cutText: { ClockText.minute(($0 % 1440 + 1440) % 1440) }) { low, high in
+            (base: .init(row: "Earlier", detail: "up to \(low)", phrase: "with earlier ones"),
+             all: .init(row: "Later", phrase: "with your other bedtimes"),
+             middle: .init(row: "Usual", phrase: "with your usual bedtimes"),
+             top: .init(row: "Later", detail: "from \(high)", phrase: "with your later bedtimes"),
+             alike: "Most of your bedtimes were too much alike to compare earlier with later ones.")
+        }
+        out.more = "The later, the bigger the change."
+        out.side = "with it"
+        return out
+    }
+
+    private typealias OwnNames = (base: ExperimentStepName, all: ExperimentStepName, middle: ExperimentStepName,
+                                  top: ExperimentStepName, alike: String)
+
+    private static func sortByOwn(_ nights: [(value: Int, night: Night)], apart: Int, cut: Int, tooFew: String,
+                                  cutText: (Int) -> String, names: (String, String) -> OwnNames) -> Sorted {
+        let ordered = nights.map(\.value).sorted()
+        let third = ordered.count / 3
+        guard ordered.count >= minNightsToSort else {
+            let n = names("", "")
+            return Sorted(base: Group(name: n.base, nights: []), all: Group(name: n.all, nights: nights.map(\.night)),
+                          missing: "Needs at least \(minNightsToSort) \(tooFew) in the 28 days. There are \(ordered.count).")
+        }
+        func down(_ x: Int) -> Int { Int((Double(x) / Double(cut)).rounded(.down)) * cut }
+        let low = -down(-ordered[third - 1]), high = down(ordered[ordered.count - third])
+        let n = names(cutText(low), cutText(high))
+        func part(_ keep: (Int) -> Bool) -> [Night] { nights.filter { keep($0.value) }.map(\.night) }
+        let base = nights.filter { $0.value <= low }, top = nights.filter { $0.value >= high }
+        func mean(_ side: [(value: Int, night: Night)]) -> Double { WeekReview.mean(side.map { Double($0.value) }) }
+        var out = Sorted(base: Group(name: n.base, nights: base.map(\.night)),
+                         all: Group(name: n.all, nights: part { $0 > low }))
+        guard low < high, mean(top) - mean(base) >= Double(apart) else {
+            out.missing = n.alike
+            return out
+        }
+        out.steps = [Group(name: n.middle, nights: part { $0 > low && $0 < high }),
+                     Group(name: n.top, nights: top.map(\.night))]
+        return out
+    }
+
+    // MARK: one reading
+
+    /// A reading over the steps when each has enough nights that can be compared fairly, else over the two sides, else
+    /// nil. `center` is the minute of day that bedtimes are counted from.
+    static func answer(_ measure: ExperimentMeasure, _ sorted: Sorted, center: Int) -> ExperimentAnswer? {
+        let base = sorted.base.nights.compactMap { $0.reading(measure) }
+        guard base.count >= minNightsPerGroup else { return nil }
+        func change(_ group: Group, least: Int) -> (readings: [DayTypeCheck.Reading], change: ExperimentChange)? {
+            let readings = group.nights.compactMap { $0.reading(measure) }
+            guard readings.count >= least else { return nil }
+            return (readings, compare(measure, readings, with: base, side: sorted.side))
+        }
+        let ladder = sorted.steps.compactMap { change($0, least: minNightsPerStep) }
+        var names = sorted.steps.map(\.name), found = ladder
+        if ladder.count < 2 || ladder.contains(where: { $0.change.dayType?.canCompare == false }) {
+            guard let both = change(sorted.all, least: minNightsPerGroup) else { return nil }
+            (names, found) = ([sorted.all.name], [both])
+        }
+        let every = (base + found.flatMap(\.readings)).map(\.value)
+        let low = every.min() ?? 0, width = (every.max() ?? 0) - low
+        func dots(_ readings: [DayTypeCheck.Reading]) -> [Double] {
+            measure == .felt ? [] : readings.map { width > 0 ? ($0.value - low) / width : 0.5 }
+        }
+        var steps = [ExperimentStep(name: sorted.base.name.row, detail: sorted.base.name.detail, nights: base.count, value: shown(measure, base, center: center),
+                                    note: "", change: nil, dots: dots(base))]
+        for (name, f) in zip(names, found) {
+            steps.append(ExperimentStep(name: name.row, detail: name.detail, nights: f.readings.count,
+                                        value: shown(measure, f.readings, center: center),
+                                        note: ExperimentWording.note(measure, f.change), change: f.change, dots: dots(f.readings)))
+        }
+        let story = ExperimentWording.story(measure, base: sorted.base.name, steps: Array(zip(names, found.map(\.change))),
+                                            values: steps.map(\.value), more: sorted.more)
+        if let begins = story.begins { steps[begins + 1].begins = true }
+        return ExperimentAnswer(measure: measure, steps: steps, sentence: story.sentence,
+                                basis: found.compactMap { $0.change.dayType?.basis }.last)
+    }
+
+    /// One step against the first. The averages are compared as they are and rounded only to be shown. The allowance for
+    /// chance takes the larger of the two sides' spreads, so nights that differ a lot after the habit don't pass as a finding.
+    static func compare(_ measure: ExperimentMeasure, _ step: [DayTypeCheck.Reading], with base: [DayTypeCheck.Reading],
+                        side: String = "after") -> ExperimentChange {
+        let a = WeekReview.mean(step.map(\.value)), b = WeekReview.mean(base.map(\.value))
+        let spread = max(WeekReview.sampleSD(step.map(\.value)), WeekReview.sampleSD(base.map(\.value)))
+        let noise = noiseFactor * spread * (1 / Double(step.count) + 1 / Double(base.count)).squareRoot()
+        let limit = max(measure.floor, WeekReview.wholeNumber(noise.rounded(.up)))
+        // Of the averages as shown, so that the numbers on the card add up.
+        let difference = WeekReview.wholeNumber(a.rounded()) - WeekReview.wholeNumber(b.rounded())
+        let gap = abs(a - b)
+        var out = ExperimentChange(difference: difference, limit: limit,
+                                   direction: gap < Double(measure.floor) ? .aboutTheSame : gap < Double(limit) ? .notClear
+                                       : a > b ? .higher : .lower)
+        var check = DayTypeCheck.of(difference: difference, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor)
+        check.side = side
+        out.likePairs = check.pairs
+        // A small difference is said too when like days clearly turn it round.
+        guard out.named || !check.canCompare || check.verdict == .reversed else { return out }
+        out.dayType = check
+        if check.verdict != .holds { out.direction = .notClear }
+        return out
+    }
+
+    private static func shown(_ measure: ExperimentMeasure, _ readings: [DayTypeCheck.Reading], center: Int) -> String {
+        let mean = WeekReview.wholeNumber(WeekReview.mean(readings.map(\.value)).rounded())
+        switch measure {
+        case .restingHR: return "\(mean)\(Wording.unitGap)bpm"
+        case .hrv: return "\(mean)\(Wording.unitGap)ms"
+        case .inBed, .asleep: return DashboardWording.shortDuration(mean)
+        case .bedtime: return ClockText.minute(((mean + center) % 1440 + 1440) % 1440)
+        case .felt: return "\(readings.filter { $0.value > 0 }.count) of \(readings.count)"
+        }
+    }
+
+    /// By the nights of the headline alone; a check that failed keeps it at `moderate`.
+    static func confidence(_ headline: ExperimentAnswer?) -> ExperimentConfidence {
+        guard let steps = headline?.steps else { return .early }
+        let enough = steps.allSatisfy { step in
+            step.nights >= clearNightsPerGroup
+                && step.change.map { $0.likePairs >= clearNightsPerGroup && $0.dayType?.note == nil } ?? true
+        }
+        return enough ? .clear : .moderate
+    }
+
+    // MARK: the lines around it
+
+    private static func progress(_ experiment: PersonalExperiment, elapsed: Int, complete: Bool, now: Int,
+                                 span: ClosedRange<Int>, sorted: Sorted, locale: Locale) -> String {
+        let total = sorted.base.nights.count + sorted.all.nights.count
+        let last = IsoDay.iso(span.upperBound).map { DashboardWording.shortDate($0, locale: locale) } ?? ""
+        guard experiment.habit.tag != nil else {
+            return (complete ? "The \(span.count) days to \(last)" : "Waiting for last night") + " · \(total) \(total == 1 ? "night" : "nights")"
+        }
+        let day: String
+        if complete {
+            day = "Finished \(last) · \(elapsed) \(elapsed == 1 ? "day" : "days")"
+        } else if now > span.upperBound {
+            day = "Day \(elapsed) of \(experiment.targetDays) · waiting for last night"
+        } else if now == span.upperBound {
+            day = "Day \(elapsed) of \(experiment.targetDays) · ends after tonight"
+        } else {
+            day = "Day \(elapsed) of \(experiment.targetDays)"
+        }
+        let with = sorted.all.nights.count
+        return "\(day) · \(with) \(with == 1 ? "night" : "nights") with, \(sorted.base.nights.count) without"
+    }
+
+    /// What is still missing for an answer.
+    private static func needed(_ experiment: PersonalExperiment, sorted: Sorted, complete: Bool) -> String {
+        guard experiment.habit.tag != nil else {
+            return "This looks back over what the ring recorded, so there is nothing to tag."
+        }
+        if complete { return "There were too few nights with a tag for an answer." }
+        let with = max(0, minNightsPerGroup - sorted.all.nights.count)
+        let without = max(0, minNightsPerGroup - sorted.base.nights.count)
+        let parts = [with > 0 ? "\(with) more with it" : nil, without > 0 ? "\(without) more without" : nil].compactMap { $0 }
+        return "Still needed: \(parts.joined(separator: " and ")). A day without it counts once you tap any other tag, or "
+            + "\(DayTagLog.nothingLabel), on Today."
+    }
+}
+
+extension TagKind {
+    /// "after a late meal", and what it is compared with: "without one".
+    var experimentWords: (after: String, without: String) {
+        switch self {
+        case .lateMeal: return ("after a late meal", "without one")
+        case .lateCaffeine: return ("after late caffeine", "without it")
+        case .alcohol: return ("after alcohol", "without it")
+        case .workout: return ("after a workout", "without one")
+        case .morningWalk: return ("after a morning walk", "without one")
+        case .magnesium: return ("after magnesium", "without it")
+        case .coldShower: return ("after a cold shower", "without one")
+        case .travel: return ("after travel", "without it")
+        case .highStress: return ("after high stress", "without it")
+        case .restDay: return ("after a rest day", "without one")
+        case .lateScreen: return ("after late screen time", "without it")
+        }
+    }
+}
+
+/// The sentences and notes of an answer.
+enum ExperimentWording {
+    /// "25 min", "1 h 05 m".
+    static func minutes(_ n: Int) -> String {
+        n < 60 ? "\(n)\(Wording.unitGap)min" : DashboardWording.shortDuration(n)
+    }
+
+    private static func amount(_ measure: ExperimentMeasure, _ difference: Int) -> String {
+        let n = abs(difference), up = difference > 0
+        switch measure {
+        case .restingHR: return "\(n)\(Wording.unitGap)bpm \(up ? "higher" : "lower")"
+        case .hrv: return "\(n)\(Wording.unitGap)ms \(up ? "higher" : "lower")"
+        case .inBed: return "\(minutes(n)) \(up ? "longer" : "shorter")"
+        case .asleep: return "\(minutes(n)) \(up ? "more" : "less")"
+        case .bedtime: return "\(minutes(n)) \(up ? "later" : "earlier")"
+        case .felt: return up ? "more often" : "less often"
+        }
+    }
+
+    /// The note of a row.
+    static func note(_ measure: ExperimentMeasure, _ change: ExperimentChange) -> String {
+        switch change.direction {
+        case .aboutTheSame: return "about the same"
+        case .notClear: return "no clear change"
+        case .higher, .lower: return amount(measure, change.difference)
+        }
+    }
+
+    /// What the reading does by `difference`; `again` when the sentence before named it.
+    private static func does(_ measure: ExperimentMeasure, _ difference: Int, again: Bool = false) -> String {
+        let much = amount(measure, difference)
+        switch measure {
+        case .restingHR: return (again ? "it" : "your resting heart rate") + " runs \(much)"
+        case .hrv: return (again ? "it" : "your HRV") + " runs \(much)"
+        case .inBed: return (again ? "they" : "your nights") + " run \(much)"
+        case .asleep: return "you sleep \(much)"
+        case .bedtime: return "you go to bed \(much)"
+        case .felt: return "you feel Good or Great \(much)"
+        }
+    }
+
+    /// Up to the word "as".
+    private static func same(_ measure: ExperimentMeasure) -> String {
+        switch measure {
+        case .restingHR: return "your resting heart rate is about the same"
+        case .hrv: return "your HRV is about the same"
+        case .inBed: return "your nights are about as long"
+        case .asleep: return "you sleep about as long"
+        case .bedtime: return "you go to bed at about the same time"
+        case .felt: return "you feel Good or Great about as often"
+        }
+    }
+
+    private static func thing(_ measure: ExperimentMeasure) -> String {
+        switch measure {
+        case .restingHR: return "your resting heart rate"
+        case .hrv: return "your HRV"
+        case .inBed: return "the length of your nights"
+        case .asleep: return "your time asleep"
+        case .bedtime: return "your bedtime"
+        case .felt: return "how you feel in the morning"
+        }
+    }
+
+    private static func start(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+
+    /// The one sentence of an answer, and the step where the change begins (0 is the first after the base), nil when
+    /// nothing is named or the steps don't line up.
+    static func story(_ measure: ExperimentMeasure, base: ExperimentStepName, steps: [(name: ExperimentStepName, change: ExperimentChange)],
+                      values: [String], more: String) -> (sentence: String, begins: Int?) {
+        guard let last = steps.last else { return ("", nil) }
+        guard steps.count == 2 else { return two(measure, base: base, step: last, values: values) }
+        let (a, b) = (steps[0], last)
+        let zigzag = "The steps don't line up, so this is no clear answer."
+        let unclear = "there is no clear change in \(thing(measure))"
+        if !a.change.named, !b.change.named {
+            if a.change.direction == .aboutTheSame, b.change.direction == .aboutTheSame {
+                return ("\(start(a.name.phrase)) and \(b.name.phrase), \(same(measure)) as \(base.phrase).", nil)
+            }
+            return ("\(start(a.name.phrase)) and \(b.name.phrase), \(unclear) against nights \(base.phrase).", nil)
+        }
+        guard a.change.named else {
+            if a.change.direction == .aboutTheSame {
+                return ("\(start(a.name.phrase)), \(same(measure)) as \(base.phrase). "
+                        + "\(start(b.name.phrase)), \(does(measure, b.change.difference, again: true)).", 1)
+            }
+            return ("\(start(a.name.phrase)), \(unclear). \(start(b.name.phrase)), "
+                    + "\(does(measure, b.change.difference, again: measure == .restingHR || measure == .hrv)) than \(base.phrase).", 1)
+        }
+        let first = "\(start(a.name.phrase)), \(does(measure, a.change.difference)) than \(base.phrase)"
+        guard b.change.named else {
+            return ("\(first), but \(b.name.phrase) there is no clear change. \(zigzag)", nil)
+        }
+        if a.change.direction != b.change.direction {
+            return ("\(first), but \(b.name.phrase) \(amount(measure, b.change.difference)). \(zigzag)", nil)
+        }
+        let further = abs(b.change.difference) - abs(a.change.difference)
+        if further <= -measure.floor {
+            return ("\(first), but \(b.name.phrase) the difference is smaller. \(zigzag)", nil)
+        }
+        if further >= measure.floor {
+            let much = (measure == .felt ? "even " : "") + amount(measure, b.change.difference)
+            return ("\(first), and \(b.name.phrase) \(much). \(more)", 0)
+        }
+        return ("\(first). \(start(b.name.phrase)), the change is about as big.", 0)
+    }
+
+    private static func two(_ measure: ExperimentMeasure, base: ExperimentStepName, step: (name: ExperimentStepName, change: ExperimentChange),
+                            values: [String]) -> (sentence: String, begins: Int?) {
+        let after = start(step.name.phrase)
+        switch step.change.direction {
+        case .higher, .lower:
+            return ("\(after), \(does(measure, step.change.difference)) than \(base.phrase).", 0)
+        case .aboutTheSame:
+            return ("\(after), \(same(measure)) as \(base.phrase).", nil)
+        case .notClear:
+            guard let note = step.change.dayType?.note else {
+                return ("\(after), \(does(measure, step.change.difference)) than \(base.phrase), but your nights differ by that much anyway.", nil)
+            }
+            let what = measure == .felt ? "You felt Good or Great on" : "\(measure.title) averaged"
+            return ("\(what) \(values[1]) \(measure == .felt ? "mornings " : "")\(step.name.phrase) and \(values[0]) \(base.phrase). \(note)", nil)
+        }
+    }
+}

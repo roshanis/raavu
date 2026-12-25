@@ -37,6 +37,8 @@ public struct DayTypeCheck: Equatable, Sendable {
     public var verdict: Verdict
     var weekdays: Nights
     var weekends: Nights
+    /// How the nights on the tagged side are named: "3 weekday nights after and 19 others".
+    var side = "after"
     /// Pairs of like nights over both kinds of day.
     var pairs: Int { weekdays.pairs + weekends.pairs }
 
@@ -91,7 +93,7 @@ public struct DayTypeCheck: Equatable, Sendable {
     /// "1 weekday night after and 19 others".
     private var counts: String {
         [(weekdays, "weekday"), (weekends, "weekend")].filter { verdict == .tooFew ? $0.0.meet : $0.0.pairs > 0 }.map { nights, kind in
-            "\(nights.tagged) \(kind) \(nights.tagged == 1 ? "night" : "nights") after and "
+            "\(nights.tagged) \(kind) \(nights.tagged == 1 ? "night" : "nights") \(side) and "
                 + "\(nights.other) \(nights.other == 1 ? "other" : "others")"
         }.joined(separator: ", ")
     }

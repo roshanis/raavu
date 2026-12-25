@@ -252,6 +252,8 @@ for look in light dark; do
   shot "08a4-trends-scores-low-$look" trends-scores-low  # Activity 80, 5, 70, today 1: the hollow dot inside the row
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
+  shot "08h-trends-experiments-$look" trends-experiments   # a running experiment, and a finished one in three steps
+  shot "08h2-trends-experiments-numbers-$look" trends-experiments-numbers   # the finished one with "Show the numbers" open
   shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
   shot "08g-dream-diary-$look" dream-diary   # the dream diary with two made-up dreams, opened from its card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
@@ -260,6 +262,7 @@ for look in light dark; do
   shot "08e-trends-30-largest-$look" trends-30
   shot "08e2-trends-scores-largest-$look" trends-scores
   shot "08e4-tree-ring-largest-$look" tree-ring
+  shot "08h3-trends-experiments-largest-$look" trends-experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)

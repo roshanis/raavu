@@ -622,6 +622,16 @@ actor PhoneRingStore {
         }
     }
 
+    /// The days from `first` to `last` for Personal experiments that began before the trend days, those with data.
+    /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The card asks for a month at a time.
+    func experimentDays(from first: RingDay, through last: RingDay) throws -> [ExperimentDay] {
+        guard !syncing else { throw StoreError.busy }
+        let whole = Set(try history.wholeStepDays(from: first, through: last))
+        return try history.dashboardDays(through: last, count: last.days(since: first) + 1).map {
+            ExperimentDay(TrendDay($0), wholeSteps: whole.contains($0.date))
+        }
+    }
+
     /// The nights "Before you go to bed" looks back on: up to `NightPreview.historyDays`, oldest first, without those
     /// under 3 or over 16 hours, as everywhere in Raavu. Read when its page opens, not kept. Refused (`busy`) while a sync runs.
     func previewNights(now: Date) throws -> [PreviewNight] {

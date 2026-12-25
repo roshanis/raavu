@@ -2,112 +2,98 @@ import Foundation
 import XCTest
 @testable import RingDiaryCore
 
+/// The list of experiments: starting, ending, the days they cover, and experiments.json. Its answers are in
+/// ExperimentResultsTests.
 final class PersonalExperimentsTests: XCTestCase {
-    private func makeDay(_ offset: Int) -> String {
-        // 2026-10-01 is day 0
-        let base = IsoDay.days("2026-10-01")!
-        return IsoDay.iso(base + offset)!
-    }
+    private func day(_ offset: Int) -> String { IsoDay.iso(IsoDay.days("2026-10-01")! + offset)! }
 
-    func testLateMealExperimentFindsClearDifferenceOver28Nights() {
-        let start = makeDay(0)
-        let exp = PersonalExperiment(tag: .lateMeal, startDay: start, targetDays: 28)
-
-        var days: [String: [String]] = [:]
-        var nights: [TagComparison.Night] = []
-        // 12 nights with lateMeal (~415 min, RHR 61), 16 nights without (~460 min, RHR 57)
-        for i in 0..<28 {
-            let day = makeDay(i)
-            let wakeDay = makeDay(i + 1)
-            let isLate = i < 12
-            days[day] = isLate ? [TagKind.lateMeal.rawValue] : [DayTagLog.nothing]
-            let jitter = (i % 3) - 1 // -1, 0, +1 -> small natural spread
-            let mins = (isLate ? 415 : 460) + jitter * 5
-            let rhr = Double(isLate ? 61 : 57) + Double(jitter) * 0.5
-            nights.append(TagComparison.Night(day: wakeDay, inBedMinutes: mins, restingHR: rhr))
+    func testEveryTagStepsAndBedtimeCanBeTested() {
+        XCTAssertEqual(ExperimentHabit.all.count, TagKind.allCases.count + 2)
+        XCTAssertEqual(Set(ExperimentHabit.all.map(\.key)).count, ExperimentHabit.all.count)
+        for habit in ExperimentHabit.all {
+            XCTAssertEqual(ExperimentHabit(key: habit.key), habit)
+            XCTAssertFalse(habit.symbol.isEmpty)
         }
-
-        let outcome = ExperimentEvaluator.evaluate(
-            exp,
-            log: DayTagLog(days: days),
-            nights: nights,
-            today: makeDay(28),
-            lastNightIn: true
-        )
-        XCTAssertTrue(outcome.isComplete)
-        XCTAssertEqual(outcome.daysElapsed, 28)
-        XCTAssertEqual(outcome.taggedNights, 12)
-        XCTAssertEqual(outcome.otherNights, 16)
-        XCTAssertEqual(outcome.confidence, .clear)
-        XCTAssertEqual(outcome.inBed?.direction, .lower)
-        XCTAssertEqual(outcome.inBed?.difference, -45)
-        XCTAssertEqual(outcome.restingHR?.direction, .higher)
-        XCTAssertEqual(outcome.restingHR?.difference, 4)
-        XCTAssertTrue(outcome.summaryLine.contains("Over 28 nights"), outcome.summaryLine)
-        XCTAssertTrue(outcome.summaryLine.contains("less time in bed"), outcome.summaryLine)
-        XCTAssertTrue(outcome.detailNote.contains("Resting heart rate averaged 4 bpm higher"), outcome.detailNote)
-        XCTAssertTrue(outcome.detailNote.contains(ExperimentEvaluator.caveat), outcome.detailNote)
-        XCTAssertFalse(outcome.summaryLine.contains("\u{2014}"))
-        XCTAssertFalse(outcome.detailNote.contains("\u{2014}"))
+        // Ids of 0.7.0's files.
+        XCTAssertEqual(ExperimentHabit(key: "late_meal"), .tag(.lateMeal))
+        XCTAssertNil(ExperimentHabit(key: "something_newer"))
     }
 
-    func testEarlyExperimentRequestsMoreNightsAndRespectsLastNightIn() {
-        let start = makeDay(0)
-        let exp = PersonalExperiment(tag: .morningWalk, startDay: start, targetDays: 14)
+    func testATagExperimentStartsTodayForFourWeeks() throws {
+        var log = ExperimentLog()
+        let started = try XCTUnwrap(log.start(.tag(.alcohol), today: day(0)))
+        XCTAssertEqual([started.startDay, "\(started.targetDays)", started.id], [day(0), "28", "alcohol-2026-10-01"])
+        XCTAssertNil(log.start(.tag(.alcohol), today: "not a day"))
+        XCTAssertEqual(log.experiments.count, 1)
+    }
 
-        var days: [String: [String]] = [:]
-        var nights: [TagComparison.Night] = []
-        for i in 0..<8 {
-            let day = makeDay(i)
-            let wakeDay = makeDay(i + 1)
-            days[day] = i < 4 ? [TagKind.morningWalk.rawValue] : [DayTagLog.nothing]
-            nights.append(TagComparison.Night(day: wakeDay, inBedMinutes: 450, restingHR: 56))
+    /// The first day of the new run was in both runs before.
+    func testStartingAgainEndsTheRunningOneTheDayBefore() {
+        var log = ExperimentLog()
+        log.start(.tag(.alcohol), today: day(0), targetDays: 14)
+        log.start(.tag(.lateMeal), today: day(0), targetDays: 14)
+        log.start(.tag(.alcohol), today: day(5), targetDays: 14)
+        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, nil, day(4)])
+        // Twice on one day: nothing to end earlier than its own first day.
+        log.start(.tag(.alcohol), today: day(5), targetDays: 14)
+        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, day(5), nil, day(4)])
+        XCTAssertEqual(Set(log.experiments.map(\.id)).count, 4)
+        XCTAssertEqual(log.experiments.map { $0.isRunning(today: day(5)) }, [true, false, true, false])
+        // Finished and started again on one day: that day is the new one's.
+        log.finish(id: log.experiments[0].id, on: day(8))
+        log.start(.tag(.alcohol), today: day(8), targetDays: 14)
+        XCTAssertEqual(log.experiments.map(\.endedDay).prefix(2), [nil, day(7)])
+        // One that ran to its end keeps its days.
+        log.start(.tag(.lateMeal), today: day(40), targetDays: 14)
+        XCTAssertNil(log.experiments.first { $0.id == "late_meal-2026-10-01" }?.endedDay)
+    }
+
+    /// Steps and bedtime are read by the ring, so the answer is there at once.
+    func testStepsLookBackOverTheLastFourWeeks() throws {
+        var log = ExperimentLog()
+        let first = try XCTUnwrap(log.start(.steps, today: day(30), targetDays: 14))
+        XCTAssertEqual([first.startDay, "\(first.targetDays)"], [day(2), "28"])
+        XCTAssertTrue(first.isOver(today: day(30), lastNightIn: true))
+        XCTAssertFalse(first.isOver(today: day(30), lastNightIn: false), "its last night is last night")
+        XCTAssertEqual(log.start(.steps, today: day(30)), first)
+        log.start(.steps, today: day(35))
+        log.start(.bedtime, today: day(35))
+        XCTAssertEqual(log.experiments.count, 3)
+        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, nil, nil], "looking again changes no earlier one")
+    }
+
+    /// 0.7.0 said "Finished" on the morning of the last day, before that day and its night.
+    func testItIsOverOnceItsLastNightIsIn() {
+        let planned = PersonalExperiment(habit: .tag(.alcohol), startDay: day(0), targetDays: 14)
+        var stopped = planned
+        stopped.endedDay = day(5)
+        for (e, last) in [(planned, 13), (stopped, 5)] {
+            XCTAssertFalse(e.isOver(today: day(last), lastNightIn: true))
+            XCTAssertFalse(e.isOver(today: day(last + 1), lastNightIn: false))
+            XCTAssertTrue(e.isOver(today: day(last + 1), lastNightIn: true))
+            XCTAssertTrue(e.isOver(today: day(last + 2), lastNightIn: false), "a night without the ring")
         }
-        // On day 8 (today), if lastNightIn is false, the night waking on day 8 (paired with day 7) does not count yet!
-        let beforePull = ExperimentEvaluator.evaluate(
-            exp,
-            log: DayTagLog(days: days),
-            nights: nights,
-            today: makeDay(8),
-            lastNightIn: false
-        )
-        XCTAssertEqual(beforePull.taggedNights, 4)
-        XCTAssertEqual(beforePull.otherNights, 3)
-        XCTAssertEqual(beforePull.confidence, .early)
-        XCTAssertNil(beforePull.inBed)
-        XCTAssertFalse(beforePull.isComplete)
-
-        let afterPull = ExperimentEvaluator.evaluate(
-            exp,
-            log: DayTagLog(days: days),
-            nights: nights,
-            today: makeDay(8),
-            lastNightIn: true
-        )
-        XCTAssertEqual(afterPull.taggedNights, 4)
-        XCTAssertEqual(afterPull.otherNights, 4)
-        XCTAssertEqual(afterPull.confidence, .moderate)
-        // Only 2 pairs of nights are from the same kind of day (DayTypeCheckTests).
-        XCTAssertEqual(afterPull.inBed?.dayType?.verdict, .tooFew)
     }
 
-    func testExperimentIgnoresNightsOutsideWindowAndInvalidLengths() {
-        let exp = PersonalExperiment(tag: .alcohol, startDay: makeDay(10), targetDays: 14)
-        let log = DayTagLog(days: [
-            makeDay(5): [TagKind.alcohol.rawValue],     // before startDay -> ignored
-            makeDay(10): [TagKind.alcohol.rawValue],    // valid
-            makeDay(11): [TagKind.alcohol.rawValue],    // short nap (120m) -> ignored
-            makeDay(12): [DayTagLog.nothing],           // valid
-        ])
-        let nights = [
-            TagComparison.Night(day: makeDay(6), inBedMinutes: 420, restingHR: 60),
-            TagComparison.Night(day: makeDay(11), inBedMinutes: 420, restingHR: 60),
-            TagComparison.Night(day: makeDay(12), inBedMinutes: 120, restingHR: 60),
-            TagComparison.Night(day: makeDay(13), inBedMinutes: 450, restingHR: 55),
-        ]
-        let out = ExperimentEvaluator.evaluate(exp, log: log, nights: nights, today: makeDay(15), lastNightIn: true)
-        XCTAssertEqual(out.taggedNights, 1)
-        XCTAssertEqual(out.otherNights, 1)
+    func testOlderDaysCoverEveryNightOnceAndAMonthAtMost() {
+        let base = IsoDay.days(day(0))!
+        // `before` is the oldest trend day: 29 days before today.
+        func ranges(_ e: [PersonalExperiment], before: Int) -> [ClosedRange<Int>] {
+            ExperimentLog(experiments: e).olderDays(today: day(before + 29)).map { IsoDay.days($0.first)! - base...IsoDay.days($0.last)! - base }
+        }
+        let a = PersonalExperiment(habit: .tag(.alcohol), startDay: day(0), targetDays: 14)
+        let b = PersonalExperiment(habit: .tag(.workout), startDay: day(10), targetDays: 60)
+        let inside = PersonalExperiment(habit: .tag(.lateMeal), startDay: day(20), targetDays: 14)
+        let new = PersonalExperiment(habit: .tag(.travel), startDay: day(95), targetDays: 28)
+        XCTAssertEqual(ranges([new, inside, b, a], before: 90), [0...14, 15...44, 45...70])
+        XCTAssertEqual(ranges([new, inside, b, a], before: 50), [0...14, 15...44, 45...49])
+        XCTAssertEqual(ranges([new], before: 90), [])
+        XCTAssertEqual(ranges([], before: 90), [])
+        XCTAssertEqual(ranges([a], before: 0), [])
+
+        let read = ExperimentLog(experiments: [a, inside]).olderDays(today: day(119))
+        XCTAssertEqual([a, b, inside, new].map { ExperimentLog.isRead($0, today: day(119), read: read) }, [true, false, true, true])
+        XCTAssertEqual([a, new].map { ExperimentLog.isRead($0, today: day(119), read: []) }, [false, true])
     }
 
     func testExperimentFileRoundTripAndDamagedPreservation() throws {
@@ -119,15 +105,16 @@ final class PersonalExperimentsTests: XCTestCase {
         XCTAssertEqual(ExperimentFile.read(file), .none)
 
         var log = ExperimentLog()
-        let started = log.start(tag: .lateCaffeine, startDay: "2026-11-01", targetDays: 14)
+        let started = try XCTUnwrap(log.start(.tag(.lateCaffeine), today: "2026-11-01", targetDays: 14))
         XCTAssertEqual(log.experiments.count, 1)
 
         try ExperimentFile.save(log, to: file, was: .none)
         let loaded = ExperimentFile.read(file)
         XCTAssertEqual(loaded, .log(log))
 
-        // Finish and save again
+        // Finish, look back and save again
         log.finish(id: started.id, on: "2026-11-10")
+        log.start(.bedtime, today: "2026-11-11")
         try ExperimentFile.save(log, to: file, was: loaded)
         XCTAssertEqual(ExperimentFile.read(file), .log(log))
 
@@ -145,20 +132,17 @@ final class PersonalExperimentsTests: XCTestCase {
         }
     }
 
-    func testAllTemplatesAndWordingContainNoMedicalWordsOrEmDashes() {
-        let forbidden = ["diagnos", "disease", "illness", "treat", "symptom", "medical", "doctor", "accura", "\u{2014}"]
-        for t in ExperimentTemplate.curated {
-            let joined = (t.title + " " + t.prompt).lowercased()
-            for word in forbidden {
-                XCTAssertFalse(joined.contains(word), "\(t.title) contained \(word)")
-            }
-        }
-        let notices = [ExperimentEvaluator.caveat, ExperimentEvaluator.damagedNotice,
-                       ExperimentEvaluator.unreadableNotice, ExperimentEvaluator.saveFailedNotice]
-        for line in notices {
-            for word in forbidden {
-                XCTAssertFalse(line.lowercased().contains(word), "\(line) contained \(word)")
-            }
-        }
+    /// The bytes 0.7.0 wrote, and what 0.7.0 makes of ours: it reads schema 1 only, and drops a tag it doesn't know.
+    func testFilesGoBothWaysBetweenThisVersionAnd070() throws {
+        let old = Data(#"{"experiments":[{"ended_day":"2026-11-20","id":"alcohol-2026-11-07","start_day":"2026-11-07","tag":"alcohol","target_days":14,"title":"Alcohol & overnight recovery"}],"kind":"ring-diary-experiments","schema":1}"#.utf8)
+        let log = try XCTUnwrap(ExperimentFile.decode(old))
+        XCTAssertEqual(log.experiments, [PersonalExperiment(habit: .tag(.alcohol), startDay: "2026-11-07", targetDays: 14, endedDay: "2026-11-20")])
+        XCTAssertEqual(ExperimentFile.encode(log), old, "tags alone stay readable for 0.7.0, byte for byte")
+
+        var more = log
+        more.start(.steps, today: "2026-12-20")
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: ExperimentFile.encode(more)) as? [String: Any])
+        XCTAssertEqual(object["schema"] as? Int, 2, "0.7.0 keeps this file aside whole instead of dropping the steps")
+        XCTAssertNil(ExperimentFile.decode(Data(#"{"experiments":[],"kind":"ring-diary-experiments","schema":3}"#.utf8)))
     }
 }

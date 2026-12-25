@@ -503,7 +503,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - **Scrolled header:** on every tab ScrollView, add `.toolbarBackground(Surface.page, for: .navigationBar)` and
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
-- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
+- Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) `trends-experiments` (Personal experiments), `trends-experiments-numbers` (with "Show the numbers" open) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
   (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page)
   and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.

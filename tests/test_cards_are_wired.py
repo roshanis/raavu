@@ -5,18 +5,51 @@ from test_folded_cards import APP, CORE, _body, _code
 
 TRENDS = _code(APP / "TrendsScreen.swift")
 TODAY = _code(APP / "TodayView.swift")
+EXPERIMENTS = _code(APP / "ExperimentsCard.swift")
 
 
 def test_personal_experiments_are_on_trends_and_kept():
-    assert "PersonalExperimentsCard(" in TRENDS
-    store = _body(TRENDS, "enum ExperimentStore")
+    assert "PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index," in TRENDS
+    store = _body(EXPERIMENTS, "enum ExperimentStore")
     assert "RingFolder.file(ExperimentFile.name)" in store and "ExperimentFile.read(" in store
-    assert "contents = ExperimentStore.read()" in TRENDS
-    assert re.search(r"try ExperimentFile\.save\(\w+, to: try ExperimentStore\.url\(\), was: was\)", TRENDS)
+    assert "contents = ExperimentStore.read()" in EXPERIMENTS
+    # Never in sample mode, whose experiments are made up.
+    assert re.search(r"if !sample \{ try ExperimentFile\.save\(\w+, to: try ExperimentStore\.url\(\), was: was\) \}", EXPERIMENTS)
+    assert EXPERIMENTS.count("ExperimentFile.save(") == 1
+    load = _body(EXPERIMENTS, "private func load()")
+    assert load.index("guard !sample else {") < load.index("ExperimentStore.read()")
     # Every result ends with this, word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
-    assert f'caveat = "{caveat}"' in _code(CORE / "PersonalExperiments.swift")
+    assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")
     assert caveat in (APP.parents[2] / "docs/SCORES.md").read_text()
+
+
+def test_an_experiment_reads_its_own_days_and_lets_a_sync_go_first():
+    """The trend days are the last 30 only: an experiment that began before them reads the ring's history."""
+    read = _body(EXPERIMENTS, "private func readOlder()")
+    assert "contents?.shownLog?.olderDays(today: index.today)" in EXPERIMENTS
+    assert "try await store.experimentDays(from: first, through: last)" in read
+    assert "catch PhoneRingStore.StoreError.busy" in read
+    assert "syncing: ring.isSyncing" in EXPERIMENTS and "version: ring.phoneDataVersion" in EXPERIMENTS, "read again after a sync"
+    # Without its days an experiment has no answer: the card says so instead of counting the nights it has.
+    row = _body(EXPERIMENTS, "private func experimentRow(")
+    assert row.index("ExperimentLog.isRead(exp, today: index.today, read: olderRead)") < row.index("ExperimentEvaluator.evaluate(")
+    store = _body(_code(APP / "PhoneRingStore.swift"), "func experimentDays(")
+    assert "guard !syncing else { throw StoreError.busy }" in store
+    assert "whole.contains($0.date)" in store, "a day's steps count once the ring has sent them all"
+
+
+def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
+    row = _body(EXPERIMENTS, "private func experimentRow(")
+    assert "outcome.others" in row and row.count("ExperimentAnswerRows(") == 1
+    numbers = _body(EXPERIMENTS, "private func numbers(")
+    assert "ForEach([headline] + others" in numbers and "ExperimentEvaluator.chanceNote" in numbers
+    # Never by colour alone (promise V2): the step where the change begins has a border and bold text.
+    rows = _body(EXPERIMENTS, "struct ExperimentAnswerRows")
+    assert "lineWidth: step.begins ? 1.5 : 1" in rows and "step.begins ? .semibold : .regular" in rows
+    for screen in ("trends-experiments", "trends-experiments-numbers"):
+        assert f'"{screen}"' in TODAY, screen
+        assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
 
 
 def test_weekend_sleep_and_coverage_are_on_trends():

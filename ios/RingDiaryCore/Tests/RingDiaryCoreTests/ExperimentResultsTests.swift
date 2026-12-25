@@ -1,0 +1,387 @@
+import Foundation
+import XCTest
+@testable import RingDiaryCore
+
+/// What an experiment answers. All nights are made up.
+final class ExperimentResultsTests: XCTestCase {
+    private typealias Night = ExperimentEvaluator.Night
+    private typealias Group = ExperimentEvaluator.Group
+    /// 28 days from a Monday, so the nights end on 20 weekdays and 8 weekend days.
+    private let first = IsoDay.days("2026-11-02")!
+
+    private func day(_ offset: Int) -> String { IsoDay.iso(first + offset)! }
+    private func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{a0}", with: " ") }
+
+    /// An experiment over 28 days on `tag`, tapped on the days `with` says, each night as `night` says.
+    private func run(_ habit: ExperimentHabit, days: Int = 28, checkIns: MorningCheckInLog = MorningCheckInLog(),
+                     with: (Int) -> Bool = { $0 % 2 == 0 }, today: Int? = nil, lastNightIn: Bool = true,
+                     night: (Int) -> ExperimentDay) -> ExperimentOutcome {
+        var log = DayTagLog(), read: [ExperimentDay] = []
+        for d in 0...days { read.append(night(d)) }
+        if let tag = habit.tag {
+            for d in 0..<days { if with(d) { log.toggle(tag, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+        }
+        return ExperimentEvaluator.evaluate(PersonalExperiment(habit: habit, startDay: day(0), targetDays: days), log: log,
+                                            checkIns: checkIns, days: read, today: day(today ?? days),
+                                            lastNightIn: lastNightIn, locale: Locale(identifier: "en_GB"))
+    }
+
+    /// The night that ended on day `d`.
+    private func night(_ d: Int, _ minutes: Int = 450, asleep: Int? = nil, bed: Int? = 23 * 60, bpm: Double? = 57,
+                       hrv: Double? = 45, steps: Int? = nil) -> ExperimentDay {
+        ExperimentDay(day: day(d), inBedMinutes: minutes, asleepMinutes: asleep, bedtimeMinute: bed, restingHR: bpm, hrv: hrv, steps: steps)
+    }
+
+    /// Nights with one reading each, a mix of weekdays and weekends.
+    private func nights(_ values: [Double], _ measure: ExperimentMeasure = .restingHR, weekend: ((Int) -> Bool)? = nil) -> [Night] {
+        values.enumerated().map { Night(weekend: weekend?($0.offset) ?? false, values: [measure: $0.element]) }
+    }
+
+    /// None, 1 drink, 2 or more.
+    private func drinks(_ none: [Night], _ one: [Night], _ two: [Night], more: String = "The more, the bigger the change.") -> ExperimentEvaluator.Sorted {
+        .init(base: Group(name: .init(row: "None", phrase: "after no drinks"), nights: none),
+              all: Group(name: .init(row: "Any", phrase: "after a drink or more"), nights: one + two),
+              steps: [Group(name: .init(row: "1", phrase: "after 1 drink"), nights: one),
+                      Group(name: .init(row: "2 or more", phrase: "after 2 or more"), nights: two)], more: more)
+    }
+
+    private func answer(_ none: [Double], _ one: [Double], _ two: [Double], _ measure: ExperimentMeasure = .restingHR) throws -> ExperimentAnswer {
+        try XCTUnwrap(ExperimentEvaluator.answer(measure, drinks(nights(none, measure), nights(one, measure), nights(two, measure)), center: 0))
+    }
+
+    private func around(_ mean: Double, _ n: Int, by jitter: Double = 0.5) -> [Double] {
+        (0..<n).map { mean + (n % 2 == 1 && $0 == n - 1 ? 0 : $0 % 2 == 0 ? jitter : -jitter) }
+    }
+
+    // MARK: the ladder
+
+    func testItSaysWhereTheChangeBegins() throws {
+        let a = try answer(around(56, 8), around(56, 6), around(61, 6))
+        XCTAssertEqual(plain(a.sentence), "After 1 drink, your resting heart rate is about the same as after no drinks. After 2 or more, it runs 5 bpm higher.")
+        XCTAssertEqual(a.steps.map(\.name), ["None", "1", "2 or more"])
+        XCTAssertEqual(a.steps.map { plain($0.value) }, ["56 bpm", "56 bpm", "61 bpm"])
+        XCTAssertEqual(a.steps.map { plain($0.note) }, ["", "about the same", "5 bpm higher"])
+        XCTAssertEqual(a.steps.map(\.begins), [false, false, true])
+        XCTAssertEqual(a.steps.map(\.nights), [8, 6, 6])
+        XCTAssertEqual(a.steps.map(\.dots.count), [8, 6, 6])
+        XCTAssertTrue(a.steps.flatMap(\.dots).allSatisfy { (0...1).contains($0) })
+    }
+
+    func testMoreDoesMoreOnlyWhenTheStepsLineUp() throws {
+        for (one, two, sentence, begins) in [
+            (59.0, 62.0, "After 1 drink, your resting heart rate runs 3 bpm higher than after no drinks, and after 2 or more 6 bpm higher. The more, the bigger the change.", 1),
+            (61, 62, "After 1 drink, your resting heart rate runs 5 bpm higher than after no drinks. After 2 or more, the change is about as big.", 1),
+            (56, 56, "After 1 drink and after 2 or more, your resting heart rate is about the same as after no drinks.", nil),
+            (62, 59, "After 1 drink, your resting heart rate runs 6 bpm higher than after no drinks, but after 2 or more the difference is smaller. The steps don't line up, so this is no clear answer.", nil),
+            (61, 56, "After 1 drink, your resting heart rate runs 5 bpm higher than after no drinks, but after 2 or more there is no clear change. The steps don't line up, so this is no clear answer.", nil),
+            (61, 51, "After 1 drink, your resting heart rate runs 5 bpm higher than after no drinks, but after 2 or more 5 bpm lower. The steps don't line up, so this is no clear answer.", nil),
+        ] as [(Double, Double, String, Int?)] {
+            let a = try answer(around(56, 8), around(one, 6), around(two, 6))
+            XCTAssertEqual(plain(a.sentence), sentence)
+            XCTAssertEqual(a.steps.firstIndex { $0.begins }, begins, sentence)
+        }
+    }
+
+    /// Nights that differ a lot say nothing about a step.
+    func testAStepThatVariesTooMuchIsNoClearChange() throws {
+        let a = try answer(around(56, 8), [50, 68, 52, 66], around(62, 6))
+        XCTAssertEqual(plain(a.sentence), "After 1 drink, there is no clear change in your resting heart rate. After 2 or more, it runs 6 bpm higher than after no drinks.")
+        XCTAssertEqual(a.steps[1].note, "no clear change")
+        let none = try answer(around(56, 8), [50, 68, 52, 66], around(56, 6))
+        XCTAssertEqual(none.sentence, "After 1 drink and after 2 or more, there is no clear change in your resting heart rate against nights after no drinks.")
+    }
+
+    func testEveryReadingHasItsOwnWords() throws {
+        for (measure, none, one, two, sentence) in [
+            (.inBed, 440, 441, 415, "After 1 drink, your nights are about as long as after no drinks. After 2 or more, they run 25 min shorter."),
+            (.asleep, 400, 401, 335, "After 1 drink, you sleep about as long as after no drinks. After 2 or more, you sleep 1 h 05 m less."),
+            (.bedtime, 0, 1, 35, "After 1 drink, you go to bed at about the same time as after no drinks. After 2 or more, you go to bed 35 min later."),
+            (.hrv, 45, 45, 38, "After 1 drink, your HRV is about the same as after no drinks. After 2 or more, it runs 7 ms lower."),
+        ] as [(ExperimentMeasure, Double, Double, Double, String)] {
+            XCTAssertEqual(plain(try answer(around(none, 8), around(one, 6), around(two, 6), measure).sentence), sentence)
+        }
+        let good = [Double](repeating: 100, count: 8), poor = [Double](repeating: 0, count: 6), half: [Double] = [100, 0, 100, 0, 100, 0]
+        let felt = try answer(good, Array(good.prefix(6)), poor, .felt)
+        XCTAssertEqual(felt.sentence, "After 1 drink, you feel Good or Great about as often as after no drinks. After 2 or more, you feel Good or Great less often.")
+        XCTAssertEqual(felt.steps.map(\.value), ["8 of 8", "6 of 6", "0 of 6"])
+        XCTAssertEqual(felt.steps.map(\.dots.count), [0, 0, 0])
+        XCTAssertEqual(try answer(good, half, poor, .felt).sentence, "After 1 drink, there is no clear change in how you feel in the morning. After 2 or more, you feel Good or Great less often than after no drinks.")
+        XCTAssertEqual(try answer(good, [100, 0, 0, 0, 0, 0, 0, 0], poor + poor, .felt).steps[1].note, "less often")
+    }
+
+    // MARK: falling back to two sides
+
+    func testAThinStepIsPutWithItsNeighbour() throws {
+        let a = try answer(around(56, 8), around(61, 2), around(61, 6))
+        XCTAssertEqual(a.steps.map(\.name), ["None", "Any"])
+        XCTAssertEqual(a.steps.map(\.nights), [8, 8])
+        XCTAssertEqual(plain(a.sentence), "After a drink or more, your resting heart rate runs 5 bpm higher than after no drinks.")
+        XCTAssertEqual(a.steps.map(\.begins), [false, true])
+        XCTAssertEqual(try answer(around(56, 8), around(61, 3), around(61, 3)).steps.count, 3, "3 nights make a step")
+        // Two sides need 4 nights each, as before.
+        XCTAssertNil(ExperimentEvaluator.answer(.restingHR, drinks(nights(around(56, 3)), nights(around(61, 4)), nights(around(61, 4))), center: 0))
+        XCTAssertNil(ExperimentEvaluator.answer(.restingHR, drinks(nights(around(56, 8)), nights([61]), nights([61, 61])), center: 0))
+    }
+
+    /// Weekend nights alone after 2 or more: that step can't be compared with weekday nights, but the two together can.
+    func testAStepOfOtherDaysIsPutWithItsNeighbour() throws {
+        let one = nights(around(57, 6)), two = nights(around(61, 5), weekend: { _ in true })
+        let a = try XCTUnwrap(ExperimentEvaluator.answer(.restingHR, drinks(nights(around(56, 8)), one, two), center: 0))
+        XCTAssertEqual(a.steps.count, 2)
+        XCTAssertEqual(a.steps[1].nights, 11)
+    }
+
+    /// Each reading falls back by itself: a morning without a check-in thins out only how you felt.
+    func testAReadingWithFewerNightsFallsBackAlone() throws {
+        func side(_ n: Int, bpm: Double, felt: Int) -> [Night] {
+            (0..<n).map { Night(weekend: false, values: $0 < felt ? [.restingHR: bpm, .felt: 100] : [.restingHR: bpm]) }
+        }
+        let s = drinks(side(8, bpm: 56, felt: 8), side(6, bpm: 56, felt: 2), side(6, bpm: 61, felt: 6))
+        XCTAssertEqual(ExperimentEvaluator.answer(.restingHR, s, center: 0)?.steps.count, 3)
+        XCTAssertEqual(ExperimentEvaluator.answer(.felt, s, center: 0)?.steps.count, 2)
+    }
+
+    // MARK: the rule for a difference
+
+    /// 419.6 and 440.4 minutes are 20.8 apart, shown as 420 and 440. 439.6 and 420.4 are 19.2 apart, also shown as 440 and 420.
+    func testTheAveragesAreComparedUnrounded() {
+        func change(_ step: [Double], _ base: [Double]) -> ExperimentChange {
+            let r = { (v: [Double]) in v.map { DayTypeCheck.Reading(value: $0, weekend: false) } }
+            return ExperimentEvaluator.compare(.inBed, r(step), with: r(base))
+        }
+        let near = change([420, 420, 420, 421, 421], [440, 440, 440, 439, 439])
+        XCTAssertEqual([near.difference, near.limit], [-20, 20])
+        XCTAssertEqual(near.direction, .aboutTheSame, "19.2 minutes")
+        let far = change([420, 420, 420, 419, 419], [440, 440, 440, 441, 441])
+        XCTAssertEqual([far.difference, far.limit], [-20, 20])
+        XCTAssertEqual(far.direction, .lower, "20.8 minutes")
+    }
+
+    /// 0.7.0 looked only at the spread of the nights without the habit.
+    func testTheLargerSpreadDecides() {
+        let calm = [440.0, 441, 440, 441, 440, 441], wild = [300.0, 530, 340, 480, 320, 500]
+        let r = { (v: [Double]) in v.map { DayTypeCheck.Reading(value: $0, weekend: false) } }
+        let a = ExperimentEvaluator.compare(.inBed, r(wild), with: r(calm)), b = ExperimentEvaluator.compare(.inBed, r(calm), with: r(wild))
+        XCTAssertEqual([a.limit, a.difference], [b.limit, -b.difference])
+        XCTAssertGreaterThan(a.limit, 100)
+        XCTAssertEqual(a.direction, .notClear)
+    }
+
+    // MARK: whole experiments
+
+    func testLateMealsRaiseTheHeartRateOver28Nights() throws {
+        // Late on three weekdays and one weekend day a week: 45 minutes less and 4 bpm more, on both kinds of day.
+        let late: (Int) -> Bool = { [0, 2, 4, 5].contains($0 % 7) }
+        let out = run(.tag(.lateMeal), with: late) { d in
+            let l = d > 0 && late(d - 1), jitter = d % 3 - 1
+            return night(d, (l ? 415 : 460) + jitter * 5, asleep: (l ? 380 : 425) + jitter * 5, bpm: (l ? 61 : 57) + Double(jitter) / 2)
+        }
+        XCTAssertTrue(out.isComplete)
+        XCTAssertEqual([out.daysElapsed, out.habitNights, out.otherNights], [28, 16, 12])
+        XCTAssertEqual(out.headline?.measure, .restingHR)
+        XCTAssertEqual(plain(out.summaryLine), "After a late meal, your resting heart rate runs 4 bpm higher than without one.")
+        XCTAssertEqual(out.headline?.steps.map { plain($0.value) }, ["57 bpm", "61 bpm"])
+        XCTAssertEqual(out.headline?.steps.map(\.name), ["Without", "Late meal"])
+        XCTAssertEqual(plain(try XCTUnwrap(out.answer(.inBed)).sentence), "After a late meal, your nights run 45 min shorter than without one.")
+        XCTAssertEqual(plain(try XCTUnwrap(out.answer(.asleep)).sentence), "After a late meal, you sleep 45 min less than without one.")
+        XCTAssertEqual(out.others.map(\.measure), [.inBed, .asleep, .bedtime, .hrv])
+        XCTAssertEqual(out.confidence, .clear)
+        XCTAssertTrue(out.detailNote.hasSuffix(ExperimentEvaluator.caveat))
+        XCTAssertEqual(out.progressLine, "Finished 29 Nov · 28 days · 16 nights with, 12 without")
+    }
+
+    func testTheProgressLineFollowsTheDays() {
+        func line(_ today: Int, _ inYet: Bool) -> String {
+            run(.tag(.morningWalk), days: 14, today: today, lastNightIn: inYet) { night($0) }.progressLine
+        }
+        XCTAssertEqual(line(5, true), "Day 6 of 14 · 3 nights with, 2 without")
+        XCTAssertEqual(line(5, false), "Day 6 of 14 · 2 nights with, 2 without")
+        XCTAssertEqual(line(13, true), "Day 14 of 14 · ends after tonight · 7 nights with, 6 without")
+        XCTAssertEqual(line(14, false), "Day 14 of 14 · waiting for last night · 7 nights with, 6 without")
+        XCTAssertEqual(line(14, true), "Finished 15 Nov · 14 days · 7 nights with, 7 without")
+        XCTAssertEqual(line(400, true), line(14, true), "a finished experiment stays as it is")
+    }
+
+    func testTooFewNightsSaysWhatIsMissing() {
+        let early = run(.tag(.morningWalk), days: 14, today: 5) { night($0) }
+        XCTAssertNil(early.headline)
+        XCTAssertEqual(early.confidence, .early)
+        XCTAssertEqual(early.summaryLine, "Needs at least 4 nights after a morning walk and 4 without one to compare.")
+        XCTAssertEqual(early.detailNote, "Still needed: 1 more with it and 2 more without. A day without it counts once you tap any other tag, or Nothing to tag, on Today.")
+        let late = run(.tag(.morningWalk), days: 14, with: { $0 < 2 }) { night($0) }
+        XCTAssertEqual(late.detailNote, "There were too few nights with a tag for an answer.")
+    }
+
+    func testOnlyTaggedDaysAndWholeNightsInsideItsDaysCount() {
+        let log = DayTagLog(days: [day(-1): ["alcohol"], day(0): ["alcohol"], day(1): ["alcohol"], day(2): ["nothing"], day(3): ["magnesium"],
+                                   day(5): ["from_a_newer_version"], day(28): ["alcohol"]])
+        let out = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.alcohol), startDay: day(0)), log: log,
+                                               days: [night(0), night(1), night(2, 120), night(3), night(4), night(5), night(6), night(29)],
+                                               today: day(40), lastNightIn: true)
+        XCTAssertEqual([out.habitNights, out.otherNights], [1, 3])
+    }
+
+    func testAFinishedExperimentKeepsItsAnswer() {
+        let read = { (d: Int) in self.night(d, d % 2 == 1 ? 420 : 460) }
+        XCTAssertEqual(run(.tag(.morningWalk), today: 28, night: read), run(.tag(.morningWalk), today: 300, night: read))
+    }
+
+    func testHowYouFeltComesFromTheMorningCheckIn() throws {
+        var checkIns = MorningCheckInLog()
+        for d in 1...28 { checkIns.select(d % 2 == 1 ? .low : d % 4 == 0 ? .great : .good, on: day(d)) }
+        let out = run(.tag(.alcohol), checkIns: checkIns) { night($0) }
+        let felt = try XCTUnwrap(out.answer(.felt))
+        XCTAssertEqual(felt.steps.map(\.value), ["14 of 14", "0 of 14"])
+        XCTAssertEqual(felt.sentence, "After alcohol, you feel Good or Great less often than without it.")
+        XCTAssertEqual(out.headline?.measure, .restingHR)
+        XCTAssertNil(run(.tag(.alcohol)) { night($0) }.answer(.felt))
+    }
+
+    /// The headline is the first reading of the habit's own list with enough nights, whatever moved.
+    func testTheHeadlineIsNeverPickedByWhatMoved() {
+        for habit in ExperimentHabit.all {
+            let order = ExperimentMeasure.order(for: habit)
+            XCTAssertEqual(Set(order).count, order.count)
+            XCTAssertEqual(order.count, habit == .bedtime ? 5 : 6)
+        }
+        for swing in [0, 90] {
+            let moved = run(.tag(.alcohol)) { night($0, $0 % 2 == 1 ? 450 - swing : 450) }
+            XCTAssertEqual(moved.headline?.measure, .restingHR)
+            XCTAssertEqual(moved.summaryLine, "After alcohol, your resting heart rate is about the same as without it.")
+            XCTAssertEqual(moved.answer(.inBed)?.steps[1].change?.named, swing > 0)
+            XCTAssertEqual(run(.tag(.alcohol)) { night($0, $0 % 2 == 1 ? 450 - swing : 450, bpm: nil) }.headline?.measure, .inBed)
+        }
+        XCTAssertEqual(ExperimentMeasure.order(for: .tag(.lateScreen)).first, .bedtime)
+        XCTAssertEqual(ExperimentMeasure.order(for: .tag(.alcohol)).prefix(3), [.restingHR, .felt, .inBed])
+    }
+
+    func testReadingsThatCannotBeRightAreLeftOut() {
+        let v = ExperimentEvaluator.values(ExperimentDay(day: day(0), inBedMinutes: 400, asleepMinutes: 430, bedtimeMinute: 1440, restingHR: 0, hrv: .nan),
+                                           feeling: nil, center: 0)
+        XCTAssertEqual(v, [.inBed: 400])
+    }
+
+    // MARK: what the ring reads
+
+    func testStepsAreSortedByThePersonsOwnDays() throws {
+        // 28 days: a third each of about 4,000, 7,000 and 11,000 steps; 30 minutes more after the biggest.
+        func level(_ d: Int) -> Int { [0, 1, 2, 1, 2, 0, 2, 0, 1][d % 9] }
+        func steps(_ d: Int) -> Int { [4_010, 7_020, 11_030][level(d)] + d }
+        let out = run(.steps) { d in night(d, 440 + (d > 0 && level(d - 1) == 2 ? 30 : 0) + d % 3, steps: steps(d)) }
+        XCTAssertEqual(out.headline?.steps.map(\.name), ["Lighter days", "Usual days", "Bigger days"])
+        XCTAssertEqual(plain(out.summaryLine), "After your usual days, your nights are about as long as after lighter ones. "
+                       + "After your bigger days, they run 30 min longer.")
+        XCTAssertEqual(out.headline?.steps.map { $0.detail.map(plain) }, ["up to 4,100 steps", nil, "from 11,000 steps"])
+        XCTAssertEqual(out.headline?.steps.last?.begins, true)
+        XCTAssertEqual(out.progressLine, "The 28 days to 29 Nov · 28 nights")
+        XCTAssertEqual(out.otherNights + out.habitNights, 28)
+    }
+
+    func testDaysTooMuchAlikeOrTooFewGiveNoAnswer() {
+        let alike = run(.steps) { night($0, steps: 7_000 + $0 * 10) }
+        XCTAssertNil(alike.headline)
+        XCTAssertEqual(alike.summaryLine, "Most of your days were too much alike to compare lighter with bigger ones.")
+        // A day the ring hasn't sent whole, or wasn't worn, has no steps to sort by.
+        let few = run(.steps) { night($0, steps: $0 < 11 ? 4_000 + $0 * 1_000 : $0 % 2 == 0 ? 0 : nil) }
+        XCTAssertEqual(few.summaryLine, "Needs at least 12 days with steps in the 28 days. There are 11.")
+        XCTAssertEqual(few.confidence, .early)
+        XCTAssertEqual(few.detailNote, "This looks back over what the ring recorded, so there is nothing to tag.")
+    }
+
+    /// Equal values never end up in two steps, and every night is in one.
+    func testThirdsKeepEqualDaysTogether() {
+        for values in [[1000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 9000],
+                       [1000, 1000, 1000, 1000, 1000, 1000, 1000, 9000, 9000, 9000, 9000, 9000],
+                       (0..<28).map { 2_000 + $0 * 431 }] {
+            let s = ExperimentEvaluator.sortBySteps(values.map { ($0, Night(weekend: false, values: [.inBed: Double($0)])) })
+            let groups = ([s.base] + s.steps).map { Set($0.nights.map { $0.values[.inBed]! }) }
+            for (i, a) in groups.enumerated() { for b in groups[(i + 1)...] { XCTAssertTrue(a.isDisjoint(with: b)) } }
+            XCTAssertEqual(s.base.nights.count + s.all.nights.count, values.count)
+            if s.missing == nil { XCTAssertEqual(s.steps.map(\.nights.count).reduce(0, +), s.all.nights.count) }
+        }
+    }
+
+    /// Bedtimes either side of midnight are one evening, and the earliest third is the first step.
+    func testBedtimesAreSortedAcrossMidnight() throws {
+        func bed(_ d: Int) -> Int { [1360, 1430, 50, 1430, 50, 1360, 50, 1360, 1430][d % 9] + d % 4 }   // 22:40, 23:50 and 00:50
+        let out = run(.bedtime) { d in night(d, 470 - (bed(d) < 720 ? 45 : 0), bed: bed(d)) }
+        XCTAssertEqual(out.headline?.steps.map(\.name), ["Earlier", "Usual", "Later"])
+        XCTAssertEqual(plain(out.summaryLine), "With your usual bedtimes, your nights are about as long as with earlier ones. "
+                       + "With your later bedtimes, they run 45 min shorter.")
+        XCTAssertEqual(out.headline?.steps.map(\.detail), ["up to 22:45", nil, "from 00:50"])
+        XCTAssertNil(out.answer(.bedtime))
+        let same = run(.bedtime) { night($0, bed: 23 * 60 + $0 % 10) }
+        XCTAssertEqual(same.summaryLine, "Most of your bedtimes were too much alike to compare earlier with later ones.")
+    }
+
+    // MARK: every sentence
+
+    /// Whatever the nights are: no words this app doesn't use, no difference named under its floor, the same split for the
+    /// same number of nights, and a headline whenever there are 4 nights on both sides.
+    func testRandomNightsKeepTheRules() {
+        var rng = Rng(71)
+        let banned = ["diagnos", "disease", "illness", "treat", "symptom", "medical", "doctor", "abnormal", "\u{2014}", "  ", ". .", "nan"]
+        for round in 0..<300 {
+            let habit = ExperimentHabit.all[round % ExperimentHabit.all.count]
+            var checkIns = MorningCheckInLog()
+            for d in 1...28 where Bool.random(using: &rng) { checkIns.select(MorningFeeling.allCases.randomElement(using: &rng)!, on: day(d)) }
+            let worn = (0...28).map { _ in Int.random(in: 0..<10, using: &rng) > 1 }
+            let out = run(habit, checkIns: checkIns, with: { ($0 * 7 + round) % 5 < 2 }) { d in
+                night(d, worn[d] ? Int.random(in: 300...560, using: &rng) : 60, asleep: Int.random(in: 200...600, using: &rng),
+                      bed: (21 * 60 + Int.random(in: 0...300, using: &rng)) % 1440, bpm: Double.random(in: 48...70, using: &rng),
+                      hrv: Bool.random(using: &rng) ? Double.random(in: 20...90, using: &rng) : nil, steps: Int.random(in: 0...16_000, using: &rng))
+            }
+            let answers = [out.headline].compactMap { $0 } + out.others
+            var texts = [out.summaryLine, out.detailNote, out.progressLine]
+            for a in answers { texts += [a.sentence, a.basis ?? ""] + a.steps.map(\.note) }
+            for text in texts {
+                for word in banned { XCTAssertFalse(text.lowercased().contains(word), text) }
+            }
+            for a in answers {
+                XCTAssertTrue((2...3).contains(a.steps.count))
+                XCTAssertGreaterThanOrEqual(a.steps[0].nights, 4)
+                for s in a.steps.dropFirst() {
+                    XCTAssertGreaterThanOrEqual(s.nights, a.steps.count == 3 ? 3 : 4)
+                    if let c = s.change, c.named { XCTAssertGreaterThanOrEqual(abs(c.difference), a.measure.floor, a.sentence) }
+                }
+                XCTAssertLessThanOrEqual(a.steps.filter(\.begins).count, 1)
+                XCTAssertTrue(a.steps.filter(\.begins).allSatisfy { $0.change?.named == true })
+            }
+            if habit.tag != nil { XCTAssertEqual(out.headline != nil, out.habitNights >= 4 && out.otherNights >= 4) }
+        }
+    }
+
+    func testNoticesAndTitlesUseWellnessWords() {
+        var texts = [ExperimentEvaluator.caveat, ExperimentEvaluator.chanceNote, ExperimentEvaluator.damagedNotice,
+                     ExperimentEvaluator.unreadableNotice, ExperimentEvaluator.saveFailedNotice]
+        texts += ExperimentHabit.all.map(\.title)
+        texts += TagKind.allCases.map(\.experimentWords.after) + TagKind.allCases.map(\.experimentWords.without)
+        texts += ExperimentMeasure.allCases.map(\.title)
+        texts += [ExperimentConfidence.early, .moderate, .clear].map(\.label)
+        for text in texts {
+            XCTAssertFalse(text.isEmpty)
+            for word in ["diagnos", "disease", "illness", "treat", "symptom", "medical", "doctor", "accura", "\u{2014}"] {
+                XCTAssertFalse(text.lowercased().contains(word), text)
+            }
+        }
+    }
+
+    // MARK: sample mode
+
+    /// The pictures show one running experiment with an answer, and a finished one whose change begins at a step.
+    func testTheSampleShowsBothKinds() throws {
+        for today in ["2026-12-26", "2026-12-28", "2027-01-01", "2026-03-01"] {
+            let sample = ExperimentSample(today: today)
+            XCTAssertEqual(sample, ExperimentSample(today: today))
+            let found = sample.log.experiments.map {
+                ExperimentEvaluator.evaluate($0, log: sample.tags, checkIns: sample.checkIns, days: sample.days, today: today, lastNightIn: true)
+            }
+            XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps])
+            XCTAssertEqual(found.map(\.isComplete), [false, true])
+            XCTAssertEqual(found.map { $0.headline?.steps.count }, [2, 3], today)
+            XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true], "\(found.map(\.summaryLine))")
+            XCTAssertNotNil(found[0].answer(.felt))
+        }
+        XCTAssertEqual(ExperimentSample(today: "nonsense").log.experiments, [])
+    }
+}

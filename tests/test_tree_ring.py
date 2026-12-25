@@ -25,7 +25,7 @@ def test_privacy_mode_covers_the_picture_and_its_sharing():
 def test_the_tree_ring_and_the_diary_do_not_depend_on_the_last_days():
     """Both are about older nights: a week without the ring must not take the way to them off Trends."""
     trends = (APP / "TrendsScreen.swift").read_text()
-    cards = trends[trends.index("func content("):trends.index("// MARK: - Personal experiments")]
+    cards = trends[trends.index("func content("):trends.index("// MARK: - Weekend vs weekday sleep")]
     body = trends[trends.index("var body: some View"):trends.index("func content(")]
     for card in ("DreamDiaryCard(", "TreeRingCard()"):
         assert card in body and card not in cards, card

@@ -1751,7 +1751,7 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
     made = folder[folder.index("static func url() throws"):]
     assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
     users = {"HealthExportRunner.swift", "SummaryModel.swift", "PhoneRingStore.swift",
-             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"}
+             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "ExperimentsCard.swift"}
     for path in APP.rglob("*.swift"):
         code = _code(path)
         if path.name in users:

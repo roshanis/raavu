@@ -26,12 +26,14 @@ final class DayTypeCheckTests: XCTestCase {
         let today = try XCTUnwrap(IsoDay.iso(first + 27))
         let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: true)
         let start = try XCTUnwrap(IsoDay.iso(first - 1))
-        let experiment = PersonalExperiment(id: "walk", tag: tag, startDay: start, targetDays: 28)
+        let experiment = PersonalExperiment(id: "walk", habit: .tag(tag), startDay: start, targetDays: 28)
         let ask = AskRaavu.improveFacts(nights: nights.map {
             AskNight(day: $0.day, asleepMinutes: $0.inBedMinutes, inBedMinutes: $0.inBedMinutes, bedtimeMinute: 23 * 60, wakeMinute: 7 * 60, restingHR: $0.restingHR)
         }, tags: log, today: today, lastNightIn: true)
         return (rows.first { $0.tag == tag }?.comparisons ?? [],
-                ExperimentEvaluator.evaluate(experiment, log: log, nights: nights, today: today, lastNightIn: true), ask)
+                ExperimentEvaluator.evaluate(experiment, log: log, days: nights.map {
+                    ExperimentDay(day: $0.day, inBedMinutes: $0.inBedMinutes, restingHR: $0.restingHR)
+                }, today: today, lastNightIn: true), ask)
     }
 
     /// Issue 149: 52 minutes more after walks, and none of it left between like days.
@@ -49,7 +51,7 @@ final class DayTypeCheckTests: XCTestCase {
                        + "With weekdays compared to weekdays and weekends to weekends, no clear difference is left.")
         XCTAssertEqual(s.experiment.inBed?.direction, .notClear)
         XCTAssertTrue(s.experiment.summaryLine.hasSuffix("no clear difference is left."), s.experiment.summaryLine)
-        XCTAssertFalse(s.experiment.summaryLine.contains("more time in bed"))
+        XCTAssertFalse(s.experiment.summaryLine.contains("longer"))
         XCTAssertEqual(s.experiment.confidence, .moderate)
     }
 
@@ -70,7 +72,7 @@ final class DayTypeCheckTests: XCTestCase {
         XCTAssertEqual(s.tags.map(\.dayType?.verdict), [.reversed, .reversed])
         XCTAssertEqual(s.tags.map(\.direction), [.notClear, .notClear])
         XCTAssertEqual([s.experiment.inBed?.dayType?.verdict, s.experiment.restingHR?.dayType?.verdict], [.reversed, .reversed])
-        for text in [TagComparison.sentence(s.tags[1]), s.experiment.summaryLine, s.experiment.detailNote] {
+        for text in [TagComparison.sentence(s.tags[1]), s.experiment.summaryLine, s.experiment.text(.restingHR)] {
             XCTAssertTrue(text.contains("it looks different"), text)
             XCTAssertFalse(text.contains("no clear difference"), text)
         }
@@ -161,8 +163,8 @@ final class DayTypeCheckTests: XCTestCase {
             return Night(tagged: tagged, minutes: tagged ? 390 : n <= 12 ? 482 : 458, bpm: 60)
         }, tag: .lateMeal)
         XCTAssertTrue(real.ask.lines.contains { $0.contains("After days you tagged") }, "\(real.ask.lines)")
-        XCTAssertTrue(real.experiment.detailNote.hasPrefix("It also holds between like days: 4 weekday nights after and 16 others."),
-                      real.experiment.detailNote)
+        XCTAssertTrue(real.experiment.text(.inBed).hasSuffix("It also holds between like days: 4 weekday nights after and 16 others."),
+                      real.experiment.text(.inBed))
         XCTAssertEqual(real.experiment.confidence, .moderate, "4 pairs of like nights")
         XCTAssertTrue(TagComparison.sentence(try XCTUnwrap(real.tags.first)).hasSuffix("4 weekday nights after and 16 others."))
     }
@@ -173,13 +175,13 @@ final class DayTypeCheckTests: XCTestCase {
         XCTAssertEqual(s.tags.map(\.dayType?.verdict), [.noOverlap, .noOverlap])
         XCTAssertEqual([s.experiment.inBed?.dayType?.verdict, s.experiment.restingHR?.dayType?.verdict], [.noOverlap, .noOverlap])
         XCTAssertEqual(s.experiment.confidence, .moderate)
-        for text in s.tags.map(TagComparison.sentence) + [s.experiment.summaryLine, s.experiment.detailNote] {
+        for text in s.tags.map(TagComparison.sentence) + [s.experiment.summaryLine, s.experiment.text(.restingHR)] {
             XCTAssertTrue(text.contains("can't be compared fairly yet"), text)
             for word in ["longer", "higher", "variation"] { XCTAssertFalse(text.contains(word), text) }
         }
     }
 
-    /// Seven weekday pairs for time in bed and three for resting heart rate: both counts are said, and it is no clear sample.
+    /// Seven weekday pairs for time in bed and three for resting heart rate: each reading has its own counts.
     func testEachReadingHasItsOwnCounts() throws {
         let s = try screens { weekend, n in
             Night(tagged: weekend || n <= 7, minutes: 480 + n % 2 * 2,
@@ -188,8 +190,9 @@ final class DayTypeCheckTests: XCTestCase {
         XCTAssertEqual(s.experiment.inBed?.direction, .aboutTheSame)
         XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [7, 3])
         XCTAssertEqual(s.experiment.restingHR?.dayType?.verdict, .holds)
-        XCTAssertTrue(s.experiment.detailNote.contains("It also holds between like days: 3 weekday nights after and"), s.experiment.detailNote)
-        XCTAssertEqual(s.experiment.confidence, .moderate)
+        XCTAssertTrue(s.experiment.text(.restingHR).contains("It also holds between like days: 3 weekday nights after and"), s.experiment.text(.restingHR))
+        XCTAssertEqual(s.experiment.confidence, .clear, "for the headline, time in bed; heart rate has its own count")
+        XCTAssertEqual(s.experiment.answer(.restingHR)?.steps.map(\.nights), [13, 11])
     }
 
     /// "About the same" can hide a habit that takes the weekend's longer sleep away.
@@ -223,16 +226,21 @@ final class DayTypeCheckTests: XCTestCase {
         }
     }
 
-    /// Six pairs of like nights are not a clear sample, for either reading.
-    func testAClearSampleNeedsSevenPairsForBoth() throws {
-        for (minutes, bpm, clear) in [(7, 7, true), (6, 6, false), (7, 6, false), (7, 3, false), (7, 0, false)] {
-            let s = try screens { weekend, n in
-                guard !weekend, n <= 7 + minutes else { return nil }
-                return Night(tagged: n <= 7, minutes: 450, bpm: n <= 7 + bpm ? 60 : nil)
+    /// Six pairs of like nights are not enough. The word stands for the headline's reading, here time in bed after a
+    /// walk and resting heart rate after alcohol, and each reading shows how many nights it has.
+    func testEnoughNightsNeedsSevenPairsForTheHeadline() throws {
+        for (minutes, bpm) in [(7, 7), (6, 6), (7, 6), (7, 3), (7, 0)] {
+            for tag in [TagKind.morningWalk, .alcohol] {
+                let s = try screens({ weekend, n in
+                    guard !weekend, n <= 7 + minutes else { return nil }
+                    return Night(tagged: n <= 7, minutes: 450, bpm: n <= 7 + bpm ? 60 : nil)
+                }, tag: tag)
+                XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [minutes, bpm < 4 ? nil : bpm])
+                let heart = tag == .alcohol && bpm >= 4
+                XCTAssertEqual(s.experiment.headline?.measure, heart ? .restingHR : .inBed)
+                XCTAssertEqual(s.experiment.confidence, (heart ? bpm : minutes) >= 7 ? .clear : .moderate)
+                XCTAssertEqual(s.experiment.headline?.steps.map(\.nights), [heart ? bpm : minutes, 7])
             }
-            XCTAssertEqual([s.experiment.inBed?.likePairs, s.experiment.restingHR?.likePairs], [minutes, bpm < 4 ? nil : bpm])
-            XCTAssertEqual(s.experiment.confidence, clear ? .clear : .moderate)
-            XCTAssertEqual(s.experiment.detailNote.contains("It was read on 7 of the nights after and 6 without."), minutes == 7 && bpm == 6)
         }
     }
 
@@ -254,5 +262,14 @@ final class DayTypeCheckTests: XCTestCase {
                                        other: readings(9, 420, weekend: weekend), floor: 20, noiseFactor: 2)
             XCTAssertEqual(same.note, "Among \(name) nights alone, no clear difference is left.")
         }
+    }
+}
+
+private extension ExperimentOutcome {
+    var inBed: ExperimentChange? { answer(.inBed)?.steps.last?.change }
+    var restingHR: ExperimentChange? { answer(.restingHR)?.steps.last?.change }
+    /// Everything the card can show about a reading.
+    func text(_ measure: ExperimentMeasure) -> String {
+        [answer(measure)?.sentence, answer(measure)?.basis].compactMap { $0 }.joined(separator: " ")
     }
 }

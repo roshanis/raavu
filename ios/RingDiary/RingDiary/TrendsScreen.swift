@@ -125,7 +125,7 @@ struct TrendsScreen: View {
                     guard model.isDemo, let screen = model.demoScreen,
                           screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30"
                             || screen == "trends-week-more" || screen == "trends-scores"
-                            || screen == "trends-scores-low"
+                            || screen == "trends-scores-low" || screen.hasPrefix("trends-experiments")
                     else { return }
                     // "trends-30": the 30-day charts, for the shot that checks their date labels.
                     if screen == "trends-30" { range = 30 }
@@ -135,6 +135,10 @@ struct TrendsScreen: View {
                     try? await Task.sleep(for: .milliseconds(400))
                     if screen == "trends-scores-low" {
                         proxy.scrollTo("trends-scores", anchor: .bottom)   // the Activity row and its axis
+                        return
+                    }
+                    if screen.hasPrefix("trends-experiments") {
+                        proxy.scrollTo("trends-experiments", anchor: .top)
                         return
                     }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
@@ -241,209 +245,12 @@ struct TrendsScreen: View {
             .id("trends-day")
             let now = DashboardDates.fixedNow ?? Date()
             let clockDay = DashboardDates.wallDay(now) ?? index.today
-            PersonalExperimentsCard(
-                today: clockDay,
-                lastNightIn: ring.lastNightIn(at: now),
-                trends: index.trends,
-                saves: !model.isDemo,
-                readsFile: !model.isDemo
-            )
+            PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index,
+                                    sample: model.isDemo,
+                                    demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers")
+                .id("trends-experiments")
             WeekendSleepCard(trends: index.trends)
             DataCoverageCard(trends: index.trends, throughISO: index.today)
-        }
-    }
-}
-
-// MARK: - Personal experiments
-
-/// experiments.json next to ring.db and day-tags.json in Library/Application Support/Ring.
-enum ExperimentStore {
-    static func url() throws -> URL {
-        try RingFolder.file(ExperimentFile.name)
-    }
-
-    static func read() -> ExperimentFile.Contents {
-        guard let file = try? url() else { return .unreadable }
-        return ExperimentFile.read(file)
-    }
-}
-
-/// Intentional 14- or 28-day personal wellness experiments backed by existing Daily tags.
-struct PersonalExperimentsCard: View {
-    let today: String
-    let lastNightIn: Bool
-    let trends: [TrendDay]
-    let saves: Bool
-    let readsFile: Bool
-
-    @State private var contents: ExperimentFile.Contents? = nil
-    @State private var tagLog: DayTagLog = DayTagLog()
-    @State private var saveFailed = false
-    @State private var showPicker = false
-    @State private var chosenDays = 14
-    /// The experiment whose Remove was tapped, waiting for the confirmation.
-    @State private var removing: PersonalExperiment? = nil
-
-    private var nights: [TagComparison.Night] {
-        trends.map { TagComparison.Night(day: $0.iso, inBedMinutes: $0.nightMinutes, restingHR: $0.restingHR) }
-    }
-
-    var body: some View {
-        DashCard(title: "Personal experiments") {
-            if let contents, let log = contents.shownLog {
-                VStack(alignment: .leading, spacing: Space.m) {
-                    if contents.isDamaged {
-                        ChartCaption(ExperimentEvaluator.damagedNotice)
-                    }
-                    if log.experiments.isEmpty {
-                        ChartCaption("Pick one habit to test over 14 or 28 days using your Daily tags on Today.")
-                    } else {
-                        ForEach(log.experiments) { exp in
-                            experimentRow(exp)
-                        }
-                    }
-                    if saveFailed {
-                        ChartCaption(ExperimentEvaluator.saveFailedNotice)
-                    }
-                    DisclosureGroup(isExpanded: $showPicker) {
-                        VStack(alignment: .leading, spacing: Space.s) {
-                            Picker("Length", selection: $chosenDays) {
-                                Text("14 days").tag(14)
-                                Text("28 days").tag(28)
-                            }
-                            .pickerStyle(.segmented)
-                            ForEach(ExperimentTemplate.curated) { tpl in
-                                Button {
-                                    startExperiment(tpl)
-                                } label: {
-                                    HStack(spacing: Space.s) {
-                                        Image(systemName: tpl.tag.symbol)
-                                            .foregroundStyle(Metric.sleepInk)
-                                            .frame(width: 22)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(tpl.title)
-                                                .font(DashFont.body)
-                                                .foregroundStyle(Ink.primary)
-                                            Text(tpl.prompt)
-                                                .font(DashFont.caption)
-                                                .foregroundStyle(Ink.secondary)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                        }
-                                        Spacer(minLength: Space.xs)
-                                        Text("Start")
-                                            .font(DashFont.caption.weight(.semibold))
-                                            .foregroundStyle(Metric.sleepInk)
-                                    }
-                                    .padding(.vertical, 6)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.top, Space.s)
-                    } label: {
-                        Text(log.experiments.isEmpty ? "Start an experiment" : "Start another experiment")
-                            .font(DashFont.body)
-                            .foregroundStyle(Ink.primary)
-                    }
-                }
-            } else if contents == .unreadable {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    ChartCaption(ExperimentEvaluator.unreadableNotice)
-                    Button("Try again") { load() }
-                        .font(DashFont.body)
-                }
-            }
-        }
-        .onAppear { load() }
-        .confirmationDialog("Remove this experiment?", isPresented: Binding(
-            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                if let id = removing?.id { mutate { $0.remove(id: id) } }
-                removing = nil
-            }
-            Button("Cancel", role: .cancel) { removing = nil }
-        } message: {
-            Text("Your daily tags stay as they are.")
-        }
-    }
-
-    private func experimentRow(_ exp: PersonalExperiment) -> some View {
-        let outcome = ExperimentEvaluator.evaluate(
-            exp,
-            log: tagLog,
-            nights: nights,
-            today: today,
-            lastNightIn: lastNightIn
-        )
-        return VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(exp.title, systemImage: exp.tag.symbol)
-                    .font(DashFont.body.weight(.semibold))
-                    .foregroundStyle(Ink.primary)
-                Spacer(minLength: Space.s)
-                Text(outcome.confidence.label)
-                    .font(DashFont.caption)
-                    .foregroundStyle(Ink.secondary)
-            }
-            Text(outcome.progressLine)
-                .font(DashFont.caption)
-                .foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(outcome.summaryLine)
-                .font(DashFont.body)
-                .foregroundStyle(Ink.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(outcome.detailNote)
-                .font(DashFont.caption)
-                .foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: Space.m) {
-                if !outcome.isComplete {
-                    Button("Finish") {
-                        mutate { $0.finish(id: exp.id, on: today) }
-                    }
-                    .font(DashFont.caption.weight(.semibold))
-                }
-                Button("Remove", role: .destructive) {
-                    removing = exp
-                }
-                .font(DashFont.caption)
-            }
-            .padding(.top, 2)
-        }
-        .padding(.vertical, Space.xs)
-    }
-
-    private func load() {
-        saveFailed = false
-        if readsFile {
-            contents = ExperimentStore.read()
-            tagLog = DayTagStore.read().shownLog ?? DayTagLog()
-        } else {
-            contents = ExperimentFile.Contents.none   // not `.none`, which is nil here: the card would stay empty
-            tagLog = DayTagLog()
-        }
-    }
-
-    private func startExperiment(_ template: ExperimentTemplate) {
-        mutate { $0.start(tag: template.tag, title: template.title, startDay: today, targetDays: chosenDays) }
-        showPicker = false
-    }
-
-    private func mutate(_ edit: (inout ExperimentLog) -> Void) {
-        guard let was = contents, var log = was.shownLog else { return }
-        edit(&log)
-        guard saves else {
-            contents = .log(log)
-            saveFailed = false
-            return
-        }
-        do {
-            try ExperimentFile.save(log, to: try ExperimentStore.url(), was: was)
-            contents = .log(log)
-            saveFailed = false
-        } catch {
-            saveFailed = true
         }
     }
 }
