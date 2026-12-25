@@ -18,6 +18,20 @@ struct ChartPoint: Identifiable, Sendable, Equatable {
     var segment: Int = 0
 }
 
+extension DailyScores {
+    /// What Readiness rests on (`ScoreBasis`): the parts that counted, HRV and resting heart rate marked when they were
+    /// scored against the normal range and not the 14 days before, and the person's own yardsticks.
+    var readinessBasis: ScoreBasis {
+        let methods = ["hrv": readiness.ranges?.hrv.method, "resting_hr": readiness.ranges?.restingHR.method]
+        return ScoreBasis(
+            parts: Set(readiness.parts.map {
+                (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name
+            }),
+            own: Set(ownYardsticks.map(\.rawValue)),
+            scoreWithOnly: Dictionary(uniqueKeysWithValues: readinessWithOnly.map { (Set($0.key.map(\.rawValue)), $0.value) }))
+    }
+}
+
 /// One score card: the score, its contributors and the one-line reason.
 struct ScoreBlock: Sendable, Equatable {
     struct Part: Identifiable, Sendable, Equatable {
@@ -41,10 +55,12 @@ struct ScoreBlock: Sendable, Equatable {
     /// Readiness only: how much of the score rests on readings, when part of its weight had none
     /// (`ScoreConfidence.readiness`).
     let confidence: ScoreConfidence?
+    /// Readiness only: what it rests on (`DailyScores.readinessBasis`).
+    let basis: ScoreBasis?
 
     init(score: Int?, parts: [ScorePart], insight: String, notes: [String: String] = [:],
          methodTitle: String? = nil, method: [String] = [], flagged: [String] = [],
-         confidence: ScoreConfidence? = nil) {
+         confidence: ScoreConfidence? = nil, basis: ScoreBasis? = nil) {
         self.score = score
         self.parts = parts.map { Part(name: $0.name, value: $0.value) }
         // The reason arrives worded ("7h 05m asleep."): shown with the phone's own gap ("7 h 05 m").
@@ -54,6 +70,7 @@ struct ScoreBlock: Sendable, Equatable {
         self.method = method
         self.flagged = flagged
         self.confidence = confidence
+        self.basis = basis
     }
 }
 
@@ -184,7 +201,8 @@ struct DayPage: Sendable, Equatable {
                                flagged: Scores.flaggedParts(s.readiness.ranges),
                                confidence: ScoreConfidence.readiness(score: s.readiness.score,
                                                                      parts: s.readiness.parts,
-                                                                     calibrating: s.readiness.calibrating))
+                                                                     calibrating: s.readiness.calibrating),
+                               basis: s.readinessBasis)
         activity = ScoreBlock(score: s.activity.score, parts: s.activity.parts, insight: DashboardWording.activityInsight(d.insights.activity))
         calibrating = s.readiness.calibrating
         nights = s.readiness.nights
@@ -245,6 +263,8 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
+    /// What Readiness rests on (`DailyScores.readinessBasis`).
+    let readinessBasis: ScoreBasis
     var activity: Int?
     let restingHR: Double?
     let hrv: Double?
@@ -269,6 +289,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         label = DashboardWording.shortDate(d.date.iso)
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
+        readinessBasis = d.scores.readinessBasis
         activity = d.scores.activity.score
         restingHR = m.restingHR
         hrv = m.hrvNight
@@ -309,6 +330,7 @@ extension WeekDay {
             readiness: d.scores.readiness.score,
             readinessCalibrating: d.scores.readiness.calibrating,
             readinessLearning: d.scores.readiness.ranges.map { $0.hrv.state == .learning || $0.restingHR.state == .learning } ?? true,
+            readinessParts: d.scores.readinessBasis.parts,
             activity: d.scores.activity.score,
             steps: m.steps,
             restingHR: m.restingHR,

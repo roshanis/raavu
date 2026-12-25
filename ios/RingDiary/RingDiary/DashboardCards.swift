@@ -228,7 +228,7 @@ struct ScoreHero: View {
                                                parts: block.parts.map { (name: $0.name, value: $0.value) })
         else { return nil }
         return ScorePointsRequest(title: lead.title, points: points, color: lead.color, usual: usual(for: lead),
-                                  insight: block.insight)
+                                  notCompared: unlike(for: lead)?.detail, insight: block.insight)
     }
 
     /// What changed overnight next to the person's own usual (`OvernightChange`), from the day's row of the
@@ -259,7 +259,7 @@ struct ScoreHero: View {
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
               let lead = scores.first, !lead.inProgress else { return false }
-        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, points: points(for: lead))
+        return AmbientLook.isPersonalBest(day: dayISO, score: lead.score, basis: basis(for: lead), points: points(for: lead))
     }
 
     /// The sentence under the scores: what changed overnight, or from 18:00 on today's page in the
@@ -414,10 +414,22 @@ struct ScoreHero: View {
     }
 
     /// The day's score next to the person's own usual (the 28 days before), or nil: no score, a score
-    /// still in progress, or too few earlier days.
+    /// still in progress, too few earlier days, or a Readiness that rests on readings that too few of them counted.
     private func usual(for s: HeroScore) -> UsualComparison? {
         guard let dayISO, !s.inProgress, usualWindowLoaded else { return nil }
-        return UsualComparison.compute(day: dayISO, score: s.score, points: points(for: s))
+        return UsualComparison.compute(day: dayISO, score: s.score, basis: basis(for: s), points: points(for: s))
+    }
+
+    /// What Readiness rests on, nil for the other scores. That of the score on the page: right after a sync the
+    /// day's trend row can already be a newer one.
+    private func basis(for s: HeroScore) -> ScoreBasis? {
+        s.title == "Readiness" ? leadBlock?.basis : nil
+    }
+
+    /// Set when Readiness can't be put next to a usual because too few days counted the same parts.
+    private func unlike(for s: HeroScore) -> UsualComparison.Unlike? {
+        guard s.score != nil, let dayISO, usualWindowLoaded else { return nil }
+        return UsualComparison.unlike(day: dayISO, basis: basis(for: s), points: points(for: s))
     }
 
     /// The day's 28 earlier days are all in `trends` (it holds `DashboardDay.defaultDays` calendar days
@@ -436,7 +448,7 @@ struct ScoreHero: View {
             case "Activity": value = d.activity
             default: value = nil
             }
-            return TrendScorePoint(iso: d.iso, score: value)
+            return TrendScorePoint(iso: d.iso, score: value, basis: s.title == "Readiness" ? d.readinessBasis : nil)
         }
     }
 
@@ -481,6 +493,7 @@ struct ScoreHero: View {
     /// few earlier days, or one space (the line keeps its height) when there is nothing to say.
     private func leadLine(_ s: HeroScore) -> String {
         if let u = usual(for: s) { return u.line }
+        if let unlike = unlike(for: s) { return unlike.line }
         if let dayISO, s.score != nil, !trends.isEmpty, usualWindowLoaded,
            let learning = UsualComparison.learningLine(day: dayISO, points: points(for: s)) {
             return learning

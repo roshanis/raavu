@@ -32,15 +32,17 @@ public enum MorningFeeling: String, CaseIterable, Codable, Equatable, Identifiab
         }
     }
 
-    /// Whether a morning Readiness score falls in the matching subjective band.
-    public func aligns(with readiness: Int) -> Bool {
+    /// The part of Readiness's own scale that goes with the answer: 0 under 70, 1 from 70 to 84, 2 from 85.
+    /// Every score belongs to one part only.
+    var band: Int {
         switch self {
-        case .low: return readiness < 75
-        case .okay: return (65...84).contains(readiness)
-        case .good: return readiness >= 75
-        case .great: return readiness >= 80
+        case .low: return 0
+        case .okay: return 1
+        case .good, .great: return 2
         }
     }
+
+    static func band(readiness: Int) -> Int { readiness < 70 ? 0 : readiness < 85 ? 1 : 2 }
 }
 
 public struct MorningCheckInLog: Equatable, Sendable {
@@ -163,18 +165,30 @@ public struct CheckInAgreement: Equatable, Sendable {
     public let summaryLine: String
 
     public static func evaluate(log: MorningCheckInLog, readinessByDay: [String: Int]) -> CheckInAgreement? {
-        var matched = 0
-        var total = 0
+        var answers = [0, 0, 0], scores = [0, 0, 0], matched = 0
         for (day, feeling) in log.days {
             guard let score = readinessByDay[day] else { continue }
-            total += 1
-            if feeling.aligns(with: score) { matched += 1 }
+            let band = MorningFeeling.band(readiness: score)
+            answers[feeling.band] += 1
+            scores[band] += 1
+            if feeling.band == band { matched += 1 }
         }
+        let total = answers.reduce(0, +)
         guard total >= minPairedDays else { return nil }
-        return CheckInAgreement(
-            matchedDays: matched,
-            totalPairedDays: total,
-            summaryLine: "Your Readiness lined up with how you felt on \(matched) of \(total) mornings."
-        )
+        return CheckInAgreement(matchedDays: matched, totalPairedDays: total,
+                                summaryLine: summary(matched: matched, answers: answers, scores: scores))
     }
+
+    /// The count, next to what the same answers and scores would give in a random order. It says nothing about
+    /// which way they differ: a count of matches doesn't show that.
+    private static func summary(matched: Int, answers: [Int], scores: [Int]) -> String {
+        let total = answers.reduce(0, +)
+        let count = "Your answer matched your Readiness on \(matched) of \(total) mornings"
+        if answers.contains(total) { return count + ". Your answers were all in one range, so this can't say more yet. " + bands }
+        if scores.contains(total) { return count + ". Your scores were all in one range, so this can't say more yet. " + bands }
+        let chance = Double(zip(answers, scores).map { $0 * $1 }.reduce(0, +)) / Double(total)
+        return count + ". By chance alone it would be about \(WeekReview.wholeNumber(chance.rounded())). " + bands
+    }
+
+    static let bands = "Poor goes with a score under 70, Okay with 70 to 84, Good and Great with 85 and up."
 }

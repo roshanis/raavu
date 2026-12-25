@@ -48,6 +48,10 @@ public enum WeekReviewWording {
             guard scoreKinds.contains(where: { fact(r, $0).before != nil }) else {
                 return "Not enough days in the 4 weeks before to compare with. Each number is last week's average."
             }
+            if fact(r, .readiness).unlike {
+                return "Readiness can't be compared this week, because other readings counted on some days. "
+                    + "Each number is last week's average."
+            }
             return "Too few days last week or in the 4 weeks before to compare with. "
                 + "Each number is last week's average."
         }
@@ -181,6 +185,9 @@ public enum WeekReviewWording {
                 caption = change(kind, f.difference ?? 0, higher: dir == .higher)
                     + " than the 4 weeks before (\(amount(kind, b)))."
             }
+        } else if f.unlike {
+            caption = "Not compared with the 4 weeks before (\(amount(kind, f.before ?? 0))): other readings counted on some "
+                + "days, and that alone can move the score."
         } else if kind == .readiness {
             caption = "Not enough to compare with: \(f.beforeCount) of the \(WeekReview.minBeforeDays) "
                 + "days needed in the 4 weeks before. Calibrating and learning days do not count."

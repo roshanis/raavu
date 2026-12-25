@@ -11,6 +11,8 @@ struct ScorePointsRequest: Identifiable {
     let color: Color
     /// "Your usual is 79, the middle of your last 28 scored days.", when there is a usual.
     let usual: UsualComparison?
+    /// Why there is none, when other readings counted (`UsualComparison.Unlike`).
+    let notCompared: String?
     /// The score's one-line reason, with its times as stored: the sheet shows them on the phone's clock.
     let insight: String
 }
@@ -27,8 +29,8 @@ struct ScorePointsSheet: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(Ink.primary)
                         .accessibilityAddTraits(.isHeader)
-                    if let usual = request.usual {
-                        Text("\(usual.detail) \(usual.line).")
+                    if let text = request.usual.map({ "\($0.detail) \($0.line)." }) ?? request.notCompared {
+                        Text(text)
                             .font(DashFont.body)
                             .foregroundStyle(Ink.secondary)
                             .fixedSize(horizontal: false, vertical: true)

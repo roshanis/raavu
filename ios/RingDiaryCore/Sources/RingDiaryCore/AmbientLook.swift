@@ -51,15 +51,12 @@ public enum AmbientLook {
     }
 
     /// Whether the day's score is the person's highest of its window: strictly above every scored day of
-    /// the 28 before it, with at least `UsualComparison.minimumDays` of them. A tie is not a best.
-    public static func isPersonalBest(day: String, score: Int?, points: [TrendScorePoint]) -> Bool {
-        guard let score, let target = DayFormatters.parse(day) else { return false }
-        let earlier: [Int] = points.compactMap { pt in
-            guard let value = pt.score, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return nil }
-            let daysBack = Int((target.timeIntervalSince(date) / 86_400).rounded())
-            return (1...UsualComparison.windowDays).contains(daysBack) ? value : nil
-        }
-        guard earlier.count >= UsualComparison.minimumDays, let top = earlier.max() else { return false }
+    /// the 28 before it, with at least `UsualComparison.minimumDays` of them. A tie is not a best. With `basis`, at
+    /// least half of those days, and no fewer than `minimumDays`, must have been scored alike, to the point.
+    public static func isPersonalBest(day: String, score: Int?, basis: ScoreBasis? = nil, points: [TrendScorePoint]) -> Bool {
+        guard let score, let earlier = UsualComparison.scoredDays(before: day, points: points) else { return false }
+        let alike = UsualComparison.like(basis, earlier, within: 0).count
+        guard alike >= UsualComparison.minimumDays, 2 * alike >= earlier.count, let top = earlier.compactMap(\.score).max() else { return false }
         return score > top
     }
 
@@ -74,7 +71,7 @@ public enum AmbientLook {
             parts.append("Today so far: \(text) \(steps == 1 ? "step" : "steps").")
         }
         if let readiness {
-            let against = usual.map { ", \(UsualComparison.phrase(delta: $0.delta, usual: "your usual"))" } ?? ""
+            let against = usual.map { ", \($0.phrase(usual: "your usual"))" } ?? ""
             parts.append("This morning's Readiness was \(readiness)\(against).")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " ")

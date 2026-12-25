@@ -24,8 +24,16 @@ public struct UsualComparison: Equatable, Sendable {
     public let delta: Int
     /// How many scored days the usual is made from.
     public let days: Int
+    /// How many scored days the window has, when some of them were scored from other parts and don't count.
+    public private(set) var scoredDays: Int?
+    /// What sets most of the days left out apart from this one.
+    public private(set) var leftOut: String?
+    /// The score would be at the usual if it had been worked out as some of those days were. Two points more today and a
+    /// lower usual can add up to "3 above" that way, so no difference is claimed, unless each way shows it by itself.
+    public private(set) var couldBeTheYardstick = false
 
     public var standing: Standing {
+        if couldBeTheYardstick { return .atUsual }
         if delta > Self.nearPoints { return .above }
         if delta < -Self.nearPoints { return .below }
         return .atUsual
@@ -33,36 +41,135 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// "Compared with you: 5 above your usual".
     public var line: String {
-        "Compared with you: \(Self.phrase(delta: delta, usual: "your usual"))"
+        "Compared with you: \(phrase(usual: "your usual"))"
     }
 
     /// The short form beside a smaller score: "3 above usual".
     public var shortLine: String {
-        Self.phrase(delta: delta, usual: "usual")
+        phrase(usual: "usual")
     }
 
-    /// "Your usual is 79, the middle of your last 28 scored days."
+    /// "Your usual is 79, the middle of your last 28 scored days." With days left out it says which count.
     public var detail: String {
-        "Your usual is \(usual), the middle of your last \(days) scored days."
+        guard let scoredDays else { return "Your usual is \(usual), the middle of your last \(days) scored days." + yardstickNote }
+        return "Your usual is \(usual), the middle of the \(days) of your last \(scoredDays) scored days that were scored like this one."
+            + (leftOut.map { " " + $0 } ?? "") + yardstickNote
     }
 
-    static func phrase(delta: Int, usual: String) -> String {
+    private var yardstickNote: String {
+        couldBeTheYardstick ? " Some of them were scored against fixed sleep hours or a fixed temperature swing. "
+            + "That makes a small difference less certain, so this one counts as about your usual." : ""
+    }
+
+    func phrase(usual: String) -> String {
+        if couldBeTheYardstick { return "about \(usual)" }
         if delta == 0 { return "right at \(usual)" }
         return "\(abs(delta)) \(delta > 0 ? "above" : "below") \(usual)"
     }
 
     /// The comparison for `day`, from days strictly before it and no older than `windowDays` days. Nil when
-    /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score.
-    public static func compute(day: String, score: Int?, points: [TrendScorePoint]) -> UsualComparison? {
-        guard let score, let target = DayFormatters.parse(day) else { return nil }
-        let earlier: [Int] = points.compactMap { pt in
-            guard let value = pt.score, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return nil }
-            let daysBack = Int((target.timeIntervalSince(date) / 86_400).rounded())
-            return (1...windowDays).contains(daysBack) ? value : nil
+    /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score. With
+    /// `basis` (Readiness) only the days that were scored alike make the usual (`ScoreBasis.fits`, `Unlike`).
+    public static func compute(day: String, score: Int?, basis: ScoreBasis? = nil,
+                               points: [TrendScorePoint]) -> UsualComparison? {
+        guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
+        let same = like(basis, earlier)
+        guard same.count >= minimumDays else { return nil }
+        let usual = median(same.compactMap(\.score))
+        var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
+        if let basis, out.standing != .atUsual {
+            let moved = same.contains { day in
+                guard let asThen = day.basis.flatMap(basis.score(as:)) else { return false }
+                return UsualComparison(usual: usual, delta: asThen - usual, days: 0).standing != out.standing
+            }
+            out.couldBeTheYardstick = moved && !eachWayAgrees(out.standing, basis, same)
         }
-        guard earlier.count >= minimumDays else { return nil }
-        let usual = median(earlier)
-        return UsualComparison(usual: usual, delta: score - usual, days: earlier.count)
+        if let basis, same.count < earlier.count {
+            out.scoredDays = earlier.count
+            out.leftOut = differences(basis, earlier).first
+        }
+        return out
+    }
+
+    /// Whether each way the days of `same` were scored gives `standing` by itself: this score worked out that way, next
+    /// to the usual of only its own days, `minimumDays` of them. The change of yardstick can't be the reason then.
+    private static func eachWayAgrees(_ standing: Standing, _ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
+        Dictionary(grouping: same) { $0.basis.map { basis.own.intersection($0.own) } }.values.allSatisfy { days in
+            guard days.count >= minimumDays, let asThen = days[0].basis.flatMap(basis.score(as:)) else { return false }
+            let usual = median(days.compactMap(\.score))
+            return UsualComparison(usual: usual, delta: asThen - usual, days: days.count).standing == standing
+        }
+    }
+
+    /// The days of `earlier` that were scored alike; all of them when the basis is not known.
+    static func like(_ basis: ScoreBasis?, _ earlier: [TrendScorePoint], within points: Int = nearPoints) -> [TrendScorePoint] {
+        guard let basis else { return earlier }
+        return earlier.filter { $0.basis.map { basis.fits($0, within: points) } ?? false }
+    }
+
+    /// The scored days of `day`'s window, nil when the date can't be read.
+    static func scoredDays(before day: String, points: [TrendScorePoint]) -> [TrendScorePoint]? {
+        guard let target = DayFormatters.parse(day) else { return nil }
+        return points.filter { pt in
+            guard pt.score != nil, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return false }
+            return (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded()))
+        }
+    }
+
+    /// Why a score is not put next to a usual: too few earlier days were scored alike.
+    /// The weight of a missing part goes to the others, so the same night can score 88 with Sleep and 100
+    /// without it, and that is no gain. Nor is it one when HRV and resting heart rate go from the 14 days before to
+    /// the normal range, which can score the same night 99 in place of 92, or when the person's own sleep hours or
+    /// temperature swing are known and the same night loses fewer points.
+    public struct Unlike: Equatable, Sendable {
+        /// In place of "Compared with you: ...".
+        public let line: String
+        /// For "Why this score?", in place of `detail` and `line`.
+        public let detail: String
+    }
+
+    /// Nil when `day`'s score can be compared, and when there is nothing to say (basis not known, or still
+    /// fewer than `minimumDays` scored days).
+    public static func unlike(day: String, basis: ScoreBasis?, points: [TrendScorePoint]) -> Unlike? {
+        guard let basis, let earlier = scoredDays(before: day, points: points), earlier.count >= minimumDays
+        else { return nil }
+        let same = like(basis, earlier)
+        guard same.count < minimumDays else { return nil }
+
+        // Which days are like this one depends on this score, so the count can go down too: it isn't called learning.
+        let line: String
+        if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.fits(last) {
+            line = last.names == basis.names
+                ? "Not compared: scored in another way than before" : "Not compared: different readings counted this time"
+        } else {
+            line = "Not compared yet: \(same.count) of \(minimumDays) days like this one"
+        }
+        let why = differences(basis, earlier).prefix(2) + ["That alone can move the score, so it is not compared with your usual."]
+        return Unlike(line: line, detail: why.joined(separator: " "))
+    }
+
+    /// A sentence for each thing that sets this day apart from some of `earlier`, the one with the most days first.
+    private static func differences(_ basis: ScoreBasis, _ earlier: [TrendScorePoint]) -> [String] {
+        let others = earlier.compactMap(\.basis)
+        var found: [(days: Int, text: String)] = []
+        for name in others.reduce(basis.names, { $0.union($1.names) }).sorted() {
+            let label = DashboardWording.partLabel(name), now = basis.part(name)
+            let missing = others.filter { ($0.part(name) == nil) != (now == nil) }.count
+            found.append((missing, "\(label) \(now == nil ? "doesn't count in this score, as it did" : "counts in this score, which it didn't")"))
+            guard let now else { continue }
+            let otherWay = others.compactMap { $0.part(name) }.filter { $0 != now }.count
+            let against = ScoreBasis.isRange(now) ? "usual range" : "last 14 days"
+            found.append((otherWay, "\(label) is scored against your \(against) now. It was scored another way"))
+        }
+        for own in basis.ownThatMatter.sorted() {
+            let (part, text) = own == "sleep_hours"
+                ? ("sleep", "Previous night's times are scored against your own usual hours now. They were scored against fixed hours")
+                : ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")
+            // Only days on which the reading counted were scored against anything.
+            found.append((others.filter { $0.part(part) != nil && !$0.own.contains(own) }.count, text))
+        }
+        return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }
+            .map { "\($0.text) on \($0.days) of your last \(earlier.count) scored days." }
     }
 
     /// Whether the caller holds every day of `day`'s window. Today's page reads a fixed number of calendar
@@ -77,12 +184,7 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// While the usual is still being learned: "Learning your usual: 3 of 7 days". Nil once there are enough.
     public static func learningLine(day: String, points: [TrendScorePoint]) -> String? {
-        guard let target = DayFormatters.parse(day) else { return nil }
-        let have = points.filter { pt in
-            guard pt.score != nil, pt.iso < day, let date = DayFormatters.parse(pt.iso) else { return false }
-            return (1...windowDays).contains(Int((target.timeIntervalSince(date) / 86_400).rounded()))
-        }.count
-        guard have < minimumDays else { return nil }
+        guard let have = scoredDays(before: day, points: points)?.count, have < minimumDays else { return nil }
         return "Learning your usual: \(have) of \(minimumDays) days"
     }
 

@@ -245,9 +245,9 @@ public enum ExperimentFile {
 public enum ExperimentConfidence: String, Equatable, Sendable {
     /// Fewer than 4 tagged or 4 comparison nights so far.
     case early
-    /// At least 4 nights in both groups, but under 7 in at least one group.
+    /// At least 4 nights in both groups, but not enough for `clear`.
     case moderate
-    /// At least 7 nights in both groups.
+    /// At least 7 nights in both groups, and 7 pairs of nights from the same kind of day.
     case clear
 
     public var label: String {
@@ -271,7 +271,12 @@ public struct ExperimentMetricResult: Equatable, Sendable {
     public let taggedNights: Int
     public let otherNights: Int
     public let limit: Int
-    public let direction: TagComparison.Direction
+    /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
+    public var direction: TagComparison.Direction
+    /// Set for a difference that reaches the limit, and always when the nights can't be compared fairly.
+    public var dayType: DayTypeCheck? = nil
+    /// Pairs of nights from the same kind of day, weekday or weekend (`DayTypeCheck`).
+    var likePairs = 0
 }
 
 /// Evaluated progress and results for one `PersonalExperiment`.
@@ -340,10 +345,10 @@ public enum ExperimentEvaluator {
             }
         }
 
-        var taggedInBed: [Double] = []
-        var otherInBed: [Double] = []
-        var taggedRHR: [Double] = []
-        var otherRHR: [Double] = []
+        var taggedInBed: [DayTypeCheck.Reading] = []
+        var otherInBed: [DayTypeCheck.Reading] = []
+        var taggedRHR: [DayTypeCheck.Reading] = []
+        var otherRHR: [DayTypeCheck.Reading] = []
 
         if effectiveEnd >= startNum {
             for dayNum in startNum...effectiveEnd {
@@ -352,25 +357,29 @@ public enum ExperimentEvaluator {
                       let mins = nextNight.inBedMinutes,
                       TagComparison.nightMinutes.contains(mins) else { continue }
                 let hasTag = log.tags(on: dayISO).contains(experiment.tag)
+                let weekend = StepPaceComparison.isWeekend(nextNight.day)
+                let inBed = DayTypeCheck.Reading(value: Double(mins), weekend: weekend)
+                let rhr = nextNight.restingHR.flatMap { $0 > 0 ? DayTypeCheck.Reading(value: $0, weekend: weekend) : nil }
                 if hasTag {
-                    taggedInBed.append(Double(mins))
-                    if let rhr = nextNight.restingHR, rhr > 0 { taggedRHR.append(rhr) }
+                    taggedInBed.append(inBed)
+                    if let rhr { taggedRHR.append(rhr) }
                 } else {
-                    otherInBed.append(Double(mins))
-                    if let rhr = nextNight.restingHR, rhr > 0 { otherRHR.append(rhr) }
+                    otherInBed.append(inBed)
+                    if let rhr { otherRHR.append(rhr) }
                 }
             }
         }
 
-        let inBedResult = compare(.inBed, tagged: taggedInBed, other: otherInBed)
-        let rhrResult = compare(.restingHR, tagged: taggedRHR, other: otherRHR)
+        let inBedResult = compareAlike(.inBed, tagged: taggedInBed, other: otherInBed)
+        let rhrResult = compareAlike(.restingHR, tagged: taggedRHR, other: otherRHR)
 
         let taggedCount = taggedInBed.count
         let otherCount = otherInBed.count
         let confidence: ExperimentConfidence
         if taggedCount < minNightsPerGroup || otherCount < minNightsPerGroup {
             confidence = .early
-        } else if taggedCount < clearNightsPerGroup || otherCount < clearNightsPerGroup {
+        } else if taggedCount < clearNightsPerGroup || otherCount < clearNightsPerGroup
+                    || [inBedResult, rhrResult].contains(where: { ($0?.likePairs ?? 0) < clearNightsPerGroup || $0?.dayType?.note != nil }) {
             confidence = .moderate
         } else {
             confidence = .clear
@@ -405,6 +414,21 @@ public enum ExperimentEvaluator {
             summaryLine: summaryLine,
             detailNote: detailNote
         )
+    }
+
+    /// `compare`, but only between nights that can be compared fairly, and a difference named clearly has to hold
+    /// between like days (`DayTypeCheck`).
+    static func compareAlike(_ measure: TagComparison.Measure, tagged: [DayTypeCheck.Reading],
+                             other: [DayTypeCheck.Reading]) -> ExperimentMetricResult? {
+        guard var r = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
+        let check = DayTypeCheck.of(difference: r.difference, tagged: tagged, other: other,
+                                    floor: TagComparison.gapFloor(measure), noiseFactor: noiseFactor)
+        r.likePairs = check.pairs
+        // A small difference is said too when like days clearly turn it round.
+        guard r.direction == .higher || r.direction == .lower || !check.canCompare || check.verdict == .reversed else { return r }
+        r.dayType = check
+        if check.verdict != .holds { r.direction = .notClear }
+        return r
     }
 
     static func compare(_ measure: TagComparison.Measure, tagged: [Double], other: [Double]) -> ExperimentMetricResult? {
@@ -461,6 +485,9 @@ public enum ExperimentEvaluator {
 
         let bedSentence: String
         switch bed.direction {
+        case .notClear where bed.dayType != nil:
+            bedSentence = "Over \(total) nights, time in bed averaged \(taggedStr) after \(tag.label) and \(otherStr) without. "
+                + (bed.dayType?.note ?? "")
         case .aboutTheSame:
             bedSentence = "Over \(total) nights, time in bed was about the same after \(tag.label) (\(taggedStr) vs \(otherStr))."
         case .notClear:
@@ -473,8 +500,12 @@ public enum ExperimentEvaluator {
         }
 
         var details: [String] = []
+        if let basis = bed.dayType?.basis { details.append(basis) }
         if let hr = restingHR {
             switch hr.direction {
+            case .notClear where hr.dayType != nil:
+                details.append("Resting heart rate averaged \(hr.taggedMean) bpm after \(tag.label) and \(hr.otherMean) bpm without. "
+                               + (hr.dayType?.note ?? ""))
             case .aboutTheSame:
                 details.append("Resting heart rate was about the same (\(hr.taggedMean) vs \(hr.otherMean) bpm).")
             case .notClear:
@@ -485,6 +516,10 @@ public enum ExperimentEvaluator {
             case .lower:
                 details.append("Resting heart rate averaged \(abs(hr.difference)) bpm lower (\(hr.taggedMean) vs \(hr.otherMean) bpm).")
             }
+            if (hr.taggedNights, hr.otherNights) != (bed.taggedNights, bed.otherNights) {
+                details.append("It was read on \(hr.taggedNights) of the nights after and \(hr.otherNights) without.")
+            }
+            if let basis = hr.dayType?.basis { details.append(basis) }
         }
         details.append(caveat)
         return (bedSentence, details.joined(separator: " "))

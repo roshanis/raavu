@@ -156,14 +156,73 @@ public enum UnitFormatting {
     }
 }
 
+/// What a day's Readiness rests on, so that days are only compared when they were scored alike.
+public struct ScoreBasis: Equatable, Sendable {
+    /// The parts that counted, by name; `rangePart` for one scored against the normal range.
+    public var parts: Set<String>
+    /// The person's own yardsticks in use that day ("sleep_hours", "temperature"), in place of fixed ones.
+    public var own: Set<String>
+    /// The day's score with only some of `own` in use, for each such set (`DailyScores.readinessWithOnly`).
+    public var scoreWithOnly: [Set<String>: Int]
+
+    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:]) {
+        self.parts = parts
+        self.own = own
+        self.scoreWithOnly = scoreWithOnly
+    }
+
+    /// Whether an earlier day can stand next to this one: the same parts, and scored in that day's way this score would
+    /// be the same, give or take `points`. So nobody waits for a change of yardstick that did next to nothing.
+    public func fits(_ earlier: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        parts == earlier.parts && moved(from: own, to: own.intersection(earlier.own)) <= points
+    }
+
+    /// This score, worked out as the earlier day's was: only with the own yardsticks both had. Nil when not known.
+    func score(as earlier: ScoreBasis) -> Int? { scoreWithOnly[own.intersection(earlier.own)] }
+
+    /// How many points this score moves from one set of own yardsticks to another.
+    private func moved(from: Set<String>, to: Set<String>) -> Int {
+        guard let a = scoreWithOnly[from], let b = scoreWithOnly[to] else { return 0 }
+        return abs(a - b)
+    }
+
+    /// The own yardsticks that matter to this score: those that move it by more than `fits` lets pass, alone or, when
+    /// none does alone, together.
+    var ownThatMatter: Set<String> {
+        let alone = own.filter { one in
+            scoreWithOnly.keys.contains { $0.contains(one) && moved(from: $0, to: $0.subtracting([one])) > UsualComparison.nearPoints }
+        }
+        return alone.isEmpty && moved(from: own, to: []) > UsualComparison.nearPoints ? own : alone
+    }
+
+    private static let rangeSuffix = "/range"
+
+    /// How a part is named in `parts` when it was scored against the normal range.
+    public static func rangePart(_ name: String) -> String { name + rangeSuffix }
+
+    static func isRange(_ part: String) -> Bool { part.hasSuffix(rangeSuffix) }
+
+    static func name(_ part: String) -> String {
+        isRange(part) ? String(part.dropLast(rangeSuffix.count)) : part
+    }
+
+    var names: Set<String> { Set(parts.map(Self.name)) }
+
+    /// The part called `name` as it was scored ("hrv/range"), nil when it didn't count.
+    func part(_ name: String) -> String? { parts.first { Self.name($0) == name } }
+}
+
 /// One day's score point for quick long-press comparisons against yesterday, last week, and last month.
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
+    /// What the score rests on. Only Readiness gives it (`UsualComparison.unlike`).
+    public let basis: ScoreBasis?
 
-    public init(iso: String, score: Int?) {
+    public init(iso: String, score: Int?, basis: ScoreBasis? = nil) {
         self.iso = iso
         self.score = score
+        self.basis = basis
     }
 }
 

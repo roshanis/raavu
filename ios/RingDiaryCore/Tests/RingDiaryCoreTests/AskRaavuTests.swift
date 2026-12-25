@@ -281,18 +281,19 @@ final class AskRaavuTests: XCTestCase {
         XCTAssertTrue(sp(f.plain).contains("woke at 09:30 on average, against 07:00"), f.plain)
     }
 
-    /// All four findings at once: bedtimes as `bedtime` says, short nights, Late meal before each weekend night
-    /// with less time in bed, and late weekend wake-ups.
+    /// All four findings at once: bedtimes as `bedtime` says, short nights, Late meal before every second
+    /// night with less time in bed (on weekdays and weekends alike), and late weekend wake-ups.
     func allFour(bedtime: @escaping (Int) -> Int) -> AskFacts {
         func isWeekend(_ k: Int) -> Bool { IsoDay.weekday(days: IsoDay.days(day(k))!) >= 5 }
         let ns = nights { k, n in
             n.bedtimeMinute = bedtime(k)
             n.asleepMinutes = 330
-            if isWeekend(k) { n.wakeMinute = 10 * 60; n.inBedMinutes = 360 }
+            if isWeekend(k) { n.wakeMinute = 10 * 60 }
+            if k % 2 == 0 { n.inBedMinutes = 360 }
         }
         var log = DayTagLog()
         for k in -30...(-1) {
-            if isWeekend(k + 1) { log.toggle(.lateMeal, on: day(k)) } else { log.toggleNothing(on: day(k)) }
+            if (k + 1) % 2 == 0 { log.toggle(.lateMeal, on: day(k)) } else { log.toggleNothing(on: day(k)) }
         }
         return AskRaavu.facts(for: .improveSleep, nights: ns, tags: log, today: today, lastNightIn: true, locale: en)
     }

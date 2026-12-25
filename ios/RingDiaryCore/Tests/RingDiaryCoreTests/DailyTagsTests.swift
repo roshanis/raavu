@@ -203,8 +203,9 @@ final class DailyTagsTests: XCTestCase {
                       Night(day: "2026-11-13", inBedMinutes: 420, restingHR: 57),
                       Night(day: "2026-11-14", inBedMinutes: 480, restingHR: 54)]
         let p = TagComparison.pairs(log: log, nights: nights, today: "2026-11-14", lastNightIn: true)
-        XCTAssertEqual(p.map(\.inBed), [420, 480])
-        XCTAssertEqual(p.map(\.restingHR), [57, 54])
+        XCTAssertEqual(p.map(\.inBed.value), [420, 480])
+        XCTAssertEqual(p.map(\.restingHR?.value), [57, 54])
+        XCTAssertEqual(p.map(\.inBed.weekend), [false, true])   // a Friday and a Saturday morning
         XCTAssertEqual(p.map(\.tags), [[.travel], []])
         // A night too short or too long, or a day with no sleep record, is left out whatever its resting heart
         // rate (without a record that is the lowest reading from 00:00 to 07:00). A resting heart rate of 0
@@ -217,7 +218,7 @@ final class DailyTagsTests: XCTestCase {
         }
         let zero = TagComparison.pairs(log: log, nights: [Night(day: "2026-11-13", inBedMinutes: 180, restingHR: 0)],
                                        today: "2026-11-14", lastNightIn: true)
-        XCTAssertEqual(zero.map(\.inBed), [180])
+        XCTAssertEqual(zero.map(\.inBed.value), [180])
         XCTAssertEqual(zero.map(\.restingHR), [nil])
     }
 
@@ -274,7 +275,9 @@ final class DailyTagsTests: XCTestCase {
             TagComparison.Comparison(measure: .inBed, tagged: 400, other: 450, taggedNights: 7, otherNights: 14,
                                      limit: 51, direction: .notClear),
             TagComparison.Comparison(measure: .restingHR, tagged: 57, other: 55, taggedNights: 7, otherNights: 14,
-                                     limit: 2, direction: .higher),
+                                     limit: 2, direction: .higher,
+                                     dayType: DayTypeCheck(verdict: .holds, weekdays: .init(tagged: 5, other: 10),
+                                                           weekends: .init(tagged: 2, other: 4))),
         ])
         XCTAssertTrue(rows(alcohol(inBed: 400, rhr: 57, tagged: 6)).isEmpty)
         XCTAssertTrue(rows(alcohol(inBed: 400, rhr: 57, other: 13)).isEmpty)
@@ -294,8 +297,12 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(TagComparison.limit(.restingHR, other: Array(repeating: 55, count: 14), taggedCount: 7), 2)
         func direction(_ measure: TagComparison.Measure, inBed: Int = 450, rhr: Double = 55,
                        otherRHR: (Double, Double) = (54, 56)) -> TagComparison.Direction? {
-            rows(alcohol(inBed: inBed, rhr: rhr, otherRHR: otherRHR)).first?.comparisons
-                .first { $0.measure == measure }?.direction
+            // The limit alone; what weekdays and weekends add is in DayTypeCheckTests.
+            let nights = (0..<14).map { k -> Double in
+                measure == .inBed ? (k % 2 == 0 ? 420 : 480) : (k % 2 == 0 ? otherRHR.0 : otherRHR.1)
+            }
+            let tagged = Array(repeating: measure == .inBed ? Double(inBed) : rhr, count: 7)
+            return TagComparison.compare(measure, tagged: tagged, other: nights)?.direction
         }
         XCTAssertEqual(direction(.inBed, inBed: 431), .aboutTheSame)   // 19 minutes shorter
         XCTAssertEqual(direction(.inBed, inBed: 469), .aboutTheSame)
