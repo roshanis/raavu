@@ -37,22 +37,26 @@ struct SleepTimesSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let choices, let start, let end {
-                    Section {
-                        picker(SleepTimesWording.fellAsleep, choices.starts, start) { self.start = $0 }
-                        picker(SleepTimesWording.wokeUp, choices.ends, end) { self.end = $0 }
-                    } footer: {
-                        Text(tooShort ? SleepTimesWording.tooShort : SleepTimesWording.footer)
+                Group {
+                    if let choices, let start, let end {
+                        Section {
+                            picker(SleepTimesWording.fellAsleep, choices.starts, start) { self.start = $0 }
+                            picker(SleepTimesWording.wokeUp, choices.ends, end) { self.end = $0 }
+                        } footer: {
+                            Text(tooShort ? SleepTimesWording.tooShort : SleepTimesWording.footer).foregroundStyle(Ink.secondary)
+                        }
+                        if choices.start != choices.recordedStart || choices.end != choices.recordedEnd {
+                            Section { Button(SleepTimesWording.useRings) { save(nil) }.disabled(saving) }
+                        }
+                    } else if looked {
+                        Text(SleepTimesWording.notNow).foregroundStyle(Ink.secondary)
                     }
-                    if choices.start != choices.recordedStart || choices.end != choices.recordedEnd {
-                        Section { Button(SleepTimesWording.useRings) { save(nil) }.disabled(saving) }
-                    }
-                } else if looked {
-                    Text(SleepTimesWording.notNow).foregroundStyle(Ink.secondary)
+                    if failed { Text(SleepTimesWording.notSaved).foregroundStyle(Ink.secondary) }
                 }
-                if failed { Text(SleepTimesWording.notSaved).foregroundStyle(Ink.secondary) }
+                .listRowBackground(Surface.card)
             }
-            .navigationTitle(SleepTimesWording.title)
+            .groupedPage()
+            .navigationTitle(SleepTimesWording.sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
