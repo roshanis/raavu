@@ -18,12 +18,38 @@ def test_everything_is_off_until_turned_on():
     for key in ["enabledKey", "nightKey"]:
         assert re.search(r"@AppStorage\(DreamDiary\.%s\) private var \w+ = false" % key, section), key
     assert "dreamNoticeOn = defaults.bool(forKey: DreamDiary.noticeKey)" in SYNC
-    question = _body(TODAY, "var dreamQuestion")
+    question = _body(TODAY, "var dreamCard")
     assert "DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight" in question
-    # Today never shows a dream's words; the page that does has the Privacy mode cover.
+    # Today never shows a dream's words.
     card = _body(PAGE, "struct DreamQuestionCard")
     assert ".text" not in card and "ForEach" not in card
-    assert ".privacyCover(privacyMode)" in _body(PAGE, "struct DreamDiaryPage")
+
+
+def test_a_dream_can_be_told_on_every_today_page_and_in_privacy_mode():
+    """The notification led to a page that was one "Readings hidden" cover, and Today without readings or with the Mac's
+    summary never asked."""
+    page = " ".join(_body(PAGE, "struct DreamDiaryPage").split())
+    # The cover stands over the earlier dreams and their nights only: it closes the lazy list, below Write and Record.
+    assert page.index("DreamInput(sample: sample)") < page.index("LazyVStack(")
+    assert "ChartCaption(DreamWording.kept) } .privacyCover(privacyMode) } .padding(" in page
+    assert page.count(".privacyCover(") == 1
+    assert "if privacyMode, let count = diary.log?.dreams.count, count > 0 { Label(DreamWording.saved(count)" in page
+    card = _body(TODAY, "var dreamCard")
+    assert "DreamQuestionCard(" in card and "privacy" not in card and "dash." not in card
+    assert _body(TODAY, "var dreamQuestion").count("dreamCard") == 1
+    assert "banners\n        dreamCard\n" in _body(TODAY, "func macContent(")
+    assert "if ring.syncProblem != .dataFromNewerVersion { dreamCard }" in _body(TODAY, "var noneContent")
+
+
+def test_a_text_survives_its_page():
+    """A first sync, or the end of the question's time, takes the card and its editor away while someone writes."""
+    assert "text: diary.draft ?? \"\"" in PAGE and "keep: { diary.draft = $0 }" in PAGE
+    editor = " ".join(_body(PAGE, "struct DreamEditor").split())
+    assert "keep(new.isEmpty ? nil : new)" in editor and "keep(nil) dismiss()" in editor
+    assert editor.count("dismiss()") == 1, "Save and Cancel both let go of the text"
+    assert "dreams.draft != nil" in _body(TODAY, "var dreamCard")
+    assert "draft = nil" in _body(MODEL, "func closeForDeletion(")
+    assert "@Published var draft" not in PAGE, "Today would be drawn again with every letter"
 
 
 def test_the_notification_is_silent_and_passive_and_needs_both_switches():
@@ -91,13 +117,14 @@ def test_a_lost_recording_is_said_on_a_page_that_is_there():
 
 
 def test_the_notification_opens_the_diary():
-    """Today asks only on today's page and for some hours, so a tap goes to the page that always takes a dream."""
+    """Today asks only on today's page and for some hours, so a tap goes to the page that always takes a dream.
+    With a newer version's data only the banner is there, whatever was tapped."""
     router = _code(APP / "NotificationRouter.swift")
     case = router[router.index("case DreamNotice.category:"):router.index("default:")]
     assert "requestedDreams = true" in case and "requestedTab = .trends" in case
     trends = _code(APP / "TrendsScreen.swift")
     asked = trends[trends.index(".onChange(of: ring.requestedDreams, initial: true)"):][:260]
-    assert "showDreams = true" in asked and "ring.requestedDreams = false" in asked
+    assert "showDreams = ring.syncProblem != .dataFromNewerVersion" in asked and "ring.requestedDreams = false" in asked
 
 
 def test_dreams_are_read_by_the_diary_only():
@@ -124,7 +151,7 @@ def test_deleting_everything_closes_the_diary_first():
 
 def test_a_dream_that_cannot_be_saved_is_not_thrown_away():
     editor = _body(PAGE, "struct DreamEditor")
-    assert "if onSave(text) { dismiss() } else { failed = true }" in editor
+    assert "if onSave(text) { close() } else { failed = true }" in editor
     assert ".interactiveDismissDisabled(changed)" in editor
     assert "!DreamDiary.fits(text)" in editor and "DreamWording.tooLong" in editor
     assert ".withLostRecordings(files: files" in _body(MODEL, "func load(")

@@ -58,7 +58,7 @@ final class AskRibbonChaosTests: XCTestCase {
         whole.asleepMinutes = 360
         let kept = AskRaavu.facts(for: .sleep(.lastNight), nights: [whole], tags: DayTagLog(), today: today,
                                   lastNightIn: true, locale: Locale(identifier: "en_GB"))
-        XCTAssertTrue(kept.plain.contains("1 night recorded"), kept.plain)
+        XCTAssertTrue(kept.plain.contains("1 night counted"), kept.plain)
     }
 
     /// Finding 4 across every answer (Codex's review): seven Late meal nights longer asleep than in bed are

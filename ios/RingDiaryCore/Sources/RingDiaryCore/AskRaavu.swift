@@ -277,7 +277,7 @@ public enum AskRaavu {
         let asleep = average(these.compactMap(\.asleepMinutes))
         let inBed = average(these.compactMap(\.inBedMinutes))
         var lines: [String] = []
-        let count = these.count == 1 ? "1 night recorded" : "\(these.count) nights recorded"
+        let count = these.count == 1 ? "1 night counted" : "\(these.count) nights counted"
         lines.append("\(r.name): \(count)." + (pending ? " " + pendingLine : ""))
         lines.append((these.count == 1 ? "Time asleep: " : "Average time asleep: ")
                      + DashboardWording.shortDuration(asleep) + ", out of "
@@ -362,8 +362,8 @@ public enum AskRaavu {
         let all = usable(nights, today: today, lastNightIn: lastNightIn).sorted { $0.key < $1.key }
         guard all.count >= 7 else {
             return AskFacts(title: title, lines: [
-                "There \(all.count == 1 ? "is" : "are") \(all.count) recorded \(all.count == 1 ? "night" : "nights") "
-                    + "in the last \(windowDays) days. Ideas start once there are 7.",
+                "\(all.count) \(all.count == 1 ? "night" : "nights") in the last \(windowDays) days "
+                    + "\(all.count == 1 ? "counts" : "count") for this. Ideas start once there are 7.",
                 AskTips.steady,
             ])
         }

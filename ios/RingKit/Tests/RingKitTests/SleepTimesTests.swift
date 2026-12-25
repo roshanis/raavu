@@ -76,6 +76,21 @@ final class SleepTimesTests: XCTestCase {
         XCTAssertEqual(SleepCorrection(start: m("2026-11-01T23:00")).applied(to: longer).end, longer.end)
     }
 
+    /// The sheet was open while a sync brought another block for the day: midnight, chosen on 22:00 to 01:00, is before it.
+    func testATimeChosenForAnotherNightIsRefused() {
+        func night(_ start: String, _ end: String) -> RingStore.SleepSession {
+            let minutes = m(end).minutes(since: m(start))
+            return RingStore.SleepSession(start: m(start), end: m(end),
+                                          stages: [RingStore.SleepStage(start: m(start), stage: "light", minutes: minutes)])
+        }
+        let midnight = SleepCorrection(start: m("2026-11-02T00:00"))
+        XCTAssertTrue(midnight.isInside(night("2026-11-01T22:00", "2026-11-02T01:00")))
+        XCTAssertTrue(midnight.isInside(night("2026-11-01T22:00", "2026-11-02T03:00")), "the same night, longer")
+        XCTAssertTrue(midnight.fits(night("2026-11-02T02:00", "2026-11-02T06:00")))
+        XCTAssertFalse(midnight.isInside(night("2026-11-02T02:00", "2026-11-02T06:00")))
+        XCTAssertFalse(SleepCorrection(end: m("2026-11-02T06:30")).isInside(night("2026-11-02T02:00", "2026-11-02T06:00")))
+    }
+
     /// Stage codes the ring sends that the app doesn't know are no sleep: a night of only those has no score, and Apple
     /// Health would lose it.
     func testACutLeavesSomeSleep() {

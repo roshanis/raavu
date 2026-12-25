@@ -44,17 +44,18 @@ def test_a_correction_writes_only_its_own_file():
     assert "guard !syncing" in save and "guard sleepTimesProblem != .notReadable" in save
     assert "keeping: damaged" in save, "a damaged file is kept beside the new one"
     # Checked against the night that is stored now, not the one the sheet was opened with.
-    assert save.index("history.recordedNight(for: day).map(correction.fits)") < save.index("times.write(to:")
+    assert save.index("history.recordedNight(for: day).map(correction.isInside)") < save.index("times.write(to:")
     assert save.index("times.write(to:") < save.index("setSleepTimes(times)") < save.index("dataChanged()")
 
 
 def test_a_short_night_says_what_still_counts():
-    """The length of a night under 3 hours is left out; its scores and readings stay, in the report too."""
+    """The length of a night under 3 hours is left out; its scores and readings stay in averages, and its
+    readings in the report, which has no scores."""
     note = (CORE / "SleepTimesWording.swift").read_text()
     note = note[note.index("static let shortNight"):note.index("static let nothingToChoose")]
     assert "the length of a night" in note and "scores and overnight readings still count" in note
     scores = (ROOT / "docs/SCORES.md").read_text()
-    assert "its length is in no average" in scores and "still count, in averages and in the report too" in scores
+    assert "its length is in no average" in scores and "still count in averages. The report, which has no scores, keeps its overnight readings." in scores
 
 
 def test_a_night_that_cannot_be_read_keeps_the_way_back():

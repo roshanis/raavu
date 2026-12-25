@@ -181,7 +181,7 @@ final class WeekReviewRuleTests: XCTestCase {
         }
         let answer = AskRaavu.facts(for: .sleep(.last7Days), nights: nights, tags: DayTagLog(), today: end, lastNightIn: true,
                                     locale: Locale(identifier: "en_GB"))
-        XCTAssertTrue(answer.plain.contains("6 nights"), answer.plain)
+        XCTAssertTrue(answer.plain.contains("6 nights counted"), answer.plain)
         XCTAssertTrue(SleepTimesWording.shortNight.hasSuffix("Its scores and overnight readings still count."))
     }
 

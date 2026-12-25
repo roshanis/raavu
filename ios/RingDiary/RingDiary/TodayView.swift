@@ -403,7 +403,6 @@ struct TodayView: View {
             // The store was not opened, so nothing will load: no spinner. The banner says why and what to do.
             PageHeader(title: "Today", subtitle: nil)
             banners
-            dreamQuestion
         } else {
             PageHeader(title: "Today", subtitle: dash.busy ? "Your ring is syncing…" : "Reading your ring data…",
                        updating: true)
@@ -447,17 +446,23 @@ struct TodayView: View {
 
     /// The dream diary's question, above everything else because a dream is gone first: also while the ring is
     /// syncing, before the check-in, and on the night page when "Also at night" is on. Only with today shown.
-    /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
     @ViewBuilder var dreamQuestion: some View {
+        if dash.selected == nil || dash.selected == dash.today { dreamCard }
+    }
+
+    /// The question by itself, for the pages without a day to choose: the Mac's summary, and no readings yet.
+    /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
+    @ViewBuilder var dreamCard: some View {
         let now = Date()
         let told = DreamDiary.Told(now, calendar: .current)
         let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute, atNight: dreamsAtNight)
         let asks = ring.isDemo ? model.demoScreen == "dream-question"
             : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
                               wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
-        // A recording that runs keeps its Stop button when the question's time ends.
-        if asks || (dreams.recordingSince != nil && !ring.isDemo), dash.selected == nil || dash.selected == dash.today {
+        // A recording that runs keeps its Stop button when the question's time ends, and a text its editor.
+        if asks || ((dreams.recordingSince != nil || dreams.draft != nil) && !ring.isDemo) {
             DreamQuestionCard(day: day, sample: ring.isDemo) {
+                dreams.draft = nil
                 dreamSkippedDay = day
                 ring.planDreamNotices()
             }
@@ -739,6 +744,7 @@ struct TodayView: View {
                    subtitle: "From your Mac" + (WallClock.shown(s.generatedAt).map { " · \($0)" } ?? ""),
                    updating: model.state == .loading)
         banners
+        dreamCard
         if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
             // The note names the banner's button.
             Banner(text: msg, symbol: "clock", actionTitle: ring.phoneHasData ? Freshness.showPhoneData : nil,
@@ -807,6 +813,7 @@ struct TodayView: View {
     @ViewBuilder var noneContent: some View {
         PageHeader(title: "Today", subtitle: nil)
         banners
+        if ring.syncProblem != .dataFromNewerVersion { dreamCard }
         if ring.syncProblem == .dataFromNewerVersion {
             // The banner says it: nothing loads and a sync can't start, so no other advice.
             EmptyView()
