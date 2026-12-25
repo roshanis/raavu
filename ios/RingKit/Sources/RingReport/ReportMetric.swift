@@ -40,8 +40,8 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     public var howMade: String {
         switch self {
         case .sleep:
-            return "The ring's sleep record for the night that ended that morning, from its start to its end, "
-                + "including time awake inside it. Only records of 3 to 16 hours are used."
+            return "The night that ended that morning, from its start to its end, including time awake inside it: the "
+                + "ring's sleep record, or the times the person corrected in the app. Only nights of 3 to 16 hours are used."
         case .restingHR:
             return "The middle of the three lowest heart rate readings the ring took during that night (with two "
                 + "readings their average, with one that reading). The ring takes one reading every 5 to 30 "

@@ -168,6 +168,11 @@ public final class RingHistory {
     /// The night that ended on `day` as the ring recorded it, whatever the person corrected.
     public func recordedNight(for day: RingDay) throws -> RingStore.SleepSession? { try database.sleepForDay(day) }
 
+    /// The times to choose from for the night that ended on `day`; nil without one.
+    public func sleepTimeChoices(for day: RingDay) throws -> SleepTimeChoices? {
+        try recordedNight(for: day).map { SleepTimeChoices(recorded: $0, correction: sleepTimes[day]) }
+    }
+
     /// `store.day_metrics(day)`, computed by RingScores from the stored rows.
     public func metrics(for day: RingDay) throws -> RingScores.DayMetrics {
         let reader = MetricsReader(database: database, sleepTimes: sleepTimes)
@@ -178,6 +183,15 @@ public final class RingHistory {
 
     /// Days before a report's day that it reads: the scores' 35, or the early-warning nudge's 49.
     static let reportLookBack = max(35, BodyDrift.lookBackNights + BodyDrift.usualGapDays + BodyDrift.usualDays)
+
+    /// Every correction of a night that `day`'s scores read, its own and earlier ones, as one text; nil without any. Two
+    /// scores of a day with different texts differ because the person changed the times, whatever the ring sent.
+    public func correctionStamp(for day: RingDay) -> String? {
+        let first = day.adding(days: -Self.reportLookBack) ?? day
+        let nights = sleepTimes.nights.filter { $0.key >= first && $0.key <= day }.sorted { $0.key < $1.key }
+        guard !nights.isEmpty else { return nil }
+        return nights.map { "\($0.key.iso) \($0.value.start?.iso ?? "")/\($0.value.end?.iso ?? "")" }.joined(separator: " ")
+    }
 
     /// Scores, insights, baseline and the plain note for one wake day.
     public func report(for day: RingDay) throws -> DayReport {

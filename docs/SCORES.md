@@ -95,12 +95,12 @@ On the phone, the Readiness card shows one line under the score when less than 8
 
 ## Corrected sleep times
 
-The ring can start a night while you are still sitting on the couch, or end it after you got up. **Correct the sleep times** on the Last night card (iPhone only) lets you pick a later start or an earlier end, at a time where one of the ring's stages begins or ends (`SleepCorrection`). It can only cut, and at least 1 hour must be left.
+The ring can start a night while you are still sitting on the couch, or end it after you got up. **Correct the sleep times** on the Last night card (iPhone only) lets you pick a later start or an earlier end, at a time where one of the ring's stages begins or ends (`SleepCorrection`). It can only cut, and at least 1 hour with some sleep in it must be left. A night cut to under 3 hours keeps its scores but counts, like any night that short, in no average, report or answer.
 
-- Everything that reads the night then uses the corrected one: the Sleep and Readiness scores, overnight averages, sleep debt and regularity, Trends, Last week, Ask, the doctor report and Apple Health (with the next export). Scores of the days after can change too, because the night is part of their history.
-- The ring's rows are not touched. The card says which times the ring recorded, and "Use the ring's times" goes back to them.
-- A side you didn't correct follows the ring, so a lie-in that a later sync adds still counts. A correction that no longer fits the stored night is left out.
-- A score that changes because of a correction doesn't show as "changed by a newer sync".
+- Everything that reads the night then uses the corrected one: the Sleep and Readiness scores, overnight averages, sleep debt and regularity, Trends, Last week, Ask, the doctor report, the plain data export and the widget's scores. In Apple Health the night changes at the next export when it is one of the last 30 days and Raavu sent it: an export never touches days from before the install or a deletion (`health-kept.json`), or a night whose times can't be placed after a clock change. Scores of the days after can change too, because the night is part of their history.
+- The ring's rows are not touched. The card says which times the ring recorded, and "Use the ring's times" goes back to them. What Raavu asks the ring for at a sync goes by the ring's own night, so a correction never changes that.
+- A side you didn't correct follows the ring, so a lie-in that a later sync adds still counts. A correction that no longer fits the stored night is left out, and can still be taken back.
+- A score that changes because of a correction, of that night or an earlier one it reads, doesn't show as "changed by a newer sync" (`RingHistory.correctionStamp`).
 - The corrections are in `sleep-times.json` on the phone, not in Your backups' copies.
 
 ## Sleep debt and regularity

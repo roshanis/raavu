@@ -20,8 +20,8 @@ public struct ScoreRevisionSnapshot: Codable, Equatable, Sendable {
     /// The app build that worked the scores out. A score from another build is never compared: a new
     /// build can score the same readings differently, and that is no "newer sync".
     public let build: String?
-    /// The night's times as the person corrected them, nil when they are the ring's. A score from before the correction is
-    /// never compared either: the person changed it, not a newer sync.
+    /// The sleep times the person corrected in this night or an earlier one the scores read, nil when all are the ring's. A
+    /// score from before such a change is never compared either: the person changed it, not a newer sync.
     public let correction: String?
 
     public init(

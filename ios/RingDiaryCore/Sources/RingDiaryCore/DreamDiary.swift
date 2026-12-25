@@ -54,7 +54,7 @@ public struct DreamLog: Equatable, Sendable {
     public mutating func add(_ dream: Dream) {
         var dream = dream
         dream.text = DreamDiary.tidy(dream.text)
-        guard dream.isValid, dream.recorded || !dream.text.isEmpty, !dreams.contains(where: { $0.id == dream.id })
+        guard dream.isValid, dream.recorded || !dream.text.isEmpty, DreamDiary.fits(dream.text), !dreams.contains(where: { $0.id == dream.id })
         else { return }
         dreams.append(dream)
     }
@@ -63,24 +63,29 @@ public struct DreamLog: Equatable, Sendable {
     public mutating func setText(_ text: String, id: String) {
         guard let k = dreams.firstIndex(where: { $0.id == id }) else { return }
         let tidy = DreamDiary.tidy(text)
-        guard dreams[k].recorded || !tidy.isEmpty else { return }
+        guard dreams[k].recorded || !tidy.isEmpty, DreamDiary.fits(tidy) else { return }
         dreams[k].text = tidy
     }
 
     public mutating func remove(id: String) { dreams.removeAll { $0.id == id } }
 
-    /// The log with every recording in `files` that no dream has: Raavu was closed before the dream was written down,
-    /// or dreams.json was damaged. It is shown again on the date in its name, so no recording is ever out of reach.
-    public func withLostRecordings(files: [String]) -> DreamLog {
-        var log = self
-        for id in files.compactMap(DreamRecording.id(file:)).sorted() {
+    /// The log with every finished recording in `files` that no dream has: dreams.json could not be written when it ended,
+    /// or was damaged. `broken`: the files of the others, which Raavu was closed in the middle of (`isFinished`). `day`
+    /// files a recording as `DreamDiary.day` does.
+    public func withLostRecordings(files: [String], day: (DreamDiary.Told) -> String,
+                                   finished: (String) -> Bool) -> (log: DreamLog, broken: [String]) {
+        var log = self, broken: [String] = []
+        for file in files.sorted() {
+            guard let id = DreamRecording.id(file: file), let told = DreamDiary.Told(stamp: id) else { continue }
             if let k = log.dreams.firstIndex(where: { $0.id == id }) {
                 log.dreams[k].recorded = true
-            } else if let told = DreamDiary.Told(stamp: id) {
-                log.add(Dream(id: id, day: told.date, minute: told.minute, text: "", recorded: true))
+            } else if finished(file) {
+                log.add(Dream(id: id, day: day(told), minute: told.minute, text: "", recorded: true))
+            } else {
+                broken.append(file)
             }
         }
-        return log
+        return (log, broken)
     }
 }
 
@@ -92,6 +97,50 @@ public enum DreamRecording {
     public static let longest: TimeInterval = 300
     /// A shorter one is a tap by mistake and isn't kept.
     public static let shortest: TimeInterval = 1
+
+    public enum Outcome: Equatable, Sendable {
+        case keep
+        /// Kept, but some of what was said is missing.
+        case cutShort
+        /// Under a second: a tap by mistake.
+        case tap
+        /// Nothing in the file can be played.
+        case lost
+    }
+
+    /// What becomes of a recording that ended. `ran`: how long it ran, by a clock that no time change moves. `finished`:
+    /// `isFinished` of its file. `length`: how long that plays, nil when iOS can't say. `complete`: false when iOS says that
+    /// recording failed on the way, for example with no storage left.
+    public static func outcome(ran: TimeInterval, finished: Bool, length: TimeInterval?, complete: Bool) -> Outcome {
+        if ran < shortest, complete { return .tap }
+        guard finished, length != 0 else { return .lost }
+        return complete && (length ?? 0) >= ran - 2 ? .keep : .cutShort
+    }
+
+    /// Whether the bytes of an .m4a hold its index, the "moov" box, which is written when a recording ends. Without it no
+    /// player can make anything of the sound. Read here and not asked of a player, which can also fail for a moment with a
+    /// file that is fine.
+    public static func isFinished(_ file: Data) -> Bool {
+        let file = Data(file)   // counted from 0
+        func number(_ at: Int, _ bytes: Int) -> Int? {
+            guard at + bytes <= file.count else { return nil }
+            var value: UInt64 = 0
+            for byte in file[at..<at + bytes] { value = value << 8 | UInt64(byte) }
+            return Int(exactly: value)
+        }
+        var at = 0
+        while var size = number(at, 4), at + 8 <= file.count {
+            if size == 1 {
+                guard let long = number(at + 8, 8) else { return false }
+                size = long
+            }
+            let end = size == 0 ? file.count : at.addingReportingOverflow(size).partialValue
+            guard end >= at + 8, end <= file.count else { return false }
+            if file[at + 4..<at + 8] == Data("moov".utf8) { return true }
+            at = end
+        }
+        return false
+    }
 
     /// Digits and hyphens only, so an identifier read from a file can never point anywhere else.
     static func isID(_ id: String) -> Bool {
@@ -165,20 +214,24 @@ public enum DreamDiary {
                             day: String) -> Bool {
         guard enabled, skippedDay != day else { return false }
         let since = sinceWake(minute, wakeMinute)
-        return since <= minutesAfter || since >= 1440 - (atNight ? nightMinutes : minutesBefore)
+        return since <= minutesAfter || since >= 1440 - before(atNight)
     }
 
-    /// The day a dream told to Today's question belongs to: at 23:30, before a wake-up at 07:30, that is tomorrow.
-    public static func day(_ told: Told, wakeMinute: Int) -> String {
-        guard sinceWake(told.minute, wakeMinute) >= 1440 - nightMinutes, told.minute > wakeMinute,
+    /// The day a dream belongs to, on Today and in the diary alike. While Today asks before a wake-up that comes after
+    /// midnight, that is tomorrow: at 23:30 with "Also at night" on and a wake-up at 07:30. Otherwise the day it is told.
+    public static func day(_ told: Told, wakeMinute: Int, atNight: Bool) -> String {
+        guard sinceWake(told.minute, wakeMinute) >= 1440 - before(atNight), told.minute > wakeMinute,
               let days = IsoDay.days(told.date) else { return told.date }
         return IsoDay.iso(days + 1) ?? told.date
     }
 
-    /// Without spaces and empty lines around it, and never longer than the diary keeps.
-    static func tidy(_ text: String) -> String {
-        String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(longestText))
-    }
+    private static func before(_ atNight: Bool) -> Int { atNight ? nightMinutes : minutesBefore }
+
+    /// Without spaces and empty lines around it.
+    static func tidy(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Whether the diary can keep the words. A longer text is refused, never cut.
+    public static func fits(_ text: String) -> Bool { tidy(text).count <= longestText }
 }
 
 /// The morning question as a notification. Passive and silent: iOS puts it in the list without lighting the screen
@@ -229,10 +282,10 @@ public enum DreamWording {
     public static let deleteTitle = "Delete this dream?"
     public static let deleteNote = "Its words and its recording are deleted from this iPhone. It can't be undone."
     public static let empty = "No dreams yet. Turn on \"\(switchTitle)\" in Ring tab > Settings, or add one here."
-    public static let kept = "Your dreams stay on this iPhone. They are part of no score, and Raavu doesn't interpret them."
+    public static let kept = "Raavu keeps your dreams on this iPhone and sends them nowhere. If the iPhone is backed up to iCloud or a computer, they are in that backup, like the rest of Raavu's data. They are part of no score, and Raavu doesn't interpret them."
 
     public static let switchTitle = "Ask about dreams"
-    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. Both stay on this iPhone."
+    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. Raavu keeps both on this iPhone and sends them nowhere."
     public static let noticeSwitch = "Morning notification"
     public static let noticeNote = "Comes at your wake-up time, without a sound and without lighting the screen."
     public static let nightSwitch = "Also at night"
@@ -245,6 +298,10 @@ public enum DreamWording {
     public static let noMicrophone = "Raavu may not use the microphone. Turn it on in iPhone Settings > Apps > Raavu > Microphone, or write the dream down."
     public static let recordFailed = "The recording could not start. Try again, or write the dream down."
     public static let playFailed = "This recording can't be played."
+    public static let recordingLost = "The recording could not be saved. Record it again, or write the dream down."
+    public static let recordingCutShort = "The recording stopped early, so its end may be missing. What was recorded is in the diary."
+    public static let recordingBroken = "Raavu was closed while a dream was being recorded, and that recording can't be played. It was removed."
+    public static let tooLong = "A dream can have up to 5,000 characters. Shorten it to save it."
     public static let sampleRecording = "Sample mode doesn't record."
 
     /// Under the question once a dream is saved for the morning.

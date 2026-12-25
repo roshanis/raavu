@@ -1,4 +1,4 @@
-"""The dream diary (idea 153 of the private list): off until turned on, silent, on this phone only, and never lost by a
+"""The dream diary (idea 153 of the private list): off until turned on, silent, sent nowhere, and never lost by a
 fault. The rules are RingDiaryCore's (DreamDiaryTests); this file checks the app's side of them, and the docs."""
 import plistlib
 import re
@@ -37,16 +37,39 @@ def test_the_microphone_runs_only_after_a_tap_and_stops_when_the_app_is_left():
     # The only way to `record` is the button; nothing starts it from a notification or a timer.
     everywhere = "".join(_code(f) for f in APP.glob("*.swift"))
     assert everywhere.count("AVAudioRecorder(") == 1
-    assert everywhere.count(".record(wakeMinute:") == 1
+    assert everywhere.count("diary.record()") == 1
     button = PAGE[PAGE.index("DreamButton(title: DreamWording.record"):][:200]
-    assert "await diary.record(wakeMinute: wakeMinute)" in button
+    assert "await diary.record()" in button
     assert MODEL.index("requestRecordPermission()") < MODEL.index("AVAudioRecorder(")
     assert "didEnterBackgroundNotification" in MODEL and "interruptionNotification" in MODEL
     assert "stopRecording()" in _body(MODEL, "func leftTheApp(")
     info = plistlib.loads((ROOT / "ios/RingDiary/Config/Info.plist").read_bytes())
     assert info["NSMicrophoneUsageDescription"] == (
-        "Raavu records a dream when you tap Record it. The recording stays on this iPhone.")
+        "Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere.")
     assert "audio" not in info["UIBackgroundModes"]
+
+
+def test_the_microphone_never_runs_without_its_stop_button():
+    # Another day, tab or page takes the button away: the recording ends, and a start that waited for iOS doesn't begin.
+    question = _body(PAGE, "struct DreamInput")
+    assert ".onAppear { diary.inputAppeared() }" in question and ".onDisappear { diary.inputGone() }" in question
+    assert "if inputs == 0 { stopRecording() }" in _body(MODEL, "func inputGone(")
+    start = _body(MODEL, "func record(")
+    assert start.index("requestRecordPermission()") < start.index("inputs > 0") < start.index("AVAudioRecorder(")
+    # Swiped away in the app switcher, which gives no notice of the background.
+    assert "UIApplication.willTerminateNotification" in MODEL
+    # The page's list is lazy; the button is outside it.
+    page = _body(PAGE, "struct DreamDiaryPage")
+    assert page.index("DreamInput(") < page.index("LazyVStack(")
+
+
+def test_only_a_recording_that_plays_is_in_the_diary():
+    stop = _body(MODEL, "func stopRecording(")
+    assert stop.index("recorder.stop()") < stop.index("DreamRecording.outcome(") < stop.index("$0.add(dream)")
+    assert "problem = DreamWording.recordingLost" in stop and "problem = DreamWording.recordingCutShort" in stop
+    assert "stopRecording(complete: flag)" in PAGE
+    assert "stopRecording(complete: false)" in _body(PAGE, "func audioRecorderEncodeErrorDidOccur(")
+    assert "ContinuousClock" in MODEL, "the phone's clock can jump while a dream is recorded"
 
 
 def test_dreams_are_read_by_the_diary_only():
@@ -75,9 +98,11 @@ def test_a_dream_that_cannot_be_saved_is_not_thrown_away():
     editor = _body(PAGE, "struct DreamEditor")
     assert "if onSave(text) { dismiss() } else { failed = true }" in editor
     assert ".interactiveDismissDisabled(changed)" in editor
-    assert ".withLostRecordings(files: files)" in _body(MODEL, "func load(")
+    assert "!DreamDiary.fits(text)" in editor and "DreamWording.tooLong" in editor
+    assert ".withLostRecordings(files: files" in _body(MODEL, "func load(")
     delete = _body(MODEL, "func delete(")
     assert delete.index("removeItem(at: file)") < delete.index("$0.remove(id: dream.id)")
+    assert delete.count("problem = DreamWording.deleteFailed") == 2
 
 
 def test_the_docs_say_where_dreams_are_and_that_they_are_not_backed_up():
@@ -86,10 +111,15 @@ def test_the_docs_say_where_dreams_are_and_that_they_are_not_backed_up():
     for word in ["`Library/Application Support/Ring/dreams.json`", ".m4a", "not in Your backups' copies", "5 minutes",
                  "off until you turn it on"]:
         assert word in row, word
+    # Raavu sends them nowhere, and a backup of the whole iPhone has them: said wherever the app says where they are.
+    assert "a backup of the whole iPhone includes them" in row
+    core = (CORE / "DreamDiary.swift").read_text()
+    kept = re.search(r'kept = "([^"]+)"', core)[1]
+    assert "sends them nowhere" in kept and "backed up to iCloud or a computer, they are in that backup" in kept
+    assert "stay on this iPhone" not in core
     guide = (ROOT / "docs/IPHONE.md").read_text()
     assert "- **Dream diary** (off until you turn on Ring tab > Settings > Ask about dreams)." in guide
     assert "Raavu never wakes you for it" in guide
-    core = (CORE / "DreamDiary.swift").read_text()
     assert 'switchTitle = "Ask about dreams"' in core and "longest: TimeInterval = 300" in core
     assert "minutesBefore = 120" in core and "minutesAfter = 240" in core and "nightMinutes = 600" in core
     assert "dreams.json" in (ROOT / "docs/FAQ.md").read_text()

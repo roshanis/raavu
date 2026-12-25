@@ -448,13 +448,13 @@ struct TodayView: View {
     @ViewBuilder var dreamQuestion: some View {
         let now = Date()
         let told = DreamDiary.Told(now, calendar: .current)
-        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute)
+        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute, atNight: dreamsAtNight)
         let asks = ring.isDemo ? model.demoScreen == "dream-question"
             : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
                               wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
         // A recording that runs keeps its Stop button when the question's time ends.
         if asks || (dreams.recordingSince != nil && !ring.isDemo), dash.selected == nil || dash.selected == dash.today {
-            DreamQuestionCard(day: day, wakeMinute: ring.wakeMinute, sample: ring.isDemo) {
+            DreamQuestionCard(day: day, sample: ring.isDemo) {
                 dreamSkippedDay = day
                 ring.planDreamNotices()
             }

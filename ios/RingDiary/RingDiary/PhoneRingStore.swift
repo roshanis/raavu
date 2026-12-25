@@ -76,15 +76,18 @@ actor PhoneRingStore {
             let times = try SleepTimes.read(file)
             history.sleepTimes = times
             reader?.sleepTimes = times
-        } catch { sleepTimesReadable = false }
+        } catch {
+            sleepTimesProblem = error as? SleepTimes.FileError ?? .notReadable
+        }
     }
 
     // MARK: corrected sleep times
 
     /// Where the corrected sleep times are kept; nil in sample mode, where they last until the app closes.
     private var sleepTimesFile: URL?
-    /// Whether the file could be read. If not it is left alone: the ring's own times show and nothing is saved over it.
-    private var sleepTimesReadable = true
+    /// Why the file could not be read; the ring's own times show then. A damaged one is kept beside the next file, one that
+    /// can't be opened now is left alone and nothing is saved.
+    private var sleepTimesProblem: SleepTimes.FileError?
 
     private func setSleepTimes(_ times: SleepTimes) {
         history.sleepTimes = times
@@ -94,22 +97,22 @@ actor PhoneRingStore {
     /// The times to choose from for the night that ended on `iso`, and the ones it has now.
     func sleepTimeChoices(_ iso: String) throws -> SleepTimeChoices? {
         guard !syncing else { throw StoreError.busy }
-        guard let day = RingDay(iso: iso), let recorded = try history.recordedNight(for: day),
-              let shown = try history.sleepRecord(for: day) else { return nil }
-        let choices = SleepCorrection.choices(for: recorded)
-        // A corrected time stays on offer when a later sync moved the stages.
-        return SleepTimeChoices(starts: Set(choices.starts + [shown.start]).sorted(), ends: Set(choices.ends + [shown.end]).sorted(),
-                                start: shown.start, end: shown.end, recordedStart: recorded.start, recordedEnd: recorded.end)
+        guard let day = RingDay(iso: iso), var choices = try history.sleepTimeChoices(for: day) else { return nil }
+        choices.earlierLost = sleepTimesProblem != nil
+        return choices
     }
 
     /// Keeps the corrected times of one night (nil for the ring's own), on the disk first. The ring's rows don't change.
     func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
         guard !syncing else { throw StoreError.busy }
-        guard sleepTimesReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
+        guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
         var times = history.sleepTimes
         times[day] = correction
         guard times != history.sleepTimes else { return }
-        if let sleepTimesFile { try times.write(to: sleepTimesFile) }
+        var damaged: Data?
+        if case .damaged(let bytes) = sleepTimesProblem { damaged = bytes }
+        if let sleepTimesFile { try times.write(to: sleepTimesFile, keeping: damaged) }
+        sleepTimesProblem = nil
         setSleepTimes(times)
         dataChanged()
     }
@@ -368,10 +371,10 @@ actor PhoneRingStore {
         return try storedNight(for: today, in: store)
     }
 
-    /// The night stored for `today` and when it ended: the one the screens show (the longest that ended
-    /// on that day), or `.missing` when none is stored.
+    /// The night stored for `today` and when it ended: the longest that ended on that day, or `.missing` when none is
+    /// stored. As the ring recorded it, whatever the person corrected: it decides what the next sync asks the ring for.
     private func storedNight(for today: RingDay, in store: RingHistory) throws -> NightOnPhone {
-        let end = try store.sleepRecord(for: today).flatMap { PhoneRingStore.date($0.end) }
+        let end = try store.recordedNight(for: today).flatMap { PhoneRingStore.date($0.end) }
         return end.map { NightOnPhone.ended($0) } ?? .missing
     }
 
@@ -623,6 +626,7 @@ actor PhoneRingStore {
         let entry = try cachedEntry ?? store.dashboardDay(for: day)
         var page = DayPage(entry, intraday: try store.intraday(for: day))
         page.balance = try? store.sleepBalance(for: day, ownNeed: own)
+        page.corrections = store.correctionStamp(for: day)
         if store.sleepTimes[day] != nil, let ring = try store.recordedNight(for: day), let night = page.night,
            ring.start.iso != night.startISO || ring.end.iso != night.endISO {
             page.recordedNight = NightTimes(startISO: ring.start.iso, endISO: ring.end.iso)

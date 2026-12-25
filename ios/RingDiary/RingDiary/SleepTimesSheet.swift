@@ -43,9 +43,12 @@ struct SleepTimesSheet: View {
                             picker(SleepTimesWording.fellAsleep, choices.starts, start) { self.start = $0 }
                             picker(SleepTimesWording.wokeUp, choices.ends, end) { self.end = $0 }
                         } footer: {
-                            Text(tooShort ? SleepTimesWording.tooShort : SleepTimesWording.footer).foregroundStyle(Ink.secondary)
+                            Text(footer(choices)).foregroundStyle(Ink.secondary)
                         }
-                        if choices.start != choices.recordedStart || choices.end != choices.recordedEnd {
+                        if choices.earlierLost {
+                            Text(SleepTimesWording.earlierLost).foregroundStyle(Ink.secondary)
+                        }
+                        if choices.corrected {
                             Section { Button(SleepTimesWording.useRings) { save(nil) }.disabled(saving) }
                         }
                     } else if looked {
@@ -61,7 +64,7 @@ struct SleepTimesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save(correction) }.disabled(saving || tooShort || !changed)
+                    Button("Save") { save(correction) }.disabled(saving || !fits || !changed)
                 }
             }
         }
@@ -80,17 +83,22 @@ struct SleepTimesSheet: View {
         }
     }
 
-    private var tooShort: Bool {
-        guard let start, let end else { return false }
-        return end.minutes(since: start) < SleepCorrection.shortestNight
+    private func footer(_ choices: SleepTimeChoices) -> String {
+        if choices.starts.count == 1, choices.ends.count == 1 { return SleepTimesWording.nothingToChoose }
+        guard fits, let start, let end else { return SleepTimesWording.tooShort }
+        return choices.isShort(start: start, end: end) ? SleepTimesWording.shortNight : SleepTimesWording.footer
+    }
+
+    private var fits: Bool {
+        guard let choices, let start, let end else { return false }
+        return choices.fits(start: start, end: end)
     }
 
     private var changed: Bool { start != choices?.start || end != choices?.end }
 
-    /// Only the sides that differ from the ring's: the other one goes on following the ring.
     private var correction: SleepCorrection? {
-        guard let choices else { return nil }
-        return SleepCorrection(start: start == choices.recordedStart ? nil : start, end: end == choices.recordedEnd ? nil : end)
+        guard let choices, let start, let end else { return nil }
+        return choices.correction(start: start, end: end)
     }
 
     private func save(_ correction: SleepCorrection?) {

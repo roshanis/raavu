@@ -1656,6 +1656,12 @@ final class RingSyncModel: ObservableObject {
         isImporting = true
         importSummary = nil
         Task {
+            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
+            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
+                importSummary = ImportSummary(title: AppLockWording.notImported, lines: [])
+                isImporting = false
+                return
+            }
             var imported = false
             let copied = await SummaryModel.runBlockingIO {
                 MacBackupCopy.newest(bookmark: bookmark)
@@ -1705,7 +1711,7 @@ final class RingSyncModel: ObservableObject {
         restoreSummary = nil
         Task {
             // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
-            guard await DeviceOwner.ask(AppLockWording.restoreReason).allowsAction else {
+            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
                 restoreSummary = ImportSummary(title: AppLockWording.notRestored, lines: [])
                 isImporting = false
                 return

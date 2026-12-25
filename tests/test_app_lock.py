@@ -21,6 +21,8 @@ def test_everything_is_covered_in_the_first_frame_and_sheets_too():
     lock = _read("AppLock.swift")
     assert "made.windowLevel = .alert + 1" in lock
     assert "accessibilityViewIsModal = true" in lock
+    # iOS can drop the scene in the background and make a new one: the window belongs to the one on the screen.
+    assert "guard let scene, window?.windowScene !== scene else { return }" in lock
     for notice in ("willDeactivate", "didEnterBackground", "didActivate"):
         assert f"on(UIScene.{notice}Notification)" in lock, notice
     # Without a queue the cover is up before iOS goes on to take the app switcher's picture.
@@ -33,9 +35,13 @@ def test_everything_is_covered_in_the_first_frame_and_sheets_too():
 def test_syncs_and_reminders_do_not_ask_about_the_lock():
     users = sorted(p.name for p in APP.glob("*.swift") if "AppLock.shared" in p.read_text(encoding="utf-8"))
     assert users == ["AppLock.swift", "RingDiaryApp.swift"]
-    asks = {p.name: p.read_text(encoding="utf-8").count("DeviceOwner.ask(") for p in APP.glob("*.swift")}
-    assert {k: v for k, v in asks.items() if v} == {
-        "AppLock.swift": 1, "DeleteAllRun.swift": 1, "DoctorReportPage.swift": 1, "RingSyncModel.swift": 1}
+    def calls(what: str) -> dict:
+        counts = {p.name: p.read_text(encoding="utf-8").count(what) for p in APP.glob("*.swift")}
+        return {name: count for name, count in counts.items() if count}
+    assert calls("DeviceOwner.ask(") == {"AppLock.swift": 1, "DeleteAllRun.swift": 1}
+    # Sharing and restoring go through the check that also drops a yes from before Raavu was left.
+    assert calls("DeviceOwner.confirm(") == {"DoctorReportPage.swift": 1, "RingSyncModel.swift": 2, "TreeRingPage.swift": 1}
+    assert calls("ShareLink(") == {"SetupCheckSection.swift": 1}, "a share button that shows readings asks first"
 
 
 def test_sharing_and_restoring_ask_first_and_a_no_leaves_everything():
@@ -48,10 +54,18 @@ def test_sharing_and_restoring_ask_first_and_a_no_leaves_everything():
         assert make.count("ownerConfirms(") == 1
     confirms = _from(page, "private func ownerConfirms", "private func show(")
     assert "self.ticket.isCurrent(id) && self.state == .ready(shown)" in confirms
+    # Left while the files were still being written: they are removed, and no share sheet opens.
+    left = _from(page, "UIApplication.didEnterBackgroundNotification", ".onDisappear")
+    assert "report.leftTheApp()" in left and "func leftTheApp() { ticket.invalidate() }" in page
     model = _read("RingSyncModel.swift")
-    restore = _from(model, "func restorePhoneBackup(", "static func restoreText(")
-    assert (restore.index("isImporting = true") < restore.index("DeviceOwner.ask(AppLockWording.restoreReason).allowsAction")
-            < restore.index("isImporting = false") < restore.index("MacBackupCopy.copyPickedBackup(url)"))
+    for opener, end, work in (("func restorePhoneBackup(", "static func restoreText(", "MacBackupCopy.copyPickedBackup(url)"),
+                              ("func importFromMac(", "func restorePhoneBackup(", "MacBackupCopy.newest(")):
+        action = _from(model, opener, end)
+        assert (action.index("isImporting = true")
+                < action.index("guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {")
+                < action.index("isImporting = false") < action.index(work)), opener
+    picture = _from(_read("TreeRingPage.swift"), "private func share(", "private func load(")
+    assert picture.index("DeviceOwner.confirm(") < picture.index("if answer == .goAhead { sharing = image }")
 
 
 def test_the_widget_follows_the_lock():
