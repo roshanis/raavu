@@ -105,7 +105,7 @@ Use synthetic examples only. The tracked-file scan reports the path and the type
 printing the matched text. It checks UTF-8 text for known patterns. It cannot tell whether a set
 of plausible numbers was made up. Review the source of every fixture.
 
-The two current PNGs are pinned by path and SHA-256 in `tests/test_repo_privacy.py`.
+The one PNG, the app icon, is pinned by path and SHA-256 in `tests/test_repo_privacy.py`.
 New or changed binary files fail the check. Review the visible content and metadata for personal
 information, remove unnecessary metadata, and record the new digest alongside the asset if needed.
 
