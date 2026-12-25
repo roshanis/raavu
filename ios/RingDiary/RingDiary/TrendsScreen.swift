@@ -17,7 +17,7 @@ struct TrendsScreen: View {
     @State var range = 7
     @State var scrolled = false
     @State private var showDreams = false
-
+    private var showsSampleDreams: Bool { model.isDemo && model.demoScreen == "dream-diary" }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
     /// starts only then). A struct, because a mixed array literal would not be Equatable.
@@ -88,7 +88,7 @@ struct TrendsScreen: View {
                             }
                         }
                         // Always, whatever the last days hold: both are about older nights too. Neither shows a reading.
-                        DreamDiaryCard(sample: model.isDemo, forced: model.isDemo && model.demoScreen == "dream-diary") {
+                        DreamDiaryCard(forced: showsSampleDreams) {
                             showDreams = true
                         }
                         if ring.phoneHasData || model.isDemo { TreeRingCard() }
@@ -97,6 +97,7 @@ struct TrendsScreen: View {
                     .padding(.bottom, Space.xxl + Space.xl)
                 }
                 .dashPage()
+                .onAppear { if !showsSampleDreams { DreamDiaryModel.shared.load(sample: model.isDemo) } }
                 .onScrollGeometryChange(for: Bool.self) { g in
                     g.contentOffset.y + g.contentInsets.top > 44
                 } action: { _, isScrolled in
@@ -144,7 +145,7 @@ struct TrendsScreen: View {
             }
             .task {
                 // Sample mode only: the diary with two made-up dreams, for a screenshot.
-                guard model.isDemo, model.demoScreen == "dream-diary" else { return }
+                guard showsSampleDreams else { return }
                 for _ in 0..<30 where dash.index == nil { try? await Task.sleep(for: .milliseconds(100)) }
                 guard let days = dash.index?.trends.suffix(2).map(\.iso), days.count == 2 else { return }
                 DreamDiaryModel.shared.showSample([

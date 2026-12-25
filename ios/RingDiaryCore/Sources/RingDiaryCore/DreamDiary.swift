@@ -119,7 +119,7 @@ public enum DreamRecording {
 
     /// Whether the bytes of an .m4a hold its index, the "moov" box, which is written when a recording ends. Without it no
     /// player can make anything of the sound. Read here and not asked of a player, which can also fail for a moment with a
-    /// file that is fine.
+    /// file that is fine. One whose sound breaks off after the index plays up to there, so it counts.
     public static func isFinished(_ file: Data) -> Bool {
         let file = Data(file)   // counted from 0
         func number(_ at: Int, _ bytes: Int) -> Int? {
