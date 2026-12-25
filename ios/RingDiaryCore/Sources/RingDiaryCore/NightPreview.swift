@@ -66,10 +66,13 @@ public struct NightPreview: Equatable, Sendable {
                             sameKindOfDay: used.count == alike.count, weekend: weekend)
     }
 
+    /// How many of `count` scores the range leaves out at each end: a tenth, so none with fewer than 10.
+    static func cut(_ count: Int) -> Int { count / 10 }
+
     /// Most of these scores were in here: the lowest and the highest tenth are left out.
     private static func range(of nights: ArraySlice<PreviewNight>) -> ClosedRange<Int> {
         let scores = nights.map(\.readiness).sorted()
-        let cut = scores.count / 10
+        let cut = Self.cut(scores.count)
         return scores[cut]...scores[scores.count - 1 - cut]
     }
 
@@ -107,11 +110,12 @@ public enum NightPreviewWording {
         + "It isn't a forecast, and the bedtime need not be the reason for a score."
 
     /// "After 14 weekday nights that began within 30 minutes of 23:00, your Readiness was mostly 78 to 88."
+    /// Without "mostly" when the range holds every one of them.
     public static func line(_ p: NightPreview, bedtime: String) -> String {
         let kind = p.sameKindOfDay ? (p.weekend ? "weekend " : "weekday ") : ""
         let scores = p.range.lowerBound == p.range.upperBound ? "\(p.range.lowerBound)" : "\(p.range.lowerBound) to \(p.range.upperBound)"
         return "After \(p.nights.count) \(kind)nights that began within \(NightPreview.window) minutes of \(bedtime), "
-            + "your Readiness was mostly \(scores)."
+            + "your Readiness was \(NightPreview.cut(p.nights.count) > 0 ? "mostly " : "")\(scores)."
     }
 
     public static func tooFew(bedtime: String) -> String {

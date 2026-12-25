@@ -76,7 +76,7 @@ The columns `date` to `steps` that are also in the plain data export above have 
 | `distance_m` | Distance walked, in metres |
 | `active_hours` | Hours of the day with at least 250 steps |
 | `sleep_score`, `readiness_score`, `activity_score` | Raavu's scores (`docs/SCORES.md`), worked out again by the version that makes the file |
-| `tags` | The Daily tags tapped for the day, with `;` between them |
+| `tags` | The Daily tags tapped for the day, with `; ` between them ("Late meal; Alcohol"); "Nothing to tag" when that was tapped; a tag this Raavu doesn't know by its stored name |
 | `felt` | The answer to the Morning check-in |
 
 ## What is not in it

@@ -120,7 +120,7 @@ extension AskRaavu {
         guard let t = IsoDay.days(today) else { return AskFacts(title: title, lines: ["There are no nights to compare yet."]) }
         let asleep = usable(nights, today: today, lastNightIn: lastNightIn).compactMapValues(\.asleepMinutes)
         return weekFacts(title: title, values: asleep, last: lastNightIn ? t : t - 1, near: nearMinutes,
-                         what: "nights", gone: "is missing", ends: "Nights that ended ", noun: "Estimated time asleep", more: "longer", less: "shorter",
+                         what: "nights", gone: "is missing, or was under 3 or over 16 hours", ends: "Nights that ended ", noun: "Estimated time asleep", more: "longer", less: "shorter",
                          note: lastNightIn ? nil : pendingLine, locale: locale) { DashboardWording.shortDuration($0) }
     }
 
@@ -128,15 +128,16 @@ extension AskRaavu {
         let title = "Steps against the week before"
         guard let t = IsoDay.days(today) else { return AskFacts(title: title, lines: ["There are no days to compare yet."]) }
         return weekFacts(title: title, values: wholeSteps(nights), last: t - 1, near: nearSteps, what: "days",
-                         gone: "is missing or wasn't read to its end", ends: "",
+                         gone: "is missing, has no steps or wasn't read to its end", ends: "",
                          noun: "Steps a day", more: "more", less: "fewer", note: "Today isn't counted: it isn't over yet.",
                          locale: locale) { Wording.steps($0) ?? "0" }
     }
 
-    /// Each day's steps, by day number (whole days only: see `AskNight.steps`).
+    /// Each day's steps, by day number (whole days only: see `AskNight.steps`). 0 steps mean that the ring wasn't worn, as
+    /// in Last week.
     static func wholeSteps(_ nights: [AskNight]) -> [Int: Int] {
         Dictionary(nights.compactMap { n in
-            guard let d = IsoDay.days(n.day), let s = n.steps, s >= 0 else { return nil }
+            guard let d = IsoDay.days(n.day), let s = n.steps, s > 0 else { return nil }
             return (d, s)
         }, uniquingKeysWith: { _, last in last })
     }

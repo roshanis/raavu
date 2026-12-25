@@ -104,7 +104,7 @@ final class AskCompareTests: XCTestCase {
         XCTAssertEqual(f.lines[0], "Nights that ended Thu 10 Dec to Wed 16 Dec, each next to the same weekday a week earlier.")
         XCTAssertEqual(sp(f.lines[1]), "Estimated time asleep: 7 h 30 m on average, 30 m longer than the week before (7 h).")
         // k = -9 pairs with k = -2: both nights of that weekday are left out.
-        XCTAssertEqual(f.lines[2], "1 weekday is left out, because one of the two nights is missing.")
+        XCTAssertEqual(f.lines[2], "1 weekday is left out, because one of the two nights is missing, or was under 3 or over 16 hours.")
         XCTAssertEqual(f.numbers.count, 6)
         XCTAssertEqual(sp(f.numbers.last!), "Wed 16 Dec: 7 h 30 m; Wed 9 Dec: 7 h")
         // One weekend night each week must never meet a weekday night.
@@ -146,11 +146,14 @@ final class AskCompareTests: XCTestCase {
     }
 
     /// A day the ring hasn't sent to its end has no steps here (`RingHistory.wholeStepDays`), so it moves neither answer.
+    /// So does a day with 0 steps: the ring wasn't worn.
     func testADayNotReadToItsEndIsLeftOutOfBothStepAnswers() {
-        let week = ask(.stepsWeek, days { k, n in n.steps = k == -1 ? nil : 8_000 })
-        XCTAssertEqual(week.lines[1], "Steps a day: 8,000 on average, about the same as the week before (8,000).")
-        XCTAssertEqual(week.lines[2], "1 weekday is left out, because one of the two days is missing or wasn't read to its end.")
-        XCTAssertEqual(week.numbers.count, 6)
+        for left in [nil, 0] {
+            let week = ask(.stepsWeek, days { k, n in n.steps = k == -1 ? left : 8_000 })
+            XCTAssertEqual(week.lines[1], "Steps a day: 8,000 on average, about the same as the week before (8,000).")
+            XCTAssertEqual(week.lines[2], "1 weekday is left out, because one of the two days is missing, has no steps or wasn't read to its end.")
+            XCTAssertEqual(week.numbers.count, 6)
+        }
         let sleep = ask(.stepsSleep, days { k, n in n.steps = k == -1 ? nil : (-k - 1) / 7 % 2 == 0 ? 9_000 : 5_000 })
         XCTAssertFalse(sleep.numbers.contains { $0.contains("Tue 15 Dec") }, "\(sleep.numbers)")
         XCTAssertGreaterThan(sleep.numbers.count, 10)

@@ -115,6 +115,7 @@ The ring can start a night while you are still sitting on the couch, or end it a
 - The ring's rows are not touched. The card says which times the ring recorded, and "Use the ring's times" goes back to them. What Raavu asks the ring for at a sync goes by the ring's own night, so a correction never changes that.
 - A side you didn't correct follows the ring, so a lie-in that a later sync adds still counts. A correction that no longer fits the stored night is left out, and can still be taken back. When a sync brings another night while the page is open, Save takes only times inside that night, and otherwise says that nothing was saved and offers the new night's times.
 - A score that changes because of a correction, of that night or an earlier one it reads, doesn't show as "changed by a newer sync" (`RingHistory.correctionStamp`).
+- The morning note's plain sentence about a corrected night begins "As you corrected it, last night was ...", with one side corrected too. The Python copy has no corrections, so it lacks that sentence.
 - The corrections are in `sleep-times.json` on the phone, not in Your backups' copies.
 
 ## Sleep debt and regularity
@@ -140,7 +141,7 @@ The iPhone app shows these under "Last night" (`ios/RingKit/Sources/RingScores/S
 In the evening the Tonight card opens a page where you pick a bedtime in steps of 15 minutes and see your own Readiness after nights that began around it (iPhone only, `NightPreview`). It looks back and forecasts nothing.
 
 - **Which nights.** It needs 30 nights with a Readiness score in the last 180 days, each of 3 to 16 hours. Only those whose score counted the same readings are put together (see "When Readiness is not compared with your usual"): the newest such group with at least 14 nights. It also needs 7 of them that began within 30 minutes of the time you picked. When 7 of those are the same kind of night as tonight (before a weekday, or before a Saturday or Sunday), only those count, and the sentence says so.
-- **"Mostly 78 to 88".** The lowest and the highest tenth of those scores are left out. With fewer than 10 nights all count.
+- **"Mostly 78 to 88".** The lowest and the highest tenth of those scores are left out. With fewer than 10 nights all count, and the sentence says "78 to 88" without "mostly".
 - **The nights themselves** are listed under it with their date, bedtime and score.
 - **How often it was right.** For the newest nights in that list, 30 at most, the range is worked out again from the ones before each alone, 7 at least, and the page says how many of their scores were in it. It says nothing until 7 of them can be checked.
 - Steps, tags and sleep debt aren't taken into account. No score changes, and nothing is stored.

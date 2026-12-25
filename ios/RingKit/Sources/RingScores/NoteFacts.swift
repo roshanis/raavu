@@ -263,8 +263,8 @@ public enum MorningNote {
 
     // MARK: the plain note
 
-    /// T1, T2, T3, T5 and T7 joined by single spaces (`note_facts.plain_sentences`). With `corrected`, last night's
-    /// times are the person's own, which only the phone has, and T1 says so.
+    /// T1, T2, T3, T5 and T7 joined by single spaces (`note_facts.plain_sentences`). With `corrected`, the
+    /// person chose last night's start, its end or both, which only the phone knows, and T1 says so.
     public static func plainSentences(_ bundle: NoteBundle, corrected: Bool = false) -> String {
         let f = bundle.facts, v = bundle.values
         let nightLength = v.nightLength ?? "", bedtime = v.bedtime ?? "", wake = v.wakeTime ?? ""
@@ -272,9 +272,9 @@ public enum MorningNote {
         var out: [String] = []
         switch f.lastNight {
         case "recorded" where corrected:
-            out.append("By the times you corrected, last night was \(nightLength), from \(bedtime) to \(wake).")
+            out.append("As you corrected it, last night was \(nightLength), from \(bedtime) to \(wake).")
         case "partial" where corrected:
-            out.append("By the times you corrected, last night was only a short stretch (\(bedtime) to \(wake)).")
+            out.append("As you corrected it, last night was only a short stretch (\(bedtime) to \(wake)).")
         case "recorded":
             out.append("Your ring's sleep record last night was \(nightLength), from \(bedtime) to \(wake).")
         case "partial":

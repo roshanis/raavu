@@ -82,7 +82,7 @@ public enum AllDaysExport {
         Column(name: "sleep_score", meaning: "Raavu's Sleep score, 0 to 100.") { count($0.sleep) },
         Column(name: "readiness_score", meaning: "Raavu's Readiness score, 0 to 100.") { count($0.readiness) },
         Column(name: "activity_score", meaning: "Raavu's Activity score, 0 to 100.") { count($0.activity) },
-        Column(name: "tags", meaning: "The Daily tags you tapped for the day, with ; between them.") {
+        Column(name: "tags", meaning: "The Daily tags you tapped for the day, with ; between them, or Nothing to tag when you tapped that.") {
             $0.tags.isEmpty ? nil : $0.tags.joined(separator: "; ")
         },
         Column(name: "felt", meaning: "Your answer to the Morning check-in.") { $0.felt },
@@ -108,7 +108,7 @@ public enum AllDaysExport {
          "Every day from \(first.iso) to \(last.iso), one row each. Made by Raavu on this phone on \(made.iso.replacingT).",
          "An empty cell means that there is no reading or no score for that day. It never means zero.",
          "A night under 3 hours or over 16 hours has no sleep times and no minutes here. Its other readings and its scores are there.",
-         "The last day may not have been over yet, so its steps can be low.",
+         "The last day may not have been over yet, so its steps, distance, active hours and Activity score can be low.",
          "These are wellness estimates from a consumer ring, not medical measurements.",
          "The scores are worked out from the readings each time, so a newer Raavu can give an earlier day another score.",
          "Your ring's single readings through the day are in Raavu's backups (ring.db, an SQLite database). What you dreamt is not in this file.",

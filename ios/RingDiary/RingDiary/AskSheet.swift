@@ -288,5 +288,5 @@ enum AskTexts {
     static let showNumbers = "Show the numbers"
     static let samplePrefix = "Sample: "
     static let footer = "Nothing you ask leaves this iPhone or is kept. These answers only describe your own "
-        + "readings next to your own usual."
+        + "readings, next to your own usual or your own other days."
 }

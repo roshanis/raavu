@@ -47,10 +47,10 @@ final class SleepTimesTests: XCTestCase {
         func note() throws -> String { try history.report(for: day).noteText }
         XCTAssertTrue(try note().hasPrefix("Your ring's sleep record last night was "))
         history.sleepTimes[day] = SleepCorrection(start: m("2026-11-01T23:00"))
-        XCTAssertTrue(try note().hasPrefix("By the times you corrected, last night was 8h 00m, from 23:00 to 07:00."))
+        XCTAssertTrue(try note().hasPrefix("As you corrected it, last night was 8h 00m, from 23:00 to 07:00."))
         XCTAssertEqual(try history.reports(through: day, count: 2).last?.noteText, try note())
         history.sleepTimes[day] = SleepCorrection(end: m("2026-11-01T23:30"))
-        XCTAssertTrue(try note().hasPrefix("By the times you corrected, last night was only a short stretch (21:00 to 23:30)."))
+        XCTAssertTrue(try note().hasPrefix("As you corrected it, last night was only a short stretch (21:00 to 23:30)."))
         // Chosen for another night: the ring's own times are shown.
         history.sleepTimes[day] = SleepCorrection(start: m("2026-11-02T08:00"))
         XCTAssertTrue(try note().hasPrefix("Your ring's sleep record last night was "))

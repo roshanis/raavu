@@ -34,7 +34,8 @@ final class NightPreviewTests: XCTestCase {
     func testTheLimits() throws {
         let same = nights(30) { _, _ in (23 * 60, 80) }
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: same))
-        XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-07", nights: same), "7 nights before it")
+        let seven = try XCTUnwrap(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-07", nights: same), "7 nights before it")
+        XCTAssertTrue(NightPreviewWording.line(seven, bedtime: "23:00").hasSuffix("your Readiness was 80."), "all of them, so not \"mostly\"")
         XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-06", nights: same), "6 nights before it")
         // Each night checked has 7 of the listed ones before it, and 7 checks are the fewest that say anything.
         func checked(_ count: Int) -> Int? {
