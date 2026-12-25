@@ -64,9 +64,9 @@ Tests: `AllDaysExportTests`, `FirstDayTests`, `AllDaysWordingTests`, `tests/test
 
 ## The file, layout 1
 
-`Raavu all days to <last day>.csv`: ASCII text, commas between cells, CRLF line ends. First the column names, then one row per day (oldest first, days without a reading too), then one empty line, then the explanation. A program reads up to the empty line. An empty cell means no reading, never zero.
+`Raavu all days to <last day>.csv`: ASCII text, commas between cells, CRLF line ends. First the column names, then one row per day (oldest first, days without a reading too), then one empty line, then the explanation. A program reads up to the empty line. An empty cell means no reading or no score, never zero. A night under 3 hours or over 16 hours has no sleep times and no minutes in it; its other readings and its scores are there.
 
-The columns `date` to `steps` that are also in the plain data export above have the same names, rounding and rules. The others:
+The columns `date` to `steps` that are also in the plain data export above have the same names, rounding and rules, except that `bed_start` and `bed_end` have a space where the plain data export has a `T` (`YYYY-MM-DD HH:MM`), so that a spreadsheet reads them as times. The others:
 
 | Column | Meaning |
 |---|---|

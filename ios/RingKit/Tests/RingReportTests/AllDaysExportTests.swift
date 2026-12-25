@@ -33,11 +33,12 @@ final class AllDaysExportTests: XCTestCase {
         let lines = text.components(separatedBy: "\r\n")
         XCTAssertTrue(lines[0].hasPrefix("date,bed_start,"))
         XCTAssertEqual(lines[1], "2026-11-19" + String(repeating: ",", count: AllDaysExport.columns.count - 1))
-        XCTAssertEqual(lines[2], "2026-11-20,2026-11-19T23:10,2026-11-20T06:52,462,410,240,80,90,52,54,41.3,96.4,33.46,32,"
+        XCTAssertEqual(lines[2], "2026-11-20,2026-11-19 23:10,2026-11-20 06:52,462,410,240,80,90,52,54,41.3,96.4,33.46,32,"
                        + "8412,6100,9,82,77,90,Alcohol; Late meal,Good")
         XCTAssertEqual(lines[3], "")
         XCTAssertEqual(lines[4], "About this file")
         XCTAssertTrue(lines[5].contains("2026-11-19 to 2026-11-20") && lines[5].contains("on 2026-11-20 09:00."), lines[5])
+        XCTAssertTrue(text.contains("A night under 3 hours or over 16 hours has no sleep times and no minutes here."))
         // Every column is explained, in its order, after the title.
         let start = try XCTUnwrap(lines.firstIndex(of: "What the columns mean")) + 1
         let explained = lines[start..<(start + AllDaysExport.columns.count)].map { String($0.prefix { $0 != "," }) }

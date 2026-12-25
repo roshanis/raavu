@@ -58,8 +58,8 @@ public enum AllDaysExport {
 
     static let columns: [Column] = [
         Column(name: "date", meaning: "The day. A night belongs to the day it ended on.") { $0.numbers.date.iso },
-        Column(name: "bed_start", meaning: "When the night began, local time: the ring's sleep record, or the time you corrected.") { $0.numbers.night?.start.iso },
-        Column(name: "bed_end", meaning: "When it ended.") { $0.numbers.night?.end.iso },
+        Column(name: "bed_start", meaning: "When the night began, local time: the ring's sleep record, or the time you corrected.") { $0.numbers.night?.start.iso.replacingT },
+        Column(name: "bed_end", meaning: "When it ended.") { $0.numbers.night?.end.iso.replacingT },
         Column(name: "time_in_bed_min", meaning: "Minutes from bed_start to bed_end, time awake included.") { report(.sleep, 0, $0) },
         Column(name: "asleep_min", meaning: "Minutes asleep: light, deep and REM together.") { row in
             let minutes = ["light", "deep", "rem"].compactMap { stage($0, row) }.reduce(0, +)
@@ -106,7 +106,8 @@ public enum AllDaysExport {
     static func readme(made: WallMinute, first: RingDay, last: RingDay) -> [String] {
         ["About this file",
          "Every day from \(first.iso) to \(last.iso), one row each. Made by Raavu on this phone on \(made.iso.replacingT).",
-         "An empty cell means no reading that day. It never means zero.",
+         "An empty cell means that there is no reading or no score for that day. It never means zero.",
+         "A night under 3 hours or over 16 hours has no sleep times and no minutes here. Its other readings and its scores are there.",
          "The last day may not have been over yet, so its steps can be low.",
          "These are wellness estimates from a consumer ring, not medical measurements.",
          "The scores are worked out from the readings each time, so a newer Raavu can give an earlier day another score.",
@@ -140,6 +141,6 @@ public enum AllDaysExport {
 }
 
 private extension String {
-    /// "2026-12-24T08:15" as "2026-12-24 08:15".
+    /// "2026-12-24T08:15" as "2026-12-24 08:15", which spreadsheets read as a time. With the "T" it stays text in Excel.
     var replacingT: String { split(separator: "T").joined(separator: " ") }
 }
