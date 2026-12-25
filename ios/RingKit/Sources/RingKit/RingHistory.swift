@@ -333,16 +333,15 @@ public final class RingHistory {
         }
     }
 
-    /// The dashboard's battery section at `now`: the levels of the `count` calendar days up to `today`
-    /// (from midnight `count` days before), the level label, the projection over every reading, the
-    /// drain between readings and the nights whose evening reading is in the window. The Mac's link
-    /// hours are left out: the phone has no link logger. `ringSince`: when another ring was chosen; the
-    /// readings before it are the other ring's and don't count. They stay stored.
+    /// The ring's battery at `now`: the last level of the `count` calendar days up to `today` (from
+    /// midnight `count` days before), its label, and the projection over every reading.
+    /// `ringSince`: when another ring was chosen; the readings before it are the other ring's and don't
+    /// count. They stay stored.
     public func batteryOverview(through today: RingDay, count: Int = DashboardDay.defaultDays,
                                 now: WallMinute, ringSince: WallMinute? = nil) throws -> BatteryOverview {
         guard let since = today.adding(days: -count)?.midnight, let after = today.adding(days: 1)?.midnight else {
-            return BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
-                                   projection: .unavailable, drainRates: [])
+            return BatteryOverview(latest: nil, label: BatteryStats.levelLabel(nil), lastPercent: nil,
+                                   projection: .unavailable)
         }
         let ringSecond = ringSince.map { WallSecond(minute: $0) }
         let readings = try batteryReadings().filter { r in ringSecond.map { r.second >= $0 } ?? true }

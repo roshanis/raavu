@@ -178,13 +178,6 @@ final class EndToEndTests: XCTestCase {
     func checkBattery(_ g: GoldenJSON, _ history: RingHistory) throws {
         let readings = try history.batteryReadings()
         XCTAssertEqual(readings.count, g["inputs"]["battery"].array.count)
-        let rates = BatteryStats.drainRates(readings)
-        let er = g["battery"]["drain_rates"].array
-        XCTAssertEqual(er.count, rates.count)
-        for (e, r) in zip(er, rates) {
-            XCTAssertEqual(e.array[0].string, r.midpoint.iso)
-            XCTAssertEqual(e.array[1].double, r.percentPerHour)
-        }
         let projections = g["battery"]["projections"].array
         XCTAssertFalse(projections.isEmpty)
         for e in projections {

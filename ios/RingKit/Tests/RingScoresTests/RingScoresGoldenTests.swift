@@ -141,7 +141,7 @@ final class RingScoresGoldenTests: XCTestCase {
         let er = battery["drain_rates"].array
         XCTAssertEqual(er.count, rates.count, name)
         for (e, r) in zip(er, rates) {
-            XCTAssertEqual(e.array[0].string, r.midpoint.iso, name)
+            XCTAssertEqual(e.array[0].string, r.midpoint, name)
             XCTAssertEqual(e.array[1].double, r.percentPerHour, name)
         }
         let projections = battery["projections"].array

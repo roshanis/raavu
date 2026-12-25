@@ -4,8 +4,7 @@
 // Golden/battery_overview.json is synthetic (tools/make_dashboard_golden.py): for each small database
 // the rows as stored and what the Mac's build_dashboard.build_data shows for it. Each case is read
 // twice: with its rows written straight into a phone database, and with its rows in a backup file
-// that the phone imports. Levels, labels, the estimate, drain rates and nights must match value for
-// value.
+// that the phone imports. The latest level, the labels and the estimate must match value for value.
 //
 // One thing differs by choice. When the window holds no known level, the Mac's page goes on to the
 // level of the latest sync run that went well; the phone says "unknown". The file holds both sides:
@@ -118,8 +117,9 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         XCTAssertEqual(try history.batteryReadings().count, c["battery_log"].array.count, ctx("rows"))
         let b = try overview(c, history)
 
-        XCTAssertEqual(c["battery"].array.map { $0.array[0].string ?? "" }, b.levels.map(\.time.iso), ctx("battery"))
-        XCTAssertEqual(c["battery"].array.map { $0.array[1].double ?? .nan }, b.levels.map(\.percent), ctx("battery"))
+        // The last point of the Mac's chart.
+        XCTAssertEqual(c["battery"].array.last?.array[0].string, b.latest?.time.iso, ctx("battery"))
+        XCTAssertEqual(c["battery"].array.last?.array[1].double, b.latest?.percent, ctx("battery"))
 
         // The phone's label: the last known level in the window, and nothing else.
         XCTAssertEqual(c["phone_label"].string, b.label, ctx("phone_label"))
@@ -139,41 +139,13 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         same(proj["hours_left"], b.projection.hoursLeft, ctx("battery_proj"))
         same(proj["days_left"], b.projection.daysLeft, ctx("battery_proj"))
         XCTAssertEqual(proj["warn"].bool, b.projection.warn, ctx("battery_proj"))
-
-        // The Mac's page writes the midpoints to the minute; the phone keeps them to the second.
-        XCTAssertEqual(c["battery_rates"].array.map { $0.array[0].string ?? "" },
-                       b.drainRates.map(\.midpoint.minute.iso), ctx("battery_rates"))
-        XCTAssertEqual(c["battery_rates"].array.map { $0.array[1].double ?? .nan },
-                       b.drainRates.map(\.percentPerHour), ctx("battery_rates"))
-        XCTAssertEqual(c["battery_rates_s"].array.map { $0.array[0].string ?? "" },
-                       b.drainRates.map(\.midpoint.iso), ctx("battery_rates_s"))
-        XCTAssertEqual(c["battery_rates_s"].array.map { $0.array[1].double ?? .nan },
-                       b.drainRates.map(\.percentPerHour), ctx("battery_rates_s"))
-
-        // The phone's Nights list: battery_stats.nights of the readings up to now, start in the window.
-        let nights = c["nights"].array
-        XCTAssertEqual(nights.count, b.nights.count, ctx("nights"))
-        for (k, e) in nights.enumerated() where k < b.nights.count {
-            let n = b.nights[k]
-            XCTAssertEqual(e["day"].string, n.day.iso, ctx("nights"))
-            XCTAssertEqual(e["start"].string, n.start.iso, ctx("nights"))
-            XCTAssertEqual(e["start_pct"].int, n.startPercent, ctx("nights"))
-            XCTAssertEqual(e["end"].string, n.end.iso, ctx("nights"))
-            XCTAssertEqual(e["end_pct"].int, n.endPercent, ctx("nights"))
-            same(e["rate"], n.percentPerHour, ctx("nights"))
-            if e["reason"].isNull {
-                XCTAssertNil(n.reason, ctx("nights"))
-            } else {
-                XCTAssertEqual(e["reason"].string, n.reason, ctx("nights"))
-            }
-        }
     }
 
     func testEveryCaseWithItsRowsStoredOnThePhone() throws {
         let cases = try loadCases()
-        XCTAssertEqual(cases.count, 182)
+        XCTAssertEqual(cases.count, 171)
         var toTheSecond = 0, withoutLevel = 0, recoveredWithoutLevel = 0
-        var levels = 0, rates = 0, nights = 0, estimates = 0
+        var levels = 0, estimates = 0
         for c in cases {
             let history = try phone(c)
             try check(c, history, "stored")
@@ -184,20 +156,16 @@ final class BatteryOverviewGoldenTests: XCTestCase {
                 if seconds, row.array[1].isNull, row.array[3].string == "log-backfill" { recoveredWithoutLevel += 1 }
             }
             let b = try overview(c, history)
-            levels += b.levels.count
-            rates += b.drainRates.count
-            nights += b.nights.count
+            if b.latest != nil { levels += 1 }
             if b.projection.ratePercentPerHour != nil { estimates += 1 }
         }
         // What the file holds: rows to the second, rows without a level, recovered rows that are both ...
-        XCTAssertEqual(toTheSecond, 440)
-        XCTAssertEqual(withoutLevel, 93)
-        XCTAssertEqual(recoveredWithoutLevel, 72)
+        XCTAssertEqual(toTheSecond, 425)
+        XCTAssertEqual(withoutLevel, 92)
+        XCTAssertEqual(recoveredWithoutLevel, 71)
         // ... and what the phone made of them.
-        XCTAssertEqual(levels, 408)
-        XCTAssertEqual(rates, 101)
-        XCTAssertEqual(nights, 41)
-        XCTAssertEqual(estimates, 38)
+        XCTAssertEqual(levels, 128)
+        XCTAssertEqual(estimates, 33)
     }
 
     /// The import route. The same rows lie in a backup of the Mac's database, rows to the second and
@@ -221,7 +189,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
             let held = try history.batteryReadings(at: change)
             if let after { try history.recordBattery(percent: after, charging: false, at: change, source: "sync") }
             let start = try history.batteryStart(since, before: held)
-            return (start, try history.batteryOverview(through: change.ringDay, now: since, ringSince: start).levels.map(\.percent))
+            return (start, try history.batteryOverview(through: change.ringDay, now: since, ringSince: start).latest.map { [$0.percent] } ?? [])
         }
         XCTAssertTrue(try start(before: 12, after: nil) == (since, []))
         XCTAssertTrue(try start(before: 12, after: 92) == (change, [92]))
@@ -229,7 +197,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         XCTAssertTrue(try start(before: nil, after: nil) == (since, []))
     }
 
-    /// After a change of ring the card starts at the change: no level, estimate, warning or night of the ring before. The
+    /// After a change of ring the card starts at the change: no level, estimate or warning of the ring before. The
     /// stored rows stay.
     func testTheCardStartsAgainWithAnotherRing() throws {
         let history = try RingHistory.inMemory()
@@ -241,24 +209,22 @@ final class BatteryOverviewGoldenTests: XCTestCase {
             return try history.batteryOverview(through: now.ringDay, now: now, ringSince: since.flatMap(WallMinute.init(iso:)))
         }
         try history.database.connection.execute("INSERT INTO samples (kind, ts, value) VALUES ('battery', '2026-04-14T07:00', 70)")
-        XCTAssertEqual(try overview(since: nil).levels.map(\.percent), [70])
-        XCTAssertEqual(try overview(since: "2026-04-14T10:00").levels, [], "the older kind of reading")
+        XCTAssertEqual(try overview(since: nil).latest?.percent, 70)
+        XCTAssertNil(try overview(since: "2026-04-14T10:00").latest, "the older kind of reading")
 
         for (iso, percent) in [("2026-04-13T22:00", 40), ("2026-04-14T07:30", 30), ("2026-04-14T09:59", 18)] { try read(iso, percent) }
         XCTAssertTrue(try overview(since: nil).projection.warn)
-        XCTAssertEqual(try overview(since: nil).nights.count, 1)
+        XCTAssertNotNil(try overview(since: nil).projection.ratePercentPerHour)
         let changed = try overview(since: "2026-04-14T10:00")
-        XCTAssertEqual(changed, BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
-                                                projection: BatteryStats.projection([], now: try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00"))),
-                                                drainRates: []))
+        XCTAssertEqual(changed, BatteryOverview(latest: nil, label: BatteryStats.levelLabel(nil), lastPercent: nil,
+                                                projection: BatteryStats.projection([], now: try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00")))))
 
         for (iso, percent) in [("2026-04-14T10:00", 90), ("2026-04-14T14:00", 86), ("2026-04-14T22:00", 80), ("2026-04-15T07:00", 71)] {
             try read(iso, percent)
         }
         let after = try overview(since: "2026-04-14T10:00")
-        XCTAssertEqual(after.levels.map(\.percent), [90, 86, 80, 71])
-        XCTAssertEqual(after.drainRates.first?.percentPerHour, 1)
-        XCTAssertEqual(after.nights.map(\.startPercent), [80])
+        XCTAssertEqual(after.latest?.percent, 71)
+        XCTAssertEqual(after.projection.ratePercentPerHour, 0.9)   // 19% in 21 hours, all of them the new ring's
         XCTAssertFalse(after.projection.warn)
         XCTAssertEqual(try history.batteryReadings().count, 7)
     }
@@ -282,7 +248,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         let eight = try XCTUnwrap(WallMinute(iso: "2026-04-14T08:00"))
         XCTAssertEqual(b.label, "20%")
         XCTAssertEqual(b.lastPercent, 20)
-        XCTAssertEqual(b.levels, [BatteryLevel(time: eight, percent: 20)])
+        XCTAssertEqual(b.latest, BatteryLevel(time: eight, percent: 20))
         XCTAssertFalse(b.projection.warn)
 
         let withoutRow = try named("the same low level without the later row: Charge soon", in: cases)
@@ -343,6 +309,6 @@ final class BatteryOverviewGoldenTests: XCTestCase {
             }
         }
         XCTAssertEqual(fromLastSync, 26)
-        XCTAssertEqual(sameOnBoth, 156)
+        XCTAssertEqual(sameOnBoth, 145)
     }
 }

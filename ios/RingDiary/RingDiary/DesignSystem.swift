@@ -586,7 +586,6 @@ struct LinePoint<X: Plottable>: Identifiable {
 struct DashLine<X: Plottable>: ChartContent {
     let points: [LinePoint<X>]
     let color: Color
-    var interpolation: InterpolationMethod = .monotone
     var endDot = true
 
     /// Readings with no neighbour in their segment: drawn as a small dot, or they would not show.
@@ -600,7 +599,7 @@ struct DashLine<X: Plottable>: ChartContent {
         ForEach(points) { p in
             LineMark(x: .value("X", p.x), y: .value("Value", p.y), series: .value("Segment", p.segment))
                 .foregroundStyle(color)
-                .interpolationMethod(interpolation)
+                .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         }
         ForEach(lonely) { p in
@@ -688,16 +687,16 @@ func dashYAxis(_ ticks: [Double], text: AxisText, format: @escaping (Double) -> 
     }
 }
 
-/// The labels of a time axis that fit (`AxisThinning.shown`): only those that stay inside the plot (from
-/// their line, or centred under it, `placement`), then every one, or every second, third, ..., so that none
+/// The labels of a time axis that fit (`AxisThinning.shown`): only those that stay inside the plot from
+/// their line, then every one, or every second, third, ..., so that none
 /// runs into the next at this text size on a chart `chartWidth` points wide (its y axis column included),
 /// measured on the widest of `names` in this view's font. The lines are drawn for every value either way.
 func thinnedLabels<T>(_ values: [T], positions: [Double], names: [String], chartWidth: CGFloat,
-                      text: AxisText, placement: AxisThinning.Placement = .fromLine) -> [T] {
+                      text: AxisText) -> [T] {
     let font = text.font
     let widest = names.map { axisDateWidth($0, font: font) }.max() ?? 0
     return AxisThinning.shown(values, positions: positions, labelWidth: widest, gap: NightAxis.labelGap,
-                              plotWidth: Double(chartWidth) - text.plotInset, placement: placement)
+                              plotWidth: Double(chartWidth) - text.plotInset)
 }
 
 /// A clock label that starts at its line and runs right, whole: never cut to "00…" (`fixedSize`), and never

@@ -118,8 +118,7 @@ def test_check_mode_covers_both_files(monkeypatch, capsys):
 # What the page of each hand-made case must show, stated by hand. "chart" is the list of chart points,
 # "label" the level label on both pages ("mac" and "phone" where they differ), "estimate" the % per hour
 # of the time-left estimate with its hours left (None: no estimate), "warn" is "Charge soon", "rates"
-# are the drain rates to the second and "nights" each listed night's (start level, end level, rate,
-# reason).
+# are the drain rates to the second.
 D = "2026-04-14T"
 NO_ESTIMATE = {"estimate": None, "warn": False}
 BATTERY_OVERVIEW_EDGES = {
@@ -166,10 +165,9 @@ BATTERY_OVERVIEW_EDGES = {
     "30 min 0 s after a charging reading with an unknown level: a rate":
         {"rates": [[D + "08:00:05", 3.0]], **NO_ESTIMATE},
     "a reading one second before the window is no chart point, and its drain still counts":
-        {"chart": [["2026-04-11T06:00", 84.0]], "label": "84%", "rates": [["2026-04-11T02:59:59", 1.0]], "nights": []},
+        {"chart": [["2026-04-11T06:00", 84.0]], "label": "84%", "rates": [["2026-04-11T02:59:59", 1.0]]},
     "a reading on the window's first second, written to the second, is a chart point":
-        {"chart": [["2026-04-11T00:00", 90.0], ["2026-04-11T06:00", 84.0]], "rates": [["2026-04-11T03:00:00", 1.0]],
-         "nights": [(90, 84, 1.0, None)]},
+        {"chart": [["2026-04-11T00:00", 90.0], ["2026-04-11T06:00", 84.0]], "rates": [["2026-04-11T03:00:00", 1.0]]},
     "a drain midpoint half a second before the window is left out": {"rates": [["2026-04-11T01:00:00", 4.5]]},
     "a drain midpoint on the window's first second is in": {"rates": [["2026-04-11T00:00:00", 60.0]]},
     "a drain midpoint one second before the window is left out": {"rates": []},
@@ -179,24 +177,6 @@ BATTERY_OVERVIEW_EDGES = {
     "a drain midpoint 48 hours and 1 second before now does not":
         {"rates": [["2026-04-12T11:59:59", 4.96], ["2026-04-13T07:30:14", 0.81], [D + "06:00:00", 0.62]],
          "estimate": (0.78, 57.7)},
-    "a night whose start is 29 min 30 s after a charging reading: no rate":
-        {"nights": [(99, 90, None, "after-charge")], "rates": []},
-    "a night whose start is 30 min 0 s after a charging reading, both on second 30: a rate":
-        {"nights": [(99, 59, 4.45, None)], "rates": [["2026-04-13T02:30:15", 4.45]], "estimate": (4.45, 13.3), "warn": False},
-    "a night of 2 h 59 min 30 s: short": {"nights": [(90, 89, None, "short")]},
-    "a night of exactly 3 hours, both readings on second 30: a rate": {"nights": [(90, 87, 1.0, None)]},
-    "the later second of the evening's last minute is the night's start, though it is stored first":
-        {"nights": [(91, 80, 1.22, None)], "chart": [["2026-04-12T22:00", 91.0], ["2026-04-13T07:00", 80.0]]},
-    # the night ends with the first reading of the morning (80%); the chart's point of that minute is its last (81%)
-    "the earlier second of the morning's first minute is the night's end, though it is stored last":
-        {"nights": [(90, 80, 1.11, None)], "chart": [["2026-04-12T22:00", 90.0], ["2026-04-13T07:00", 81.0]], "label": "81%"},
-    "a charging reading with an unknown level 20 s after the night's start: charging":
-        {"nights": [(90, 81, None, "charging")]},
-    "a night whose start is 30 s before the window is not listed": {"nights": [], "chart": [["2026-04-11T07:00", 82.0]]},
-    "a night whose start is 30 s into the window is listed": {"nights": [(90, 82, 1.14, None)]},
-    "a morning reading 30 s into now's minute: the night has no end yet":
-        {"nights": [], "chart": [["2026-04-13T22:00", 90.0]], "label": "90%"},
-    "the same log a minute later: the night is listed": {"nights": [(90, 82, 0.89, None)], "label": "82%"},
     "no battery log: the stored samples from the window's first minute to now are the chart":
         {"chart": [["2026-04-11T00:00", 74.0], ["2026-04-13T08:00", 71.0], [D + "12:00", 64.0]], "label": "unknown"},
     "a battery log only before the window: the stored samples are the chart":
@@ -242,8 +222,7 @@ def test_battery_overview_states_each_edge_by_hand(pages):
         got = {"chart": page["battery"], "label": page["battery_label"], "warn": page["battery_proj"]["warn"],
                "rates": page["battery_rates_s"],
                "estimate": None if page["battery_proj"]["rate_pct_per_h"] is None
-               else (page["battery_proj"]["rate_pct_per_h"], page["battery_proj"]["hours_left"]),
-               "nights": [(n["start_pct"], n["end_pct"], n["rate"], n["reason"]) for n in page["nights"]]}
+               else (page["battery_proj"]["rate_pct_per_h"], page["battery_proj"]["hours_left"])}
         for key, value in want.items():
             assert got[key] == value, (name, key)
         assert page["battery_rates"] == [[t[:16], r] for t, r in page["battery_rates_s"]], name   # the page drops the seconds
@@ -268,7 +247,7 @@ def test_a_label_from_the_last_sync_run_is_the_macs_alone(pages):
         assert (page["last_battery"], page["phone_last_battery"]) == (want_mac, want_phone), page["name"]
         assert page["label_from_last_sync"] is (not known and run_level is not None), page["name"]
         from_sync += page["label_from_last_sync"]
-    assert from_sync == 26 and len(pages) == 182
+    assert from_sync == 26 and len(pages) == 171
 
 
 def _page_by_the_minute(page):
@@ -306,7 +285,7 @@ def test_battery_overview_cases_with_seconds_show_another_page_by_the_minute():
         else:
             seeded_other += differs
     assert same == make_dashboard_golden.BATTERY_SAME_BY_THE_MINUTE
-    assert len(other) >= 27 and seeded_other >= 40, (len(other), seeded_other)
+    assert len(other) >= 17 and seeded_other >= 40, (len(other), seeded_other)
 
 
 def test_battery_overview_golden_covers_what_the_e2e_database_cannot():
@@ -321,9 +300,8 @@ def test_battery_overview_golden_covers_what_the_e2e_database_cannot():
     # each kind of answer is there more than once
     assert sum(bool(p["battery_rates_s"]) for p in stored) >= 50
     assert sum(any(t[17:] != "00" for t, _ in p["battery_rates_s"]) for p in stored) >= 40
-    assert sum(p["battery_proj"]["rate_pct_per_h"] is not None for p in stored) >= 35
+    assert sum(p["battery_proj"]["rate_pct_per_h"] is not None for p in stored) >= 30
     assert sum(p["battery_proj"]["warn"] for p in stored) >= 30
-    assert {n["reason"] for p in stored for n in p["nights"]} == {None, "charging", "rose", "after-charge", "low", "short"}
     assert sum(bool(p["battery"]) and not _rows_in_window(p) for p in stored) >= 10      # the chart from stored samples
     assert sum(bool(p["samples"]) and bool(_rows_in_window(p)) for p in stored) >= 30     # samples that are not used
     assert {p["phone_label"] for p in stored} >= {"unknown", "very low", "64%"}

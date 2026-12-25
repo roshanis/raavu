@@ -110,8 +110,7 @@ public enum AxisColumn {
 /// Which labels a time axis draws so that none runs into the next (Codex, issue 182: at large text sizes the
 /// wider y axis column left "00:00" 79 points wide with 71 points between six-hour lines). The lines all
 /// stay; only their labels thin out: every label from the first, or every second, third, and so on. The
-/// clock and night axes start each label at its line and run it to the right (`Placement.fromLine`); the
-/// battery axis centres each date on its line (`Placement.centred`).
+/// clock and night axes start each label at its line and run it to the right.
 public enum AxisThinning {
     /// The smallest step (1 is every label) at which labels that far apart are at least `labelWidth` +
     /// `gap` points apart, for labels at `positions` (each a share of the plot's width, 0 to 1, in order) on
@@ -137,33 +136,22 @@ public enum AxisThinning {
         stride(from: 0, to: items.count, by: max(step, 1)).map { items[$0] }
     }
 
-    /// Where a label sits against its line: starting at the line and running right (the clock axes), or
-    /// centred under it (the battery dates).
-    public enum Placement: Sendable {
-        case fromLine
-        case centred
-    }
-
-    /// Whether a label `labelWidth` points wide at `position` (a share of the plot's width) stays inside a
-    /// plot `plotWidth` points wide: from its line it needs its width before the right end; centred, half
-    /// its width on each side. True while the plot's width isn't known yet (0 or less, or not a number), as
+    /// Whether a label `labelWidth` points wide that starts at `position` (a share of the plot's width) stays
+    /// inside a plot `plotWidth` points wide: it needs its width before the right end. True while the plot's width isn't known yet (0 or less, or not a number), as
     /// `step` keeps every label then; false for a width or position that isn't a finite number.
-    public static func fits(position: Double, labelWidth: Double, plotWidth: Double, placement: Placement) -> Bool {
+    public static func fits(position: Double, labelWidth: Double, plotWidth: Double) -> Bool {
         guard plotWidth.isFinite, plotWidth > 0 else { return true }
         guard position.isFinite, labelWidth.isFinite, labelWidth >= 0 else { return false }
         let x = position * plotWidth
-        switch placement {
-        case .fromLine: return x >= 0 && x + labelWidth <= plotWidth
-        case .centred: return x - labelWidth / 2 >= 0 && x + labelWidth / 2 <= plotWidth
-        }
+        return x >= 0 && x + labelWidth <= plotWidth
     }
 
     /// The labels that fit inside the plot (`fits`), each still at its own position, then thinned
     /// (`step`) so that none runs into the next. A lone label at an edge is left out rather than cut off.
     public static func shown<T>(_ items: [T], positions: [Double], labelWidth: Double, gap: Double,
-                                plotWidth: Double, placement: Placement) -> [T] {
+                                plotWidth: Double) -> [T] {
         let inside = zip(items, positions).filter {
-            fits(position: $0.1, labelWidth: labelWidth, plotWidth: plotWidth, placement: placement)
+            fits(position: $0.1, labelWidth: labelWidth, plotWidth: plotWidth)
         }
         let step = Self.step(positions: inside.map(\.1), labelWidth: labelWidth, gap: gap, plotWidth: plotWidth)
         return kept(inside.map(\.0), step: step)

@@ -119,8 +119,9 @@ final class DashboardGoldenTests: XCTestCase {
     }
 
     func checkBattery(_ p: GoldenJSON, _ b: BatteryOverview, _ c: String) throws {
-        XCTAssertEqual(p["battery"].array.map { $0.array[0].string ?? "" }, b.levels.map(\.time.iso), c)
-        XCTAssertEqual(p["battery"].array.map { $0.array[1].double ?? .nan }, b.levels.map(\.percent), c)
+        // The last point of the Mac's chart.
+        XCTAssertEqual(p["battery"].array.last?.array[0].string, b.latest?.time.iso, c)
+        XCTAssertEqual(p["battery"].array.last?.array[1].double, b.latest?.percent, c)
         XCTAssertEqual(p["battery_label"].string, b.label, c)
         if p["last_battery"].isNull { XCTAssertNil(b.lastPercent, c) } else { XCTAssertEqual(p["last_battery"].int, b.lastPercent, c) }
         let proj = p["battery_proj"]
@@ -128,9 +129,6 @@ final class DashboardGoldenTests: XCTestCase {
         checkDouble(proj["hours_left"], b.projection.hoursLeft, c + " hours left")
         checkDouble(proj["days_left"], b.projection.daysLeft, c + " days left")
         XCTAssertEqual(proj["warn"].bool, b.projection.warn, c)
-        // The Mac writes the midpoints to the minute.
-        XCTAssertEqual(p["battery_rates"].array.map { $0.array[0].string ?? "" }, b.drainRates.map(\.midpoint.minute.iso), c)
-        XCTAssertEqual(p["battery_rates"].array.map { $0.array[1].double ?? .nan }, b.drainRates.map(\.percentPerHour), c)
     }
 
     /// Readiness's normal-range status per kind (state, method, night counts) and the status line, as
@@ -190,7 +188,7 @@ final class DashboardReadTests: XCTestCase {
         XCTAssertNil(i.stepsHourly)
         XCTAssertNil(i.kcal)
         let b = try h.batteryOverview(through: day("2026-11-16"), now: m("2026-11-16T09:00"))
-        XCTAssertEqual(b.levels, [])
+        XCTAssertNil(b.latest)
         XCTAssertEqual(b.label, "unknown")
         XCTAssertNil(b.lastPercent)
         XCTAssertEqual(b.projection, .unavailable)
@@ -262,34 +260,14 @@ final class DashboardReadTests: XCTestCase {
         let h = try RingHistory.inMemory()
         try h.recordBattery(percent: 90, charging: false, at: m("2026-11-10T08:00"), source: "sync")
         try h.recordBattery(percent: 80, charging: false, at: m("2026-11-15T08:00"), source: "link")
-        try h.recordBattery(percent: 81, charging: false, at: m("2026-11-15T08:00"), source: "sync")   // wins
-        try h.recordBattery(percent: 70, charging: false, at: m("2026-11-16T08:00"), source: "sync")
+        try h.recordBattery(percent: 71, charging: false, at: m("2026-11-16T08:00"), source: "link")
+        try h.recordBattery(percent: 70, charging: false, at: m("2026-11-16T08:00"), source: "sync")   // wins
         try h.recordBattery(percent: 60, charging: false, at: m("2026-11-16T20:00"), source: "sync")   // after now
         let b = try h.batteryOverview(through: day("2026-11-16"), count: 3, now: m("2026-11-16T09:00"))
-        XCTAssertEqual(b.levels, [BatteryLevel(time: m("2026-11-15T08:00"), percent: 81),
-                                  BatteryLevel(time: m("2026-11-16T08:00"), percent: 70)])
+        XCTAssertEqual(b.latest, BatteryLevel(time: m("2026-11-16T08:00"), percent: 70))
         XCTAssertEqual(b.label, "70%")
         XCTAssertEqual(b.lastPercent, 70)
-        // The drain between 15th and 16th, at its midpoint; the pair from the 10th is outside the window.
-        XCTAssertEqual(b.drainRates.map(\.midpoint.iso), ["2026-11-15T20:00:00"])
         XCTAssertNotNil(b.projection.ratePercentPerHour)
-    }
-
-    func testBatteryOverviewListsTheNightsInTheWindow() throws {
-        let h = try RingHistory.inMemory()
-        // the window starts at 2026-11-13T00:00: this night's evening reading is before it
-        try h.recordBattery(percent: 90, charging: false, at: m("2026-11-12T22:00"), source: "sync")
-        try h.recordBattery(percent: 80, charging: false, at: m("2026-11-13T07:00"), source: "sync")
-        // inside the window: 8% over 8 hours
-        try h.recordBattery(percent: 70, charging: false, at: m("2026-11-14T23:00"), source: "sync")
-        try h.recordBattery(percent: 62, charging: false, at: m("2026-11-15T07:00"), source: "sync")
-        // the morning reading is after now, so this night has no end yet
-        try h.recordBattery(percent: 60, charging: false, at: m("2026-11-15T22:00"), source: "sync")
-        try h.recordBattery(percent: 50, charging: false, at: m("2026-11-16T10:00"), source: "sync")
-        let b = try h.batteryOverview(through: day("2026-11-16"), count: 3, now: m("2026-11-16T09:00"))
-        XCTAssertEqual(b.nights, [BatteryNight(day: day("2026-11-15"), start: m("2026-11-14T23:00"), startPercent: 70,
-                                               end: m("2026-11-15T07:00"), endPercent: 62, percentPerHour: 1.0,
-                                               reason: nil)])
     }
 
     func testBatteryOverviewFallsBackToStoredSamples() throws {
@@ -297,7 +275,7 @@ final class DashboardReadTests: XCTestCase {
         try h.database.upsertSeries(kind: "battery", rows: [SeriesPoint(ts: m("2026-11-16T07:00"), value: 64),
                                                             SeriesPoint(ts: m("2026-11-16T10:00"), value: 60)])
         let b = try h.batteryOverview(through: day("2026-11-16"), now: m("2026-11-16T09:00"))
-        XCTAssertEqual(b.levels, [BatteryLevel(time: m("2026-11-16T07:00"), percent: 64)])
+        XCTAssertEqual(b.latest, BatteryLevel(time: m("2026-11-16T07:00"), percent: 64))
         // The label reads the battery log only. (The Mac's page would go on to the last sync's level.)
         XCTAssertEqual(b.label, "unknown")
         XCTAssertNil(b.lastPercent)

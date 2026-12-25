@@ -49,7 +49,6 @@ enum Metric {
     static let temperatureInk = Color(light: 0xA8406B, dark: 0xE47FA6)
     /// The battery is equipment, not the body: neutral, so a full battery never reads as "good".
     static let battery = Color(light: 0x8E9196, dark: 0x8E9196)
-    static let batteryInk = Color(light: 0x5F6368, dark: 0xA0A2A8)
 
     static func vital(_ kind: VitalKind) -> Color {
         switch kind {

@@ -210,7 +210,7 @@ public struct DayIntraday: Equatable, Sendable {
     }
 }
 
-/// One point of the battery chart: a minute and the level then.
+/// A battery level and its minute.
 public struct BatteryLevel: Equatable, Sendable {
     public var time: WallMinute
     public var percent: Double
@@ -221,45 +221,34 @@ public struct BatteryLevel: Equatable, Sendable {
     }
 }
 
-/// The dashboard's battery section (`build_data`'s battery, battery_label, battery_proj and
-/// battery_rates, plus the phone's Nights list from `battery_stats.nights`), without the Mac's link hours.
+/// What the phone shows of the ring's battery (`build_data`'s battery_label and battery_proj, and the last
+/// point of its battery chart). The Mac's page also draws that chart, the drain and the link hours.
 public struct BatteryOverview: Equatable, Sendable {
-    /// One point per minute, oldest first: the last reading of the minute in (time as stored, source)
-    /// order, so a later second wins whatever its source, and within one stored time the last source name.
-    public var levels: [BatteryLevel]
+    /// The last known level in the window: of the last reading in (time as stored, source) order, so a
+    /// later second wins whatever its source, and within one stored time the last source name. From the
+    /// stored "battery" samples in databases from before the battery log.
+    public var latest: BatteryLevel?
     /// `battery_stats.level_label` of the last known level in the window. The Mac's page goes on to the
     /// last sync's level when the window has none (`build_data`); this stays "unknown" then.
     public var label: String
-    /// The last known level in the window; nil when it has none (no fallback to the last sync, see `label`).
+    /// The last known level in the battery log's window; nil when it has none (no fallback to the last sync
+    /// or the stored samples, see `label`).
     public var lastPercent: Int?
     public var projection: BatteryProjection
-    /// Drain between readings whose midpoint is in the window.
-    public var drainRates: [DrainRate]
-    /// The nights whose evening reading is in the window, oldest first (`BatteryStats.nights`).
-    public var nights: [BatteryNight]
     /// The latest reading in the window up to now: whether the ring said it was charging (nil when the
     /// reading did not say) and its minute. Phone only, for the evening charge reminder (issue 146): the
     /// state comes from the reading itself, never from the label's text.
     public var lastCharging: Bool?
     public var lastReadingTime: WallMinute?
-    /// "Charge soon" holds for the last point of `levels` itself: the warning's reading (`BatteryStats.newest`)
-    /// has that minute and that level, and no reading stored at that time says the ring was charging. When two sources stored different
-    /// levels at the same time the chart shows the last and the warning goes by the first; then this is
-    /// false, so the chart never says "charge soon" beside a level the warning is not about.
-    public var chargeSoonAtLastLevel: Bool
 
-    public init(levels: [BatteryLevel], label: String, lastPercent: Int?, projection: BatteryProjection,
-                drainRates: [DrainRate], nights: [BatteryNight] = [], lastCharging: Bool? = nil,
-                lastReadingTime: WallMinute? = nil, chargeSoonAtLastLevel: Bool = false) {
-        self.levels = levels
+    public init(latest: BatteryLevel?, label: String, lastPercent: Int?, projection: BatteryProjection,
+                lastCharging: Bool? = nil, lastReadingTime: WallMinute? = nil) {
+        self.latest = latest
         self.label = label
         self.lastPercent = lastPercent
         self.projection = projection
-        self.drainRates = drainRates
-        self.nights = nights
         self.lastCharging = lastCharging
         self.lastReadingTime = lastReadingTime
-        self.chargeSoonAtLastLevel = chargeSoonAtLastLevel
     }
 
     /// `readings` is the whole battery_log in (ts, source) order; `fallback` the stored "battery"
@@ -270,32 +259,12 @@ public struct BatteryOverview: Equatable, Sendable {
         let nowSecond = WallSecond(minute: now), sinceSecond = WallSecond(minute: since)
         let known = readings.filter { $0.second <= nowSecond }
         let hist = known.filter { $0.second >= sinceSecond }
-        var levels: [BatteryLevel] = []
-        if !hist.isEmpty {
-            // by_ts[t] = pct, then sorted by time: the last reading of a minute wins
-            for r in hist {
-                guard let p = r.percent else { continue }
-                if let last = levels.last, last.time == r.time {
-                    levels[levels.count - 1].percent = Double(p)
-                } else {
-                    levels.append(BatteryLevel(time: r.time, percent: Double(p)))
-                }
-            }
-        } else {
-            levels = fallback.filter { $0.time >= since && $0.time <= now }
-                .map { BatteryLevel(time: $0.time, percent: $0.value) }
-        }
-        let last = hist.last(where: { $0.percent != nil })?.percent
-        let rates = BatteryStats.drainRates(known).filter { $0.midpoint >= sinceSecond }
-        let nights = BatteryStats.nights(known).filter { $0.start >= since }
-        let projection = BatteryStats.projection(known, now: now)
-        let warned = BatteryStats.newest(known)
-        let sameReading = levels.last.map { $0.time == warned?.time && $0.percent == warned?.percent.map(Double.init) } ?? false
-        // Any reading stored at that same time may be the one that says so, also one without a level.
-        let charging = known.contains { $0.second == warned?.second && $0.charging == true }
-        return BatteryOverview(levels: levels, label: BatteryStats.levelLabel(last), lastPercent: last,
-                               projection: projection, drainRates: rates,
-                               nights: nights, lastCharging: hist.last?.charging, lastReadingTime: hist.last?.time,
-                               chargeSoonAtLastLevel: projection.warn && sameReading && !charging)
+        let last = hist.last { $0.percent != nil }
+        let latest = hist.isEmpty
+            ? fallback.last { $0.time >= since && $0.time <= now }.map { BatteryLevel(time: $0.time, percent: $0.value) }
+            : last.flatMap { r in r.percent.map { BatteryLevel(time: r.time, percent: Double($0)) } }
+        return BatteryOverview(latest: latest, label: BatteryStats.levelLabel(last?.percent), lastPercent: last?.percent,
+                               projection: BatteryStats.projection(known, now: now),
+                               lastCharging: hist.last?.charging, lastReadingTime: hist.last?.time)
     }
 }

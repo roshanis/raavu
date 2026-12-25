@@ -72,7 +72,7 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
 
 - `RingCommand`: the closed set of requests: `.battery`, `.activity(daysAgo: 0...6)`, `.hrLog(day:)`,
   `.hrv(daysAgo: 0...6)`, `.stress`, `.settingsRead(kind)`, `.settingsWrite(setting)`,
-  `.setTime(wallSecond, language:)`, `.v2(.sleep/.spo2/.temperature)`, `.liveStart(.heartRate/.spo2)`,
+  `.setTime(_:language:)`, `.v2(.sleep/.spo2/.temperature)`, `.liveStart(.heartRate/.spo2)`,
   `.liveStop(...)`. `encoded()` gives an `EncodedCommand` (bytes plus `.uartWrite` or `.v2Write`), or
   throws `argumentOutOfRange` for anything PROTOCOL.md does not allow. Both are `package`: only
   RingKit's own modules (RingGuard) can reach the encoder, so app code gets bytes only through
@@ -303,8 +303,7 @@ each day from its own rows and passes a `(RingDay) -> DayMetrics` function in.
   (`DashboardDay.rangeText`).
 - `DayBaseline.compute(day:metricsFor:)`: the 14-day range (mean, SD, days) behind the vitals tiles
   and the trend-chart bands.
-- `BatteryStats`: `drainRates`, `projection(_:now:)`, `nights` (the battery used over each night, as
-  `BatteryNight`s), `levelLabel`, `linkHoursPerDay`.
+- `BatteryStats`: `projection(_:now:)`, `levelLabel`, `linkHoursPerDay`.
 - `MorningNote.compute(today:metricsFor:)`: the note's facts, values and local values
   (`NoteBundle`); `plainSentences`, `bodySentence`, `plainText` and `fixedSentence` write the plain
   note. The phone never sends anything for the note.
@@ -321,9 +320,8 @@ synthetic data where such a difference could change a state, a rounded part, a s
 one-decimal status line. The goldens in `Tests/RingScoresTests/Golden/` are synthetic (`demo_data`
 seed 7, a hand-made month with the edge cases, `long_nights.json` with nights around 9 hours and
 little REM, 80 made-up nights for the normal range, a table
-of hand-made cases for `normalRange` alone, and `battery_nights.json`, a table of hand-made battery
-logs for `BatteryStats.nights` alone, with a second table for `drainRates` and `projection` on logs
-that carry seconds) and come from `tools/make_scores_golden.py`;
+of hand-made cases for `normalRange` alone, and `battery_drain.json`, a table of hand-made battery
+logs for the drain and `projection`, most of them with readings that carry seconds) and come from `tools/make_scores_golden.py`;
 `tests/test_scores_golden.py` fails on the Mac side when they are out of date. That staleness check
 (`make_scores_golden.matches`) lets the raw HRV range numbers differ by the same 1e-12, so it gives
 the same answer under the Mac's C library as under Linux's, where the files are made.
@@ -366,13 +364,13 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   stage totals, the night), read in one pass; `dashboardDay(for:)`; `intraday(for:)` → `DayIntraday`
   (`_intraday`: hr, hrv, spo2, stress and temp from 18:00 the evening before, steps per hour,
   kcal; `overnightHR(night:)` and `lowest(_:)` as the Mac's overnight card picks them);
-  `batteryOverview(through:count:now:ringSince:)` → levels, label, projection, drain rates and the nights whose
-  evening reading is in the window (no link hours; the label is the last known level in the window, without
+  `batteryOverview(through:count:now:ringSince:)` → the latest level, its label and the projection (no chart,
+  drain rates or link hours; the label is the last known level in the window, without
   the Mac page's fallback to the last sync's level; `ringSince` leaves out the ring before a change);
   `hasReadings()`. The pure parts live in RingScores (`Dashboard.swift`). `DashboardGoldenTests`
   replays e2e.json and compares them with `Golden/dashboard.json` (`tools/make_dashboard_golden.py`,
   three pages of build_data). `BatteryOverviewGoldenTests` replays `Golden/battery_overview.json` (the
-  same tool: the battery section of 182 small made-up databases with rows to the second, rows without
+  same tool: the battery section of 171 small made-up databases with rows to the second, rows without
   a level, sync runs and stored samples), with the rows stored on the phone and again imported from a
   Mac backup, and states the one difference by choice: where the window holds no known level, the
   Mac's label is the last good sync's level and the phone's is "unknown".

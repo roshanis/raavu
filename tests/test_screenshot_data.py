@@ -67,23 +67,6 @@ def test_the_phone_sample_fills_every_card(tmp_path):
     db.close()
 
 
-def test_the_phone_sample_fills_the_battery_nights_list(tmp_path):
-    # The 09b-battery-nights screenshot shows the Nights list (the most recent 7 nights, newest first):
-    # it must be full, show both a rate and a reason, and mostly rates.
-    path = tmp_path / "sample-ring.db"
-    M.phone_db(DAY, path)
-    db = store.connect(str(path))
-    readings = [(t, p, c) for t, p, c, _src in store.battery_history(db)]
-    db.close()
-    nights = battery_stats.nights(readings)
-    assert len(nights) >= 7
-    shown = nights[-7:]
-    assert shown[-1]["day"] == DAY
-    # the newest night ends on the overnight charge, so it is listed with a reason and no rate
-    assert shown[-1]["reason"] is not None and shown[-1]["rate"] is None
-    assert sum(1 for n in shown if n["rate"] is not None) >= 4
-
-
 def test_the_sample_vitals_are_off_their_14_day_average(tmp_path):
     # The Vitals card screenshot must show whole comparison sentences ("5 bpm above your 14-day average
     # 49"), as on a real phone, not only "Same as your 14-day average": that is how a row whose layout

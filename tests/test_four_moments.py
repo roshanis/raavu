@@ -120,13 +120,12 @@ def test_codex_review_fixes_on_pr_162():
     # 2. The battery estimate counts from its last reading: the reading's age goes to the rule.
     battery = _body(TODAY, "func tonightBattery(")
     #    Its age is taken on the ring's wall clock (WallMinute.age, tested in UTC, Brisbane and Chicago in
-    #    RingTimeTests), never from the chart's times, which read the wall clock as UTC and would add the
-    #    phone's UTC offset (Codex's second review).
+    #    RingTimeTests), never as a real instant, which would add the phone's UTC offset (Codex's second review).
     assert "battery?.minutesSinceLastReading(now: now)" in battery
     assert "timeIntervalSince" not in battery and "levels" not in battery
     data = _code(APP / "DashboardData.swift")
-    assert "lastReading = b.levels.map(\\.time).max()" in data
-    assert "lastReading.flatMap { $0.age(at: now, timeZone: .current) }" in data
+    assert "latest = b.latest" in data
+    assert "latest.flatMap { $0.time.age(at: now, timeZone: .current) }" in data
     time = (HERE / "ios" / "RingKit" / "Sources" / "RingTime" / "WallMinute.swift").read_text()
     assert "WallMinute(instant: instant, timeZone: timeZone)?.minutes(since: self)" in time
     assert "minutesSinceReading: since" in battery

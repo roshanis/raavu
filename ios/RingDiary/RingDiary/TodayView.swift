@@ -51,7 +51,7 @@ struct MainTabs: View {
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends
-            case "battery", "battery-nights", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
@@ -717,7 +717,7 @@ struct TodayView: View {
     /// when the battery card's estimate, counted from its last reading, still lasts until the wake-up time.
     func tonightBattery(minute: Int, now: Date) -> String? {
         let battery = dash.index?.battery
-        // Both on the ring's wall clock: the chart's `levels` times are not real instants.
+        // Both on the ring's wall clock: its times are not real instants.
         let since = battery?.minutesSinceLastReading(now: now)
         return TodayMoment.batteryLine(percent: battery?.lastPercent ?? ring.lastSync?.battery,
                                        hoursLeft: battery?.hoursLeft, minutesSinceReading: since,

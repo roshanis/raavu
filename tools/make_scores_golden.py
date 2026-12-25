@@ -20,13 +20,10 @@ Four scenarios and two tables, all synthetic (nothing comes from a real ring or 
   HRV above the range.
 - normal_range.json: scores.normal_range and scores.range_text alone, on hand-made lists of
   nightly values (thresholds, window edges, floors, edges of the band, the clamp).
-- battery_nights.json: battery_stats.nights alone, on hand-made battery logs (the window edges,
-  each reason and their order, the 30 minutes after a charge, 3 hours, readings in the same minute,
-  month and year ends, rates that round awkwardly, and readings that carry seconds, as rows
-  recovered from early logs do, with the edges of each rule a second to either side). Its
-  "drain_cases" do the same for battery_stats.drain_rates and battery_stats.projection on readings
-  with seconds: a pair one second apart, "now" inside the minute of a reading, and an unknown level
-  as the latest reading.
+- battery_drain.json: battery_stats.drain_rates and battery_stats.projection alone, on hand-made
+  battery logs, most with readings that carry seconds, as rows recovered from early logs do: the 30
+  minutes after a charge and the 48 hours of the estimate with a second to either side, a pair one
+  second apart, "now" inside the minute of a reading, and an unknown level as the latest reading.
 
 Each file holds the inputs (samples, the sleep record per wake day, battery readings, link
 samples) and what the Mac's own code makes of them: store.day_metrics, scores.daily,
@@ -441,128 +438,12 @@ def normal_range_table() -> dict:
     return {"about": ABOUT, "cases": cases}
 
 
-# the hand-made logs for battery_nights.json: (name, [(time, percent, charging)])
 def _bn(y, mo, d, h, mi):
     return datetime(y, mo, d, h, mi)
 
 
-_E, _M = _bn(2026, 4, 13, 22, 0), _bn(2026, 4, 14, 7, 0)   # a plain evening and morning (9 hours)
 _S30 = timedelta(seconds=30)
-BATTERY_NIGHTS_CASES = [
-    ("empty log", []),
-    ("clean night: last evening reading to first morning reading",
-     [(_bn(2026, 4, 13, 19, 5), 99, False), (_bn(2026, 4, 13, 22, 41), 92, False),
-      (_bn(2026, 4, 14, 7, 35), 55, False), (_bn(2026, 4, 14, 9, 0), 52, False),
-      (_bn(2026, 4, 14, 15, 0), 40, False)]),
-    ("17:59 belongs to no night", [(_bn(2026, 4, 13, 17, 59), 90, False), (_bn(2026, 4, 14, 6, 0), 80, False)]),
-    ("18:00 is the evening side", [(_bn(2026, 4, 13, 18, 0), 90, False), (_bn(2026, 4, 14, 6, 0), 80, False)]),
-    ("03:59 is the evening side", [(_bn(2026, 4, 13, 22, 0), 90, False), (_bn(2026, 4, 14, 3, 59), 85, False)]),
-    ("04:00 is the morning side", [(_bn(2026, 4, 13, 22, 0), 90, False), (_bn(2026, 4, 14, 4, 0), 84, False)]),
-    ("12:00 is the morning side", [(_bn(2026, 4, 13, 23, 0), 90, False), (_bn(2026, 4, 14, 12, 0), 77, False)]),
-    ("12:01 belongs to no night", [(_bn(2026, 4, 13, 23, 0), 90, False), (_bn(2026, 4, 14, 12, 1), 77, False)]),
-    ("evening only", [(_E, 90, False)]),
-    ("morning only", [(_M, 60, False)]),
-    ("unknown levels on both sides", [(_E, None, False), (_M, None, False)]),
-    ("charging at the start", [(_E, 90, True), (_M, 80, False)]),
-    ("charging at the end", [(_E, 90, False), (_M, 100, True)]),
-    ("charging with an unknown level in between",
-     [(_E, 90, False), (_bn(2026, 4, 14, 2, 0), None, True), (_M, 80, False)]),
-    ("charging with an unknown level before the start and after the end",
-     [(_bn(2026, 4, 13, 21, 0), None, True), (_E, 90, False), (_M, 81, False), (_bn(2026, 4, 14, 8, 0), None, True)]),
-    ("a later evening reading moves the start past a charge",
-     [(_E, 90, False), (_bn(2026, 4, 13, 23, 0), None, True), (_bn(2026, 4, 14, 0, 0), 99, False), (_M, 92, False)]),
-    ("level rose", [(_E, 40, False), (_M, 80, False)]),
-    ("10 minutes after a charging reading", [(_E - timedelta(minutes=10), 100, True), (_E, 99, False), (_M, 80, False)]),
-    ("29 minutes after a charging reading", [(_E - timedelta(minutes=29), 100, True), (_E, 99, False), (_M, 90, False)]),
-    ("30 minutes after a charging reading", [(_E - timedelta(minutes=30), 100, True), (_E, 99, False), (_M, 90, False)]),
-    ("29 minutes after a charging reading with an unknown level",
-     [(_E - timedelta(minutes=29), None, True), (_E, 99, False), (_M, 90, False)]),
-    ("a charging reading at 17:45, 20 minutes before an 18:05 start",
-     [(_bn(2026, 4, 13, 17, 45), 100, True), (_bn(2026, 4, 13, 18, 5), 99, False), (_M, 90, False)]),
-    ("charging in the start's minute, before it", [(_E, None, True), (_E, 90, False), (_M, 81, False)]),
-    ("charging in the start's minute, after it", [(_E, 90, False), (_E, None, True), (_M, 81, False)]),
-    ("an unknown level off the charger in between",
-     [(_E, 90, False), (_bn(2026, 4, 14, 2, 0), None, False), (_M, 81, False)]),
-    ("charging with an unknown level on the morning side before the end",
-     [(_E, 90, False), (_bn(2026, 4, 14, 5, 0), None, True), (_M, 81, False)]),
-    ("0% is a known level", [(_E, 20, False), (_M, 0, False)]),
-    ("end under 10%", [(_E, 30, False), (_M, 9, False)]),
-    ("both at 9%", [(_E, 9, False), (_M, 9, False)]),
-    ("both at 10%", [(_E, 10, False), (_M, 10, False)]),
-    ("2 h 59 min", [(_bn(2026, 4, 14, 1, 1), 90, False), (_bn(2026, 4, 14, 4, 0), 89, False)]),
-    ("exactly 3 hours", [(_bn(2026, 4, 14, 1, 0), 90, False), (_bn(2026, 4, 14, 4, 0), 87, False)]),
-    ("charging and rose: charging", [(_bn(2026, 4, 14, 2, 0), 5, True), (_bn(2026, 4, 14, 4, 0), 8, False)]),
-    ("rose and after-charge: rose",
-     [(_bn(2026, 4, 13, 21, 40), 100, True), (_bn(2026, 4, 13, 21, 50), 60, False), (_M, 70, False)]),
-    ("rose, low and short: rose", [(_bn(2026, 4, 14, 2, 0), 5, False), (_bn(2026, 4, 14, 4, 0), 8, False)]),
-    ("after-charge, low and short: after-charge",
-     [(_bn(2026, 4, 14, 1, 55), 8, True), (_bn(2026, 4, 14, 2, 0), 8, False), (_bn(2026, 4, 14, 4, 0), 7, False)]),
-    ("low and short: low", [(_bn(2026, 4, 14, 2, 0), 8, False), (_bn(2026, 4, 14, 4, 0), 7, False)]),
-    ("equal levels", [(_E, 80, False), (_M, 80, False)]),
-    ("charging unknown counts as not charging",
-     [(_E - timedelta(minutes=5), 90, None), (_E, 80, None), (_M, 71, None)]),
-    ("unsorted input",
-     [(_bn(2026, 4, 14, 9, 0), 50, False), (_bn(2026, 4, 14, 7, 30), 55, False), (_bn(2026, 4, 13, 22, 42), 92, False),
-      (_bn(2026, 4, 13, 19, 0), 99, False), (_bn(2026, 4, 13, 22, 30), 95, False)]),
-    ("same minute on each side, in one order", [(_E, 90, False), (_E, 91, False), (_M, 81, False), (_M, 80, False)]),
-    ("same minute on each side, in the other order", [(_E, 91, False), (_E, 90, False), (_M, 80, False), (_M, 81, False)]),
-    ("several nights across a month end and a year end",
-     [(_bn(2026, 1, 30, 23, 0), 90, False), (_bn(2026, 1, 31, 7, 0), 82, False),
-      (_bn(2026, 1, 31, 23, 0), 80, False), (_bn(2026, 2, 1, 7, 0), 72, False),
-      (_bn(2026, 12, 31, 20, 0), 90, False), (_bn(2027, 1, 1, 8, 0), 78, False)]),
-    ("leap day", [(_bn(2028, 2, 28, 23, 0), 90, False), (_bn(2028, 2, 29, 7, 0), 82, False),
-                  (_bn(2028, 2, 29, 23, 0), 80, False), (_bn(2028, 3, 1, 7, 0), 72, False)]),
-    ("1% over 8 hours", [(_bn(2026, 4, 13, 23, 0), 50, False), (_M, 49, False)]),
-    ("3% over 8 hours", [(_bn(2026, 4, 13, 23, 0), 50, False), (_M, 47, False)]),
-    ("1% over 3 hours", [(_bn(2026, 4, 14, 1, 0), 50, False), (_bn(2026, 4, 14, 4, 0), 49, False)]),
-    ("7% over 9 h 30 min", [(_bn(2026, 4, 13, 21, 30), 60, False), (_M, 53, False)]),
-    ("37% over 8 h 54 min", [(_bn(2026, 4, 13, 22, 41), 92, False), (_bn(2026, 4, 14, 7, 35), 55, False)]),
-    ("a week of nights with the charger in the morning",
-     [x for k in range(7) for x in (
-         (_bn(2026, 5, 1, 22, 10 + k) + timedelta(days=k), 90 - k, False),
-         (_bn(2026, 5, 2, 7, 20 + 2 * k) + timedelta(days=k), 52 + k, k == 6),
-         (_bn(2026, 5, 2, 9, 0) + timedelta(days=k), 100, True))]),
-    # Rows recovered from early logs carry seconds. Lengths of time, the order of readings and the
-    # 30 minutes after a charge go by the second; the side of the night and the listed start and end
-    # go by the minute. Five of these seven give another answer when the seconds are dropped first; the
-    # two that show the side of the night (12:00:30, 17:59:30) read the same then, and catch a reader
-    # that takes the side by the second or rounds to the nearest minute.
-    ("seconds: 29 min 30 s after a charging reading",
-     [(_E - timedelta(minutes=29, seconds=30), 100, True), (_E, 99, False), (_M, 90, False)]),
-    ("seconds: 2 h 59 min 30 s", [(_bn(2026, 4, 14, 1, 0) + _S30, 90, False), (_bn(2026, 4, 14, 4, 0), 89, False)]),
-    ("seconds: 10% over 3 h 0 min 30 s", [(_bn(2026, 4, 14, 1, 0), 90, False), (_bn(2026, 4, 14, 4, 0) + _S30, 80, False)]),
-    ("seconds: two readings in a minute on each side, later one first",
-     [(_E + _S30, 91, False), (_E, 90, False), (_M + _S30, 80, False), (_M, 81, False)]),
-    ("seconds: charging with an unknown level 20 s after the start, listed before it",
-     [(_E + timedelta(seconds=20), None, True), (_E, 90, False), (_M, 81, False)]),
-    ("seconds: 12:00:30 is still the morning side",
-     [(_bn(2026, 4, 13, 23, 0), 90, False), (_bn(2026, 4, 14, 12, 0) + _S30, 77, False)]),
-    ("seconds: 17:59:30 belongs to no night", [(_bn(2026, 4, 13, 17, 59) + _S30, 90, False), (_M, 80, False)]),
-    # The edges of the same rules, one second to either side, and each side of a night alone.
-    # BATTERY_SAME_WITHOUT_SECONDS names the cases that read the same with the seconds dropped.
-    ("seconds: 29 min 59 s after a charging reading",
-     [(_E - timedelta(minutes=29, seconds=59), 100, True), (_E, 99, False), (_M, 90, False)]),
-    ("seconds: 30 min 0 s after a charging reading, both on second 30",
-     [(_E - timedelta(minutes=30) + _S30, 100, True), (_E + _S30, 99, False), (_M, 59, False)]),
-    ("seconds: 30 min 1 s after a charging reading",
-     [(_E - timedelta(minutes=30, seconds=1), 100, True), (_E, 99, False), (_M, 90, False)]),
-    ("seconds: 2 h 59 min 59 s",
-     [(_bn(2026, 4, 14, 1, 0) + timedelta(seconds=1), 90, False), (_bn(2026, 4, 14, 4, 0), 87, False)]),
-    ("seconds: exactly 3 hours, both on second 30",
-     [(_bn(2026, 4, 14, 1, 0) + _S30, 90, False), (_bn(2026, 4, 14, 4, 0) + _S30, 87, False)]),
-    ("seconds: the evening side alone, the later second given first",
-     [(_E + timedelta(seconds=40), 91, False), (_E + timedelta(seconds=10), 90, False), (_M, 80, False)]),
-    ("seconds: the morning side alone, the earlier second given last",
-     [(_E, 90, False), (_M + timedelta(seconds=50), 81, False), (_M + timedelta(seconds=20), 80, False)]),
-    ("seconds: charging with an unknown level 30 s before the start, listed last",
-     [(_E + timedelta(seconds=40), 90, False), (_M, 81, False), (_E + timedelta(seconds=10), None, True)]),
-    ("seconds: 03:59:59 is still the evening side",
-     [(_E, 90, False), (_bn(2026, 4, 14, 3, 59) + timedelta(seconds=59), 85, False), (_M, 80, False)]),
-    ("seconds: two readings in the same second keep the given order",
-     [(_E + _S30, 90, False), (_E + _S30, 91, False), (_M, 81, False)]),
-]
-
-# the hand-made logs for the "drain_cases" of battery_nights.json: (name, now, [(time, percent, charging)])
+# the hand-made logs for battery_drain.json: (name, now, [(time, percent, charging)])
 _D = _bn(2026, 4, 14, 10, 0)
 BATTERY_DRAIN_CASES = [
     ("minutes only", _D + timedelta(hours=4), [(_D, 90, False), (_D + timedelta(hours=3), 80, False)]),
@@ -628,51 +509,29 @@ BATTERY_DRAIN_CASES = [
      [(_D, 90, False), (_D + timedelta(hours=3, seconds=5), 60, False), (_D + timedelta(hours=3, seconds=55), None, False)]),
 ]
 
-# The cases of both tables whose readings carry seconds and whose answers stay the same when the
-# seconds are dropped first: each holds an edge from its far side (30 minutes and a second, exactly 3
-# hours), shows that the side of the night goes by the minute, or holds only the order of equal times.
-# Every other case with seconds must change (tests/test_scores_golden.py), so it fails for a reader
-# that goes by the minute.
-BATTERY_SAME_WITHOUT_SECONDS = {
-    "seconds: 12:00:30 is still the morning side",
-    "seconds: 17:59:30 belongs to no night",
-    "seconds: 30 min 1 s after a charging reading",
-    "seconds: exactly 3 hours, both on second 30",
-    "seconds: two readings in the same second keep the given order",
-    "30 min 1 s after a charging reading: a rate",
-}
-
-
-def battery_nights_answer(readings) -> list:
-    """battery_stats.nights of one log, as a case of battery_nights.json holds it under "expected"."""
-    return [{"day": n["day"].isoformat(), "start": iso_m(n["start"]), "start_pct": n["start_pct"],
-             "end": iso_m(n["end"]), "end_pct": n["end_pct"], "rate": n["rate"], "reason": n["reason"]}
-            for n in battery_stats.nights(readings)]
+# The cases whose readings carry seconds and whose answer stays the same when the seconds are dropped
+# first: each holds an edge from its far side (30 minutes and a second). Every other case with seconds
+# must change (tests/test_scores_golden.py), so it fails for a reader that goes by the minute.
+BATTERY_SAME_WITHOUT_SECONDS = {"30 min 1 s after a charging reading: a rate"}
 
 
 def battery_drain_answer(readings, now: datetime) -> dict:
     """battery_stats.drain_rates (midpoints to the second) and battery_stats.projection of one log,
-    as a drain case of battery_nights.json holds them."""
+    as a case of battery_drain.json holds them."""
     return {"drain_rates": [[t.isoformat(timespec="seconds"), r] for t, r in battery_stats.drain_rates(readings)],
             "projection": battery_stats.projection(readings, now)}
 
 
-def battery_nights_table() -> dict:
+def battery_drain_table() -> dict:
     cases = []
-    for name, readings in BATTERY_NIGHTS_CASES:
-        cases.append({"name": name, "readings": [[iso_s(t), p, c] for t, p, c in readings],
-                      "expected": battery_nights_answer(readings)})
-    seen = {n["reason"] for c in cases for n in c["expected"]}
-    assert {None, "charging", "rose", "after-charge", "low", "short"} <= seen, seen
-    drains = []
     for name, now, readings in BATTERY_DRAIN_CASES:
-        drains.append({"name": name, "now": iso_m(now), "readings": [[iso_s(t), p, c] for t, p, c in readings],
-                       **battery_drain_answer(readings, now)})
-    assert any(len(t) == 19 for c in cases + drains for t, _, _ in c["readings"]), "no reading with seconds"
-    names = [c["name"] for c in cases + drains]
+        cases.append({"name": name, "now": iso_m(now), "readings": [[iso_s(t), p, c] for t, p, c in readings],
+                      **battery_drain_answer(readings, now)})
+    assert any(len(t) == 19 for c in cases for t, _, _ in c["readings"]), "no reading with seconds"
+    names = [c["name"] for c in cases]
     assert len(set(names)) == len(names), "two cases share a name"
     assert BATTERY_SAME_WITHOUT_SECONDS <= set(names), BATTERY_SAME_WITHOUT_SECONDS - set(names)
-    return {"about": ABOUT, "cases": cases, "drain_cases": drains}
+    return {"about": ABOUT, "cases": cases}
 
 
 def score_json(s: dict) -> dict:
@@ -789,7 +648,7 @@ def make_all() -> dict[str, str]:
         check_range_scenario(data)
         out["range.json"] = json.dumps(data, separators=(",", ":")) + "\n"
     out["normal_range.json"] = json.dumps(normal_range_table(), separators=(",", ":")) + "\n"
-    out["battery_nights.json"] = json.dumps(battery_nights_table(), separators=(",", ":")) + "\n"
+    out["battery_drain.json"] = json.dumps(battery_drain_table(), separators=(",", ":")) + "\n"
     return out
 
 

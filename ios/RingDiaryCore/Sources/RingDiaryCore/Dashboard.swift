@@ -402,9 +402,6 @@ public enum DashboardWording {
         public static let spo2Trend = "The ring's average blood oxygen estimate each night. A rough pattern, not a medical reading."
         public static let stressTrend = "Average stress estimate each day. Lower is calmer."
         public static let stepsTrend = "Steps each day. The dashed line is 10,000 steps, the Activity score's fixed reference for everyone, not a personal goal."
-        public static let batteryLevel = "Battery readings from the past 30 days. A rise may mean the ring was charged. The line breaks where a day has no reading."
-        public static let batteryDrain = "How fast the battery ran down between two readings off the charger, in % per hour. Each dot is one stretch."
-        public static let batteryNights = "Battery used each night, from the last reading of the evening to the first of the morning. For a clean night, tap Sync now at bedtime and again when you wake, with the ring off the charger."
     }
 }
 
@@ -581,7 +578,7 @@ public struct VitalComparison: Equatable, Sendable {
     }
 }
 
-/// The battery card's wording (the Mac's battery tiles and header pill, and the phone's Nights list).
+/// The battery card's wording (the Mac's battery tiles and header pill).
 public enum BatteryWording {
     /// ("38", "h") under 48 hours, ("4.1", "days") from then on, ("–", "") without an estimate.
     public static func timeLeft(hoursLeft: Double?, daysLeft: Double?) -> (value: String, unit: String) {
@@ -603,100 +600,6 @@ public enum BatteryWording {
         let line = "About \(left.value) \(unit) left at the recent rate of "
             + "\(DashboardWording.number(rate, decimals: 1))% an hour (an estimate from the last 48 hours)."
         return warn ? "Charge soon. " + line : line
-    }
-
-    /// A night's title: "Night to Tue 17 Nov". `day` is the morning's date, so the title says so (a bare date
-    /// over "22:41 → 07:35" read as the evening's).
-    public static func nightTitle(_ day: String, locale: Locale = .current) -> String {
-        "Night to " + DashboardWording.longDay(day, locale: locale)
-    }
-
-    /// The level chart's segments, one number per reading (oldest first): a new one after at least one whole
-    /// calendar day without a reading, so neither the line nor the fill runs across days nobody recorded.
-    /// The ring is read about once a day, so a gap of a day and a half can still be two days in a row. The
-    /// times are the chart's (`DashboardDates`): the ring's wall clock read as UTC.
-    public static func levelSegments(_ times: [Date]) -> [Int] {
-        var out: [Int] = []
-        var lastDay: Int?
-        for time in times {
-            let day = Int((time.timeIntervalSince1970 / 86_400).rounded(.down))
-            let broken = lastDay.map { day - $0 > 1 } ?? false
-            out.append((out.last ?? 0) + (broken ? 1 : 0))
-            lastDay = day
-        }
-        return out
-    }
-
-    /// The level chart's points: each reading (oldest first) with its segment, which the line and the fill
-    /// both follow. A segment with one reading is drawn as a dot (`DashLine`).
-    public struct LevelPoint: Equatable, Sendable {
-        public var time: Date
-        public var value: Double
-        public var segment: Int
-    }
-
-    public static func levelPoints(_ readings: [(time: Date, value: Double)]) -> [LevelPoint] {
-        let segments = levelSegments(readings.map(\.time))
-        return zip(readings, segments).map { LevelPoint(time: $0.time, value: $0.value, segment: $1) }
-    }
-
-    /// The level chart's value: "latest 76%", and "latest 10% · charge soon" when the warning is about that
-    /// very reading (`BatteryOverview.chargeSoonAtLastLevel`).
-    public static func latestLevel(_ percent: Double, chargeSoon: Bool) -> String {
-        "latest " + DashboardWording.number(percent, decimals: 0) + "%" + (chargeSoon ? " · charge soon" : "")
-    }
-
-    /// The level chart's numbers for VoiceOver, with the same hint as its title: "lowest 10%, …. Charge soon."
-    public static func levelValueSpoken(_ values: [Double], chargeSoon: Bool) -> String {
-        DashboardWording.rangeSummary(values, unit: "%") + (chargeSoon ? ". Charge soon." : "")
-    }
-
-    /// The level chart for VoiceOver, with the days it really covers: "Battery level, 27 Nov to 17 Dec".
-    public static func levelSpoken(from first: String?, to last: String?, locale: Locale = .current) -> String {
-        guard let first, let last else { return "Battery level" }
-        let a = DashboardWording.shortDate(String(first.prefix(10)), locale: locale)
-        let b = DashboardWording.shortDate(String(last.prefix(10)), locale: locale)
-        return "Battery level, " + (a == b ? a : a + " to " + b)
-    }
-
-    /// Why a night has no rate, from the reason code of `BatteryStats.nights`.
-    public static func nightReason(_ code: String) -> String {
-        switch code {
-        case "charging": return "On the charger that night"
-        case "rose": return "Level rose, so no rate"
-        case "after-charge": return "Charged just before"
-        case "low": return "Too low to measure"
-        case "short": return "Too short for a rate"
-        default: return "No rate"
-        }
-    }
-
-    /// "4.2 %/h", or why there is no rate.
-    public static func nightResult(rate: Double?, reason: String?) -> String {
-        if let rate { return DashboardWording.number(rate, decimals: 1) + " %/h" }
-        return nightReason(reason ?? "")
-    }
-
-    /// "92% → 55%"
-    public static func nightLevels(start: Int, end: Int) -> String {
-        "\(start)% → \(end)%"
-    }
-
-    /// For VoiceOver: "Tue 17 Nov. 22:41 to 07:35. 92% to 55%. 4.2% per hour." With a reason, the last
-    /// part is "No rate: on the charger that night." or a reason that says "no rate" itself. `day` is already formatted; `start` and `end` are clock
-    /// texts ("22:41"), left out when either is nil.
-    public static func nightSpoken(day: String, start: String?, end: String?, startPercent: Int, endPercent: Int,
-                                   rate: Double?, reason: String?) -> String {
-        var parts = [day]
-        if let start, let end { parts.append("\(start) to \(end)") }
-        parts.append("\(startPercent)% to \(endPercent)%")
-        if let rate {
-            parts.append(DashboardWording.number(rate, decimals: 1) + "% per hour")
-        } else {
-            let why = nightReason(reason ?? "")
-            parts.append(why.lowercased().contains("no rate") ? why : "No rate: " + why.lowercased())
-        }
-        return parts.joined(separator: ". ") + "."
     }
 }
 

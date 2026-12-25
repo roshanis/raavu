@@ -341,28 +341,12 @@ extension WeekDay {
     }
 }
 
-/// One row of the battery card's Nights list: the night that ended on the morning of `id`.
-struct BatteryNightItem: Identifiable, Sendable, Equatable {
-    /// The morning's day, "2026-11-17".
-    let id: String
-    /// The two readings' wall-clock minutes (the clock of the device that took them), "2026-11-16T22:41".
-    let start: String
-    let end: String
-    let startPercent: Int
-    let endPercent: Int
-    /// % per hour, or nil with a `reason` ("charging", "rose", "after-charge", "low", "short").
-    let rate: Double?
-    let reason: String?
-}
-
-/// The battery card.
+/// The ring's battery: the top of the Ring tab, and Today's battery line and evening reminder.
 struct BatteryPage: Sendable, Equatable {
-    let levels: [ChartPoint]
+    /// The last known level of the past 30 days and its wall-clock minute, for its age (`WallMinute.age`).
+    let latest: BatteryLevel?
     let label: String
     let lastPercent: Int?
-    /// The latest battery reading's own wall-clock minute, for its age (`WallMinute.age`). Never worked
-    /// out from `levels`: their `time` is a chart coordinate, the wall clock read as UTC.
-    let lastReading: WallMinute?
     /// Whether the latest reading in the window said the ring was charging (nil: it did not say), and that
     /// reading's minute, for the evening charge reminder (`SmartNudgePolicy.chargingConfirmed`).
     let lastCharging: Bool?
@@ -371,20 +355,11 @@ struct BatteryPage: Sendable, Equatable {
     let hoursLeft: Double?
     let daysLeft: Double?
     let warn: Bool
-    /// The warning is about the level chart's last point (`BatteryOverview.chargeSoonAtLastLevel`).
-    let chargeSoonAtLastLevel: Bool
-    let drain: [ChartPoint]
-    /// From the first reading to the last (at least an hour), so the level and drain charts share one
-    /// time axis.
-    let span: ClosedRange<Date>
-    /// The most recent `nightsShown` nights, newest first.
-    let nights: [BatteryNightItem]
-    static let nightsShown = 7
 
     /// How old the latest battery reading is at `now`, in minutes, with both read on the ring's wall
     /// clock in the phone's time zone (`WallMinute.age`); nil without a reading.
     func minutesSinceLastReading(now: Date) -> Int? {
-        lastReading.flatMap { $0.age(at: now, timeZone: .current) }
+        latest.flatMap { $0.time.age(at: now, timeZone: .current) }
     }
 
     /// Whether the ring is known to be charging at `now` (issue 146): the latest reading said so and is
@@ -397,34 +372,15 @@ struct BatteryPage: Sendable, Equatable {
     }
 
     init(_ b: BatteryOverview) {
-        let dated = b.levels.compactMap { l in DashboardDates.date(l.time).map { (time: $0, value: l.percent, iso: l.time.iso) } }
-        let points = zip(dated, BatteryWording.levelPoints(dated.map { (time: $0.time, value: $0.value) })).enumerated().map {
-            ChartPoint(id: $0, time: $1.1.time, value: $1.1.value, iso: $1.0.iso, segment: $1.1.segment)
-        }
-        levels = points
-        chargeSoonAtLastLevel = b.chargeSoonAtLastLevel
+        latest = b.latest
         label = b.label
         lastPercent = b.lastPercent
-        lastReading = b.levels.map(\.time).max()
         lastCharging = b.lastCharging
         lastChargingReading = b.lastReadingTime
         rate = b.projection.ratePercentPerHour
         hoursLeft = b.projection.hoursLeft
         daysLeft = b.projection.daysLeft
         warn = b.projection.warn
-        drain = b.drainRates.enumerated().compactMap { k, r in
-            DashboardDates.date(r.midpoint.minute).map {
-                ChartPoint(id: k, time: $0.addingTimeInterval(Double(r.midpoint.second)), value: r.percentPerHour,
-                           iso: r.midpoint.minute.iso)
-            }
-        }
-        nights = b.nights.suffix(BatteryPage.nightsShown).reversed().map {
-            BatteryNightItem(id: $0.day.iso, start: $0.start.iso, end: $0.end.iso, startPercent: $0.startPercent,
-                             endPercent: $0.endPercent, rate: $0.percentPerHour, reason: $0.reason)
-        }
-        let times = (levels + drain).map(\.time)
-        let first = times.min() ?? Date(timeIntervalSince1970: 0)
-        span = first...max(times.max() ?? first, first.addingTimeInterval(3600))
     }
 }
 
@@ -459,7 +415,7 @@ struct DashboardIndex: Sendable, Equatable {
 /// placed by its wall-clock offset (its minutes since 1970 read as UTC), never converted through this
 /// phone's time zone: on the spring-forward night the ring still records 02:00–02:59, which do not
 /// exist in the phone's zone and would land on top of the real 03:xx readings. Every chart that plots
-/// these dates reads them back with `calendar`, `clock` and `dayMonth`, all in UTC, so the labels show
+/// these dates reads them back with `calendar` and `clock`, both in UTC, so the labels show
 /// the ring's own clock.
 enum DashboardDates {
     static let utc = TimeZone(identifier: "UTC")!
@@ -475,8 +431,6 @@ enum DashboardDates {
     static func clock(_ date: Date) -> String {
         ClockText.hour(calendar.component(.hour, from: date))
     }
-    /// "9 Nov", the ring's calendar day.
-    static let dayMonth = Date.FormatStyle(timeZone: utc).day().month(.abbreviated)
 
     static func date(_ minute: WallMinute) -> Date? {
         Date(timeIntervalSince1970: TimeInterval(minute.minutesSince1970) * 60)

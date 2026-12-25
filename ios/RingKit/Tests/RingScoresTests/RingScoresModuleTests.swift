@@ -120,35 +120,22 @@ final class RingScoresModuleTests: XCTestCase {
         XCTAssertNil(none.lastReadingTime)
     }
 
-    /// "charge soon" beside the chart's last level only when the warning is about that very reading.
-    func testChargeSoonGoesWithTheLevelShown() {
+    /// The level shown is the last known one in the window, also when the latest reading has none; the stored
+    /// samples count only when no reading is in the window.
+    func testTheLatestBatteryLevel() {
         let t = { WallMinute(iso: $0)! }
-        func shown(_ readings: [BatteryReading]) -> (level: Double?, warn: Bool, hint: Bool) {
-            let b = BatteryOverview.compute(readings: readings, since: t("2026-01-09T00:00"), now: t("2026-01-10T10:00"))
-            return (b.levels.last?.percent, b.projection.warn, b.chargeSoonAtLastLevel)
+        func latest(_ readings: [BatteryReading], fallback: [Sample] = []) -> BatteryLevel? {
+            BatteryOverview.compute(readings: readings, since: t("2026-01-09T00:00"), now: t("2026-01-10T10:00"),
+                                    fallback: fallback).latest
         }
-        func at(_ iso: String, _ percent: Int?, _ charging: Bool?) -> BatteryReading {
-            BatteryReading(time: t(iso), percent: percent, charging: charging)
-        }
-        let nine = "2026-01-10T09:00"
-        XCTAssertTrue(shown([at(nine, 25, false)]) == (25, true, true))
-        XCTAssertTrue(shown([at(nine, 25, nil)]) == (25, true, true))
-        XCTAssertTrue(shown([at(nine, 26, false)]) == (26, false, false))
-        // Two sources at the same time, in both orders: the chart shows the last, the warning is about the first.
-        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 26, false)]) == (26, true, false))
-        XCTAssertTrue(shown([at(nine, 26, false), at(nine, 25, false)]) == (25, false, false))
-        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, false)]) == (25, true, true))
-        // On the charger, said by either of them.
-        XCTAssertTrue(shown([at(nine, 25, true)]) == (25, true, false))
-        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, true)]) == (25, true, false))
-        XCTAssertTrue(shown([at(nine, 25, true), at(nine, 25, false)]) == (25, true, false))
-        // A third one with no level must not hide it, wherever it sorts; one from an earlier minute doesn't count.
-        XCTAssertTrue(shown([at(nine, 25, false), at(nine, 25, true), at(nine, nil, false)]) == (25, true, false))
-        XCTAssertTrue(shown([at(nine, 25, false), at(nine, nil, true), at(nine, nil, false)]) == (25, true, false))
-        XCTAssertTrue(shown([at("2026-01-10T08:59", 25, true), at(nine, 25, false)]) == (25, true, true))
-        // The latest reading has no level: the chart's last point is an older one.
-        XCTAssertFalse(shown([at("2026-01-10T08:00", 20, false), at(nine, nil, false)]).hint)
-        XCTAssertTrue(shown([]) == (nil, false, false))
+        func at(_ iso: String, _ percent: Int?) -> BatteryReading { BatteryReading(time: t(iso), percent: percent, charging: false) }
+        let nine = t("2026-01-10T09:00"), samples = [Sample(time: t("2026-01-10T08:00"), value: 66), Sample(time: t("2026-01-10T10:01"), value: 60)]
+        XCTAssertEqual(latest([at("2026-01-10T08:00", 27), at("2026-01-10T09:00", 25)]), BatteryLevel(time: nine, percent: 25))
+        XCTAssertEqual(latest([at("2026-01-10T09:00", 25), at("2026-01-10T09:00", 26)]), BatteryLevel(time: nine, percent: 26))
+        XCTAssertEqual(latest([at("2026-01-10T09:00", 25), at("2026-01-10T09:30", nil)]), BatteryLevel(time: nine, percent: 25))
+        XCTAssertNil(latest([at("2026-01-10T09:00", nil)], fallback: samples))
+        XCTAssertEqual(latest([at("2026-01-08T23:59", 88)], fallback: samples), BatteryLevel(time: t("2026-01-10T08:00"), percent: 66))
+        XCTAssertNil(latest([]))
     }
 
     func testBatteryEdgeCases() {
@@ -157,40 +144,6 @@ final class RingScoresModuleTests: XCTestCase {
         XCTAssertEqual(BatteryStats.levelLabel(nil), "unknown")
         XCTAssertEqual(BatteryStats.levelLabel(5), "very low")
         XCTAssertEqual(BatteryStats.levelLabel(6), "6%")
-        XCTAssertTrue(BatteryStats.nights([]).isEmpty)
-    }
-
-    // MARK: Nights (values from battery_stats.py, tests/test_battery_stats.py)
-
-    func testBatteryNightFromTheLastEveningToTheFirstMorningReading() {
-        // 92% at 22:41 to 55% at 07:35: 37% over 8 h 54 min; the 19:05 and 09:00 readings are not the night's
-        let got = BatteryStats.nights([reading("2026-04-13T19:05", 99), reading("2026-04-13T22:41", 92),
-                                       reading("2026-04-14T07:35", 55), reading("2026-04-14T09:00", 52)])
-        XCTAssertEqual(got, [BatteryNight(day: RingDay(iso: "2026-04-14")!, start: WallMinute(iso: "2026-04-13T22:41")!,
-                                          startPercent: 92, end: WallMinute(iso: "2026-04-14T07:35")!, endPercent: 55,
-                                          percentPerHour: 4.16, reason: nil)])
-    }
-
-    func testBatteryNightReasons() {
-        // on the charger in the morning: listed, no rate
-        let charged = BatteryStats.nights([reading("2026-04-13T22:00", 90), reading("2026-04-14T07:00", 100, charging: true)])
-        XCTAssertEqual(charged.map(\.reason), ["charging"])
-        XCTAssertEqual(charged.map(\.percentPerHour), [nil])
-        // 29 minutes after a charging reading: no rate; 30 minutes: 1% an hour
-        XCTAssertEqual(BatteryStats.nights([reading("2026-04-13T21:31", 100, charging: true), reading("2026-04-13T22:00", 99),
-                                            reading("2026-04-14T07:00", 90)]).map(\.reason), ["after-charge"])
-        XCTAssertEqual(BatteryStats.nights([reading("2026-04-13T21:30", 100, charging: true), reading("2026-04-13T22:00", 99),
-                                            reading("2026-04-14T07:00", 90)]).map(\.percentPerHour), [1.0])
-    }
-
-    func testBatteryNightMorningStartsAt0400() {
-        // 03:59 is still the evening: no night; 04:00 is the morning: exactly 6 hours, 1% an hour
-        XCTAssertTrue(BatteryStats.nights([reading("2026-04-13T22:00", 90), reading("2026-04-14T03:59", 85)]).isEmpty)
-        let edge = BatteryStats.nights([reading("2026-04-13T22:00", 90), reading("2026-04-14T04:00", 84)])
-        XCTAssertEqual(edge.map(\.day.iso), ["2026-04-14"])
-        XCTAssertEqual(edge.map(\.percentPerHour), [1.0])
-        // 12:01 belongs to no night
-        XCTAssertTrue(BatteryStats.nights([reading("2026-04-13T23:00", 90), reading("2026-04-14T12:01", 77)]).isEmpty)
     }
 
     // MARK: "Charge soon" (values from battery_stats.py, tests/test_battery_stats.py)
@@ -433,10 +386,8 @@ final class RingScoresModuleTests: XCTestCase {
         let start = BatteryReading(second: WallSecond(iso: "2026-04-13T22:00:00")!, percent: 95, charging: false)
         let end = BatteryReading(second: WallSecond(iso: "2026-04-14T07:00:00")!, percent: 86, charging: false)
         // 29m 30s after the charging reading: still within the 30-minute after-charge window.
-        let nights = BatteryStats.nights([charge, start, end])
-        XCTAssertEqual(nights.count, 1)
-        XCTAssertEqual(nights[0].reason, "after-charge")
-        XCTAssertNil(nights[0].percentPerHour)
+        XCTAssertTrue(BatteryStats.drainRates([charge, start, end]).isEmpty)
+        XCTAssertEqual(BatteryStats.drainRates([BatteryReading(time: charge.time, percent: 100, charging: true), start, end]).count, 1)
     }
 
     func testOversleepInsightLabelsLongNight() {

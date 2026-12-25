@@ -20,7 +20,8 @@ window and intraday series
 hours are not part of it: the phone has no link logger.
 
 The Swift test (Tests/RingKitTests/DashboardGoldenTests.swift) reads the same pages through
-RingHistory.dashboardDays, intraday and batteryOverview and compares every value.
+RingHistory.dashboardDays, intraday and batteryOverview and compares every value the phone shows (of the
+battery: the last level, its label and the estimate).
 
 battery_overview.json: the e2e database holds one battery reading per sync, each on a whole minute
 and with a known level. This file holds what that database cannot show. Each case is a small
@@ -28,12 +29,10 @@ database written with store.py's own functions: battery_log rows to the second (
 "log-backfill", store.backfill_battery_from_logs: rows recovered from early logs, which reach a phone
 only inside a Mac backup), rows without a level, sync runs and stored "battery" samples. For each
 case the file holds the rows as stored and build_data's battery section: battery, battery_label,
-last_battery, battery_proj and battery_rates, plus three things the page does not show:
+last_battery, battery_proj and battery_rates, plus two things the page does not show:
 
 - battery_rates_s: the same drain rates with their midpoints to the second (the page drops the
-  seconds; the phone keeps them);
-- nights: battery_stats.nights of the readings up to "now" whose start is in the window (the phone's
-  Nights list; the Mac's page has none);
+  seconds), so each pair that the estimate adds up can be checked by hand;
 - phone_label and phone_last_battery: the level label of the last known level in the window, and
   nothing else. This is the one place where the two pages differ by choice. When the window holds no
   known level, the Mac's page goes on to the level of the latest ok sync run (battery_label and
@@ -42,8 +41,8 @@ last_battery, battery_proj and battery_rates, plus three things the page does no
 
 The hand-made cases name the edge they hold; the rest come from a seeded generator. The Swift test
 (Tests/RingKitTests/BatteryOverviewGoldenTests.swift) writes each case's rows into a phone database,
-directly and by importing them from a backup file, reads RingHistory.batteryOverview and compares
-every value.
+directly and by importing them from a backup file, reads RingHistory.batteryOverview and compares the
+last level, the phone's label and the estimate.
 
 Run with Python 3.12 or later (sum() of floats changed in 3.12, as for the other goldens).
 """
@@ -225,34 +224,6 @@ BATTERY_CASES = [
     battery_case("a drain midpoint 48 hours and 1 second before now does not", N,
                  [("2026-04-12T10:59:30", 90, False, LOG), ("2026-04-12T13:00:28", 80, False, LOG),
                   ("2026-04-14T02:00", 50, False, "sync-start"), ("2026-04-14T10:00", 45, False, "sync-end")]),
-    # Nights (the phone's list): lengths and order to the second, the side and the window by the minute.
-    battery_case("a night whose start is 29 min 30 s after a charging reading: no rate", N,
-                 [("2026-04-12T21:30:30", 100, True, LOG), ("2026-04-12T22:00", 99, False, "sync-end"),
-                  ("2026-04-13T07:00", 90, False, "sync-start")]),
-    battery_case("a night whose start is 30 min 0 s after a charging reading, both on second 30: a rate", N,
-                 [("2026-04-12T21:30:30", 100, True, LOG), ("2026-04-12T22:00:30", 99, False, LOG),
-                  ("2026-04-13T07:00", 59, False, "sync-start")]),
-    battery_case("a night of 2 h 59 min 30 s: short", N,
-                 [("2026-04-13T01:00:30", 90, False, LOG), ("2026-04-13T04:00", 89, False, "sync-start")]),
-    battery_case("a night of exactly 3 hours, both readings on second 30: a rate", N,
-                 [("2026-04-13T01:00:30", 90, False, LOG), ("2026-04-13T04:00:30", 87, False, LOG)]),
-    battery_case("the later second of the evening's last minute is the night's start, though it is stored first", N,
-                 [("2026-04-12T22:00:40", 91, False, LOG), ("2026-04-12T22:00:10", 90, False, LOG),
-                  ("2026-04-13T07:00", 80, False, "sync-start")]),
-    battery_case("the earlier second of the morning's first minute is the night's end, though it is stored last", N,
-                 [("2026-04-12T22:00", 90, False, "sync-end"), ("2026-04-13T07:00:50", 81, False, LOG),
-                  ("2026-04-13T07:00:20", 80, False, LOG)]),
-    battery_case("a charging reading with an unknown level 20 s after the night's start: charging", N,
-                 [("2026-04-12T22:00", 90, False, "sync-end"), ("2026-04-12T22:00:20", None, True, LOG),
-                  ("2026-04-13T07:00", 81, False, "sync-start")]),
-    battery_case("a night whose start is 30 s before the window is not listed", N,
-                 [("2026-04-10T23:59:30", 90, False, LOG), ("2026-04-11T07:00", 82, False, "sync-start")]),
-    battery_case("a night whose start is 30 s into the window is listed", N,
-                 [("2026-04-11T00:00:30", 90, False, LOG), ("2026-04-11T07:00", 82, False, "sync-start")]),
-    battery_case("a morning reading 30 s into now's minute: the night has no end yet", "2026-04-14T07:00",
-                 [("2026-04-13T22:00", 90, False, "sync-end"), ("2026-04-14T07:00:30", 82, False, LOG)]),
-    battery_case("the same log a minute later: the night is listed", "2026-04-14T07:01",
-                 [("2026-04-13T22:00", 90, False, "sync-end"), ("2026-04-14T07:00:30", 82, False, LOG)]),
     # Databases from before the battery log: the stored samples are the chart when no reading is in the window.
     battery_case("no battery log: the stored samples from the window's first minute to now are the chart", N,
                  samples=[("2026-04-10T23:59", 75.0), ("2026-04-11T00:00", 74.0), ("2026-04-13T08:00", 71.0),
@@ -319,7 +290,6 @@ BATTERY_SAME_BY_THE_MINUTE = {
     "a reading on the window's first second, written to the second, is a chart point",
     "a drain midpoint half a second before the window is left out",
     "a drain midpoint one second before the window is left out",
-    "a charging reading with an unknown level 20 s after the night's start: charging",
     "a battery log only before the window: the stored samples are the chart",
     "only an unknown level to the second in the window, an ok sync run at 58%",
     "known levels only before the window, the last of them 41%, an ok sync run at 47%",
@@ -410,7 +380,7 @@ def write_battery_database(db, case: dict) -> None:
 
 def battery_section(db, now: datetime, days: int, name: str = "") -> dict:
     """What a database's page shows of the battery at `now`, `days` days back from that day:
-    build_data's own values and the three additions described at the top of this file. `name` is
+    build_data's own values and the two additions described at the top of this file. `name` is
     the case's, for the messages of the checks in here."""
     today = now.date()
     since = datetime.combine(today - timedelta(days=days), time())
@@ -418,10 +388,6 @@ def battery_section(db, now: datetime, days: int, name: str = "") -> dict:
     readings = [(t, p, c) for t, p, c, _source in store.battery_history(db) if t <= now]
     rates = [[t.isoformat(timespec="seconds"), r] for t, r in battery_stats.drain_rates(readings) if t >= since]
     assert [[t[:16], r] for t, r in rates] == data["battery_rates"], f"{name}: the page's drain rates are not these"
-    nights = [{"day": n["day"].isoformat(), "start": n["start"].isoformat(timespec="minutes"),
-               "start_pct": n["start_pct"], "end": n["end"].isoformat(timespec="minutes"), "end_pct": n["end_pct"],
-               "rate": n["rate"], "reason": n["reason"]}
-              for n in battery_stats.nights(readings) if n["start"] >= since]
     # The phone's label: the last known level in the window, in (time as stored, source) order.
     in_window = [p for t, p, _c in readings if t >= since and p is not None]
     phone_last = in_window[-1] if in_window else None
@@ -430,7 +396,7 @@ def battery_section(db, now: datetime, days: int, name: str = "") -> dict:
     return {
         "battery": data["battery"], "battery_label": data["battery_label"], "last_battery": data["last_battery"],
         "battery_proj": data["battery_proj"], "battery_rates": data["battery_rates"],
-        "battery_rates_s": rates, "nights": nights,
+        "battery_rates_s": rates,
         "phone_label": battery_stats.level_label(phone_last), "phone_last_battery": phone_last,
         "label_from_last_sync": from_sync,
     }

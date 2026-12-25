@@ -127,10 +127,10 @@ def test_golden_files_survive_another_c_librarys_log_and_exp(monkeypatch, log_st
     assert make_dashboard_golden.make() == make_dashboard_golden.OUT.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------- battery_nights.json, to the second
+# ---------------------------------------------------------------- battery_drain.json, to the second
 def _battery_golden():
     import json
-    return json.loads((make_scores_golden.OUT / "battery_nights.json").read_text(encoding="utf-8"))
+    return json.loads((make_scores_golden.OUT / "battery_drain.json").read_text(encoding="utf-8"))
 
 
 def _battery_readings(case, drop_seconds=False):
@@ -143,7 +143,7 @@ def _carries_seconds(case):
 
 
 def test_battery_cases_with_seconds_give_another_answer_by_the_minute():
-    """The logs of battery_nights.json that carry seconds are there to catch a reader that goes by the
+    """The logs of battery_drain.json that carry seconds are there to catch a reader that goes by the
     minute. Each must give another answer when its seconds are dropped first, except the few named in
     BATTERY_SAME_WITHOUT_SECONDS, which hold an edge from its far side and must stay the same."""
     from datetime import datetime
@@ -151,43 +151,15 @@ def test_battery_cases_with_seconds_give_another_answer_by_the_minute():
     same, other = set(), set()
     for c in data["cases"]:
         if _carries_seconds(c):
-            by_minute = make_scores_golden.battery_nights_answer(_battery_readings(c, drop_seconds=True))
-            (same if by_minute == c["expected"] else other).add(c["name"])
-    for c in data["drain_cases"]:
-        if _carries_seconds(c):
             by_minute = make_scores_golden.battery_drain_answer(_battery_readings(c, drop_seconds=True),
                                                                 datetime.fromisoformat(c["now"]))
             pinned = {"drain_rates": c["drain_rates"], "projection": c["projection"]}
             (same if by_minute == pinned else other).add(c["name"])
     assert same == make_scores_golden.BATTERY_SAME_WITHOUT_SECONDS
-    assert len(other) >= 29, sorted(other)
+    assert len(other) >= 18, sorted(other)
 
 
-# What each edge of the battery rules must read, stated by hand: the night's (start level, end level,
-# rate, reason) for the first table and (drain rates, rate of the estimate, warn) for the second.
-BATTERY_NIGHT_EDGES = {
-    # the 30 minutes after a charging reading end with their last second
-    "seconds: 29 min 30 s after a charging reading": (99, 90, None, "after-charge"),
-    "seconds: 29 min 59 s after a charging reading": (99, 90, None, "after-charge"),
-    "seconds: 30 min 0 s after a charging reading, both on second 30": (99, 59, 4.45, None),   # 40% in 8 h 59 min 30 s
-    "seconds: 30 min 1 s after a charging reading": (99, 90, 1.0, None),
-    # a night needs 3 full hours
-    "seconds: 2 h 59 min 30 s": (90, 89, None, "short"),
-    "seconds: 2 h 59 min 59 s": (90, 87, None, "short"),
-    "seconds: exactly 3 hours, both on second 30": (90, 87, 1.0, None),
-    "seconds: 10% over 3 h 0 min 30 s": (90, 80, 3.32, None),
-    # the start is the evening's last reading and the end the morning's first, by the second
-    "seconds: two readings in a minute on each side, later one first": (91, 81, 1.11, None),
-    "seconds: the evening side alone, the later second given first": (91, 80, 1.22, None),     # 11% in 8 h 59 min 20 s
-    "seconds: the morning side alone, the earlier second given last": (90, 80, 1.11, None),    # 10% in 9 h 0 min 20 s
-    "seconds: two readings in the same second keep the given order": (91, 81, 1.11, None),
-    # a charging reading 30 s before the start, and one 20 s after it
-    "seconds: charging with an unknown level 30 s before the start, listed last": (90, 81, None, "after-charge"),
-    "seconds: charging with an unknown level 20 s after the start, listed before it": (90, 81, None, "charging"),
-    # the side of the night goes by the minute, whatever the second
-    "seconds: 12:00:30 is still the morning side": (90, 77, 1.0, None),
-    "seconds: 03:59:59 is still the evening side": (85, 80, 1.67, None),                       # 5% in 3 h 0 min 1 s
-}
+# What each edge of the battery rules must read, stated by hand: (drain rates, rate of the estimate, warn).
 BATTERY_DRAIN_EDGES = {
     "a pair one second apart: 3600% an hour, at its first second":
         ([["2026-04-14T10:00:00", 3600.0], ["2026-04-14T11:00:01", 4.5]], None, False),
@@ -222,16 +194,7 @@ BATTERY_DRAIN_EDGES = {
 def test_battery_golden_holds_each_edge_to_the_second():
     """The table made by today's battery_stats.py holds every edge named above, with the answer stated
     there by hand: an edge that moves by a second changes this test and the Swift replay of the file."""
-    table = make_scores_golden.battery_nights_table()
-    nights = {c["name"]: c for c in table["cases"]}
-    for name, (start_pct, end_pct, rate, reason) in BATTERY_NIGHT_EDGES.items():
-        assert _carries_seconds(nights[name]), name
-        got = nights[name]["expected"]
-        assert len(got) == 1, name
-        assert (got[0]["start_pct"], got[0]["end_pct"], got[0]["rate"], got[0]["reason"]) == \
-            (start_pct, end_pct, rate, reason), name
-    assert nights["seconds: 17:59:30 belongs to no night"]["expected"] == []
-    drains = {c["name"]: c for c in table["drain_cases"]}
+    drains = {c["name"]: c for c in make_scores_golden.battery_drain_table()["cases"]}
     for name, (rates, estimate, warn) in BATTERY_DRAIN_EDGES.items():
         got = drains[name]
         assert _carries_seconds(got), name
@@ -239,9 +202,8 @@ def test_battery_golden_holds_each_edge_to_the_second():
         assert (got["projection"]["rate_pct_per_h"], got["projection"]["warn"]) == (estimate, warn), name
         assert (got["projection"]["hours_left"] is None) == (estimate is None), name
     # every case that carries seconds is named above, so a new one comes with its answer stated by hand
-    with_seconds = {c["name"] for c in table["cases"] + table["drain_cases"] if _carries_seconds(c)}
-    unnamed = with_seconds - set(BATTERY_NIGHT_EDGES) - set(BATTERY_DRAIN_EDGES)
-    assert unnamed == {"seconds: 17:59:30 belongs to no night", "seconds in the length: 10% over 3 h 0 min 30 s",
+    unnamed = {name for name, c in drains.items() if _carries_seconds(c)} - set(BATTERY_DRAIN_EDGES)
+    assert unnamed == {"seconds in the length: 10% over 3 h 0 min 30 s",
                        "a midpoint 47 h 59 min 40 s back is used (11:00:20)",
                        "two readings in the same second keep the given order"}, sorted(unnamed)
 

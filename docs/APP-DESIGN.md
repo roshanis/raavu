@@ -81,7 +81,7 @@ enum Metric {               // marks                                   // ink (t
     static let spo2        = Color(light: 0x3A8FD6, dark: 0x62AEEE); static let spo2Ink        = Color(light: 0x1F6FB0, dark: 0x62AEEE)
     static let stress      = Color(light: 0x9A6BD1, dark: 0xB690E8); static let stressInk      = Color(light: 0x7A4BB5, dark: 0xB690E8)
     static let temperature = Color(light: 0xC75B86, dark: 0xE47FA6); static let temperatureInk = Color(light: 0xA8406B, dark: 0xE47FA6)
-    static let battery     = Color(light: 0x8E9196, dark: 0x8E9196); static let batteryInk     = Color(light: 0x5F6368, dark: 0xA0A2A8)   // NEW: neutral
+    static let battery     = Color(light: 0x8E9196, dark: 0x8E9196)   // NEW: neutral
 }
 enum Stage {   // hypnogram + stage swatches: a depth ramp (Deep darkest)
     static let deep  = Color(light: 0x2D3AA8, dark: 0x5664E0)
@@ -116,11 +116,11 @@ Use `Ink.secondary` instead of `.foregroundStyle(.secondary)` for all text. The 
 | Ink | Light | Dark | | Ink | Light | Dark |
 |---|---|---|---|---|---|---|
 | readinessInk | 5.16 | 7.42 | | temperatureInk | 5.82 | 5.97 |
-| sleepInk | 6.54 | 5.63 | | batteryInk | 6.05 | 6.23 |
+| sleepInk | 6.54 | 5.63 | | stressInk | 6.00 | 6.17 |
 | activityInk | 5.26 | 7.72 | | goodInk | 5.16 | 7.42 |
 | heartRateInk | 5.75 | 5.52 | | fairInk | 5.12 | 7.45 |
 | hrvInk | 5.32 | 7.77 | | Ink.secondary | 5.49 | 6.23 |
-| spo2Ink | 5.30 | 6.67 | | stressInk | 6.00 | 6.17 |
+| spo2Ink | 5.30 | 6.67 | | | | |
 
 Before this pass the light-mode text was 2.5:1 to 4.0:1 (for example activity 2.52, "Good" 3.19, heart rate 3.96). A metric's
 or a state's ink is only used on `Surface.card`: on the warm page, activityInk drops to 4.73, so it must not be used there.
@@ -213,7 +213,7 @@ buttons), it uses `Radius.inner`.
 ### 3.2 `Module` (the 07 pattern, promoted)
 `ChartTitle` + content + `ChartCaption`, in a `VStack(spacing: Space.s)`. `ChartTitle` keeps its layout: title in
 `moduleTitle`, value in `moduleValue` and the metric's **ink**, on one line when both fit and otherwise stacked, the value under the
-title (`ViewThatFits(in: .horizontal)`; the number and its unit are joined by a no-break space so the unit never wraps alone). `SeriesChart`, `TrendChart`, the steps chart, the battery level chart and
+title (`ViewThatFits(in: .horizontal)`; the number and its unit are joined by a no-break space so the unit never wraps alone). `SeriesChart`, `TrendChart`, the steps chart and
 overnight heart rate all use it. Remove `SeriesChart`'s `.padding(.bottom, 4)`; the module spacing handles it.
 
 ### 3.3 `ScoreRing`
@@ -300,14 +300,13 @@ func dashYAxis(_ ticks: [Double], format: @escaping (Double) -> String) -> some 
 
 This was the first pass. Since 0.6.0 (issue 182) the label width is the shared column (`AxisText.columnWidth`, 40pt at the default text size, wider at large sizes) and labels shrink to 0.6 to fit; see `dashYAxis(_:text:format:)`.
 
-- **Lines:** `LineMark` with 2pt width and round cap and join, `.interpolationMethod(.monotone)`. Battery level is the only `.linear` line (charges
-  are real jumps). No `catmullRom` anywhere.
+- **Lines:** `LineMark` with 2pt width and round cap and join, `.interpolationMethod(.monotone)`. No `catmullRom` anywhere.
 - **Gaps:** add `segment: Int` to `ChartPoint`, set in `DashboardDates.points` (a new segment whenever the gap to the previous sample is
   more than 90 minutes). Draw with `LineMark(..., series: .value("Segment", p.segment))`. A segment with one point is a 16-size
   `PointMark`. Trend charts break the line at days with no value (build the segments from `days`, not from compacted points).
 - **Endpoint:** on every line chart, the last point gets a ringed dot: `PointMark` with `symbolSize(90)` in `Surface.card`, under a
   `symbolSize(36)` in the mark colour. No other points (this removes the beaded trend and battery lines).
-- **Area:** only for overnight heart rate and battery level. Use `LinearGradient([mark.opacity(0.22), mark.opacity(0)], top→bottom)`,
+- **Area:** only for overnight heart rate. Use `LinearGradient([mark.opacity(0.22), mark.opacity(0)], top→bottom)`,
   in both modes.
 - **Usual-range bands** (Trends): `AreaMark` in `Surface.band.opacity(0.06 light / 0.09 dark)`, `.interpolationMethod(.linear)`, with
   `.annotation(position: .trailing)` "usual" in `DashFont.axis` on the last band only.
@@ -334,10 +333,9 @@ func niceDomain(_ values: [Double], band: [ClosedRange<Double>] = [], minSpan: D
 | Steps per hour | 0…max(1000, ceil500(max)) | 3 | `%.0f` with grouping |
 | Scores rows | `max(0, min(50, floor10(lowest−10)))…104`, per row, today's in-progress Activity left out while any day is finished | both ends labelled (the bottom and 100) | `%.0f` |
 | Steps (trend) | `0…ceil5000(max(10,000, highest))` | 0, 10k, top (or 0, 5k, 10k), so the Activity score's 10,000 reference line has its label | `5k` style |
-| Battery level | 0…100 | 0, 50, 100 | `%.0f%%` |
 
   This changes only the view, never a value.
-- **Heights** (`@ScaledMetric`): module 120 (unchanged), hypnogram 160, overnight HR 160, scores rows 56, battery level 110.
+- **Heights** (`@ScaledMetric`): module 120 (unchanged), hypnogram 160, overnight HR 160, scores rows 56.
 - **Scrubbing (07 and Trends):** `.chartXSelection(value: $scrub)`. While scrubbing, draw `RuleMark(x: scrub)` in
   `Ink.secondary.opacity(0.4)`, and `ChartTitle` swaps "latest 37" for "14:20 · 31" (or "Thu 12 · 48 bpm" on Trends), using the nearest reading
   in the same segment. In 07 the three charts **share one `@State var scrub: Date?`**, so a single crosshair runs across stress,
@@ -414,7 +412,7 @@ written from `docs/SCORES.md` and `docs/ACCURACY.md` and checked line by line ag
 constants in `ios/RingDiary/RingDiary/MetricExplainers.swift` (`ExplainerText`), and nowhere else, so a change to a score's
 rule must change its card too.
 - **Cards:** Readiness, Sleep, Activity, Sleep stages, Steps distance and calories, Resting heart rate, HRV, Skin temperature,
-  Blood oxygen, Stress and Ring battery (`Explainer`, keyed by the spec's ids).
+  Blood oxygen, and Stress (`Explainer`, keyed by the spec's ids).
 - **Layout:** a sheet, `.presentationDetents([.medium, .large])` with the drag indicator, on `Surface.card` with `Radius.card`.
   A dot in the metric's **mark** colour and the title (`cardTitle`), a Done button, then "Yours" (the value it was opened from,
   on `Surface.track`) only when the caller passes one, then the same five headed sections in the same order: What it is, Why it
@@ -424,7 +422,7 @@ rule must change its card too.
 - **Where they open:** each score ring in the hero (with "Today: 82 out of 100 · Good"); each column of the vitals strip and each
   row of the Vitals card (with the vital's spoken sentence; the Vitals card is Today's way to the Stress card, which the strip
   leaves out); and a small grey `info.circle` button after the title of every Trends chart, the Sleep stages, Overnight heart
-  rate and Steps per hour modules and the three Through the day charts on Today, and the battery Level chart on the Ring tab
+  rate and Steps per hour modules and the three Through the day charts on Today
   (`Module(info:)`, `ChartTitle(info:)`, `SeriesChart(info:)`). The loading placeholder's rings open nothing. No other view
   changed.
 - **Accessibility:** every text wraps at every Dynamic Type size and the sheet scrolls. Headings carry the header trait, each
@@ -508,7 +506,7 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
 - Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
   (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page)
-  (`battery-nights` also scrolls it to the battery history, for the Nights list), and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
+  and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
 ### P3. Today, above the fold (02)
 In order, from the top:
@@ -635,16 +633,10 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
    `StatColumn`'s number and unit are one `Text` on one line: its symbol gives way first when the column is narrow ("100" with the battery
    symbol and "%"), then the number and unit shrink together, to at most 70% ("14.6 days" at XXXL on a 375-point phone). Then a full-width **Sync now** button (`.borderedProminent`, `.controlSize(.large)`), with
    `ProgressView(value: ring.syncFraction)` under it while syncing.
-   - **One battery number:** the Level shows the newest of `ring.lastSync.battery` and `battery.levels.last`, by time. When it is the history
+   - **One battery number:** the Level shows the newest of `ring.lastSync.battery` and `battery.latest`, by time. When it is the logged
      reading, add "at 05:00". The 68% / 76% mismatch goes away without any change to the data.
-2. **Battery history**: the Level chart module, with a linear line, gradient area, no per-reading dots (only a lone reading gets one), a ringed
-   endpoint, and its caption. The number is in the title ("latest 68%"). Line and area break after a whole day without a reading. The title
-   and VoiceOver add "charge soon" when the warning is about that very reading and the ring was not charging (`chargeSoonAtLastLevel`). Under it, a **Nights** list (when there are nights): the title "Nights" in `DashFont.moduleTitle` as a VoiceOver
-   heading, then up to 7 `BatteryNightRow`s, newest first, between hairlines: the night, named by its morning ("Night to Tue 17 Nov"), over the two times ("22:41 → 07:35")
-   on the left, the result ("4.2 %/h" in `Ink.primary`, or a reason such as "On the charger that night" in `Ink.secondary`) over the levels
-   ("92% → 55%") on the right; from XXXL on the right half moves under the left. Each row is one VoiceOver element. Then
-   the caption `DashboardWording.Caption.batteryNights`. Under that, `DisclosureGroup("Drain details")` holds the Drain chart: dots in `Metric.battery.opacity(0.5)` at `symbolSize(12)`, a
-   domain of 0…2, and a dashed `RuleMark(y: battery.rate)` labelled "recent 1.0 %/h". Its existing caption stays.
+2. The battery history (a 30-day level chart, a list of nights and the drain dots) was here until 0.6.1. It was more than the tab needs, so 0.7.0
+   took it out (issue 231); the header keeps the level, the drain and the time left.
 3. **Ring**: the `RingSettingsSection` rows. "Paired to this iPhone" uses `checkmark.circle.fill` in `Status.good`. The button labels get symbols
    (`Label("Find my ring again", systemImage: "dot.radiowaves.left.and.right")`). "Readings received" moves into a `DisclosureGroup("Details")`
    at the end of this section. Keep the read-only footer wording.
@@ -766,7 +758,7 @@ which the home screen widget compiles too (together they replace `DashboardStyle
     app's estimate (`NightAxis.labels`): a 30pt label (grown with the text size) and an 8pt gap (the 5pt seen, plus 3pt to
     spare), on a plot as wide as the chart less 46pt at the default text size (the 40pt label column and 6pt beside it, where about 4.4pt is seen); at large sizes the inset grows with the column (`AxisText.plotInset`).
     No room is asked at the left end.
-    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182; measured at each chart view's own `dynamicTypeSize` and Bold Text through `AxisText`; longer labels such as "7 h 30 m" shrink to 0.6 to fit). The clock, night and battery time labels keep every dashed line but thin out to every second, third or fourth label when two would touch at the chart's width and text size (`AxisThinning`, measured with `thinnedLabels`); a label that would run past either end of the plot is left out, never cut, and clock labels start at their line (`clockLabels`), and
+    The hypnogram's stage names moved to the right-hand label column. All label columns are 40pt (`axisLabelColumn`) at the default text size, and grow together at large sizes until the usual widest labels fit (`AxisColumn`, 0.6.0, issue 182; measured at each chart view's own `dynamicTypeSize` and Bold Text through `AxisText`; longer labels such as "7 h 30 m" shrink to 0.6 to fit). The clock and night time labels keep every dashed line but thin out to every second, third or fourth label when two would touch at the chart's width and text size (`AxisThinning`, measured with `thinnedLabels`); a label that would run past either end of the plot is left out, never cut, and clock labels start at their line (`clockLabels`), and
     both night charts share one time domain, so a stage sits right above the heart rate at the same moment.
   - *In progress:* one rule for every view (now `DashboardWording.activityInProgress`, by the time today's steps were
     read; at the time of this pass it was the clock now, `DashboardDates.nowHour()`). Today's Activity contributor bars are faded,

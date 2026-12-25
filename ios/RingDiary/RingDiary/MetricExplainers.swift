@@ -3,7 +3,7 @@ import SwiftUI
 
 // The explainer cards: one small "what is this?" card per score and vital, opened by tapping a score
 // ring or a vitals strip column on Today, or the info button next to a chart's title (Trends, Last
-// night, Activity, the Ring tab's battery). All their words live in this file, as constants. Every
+// night, Activity). All their words live in this file, as constants. Every
 // number in them was checked against the scoring code and docs/SCORES.md, docs/ACCURACY.md and
 // RingDiaryCore's Wording and Dashboard. A card changes no number, no score and no layout rule.
 
@@ -21,7 +21,6 @@ enum Explainer: String, CaseIterable, Identifiable {
     case skinTemperature = "skin-temperature"
     case bloodOxygen = "blood-oxygen"
     case stress
-    case battery
 
     var id: String { rawValue }
 
@@ -58,7 +57,6 @@ enum Explainer: String, CaseIterable, Identifiable {
         case .skinTemperature: return Metric.temperature
         case .bloodOxygen: return Metric.spo2
         case .stress: return Metric.stress
-        case .battery: return Metric.battery
         }
     }
 
@@ -74,7 +72,6 @@ enum Explainer: String, CaseIterable, Identifiable {
         case .skinTemperature: return ExplainerText.skinTemperature
         case .bloodOxygen: return ExplainerText.bloodOxygen
         case .stress: return ExplainerText.stress
-        case .battery: return ExplainerText.battery
         }
     }
 }
@@ -366,29 +363,6 @@ enum ExplainerText {
         howSure: [
             .text("Low. The ring's maker does not say what the number means or how it is made. The ring only sends today's stress at each sync, so a day with no sync has no stress value."),
             .text("Your 14-day average appears once there are readings on 3 of the 14 days before."),
-        ])
-
-    static let battery = ExplainerContent(
-        title: "Ring battery",
-        whatItIs: [
-            .text("How much charge your ring has left, how fast it is running down, and about how long it will last."),
-        ],
-        whyItMatters: [
-            .text("A flat ring records nothing, and the ring keeps only about 7 days of history, so a charged ring and a regular sync keep your days complete."),
-        ],
-        howToRead: [
-            .bullet("Level is the latest reading, in percent."),
-            .bullet("Drain is how fast it ran down recently, in % per hour, from the last 48 hours off the charger."),
-            .bullet("Time left is an estimate from that rate."),
-            .bullet("\"Charge soon\" appears when the level is 25% or less, or when under 12 hours are left."),
-            .bullet("Nights lists the battery used between the last reading of an evening and the first of the next morning, in % per hour."),
-            .bullet("A rise in the history chart may mean the ring was charged."),
-        ],
-        whatFeedsIt: [
-            .text("The ring's battery level, read twice at every sync."),
-        ],
-        howSure: [
-            .text("The ring's battery gauge is not even. It is coarse near full and near empty, and it can drop quickly just after charging. Time left is an estimate, not a promise."),
         ])
 }
 

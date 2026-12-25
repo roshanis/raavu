@@ -1,8 +1,8 @@
 import RingDiaryCore
 import SwiftUI
 
-/// The Ring tab holds the ring only: its status and battery at the top, with Sync now; the battery's history;
-/// then choosing the ring, Ring nearby and what it records. Everything else is on the Settings page, which
+/// The Ring tab holds the ring only: its status and battery at the top, with Sync now; then
+/// choosing the ring, Ring nearby and what it records. Everything else is on the Settings page, which
 /// the button at the top opens (`SettingsPage`).
 /// Every button calls the same RingSyncModel or SummaryModel action as before the design pass.
 struct RingScreen: View {
@@ -31,17 +31,6 @@ struct RingScreen: View {
                     }
                     .listRowBackground(Surface.card)
 
-                    if let battery = dash.index?.battery, !battery.levels.isEmpty || !battery.drain.isEmpty {
-                        Section {
-                            BatteryHistory(battery: battery)
-                                .padding(.vertical, Space.s)
-                                .id("battery")
-                        } header: {
-                            Text("Battery history").foregroundStyle(Ink.secondary)
-                        }
-                        .listRowBackground(Surface.card)
-                    }
-
                     RingSettingsSection()
                 }
                 .groupedPage()
@@ -54,22 +43,16 @@ struct RingScreen: View {
                     await PullToSync.run(summary: model, dash: dash, ring: ring)
                 }
                 .task {
-                    // Sample mode only: the Settings page, the ring's own section, or the battery history with its
-                    // Nights list, for a screenshot.
+                    // Sample mode only: the Settings page or the ring's own section, for a screenshot.
                     guard model.isDemo, let screen = model.demoScreen else { return }
                     if SettingsPage.demoScreens.contains(screen) {
                         try? await Task.sleep(for: .milliseconds(600))
                         showingSettings = true
                         return
                     }
-                    guard screen == "ring-section" || screen == "battery-nights" else { return }
-                    // The battery history is in the list only once the day list has been read (as
-                    // TodayView's demoScroll waits for its page).
-                    for _ in 0..<30 where screen == "battery-nights" && dash.index == nil {
-                        try? await Task.sleep(for: .milliseconds(100))
-                    }
+                    guard screen == "ring-section" else { return }
                     try? await Task.sleep(for: .milliseconds(600))
-                    proxy.scrollTo(screen == "battery-nights" ? "battery" : "ring", anchor: .top)
+                    proxy.scrollTo("ring", anchor: .top)
                 }
             }
             .navigationDestination(isPresented: $showingSettings) { SettingsPage() }
@@ -105,8 +88,8 @@ struct RingStatusHeader: View {
             syncAt: ring.lastSync?.at,
             syncBattery: ring.lastSync?.battery,
             syncBatteryAt: ring.lastSync?.batteryAt,
-            loggedPercent: battery?.levels.last?.value,
-            loggedISO: battery?.levels.last?.iso
+            loggedPercent: battery?.latest?.percent,
+            loggedISO: battery?.latest?.time.iso
         )
     }
 
@@ -133,7 +116,7 @@ struct RingStatusHeader: View {
         let shown = level
         let canSync = ring.hasRing && !ring.isSyncing && !ring.isFinding && StoreAvailability.canSync(ring.syncProblem)
         // No reading at all yet: one plain sentence in place of three dashes and the projection.
-        let noReadings = shown == nil && (battery?.levels.isEmpty ?? true)
+        let noReadings = shown == nil && battery?.latest == nil
         VStack(alignment: .leading, spacing: Space.l) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(ring.ringName ?? "No ring chosen yet")

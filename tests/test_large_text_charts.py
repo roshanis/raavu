@@ -50,8 +50,7 @@ def test_the_axis_is_measured_from_the_views_environment():
 
 
 def test_every_chart_view_passes_its_own_text_size_and_weight():
-    uses = ("dashYAxis(", "dayAxis(", "nightLabelRoom(", "axisText.columnWidth", "clockAxis(", "batteryAxis(",
-            "thinnedLabels(")
+    uses = ("dashYAxis(", "dayAxis(", "nightLabelRoom(", "axisText.columnWidth", "clockAxis(", "thinnedLabels(")
     views = []
     for path in sorted(APP.glob("*.swift")):
         if path.name == "DesignSystem.swift":
@@ -63,10 +62,10 @@ def test_every_chart_view_passes_its_own_text_size_and_weight():
             assert "@Environment(\\.dynamicTypeSize) var typeSize" in body, name
             assert "@Environment(\\.legibilityWeight) var legibilityWeight" in body, name
             assert "private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }" in body, name
-            calls = len(re.findall(r"\b(?:dashYAxis|dayAxis|nightLabelRoom|clockAxis|nightClockAxis|batteryAxis|thinnedLabels)\(", body))
+            calls = len(re.findall(r"\b(?:dashYAxis|dayAxis|nightLabelRoom|clockAxis|nightClockAxis|thinnedLabels)\(", body))
             assert calls == len(re.findall(r"text: axisText\)", body)), name
     assert set(views) >= {"LastNightCard", "ActivityCard", "SeriesChart", "ScoreTrendRow", "TrendChart",
-                          "StepsTrend", "BatteryHistory", "SleepNightsPicture", "WeekStrip"}, views
+                          "StepsTrend", "SleepNightsPicture", "WeekStrip"}, views
 
 
 def test_every_label_column_uses_the_grown_width_and_shrinks_long_labels():
@@ -110,7 +109,7 @@ def test_time_axis_labels_thin_out_instead_of_running_together():
     measured in the view's own font on the chart's real width."""
     thin = _function(DESIGN, "func thinnedLabels<T>(")
     assert "names.map { axisDateWidth($0, font: font) }.max()" in thin
-    assert "plotWidth: Double(chartWidth) - text.plotInset, placement: placement)" in thin
+    assert "plotWidth: Double(chartWidth) - text.plotInset)" in thin
     assert "AxisThinning.shown(values, positions: positions, labelWidth: widest," in thin
     labels = _function(DESIGN, "func clockLabels(_ values: [Date])")
     assert "AxisValueLabel(centered: false, anchor: .topLeading, collisionResolution: .disabled)" in labels
@@ -127,14 +126,6 @@ def test_time_axis_labels_thin_out_instead_of_running_together():
     assert "AxisMarks(values: NightAxis.lines(every: hours, domain: domain, calendar: DashboardDates.calendar)) {" in night
     assert "let room = NightAxis.labels(every: hours, domain: domain" in night
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
-    battery = _function(cards, "func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
-    assert "thinnedLabels(weeks," in battery and "AxisMarks(values: labels)" in battery and "AxisMarks(values: weeks)" in battery
-    # Codex: the date shown is the one measured (formatting the date again in the view gave another day in
-    # another time zone), centred labels stay inside both edges, and Charts doesn't move or cut them.
-    assert "names: names, chartWidth: chartWidth, text: text, placement: .centred)" in battery
-    assert "let date = value.as(Date.self), let i = weeks.firstIndex(of: date)" in battery
-    assert "Text(names[i])" in battery and "Text(date, format:" not in battery
-    assert "collisionResolution: .disabled" in battery and ".fixedSize()" in battery
     assert "clockAxis(every: 6, domain: start...end, chartWidth: chartWidth, text: axisText)" in cards
     assert cards.count("chartWidth: geo.size.width, text: axisText)") == 2   # both night charts
     assert 'thinnedLabels([0.0, 6.0, 12.0, 18.0], positions: [0, 0.25, 0.5, 0.75],' in cards
@@ -173,7 +164,6 @@ def test_the_average_line_number_is_never_in_the_plot():
 def test_a_unit_stays_with_its_number():
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     assert cards.count('"\\u{00A0}" + unit') == 2
-    assert '"\\u{00A0}%/h"' in cards and '+ " %/h"' not in cards
     core = (ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Dashboard.swift").read_text(encoding="utf-8")
     assert '"Lowest \\(number(bpm, decimals: 0))\\u{00A0}bpm"' in core
     assert 'unit.isEmpty ? "" : " " + unit' not in cards
@@ -181,7 +171,7 @@ def test_a_unit_stays_with_its_number():
 
 def test_the_other_charts_have_largest_text_screenshots():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
-    assert ('for page in chart-stages chart-overnight-hr chart-sleep-need chart-steps day battery-nights; do\n'
+    assert ('for page in chart-stages chart-overnight-hr chart-sleep-need chart-steps day; do\n'
             '    shot "08f-$page-largest-$look" "$page"') in shots
     # Codex: each shot scrolls to the chart itself (its whole plot and axes), not to its card.
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
@@ -242,17 +232,21 @@ def test_every_chart_measures_the_width_its_axis_is_given():
             else:
                 reader = code.rfind("GeometryReader { geo in", 0, start)
                 assert reader != -1 and code.count("Chart {", reader, start) == 1, (path.name, axis[:80])
-    # Steps, battery (2), score rows, recovery, steps trend, week strip, both night charts, steps by hour
-    assert seen >= 9, seen
+    # Steps, score rows, recovery, steps trend, week strip, both night charts, steps by hour
+    assert seen >= 8, seen
 
 
-def test_each_time_axis_keeps_its_gridlines():
-    """Codex (PR 189): removing the Steps or the Battery gridline passed. Each is checked on its own."""
+def test_the_steps_axis_keeps_its_gridlines():
+    """Codex (PR 189): removing the Steps gridline passed."""
     cards = (APP / "DashboardCards.swift").read_text(encoding="utf-8")
     grid = "AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3]))"
     steps = next(cards[s:e] for s, e in _blocks(cards, ".chartXAxis {") if "thinnedLabels([0.0, 6.0, 12.0, 18.0]" in cards[s:e])
-    battery = _function(cards, "func batteryAxis(_ span: ClosedRange<Date>, chartWidth: CGFloat, text: AxisText)")
-    for name, body, marks in (("steps", steps, "AxisMarks(values: [0.0, 6.0, 12.0, 18.0]) { _ in"),
-                              ("battery", battery, "AxisMarks(values: weeks) { _ in")):
-        assert body.count(grid) == 1, name
-        assert body.index(marks) < body.index(grid) < body.index(marks) + len(marks) + 80, name
+    marks = "AxisMarks(values: [0.0, 6.0, 12.0, 18.0]) { _ in"
+    assert steps.count(grid) == 1
+    assert steps.index(marks) < steps.index(grid) < steps.index(marks) + len(marks) + 80
+
+
+def test_a_line_breaks_at_a_gap_and_a_lone_reading_is_a_dot():
+    line = " ".join(DESIGN[DESIGN.index("struct DashLine<"):DESIGN.index("/// Where a chart's selection crosshair is")].split())
+    assert 'LineMark(x: .value("X", p.x), y: .value("Value", p.y), series: .value("Segment", p.segment))' in line
+    assert "return points.filter { counts[$0.segment] == 1 }" in line and "ForEach(lonely) { p in PointMark(" in line

@@ -11,12 +11,6 @@ no rate and no time left: a sync reads the level twice, and one percent less a m
 "Charge soon" (warn) is set only when the battery is actually low: the latest reading is 25% or less,
 or under 12 hours are left at the recent rate. A full ring that drains fast (100% at 4.7% an hour is
 21 hours) gets the plain estimate, no warning.
-
-Nights: a night is named by the day of its morning. Its start is the last reading with a known level
-from 18:00 the evening before up to 04:00, and its end is the first from 04:00 up to 12:00. It is
-listed when both exist, with the % per hour between them, or with a reason and no rate when a
-reading is charging (or a charge lies between them), the level rose, the start is within 30 minutes
-after a charge, a level is under 10%, or the two are less than 3 hours apart.
 """
 from datetime import date, datetime, timedelta
 
@@ -27,10 +21,6 @@ WARN_PCT = 25     # warn at this level or below
 WARN_HOURS = 12   # or with fewer hours left than this
 PROJECTION_MIN_HOURS = 3  # fewer hours of valid intervals give no estimate
 SAMPLE_MINUTES = 5  # link logger interval
-NIGHT_EVENING_FROM = 18 * 60  # minute of day: the evening side starts (the day before the morning)
-NIGHT_SPLIT = 4 * 60          # before this an early reading still belongs to the evening side
-NIGHT_MORNING_TO = 12 * 60    # the morning side ends (this minute included)
-NIGHT_MIN_HOURS = 3           # a shorter night gets no rate
 
 
 def _intervals(readings):
@@ -54,73 +44,6 @@ def _intervals(readings):
 def drain_rates(readings):
     """[(midpoint, %/hour)] between valid consecutive readings."""
     return [(mid, round(used / hours, 2)) for mid, used, hours in _intervals(readings)]
-
-
-def _night_of(t):
-    """(the morning's date, True on the morning side) for a reading at t; None from 12:01 to 17:59."""
-    m = t.hour * 60 + t.minute
-    if m >= NIGHT_EVENING_FROM:
-        return t.date() + timedelta(days=1), False
-    if m < NIGHT_SPLIT:
-        return t.date(), False
-    if m <= NIGHT_MORNING_TO:
-        return t.date(), True
-    return None
-
-
-def nights(readings):
-    """Battery used over each night, oldest first, as dicts with "day" (the morning's date),
-    "start", "start_pct", "end", "end_pct", "rate" (% per hour) and "reason".
-
-    A reading from 18:00 on belongs to the evening of the next day's night, one before 04:00 to the
-    evening of the same day's night, and one from 04:00 to 12:00 (included) to that day's morning.
-    The start is the last evening reading with a known level and the end is the first morning one;
-    a night without both is left out. Exactly one of rate and reason is None. The first rule that
-    holds gives the reason: "charging" (either reading is charging, or a charging reading with an
-    unknown level lies between them), "rose" (the level went up), "after-charge" (the start is
-    within 30 minutes after a charging reading), "low" (a level under 10%) or "short" (under 3
-    hours apart). Charging None counts as not charging."""
-    found = []  # [day, start, end, latest charging time at or before start, charging in between]
-    last_charge = None
-    for t, p, c in sorted(readings, key=lambda x: x[0]):
-        if c:
-            last_charge = t
-        side = _night_of(t)
-        if side is None:
-            continue
-        day, morning = side
-        if not found or found[-1][0] != day:
-            found.append([day, None, None, None, False])
-        cur = found[-1]
-        if p is None:
-            if c and cur[1] is not None and cur[2] is None:
-                cur[4] = True
-        elif morning:
-            if cur[2] is None:
-                cur[2] = (t, p, c)
-        else:
-            cur[1], cur[3], cur[4] = (t, p, c), last_charge, False
-    out = []
-    for day, start, end, start_charge, between in found:
-        if start is None or end is None:
-            continue
-        (t0, p0, c0), (t1, p1, c1) = start, end
-        hours = (t1 - t0).total_seconds() / 3600
-        if c0 or c1 or between:
-            reason = "charging"
-        elif p1 > p0:
-            reason = "rose"
-        elif start_charge is not None and t0 - start_charge < AFTER_CHARGE:
-            reason = "after-charge"
-        elif p0 < MIN_PCT or p1 < MIN_PCT:
-            reason = "low"
-        elif hours < NIGHT_MIN_HOURS:
-            reason = "short"
-        else:
-            reason = None
-        out.append({"day": day, "start": t0, "start_pct": p0, "end": t1, "end_pct": p1,
-                    "rate": round((p0 - p1) / hours, 2) if reason is None else None, "reason": reason})
-    return out
 
 
 def projection(readings, now: datetime) -> dict:
