@@ -14,12 +14,12 @@ public struct ReleaseNotes: Equatable, Sendable {
         version: "0.7.0",
         day: "2026-12-25",
         changes: [
-            "Trends draws up to a year of your nights as a tree ring, and has a dream diary that is off until you want it.",
-            "You can correct when a night began or ended. What the ring recorded is kept.",
-            "Before you go to bed: see how your own mornings went after earlier and later nights.",
+            "Trends draws your nights as a tree ring. In the evening, pick a bedtime and see how your mornings went.",
+            "You can pick a later start or an earlier end for a night. What the ring recorded is kept.",
             "Ask Raavu answers four more questions and can show the numbers behind them.",
-            "App lock, and one spreadsheet file with every day since your first.",
-            "Tags and Readiness are compared only with days that are alike, so fewer differences come from chance.",
+            "New in Ring tab > Settings: App lock, a dream diary, and one file with all your days.",
+            "Sharing and restoring now ask for Face ID, Touch ID or your passcode, also with App lock off.",
+            "Raavu checks whether a difference in tags or Readiness still holds between days that are alike.",
         ])
 
     public static let versionLabel = "Version"
