@@ -510,7 +510,7 @@ def test_no_source_can_ask_for_the_gesture_setting():
 
 def test_the_app_knows_no_build_flag_of_its_own():
     # Only what Apple and Swift define: no test flag can switch on code that a normal build doesn't have.
-    for path in _all_swift(APP_ROOT):
+    for path in _all_swift(APP_ROOT, SOURCES, ROOT / "ios" / "RingDiaryCore" / "Sources"):
         assert _own_flags(_swift(path)) == set(), path.name
     code = "#if DEBUG && canImport(UIKit) || !targetEnvironment(simulator)\n#endif\n"
     assert _own_flags(code) == set()

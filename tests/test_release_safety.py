@@ -881,6 +881,11 @@ def test_the_pretend_rings_are_in_simulator_debug_builds_only():
     check(code[0] == "#if DEBUG && (targetEnvironment(simulator) || !os(iOS))" and code[-1] == "#endif",
           "PretendRingLink.swift is not wholly inside its #if")
     check(sum(line.startswith("#") for line in code) == 2, "PretendRingLink.swift has another directive")
+    # The ring made for tests is behind the same kind of wall: all of its file, in Debug builds only.
+    fake = (IOS / "RingKit" / "Sources" / "RingSync" / "FakeRing.swift").read_text(encoding="utf-8")
+    lines = [line.strip() for line in code_only(fake).splitlines() if line.strip()]
+    check(lines[0] == "#if DEBUG" and lines[-1] == "#endif" and sum(line.startswith("#") for line in lines) == 2,
+          "FakeRing.swift is not wholly inside #if DEBUG")
     named = {}
     for path in app_swift_files():
         text = path.read_text(encoding="utf-8")

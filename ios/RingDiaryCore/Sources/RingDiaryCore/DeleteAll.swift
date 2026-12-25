@@ -219,7 +219,7 @@ public enum DeleteAllState: Equatable, Sendable {
 /// What the deletion asks the app to do (`DeleteAllRun` in the app; made-up ones in the tests).
 @MainActor
 public protocol DeleteAllWork: AnyObject {
-    /// A sync, search, import, backup, test or Health run uses the data or the ring now.
+    /// A sync, search, import, backup or Health run uses the data or the ring now.
     var isBusy: Bool { get }
     /// Face ID, Touch ID or the passcode.
     func confirmed() async -> Bool
