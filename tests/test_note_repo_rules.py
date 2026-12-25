@@ -49,8 +49,7 @@ MODEL_WORDS = re.compile(r"(?i)\b(" + "|".join(_NAMES) + r")\b|claude-[a-z]+-\d|
 
 
 # The phone's code, its build settings, its golden files, the reference modules and the tools, besides
-# every document and every test. Local.xcconfig is left out: it is git-ignored, never in
-# the repository, and is where the owner's Mac keeps the phone's model id (spec section 5).
+# every document and every test. Local.xcconfig is left out: it is git-ignored and never in the repository.
 PHONE_AND_TOOLS = ["ios/**/*.swift", "ios/**/*.xcconfig*", "ios/**/Info.plist", "ios/**/Golden/*.json", "tools/*.py",
                    "reference/*.py"]
 NOT_IN_THE_REPOSITORY = {"ios/RingDiary/Config/Local.xcconfig"}

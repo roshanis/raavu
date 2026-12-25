@@ -35,7 +35,7 @@ public enum Wording {
     /// "7 h+", "7–9h" becomes "7–9 h"). Minutes alone ("45m") are not a shape it writes, and stay as they
     /// came. A length straight after a colon or a full stop is one too ("was:7h 54m"); a clock time or a
     /// decimal is not ("23:30h", "1.5.7h"). For display only: the shared and stored texts keep their
-    /// form, which the Mac and the note's checks read. A text that is spaced already comes back unchanged.
+    /// form, which the Mac reads. A text that is spaced already comes back unchanged.
     public static func spacedDurations(_ text: String) -> String {
         let before = #"(?<![\p{L}\p{N}])(?<!\d[.:])"#, after = #"(?![\p{L}\p{N}])"#
         return text

@@ -630,6 +630,8 @@ def test_reason_texts():
     assert nf.REASON_TEXT["check_binding"].count('"sentence order"') == 1
     assert nf.REASON_TEXT["logged_out"] == ("Claude needs you to sign in again: open Terminal, type claude, and "
                                             "follow the sign-in steps.")
+    # The one code for phrases that did leave the Mac never says they didn't.
+    assert not re.search(r"(?i)nothing (was|is) sent", nf.REASON_TEXT["login_not_readable_sent"])
     for text in nf.REASON_TEXT.values():
         assert "!" not in text and "\u2014" not in text
 

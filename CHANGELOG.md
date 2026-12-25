@@ -22,7 +22,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Removed
 
-- **The old AI wording of the morning note** (about 8,400 lines). Since 0.6.0 the app writes the note from fixed rules only. The code that let Claude or Apple Intelligence word it, its checks, its trial tools and their tests were still there, and the app used none of it. Notes worded that way before are kept: in the phone's database, in backups and after a restore.
+- **The old AI wording of the morning note** (about 8,400 lines). Since 0.6.0 the app writes the note from fixed rules only. The code that let Claude or Apple Intelligence word it, its checks, its trial tools and their tests were still there, and the app used none of it. Notes worded that way that are still in the phone's database stay there, and a backup and a restore carry them along.
 - **Code nothing used:** the check for AI-worded Ask Raavu answers, which the app has not shown since 0.5.2, and six small leftovers.
 - **The ring gesture test page.** It was only in test builds and never in TestFlight. The iPhone's ring guard is stricter for it: the one request the page could send, `3B 01 01` (read the gesture setting), is now refused like every other `3B` packet. No other request to the ring changes.
 

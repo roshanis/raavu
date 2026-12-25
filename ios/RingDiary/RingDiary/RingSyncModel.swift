@@ -720,8 +720,8 @@ final class RingSyncModel: ObservableObject {
         tryoutTimeID = .invalid
     }
 
-    /// Resets device-specific sync, battery and logging state when switching to a different physical ring
-    /// or forgetting the current ring. Historical wellness data in `ring.db` is untouched.
+    /// Resets what was kept about the ring itself (sync, battery, logging) when another ring is chosen. The readings in
+    /// `ring.db` are untouched.
     private func resetDeviceSyncState() {
         log = PhoneSyncLog()
         saveLog()

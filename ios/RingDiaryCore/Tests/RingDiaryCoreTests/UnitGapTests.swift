@@ -137,7 +137,7 @@ final class UnitGapTests: XCTestCase {
         XCTAssertEqual(Wording.spacedDurations("12h 30m, usually 7h 05m."),
                        "12\u{00A0}h\u{00A0}30\u{00A0}m, usually 7\u{00A0}h\u{00A0}05\u{00A0}m.")
         XCTAssertEqual(Wording.spacedDurations("about 1.5h, under 48h"), "about 1.5\u{00A0}h, under 48\u{00A0}h")
-        // A length straight after a colon or a full stop is one too (the note's checks let such a reply pass).
+        // A length straight after a colon or a full stop is one too (an old worded note can hold one).
         XCTAssertEqual(Wording.spacedDurations("was:7h 54m."), "was:7\u{00A0}h\u{00A0}54\u{00A0}m.")
         XCTAssertEqual(Wording.spacedDurations("A short night.6h 10m asleep, target:7h+"),
                        "A short night.6\u{00A0}h\u{00A0}10\u{00A0}m asleep, target:7\u{00A0}h+")
@@ -201,8 +201,8 @@ final class UnitGapTests: XCTestCase {
             let file = try JSONSerialization.jsonObject(with: Data(contentsOf: golden.appendingPathComponent(name)))
             files.append((name: name, texts: everyText(in: file)))
         }
-        // Notes that Claude or Apple Intelligence worded before 0.6.0, in the shapes a saved summary or an old
-        // backup can still hold (made up): they are shown as they are, with the gap.
+        // Notes that Claude or Apple Intelligence worded before 0.6.0, in the shapes a saved summary can still
+        // hold (made up): they are shown as they are, with the gap.
         files.append((name: "old worded notes", texts: [
             "Your ring's sleep record last night was 7h 15m, from 23:30 to 06:45.",
             "Your ring's sleep record last night was 4h 50m, a short night, shorter than your usual 7h 15m.",

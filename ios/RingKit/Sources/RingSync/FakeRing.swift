@@ -3,7 +3,8 @@
 // and settings replies, §6 history replies, §7 V2 payloads, §8 unsolicited packets). Every reply is
 // made of synthetic values and checked with RingProtocol's own `RingPacket(validating:)` and
 // `BigDataFrame(validating:)` before it is handed out.
-// Debug builds only: tests and the pretend rings use it, and the app on TestFlight has none of it.
+// Debug builds only: tests and the pretend rings use it, and the app on TestFlight has none of it. So the
+// package's tests need a Debug build too, which is what `swift test` makes; with `-c release` they do not compile.
 #if DEBUG
 import Foundation
 import RingGuard

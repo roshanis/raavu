@@ -91,8 +91,9 @@ final class PhoneBackupRestoreTests: XCTestCase {
         XCTAssertEqual(try fresh.dashboardDays(through: today), try phone.dashboardDays(through: today))
     }
 
-    /// Before 0.6.0 a note could be worded by Claude or Apple Intelligence. The code that did it is gone, and its
-    /// rows are kept: a backup holds every column, a restore brings them back, and a second restore changes nothing.
+    /// Before 0.6.0 a note could be worded by Claude or Apple Intelligence. The code that did it is gone. A row of it
+    /// that is in the database stays: a backup holds every column, a restore brings them back, and a second restore
+    /// changes nothing.
     func testANoteAnOldVersionWordedSurvivesABackupAndARestore() throws {
         let phone = try makeHistory(at: path("ring.db"))
         let day = try XCTUnwrap(RingDay(iso: "2026-11-17"))

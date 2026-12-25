@@ -34,8 +34,8 @@ let package = Package(
         .target(name: "RingKit", dependencies: [
             "RingTime", "RingProtocol", "RingGuard", "RingDecode", "RingStore", "RingIngest", "RingScores",
         ]),
-        // RingSync: the phone's sync engine. The engine, the RingLink transport protocol and FakeRing build
-        // and test everywhere; CoreBluetoothLink is compiled only where CoreBluetooth exists.
+        // RingSync: the phone's sync engine. The engine and the RingLink transport protocol build everywhere;
+        // FakeRing, and with it the tests, only in Debug; CoreBluetoothLink only where CoreBluetooth exists.
         .target(name: "RingSync", dependencies: ["RingKit", "RingGuard", "RingProtocol", "RingTime"],
                 linkerSettings: [.linkedFramework("CoreBluetooth", .when(platforms: [.iOS, .macOS]))]),
         // RingHealth: the log of the ring clock sets the phone made (ClockSet, ClockSetLog), the map from the

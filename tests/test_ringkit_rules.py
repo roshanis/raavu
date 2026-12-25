@@ -465,9 +465,9 @@ def test_the_app_logs_each_clock_set_with_the_written_wall_second():
     assert "recordClockSet" not in "".join(_swift(p) for p in APP_DIR.glob("*.swift"))
 
 
-def test_a_ring_switch_or_forget_opens_the_rings_clock_zone():
-    """Issue 191 (Codex on PR 192): the last clock set says nothing about another ring's clock. Switching or
-    forgetting a ring opens the zone, and keeps the day, offset and log, which place past readings."""
+def test_choosing_another_ring_opens_the_clock_zone():
+    """Issue 191 (Codex on PR 192): the last clock set says nothing about another ring's clock. Choosing another
+    ring opens the zone, and keeps the day, offset and log, which place past readings."""
     model = _swift(APP_DIR / "RingSyncModel.swift")
     reset = model[model.index("    private func resetDeviceSyncState() {"):]
     reset = reset[:reset.index("\n    }\n")]
@@ -510,13 +510,29 @@ def test_no_source_can_ask_for_the_gesture_setting():
 
 def test_the_app_knows_no_build_flag_of_its_own():
     # Only what Apple and Swift define: no test flag can switch on code that a normal build doesn't have.
-    known = {"DEBUG", "canImport", "os", "targetEnvironment", "compiler", "swift"}
     for path in _all_swift(APP_ROOT):
-        for line in _swift(path).splitlines():
-            directive = _DIRECTIVE.match(line)
-            if directive and directive.group(1) in ("if", "elseif"):
-                words = re.findall(r"[A-Za-z_]\w*", re.sub(r"\([^()]*\)", "", directive.group(2)))
-                assert set(words) <= known, f"{path.name}: {line.strip()}"
+        assert _own_flags(_swift(path)) == set(), path.name
+    code = "#if DEBUG && canImport(UIKit) || !targetEnvironment(simulator)\n#endif\n"
+    assert _own_flags(code) == set()
+    for condition in ("RING_TEST", "(RING_TEST)", "!(DEBUG && (RING_TEST))", "os(iOS) && RING_TEST"):
+        assert _own_flags(f"#if {condition}\n#endif\n") == {"RING_TEST"}, condition
+
+
+def _own_flags(code: str) -> set[str]:
+    """The build flags in `code`'s conditions that neither Apple nor Swift defines."""
+    flags = set()
+    for line in code.splitlines():
+        directive = _DIRECTIVE.match(line)
+        if directive and directive.group(1) in ("if", "elseif"):
+            asked = re.sub(r"\b(?:canImport|os|targetEnvironment|compiler|swift)\s*\([^()]*\)", "", directive.group(2))
+            flags |= set(re.findall(r"[A-Za-z_]\w*", asked)) - {"DEBUG"}
+    return flags
+
+
+def test_every_send_is_checked_against_one_context():
+    # The engine makes the guard's context in one place, so no send can bring its own build or marker mode.
+    made = [path.name for path in _all_swift(SOURCES, APP_ROOT) for _ in re.findall(r"\bGuardContext\(", _swift(path))]
+    assert made == ["SyncEngine.swift"]
 
 
 # ---------------------------------------------------------------- who may use the ring's link

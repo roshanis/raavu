@@ -146,7 +146,7 @@ def test_ios_reliability_invariants_in_source():
     assert "case .mac:\n            return model.summary.map(macTitle)" in today
     # Widget tap switches source to phone when phone has data.
     assert "if ring.phoneHasData { ring.preferredSource = .ring }" in today
-    # Switching or forgetting rings resets device-specific sync state without deleting history.
+    # Choosing another ring resets what was kept about the old one, without deleting history.
     assert "resetDeviceSyncState()" in sync_model
     assert "trialPins.triesAnotherRing()" in sync_model
     # Battery measurement timestamp is tracked independently and rendered via BatteryReadingDisplay.
