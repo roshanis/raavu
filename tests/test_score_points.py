@@ -48,6 +48,9 @@ def test_the_sheet_only_shares_out_the_score_on_the_page():
                  "request.notCompared",
                  "ExplainerText.footer", ".accessibilityLabel(row.spoken)"]:
         assert part in sheet, part
+    # One complete explanation from Core, with no second comparison appended in the view.
+    assert "request.usual.map({ $0.detailForSheet }) ?? request.notCompared" in sheet
+    assert "$0.line" not in sheet
     # No sentence of its own about health: the words are the core's and the explainer's footer.
     for word in ["diagnos", "treat", "normal", "healthy"]:
         assert word not in sheet.lower(), word
