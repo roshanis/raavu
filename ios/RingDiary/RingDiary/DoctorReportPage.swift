@@ -1,4 +1,5 @@
 import Foundation
+import LinkPresentation
 import RingDiaryCore
 import RingKit
 import RingReport
@@ -110,6 +111,9 @@ struct DoctorReportPage: View {
                     if report.writeFailed {
                         Text(DoctorReportWording.writeFailed).foregroundStyle(Status.fairInk)
                     }
+                    if report.notConfirmed {
+                        Text(AppLockWording.notShared).foregroundStyle(Status.fairInk)
+                    }
                     if privacyMode {
                         Text(DoctorReportWording.privacyFooter).foregroundStyle(Ink.secondary)
                     }
@@ -167,6 +171,9 @@ struct DoctorReportPage: View {
         .onChange(of: ring.isSyncing) { _, syncing in
             // A report refused during a sync is read again when it ends.
             if !syncing, report.state == .busy { report.load(store: ring.dashboardStore) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            report.leftTheApp()
         }
         .onDisappear {
             report.cancel()
@@ -228,6 +235,7 @@ final class DoctorReportModel: ObservableObject {
     @Published private(set) var state: State = .loading
     @Published private(set) var making = false
     @Published private(set) var writeFailed = false
+    @Published private(set) var notConfirmed = false
     /// The two files while the share sheet is open.
     @Published private(set) var files: [URL]?
 
@@ -254,6 +262,7 @@ final class DoctorReportModel: ObservableObject {
         }
         state = .loading
         writeFailed = false
+        notConfirmed = false
         let window = ReportWindow(lastDay: Self.today(), length: length)
         loadTask = Task {
             do {
@@ -275,6 +284,9 @@ final class DoctorReportModel: ObservableObject {
         ticket.invalidate()
     }
 
+    /// The confirmation was for this visit: files still being written are removed when their writing ends.
+    func leftTheApp() { ticket.invalidate() }
+
     /// Makes the two files for the report shown, with the name as typed now, then opens the share sheet.
     func makeFiles() {
         guard !RingSyncModel.pretendsRings, case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
@@ -282,10 +294,16 @@ final class DoctorReportModel: ObservableObject {
         making = true
         Self.writing += 1
         writeFailed = false
+        notConfirmed = false
         let report = DoctorReport(window: shown.window, made: shown.made, name: name, days: shown.days)
         let id = ticket.start()
         let dir = DoctorReportFiles.folder(for: id)
         Task {
+            guard await ownerConfirms(shown, id: id) else {
+                making = false
+                Self.writing -= 1
+                return
+            }
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.write(report, into: dir) }.value
             making = false
             show(urls, id: id, dir: dir)
@@ -303,14 +321,30 @@ final class DoctorReportModel: ObservableObject {
         makingData = true
         Self.writing += 1
         writeFailed = false
+        notConfirmed = false
         let id = ticket.start()
         let dir = DoctorReportFiles.folder(for: id)
         Task {
+            guard await ownerConfirms(shown, id: id) else {
+                makingData = false
+                Self.writing -= 1
+                return
+            }
             let urls = await Task.detached(priority: .userInitiated) { try? DoctorReportFiles.writeData(shown, into: dir) }.value
             makingData = false
             show(urls, id: id, dir: dir)
             Self.writing -= 1
         }
+    }
+
+    /// Face ID, Touch ID or the passcode, once for making and sharing, and only for the days on screen now: a page that
+    /// closed or shows other days makes nothing.
+    private func ownerConfirms(_ shown: DoctorReport, id: UUID) async -> Bool {
+        let result = await DeviceOwner.confirm(AppLockWording.shareReason) {
+            self.ticket.isCurrent(id) && self.state == .ready(shown)
+        }
+        notConfirmed = result == .notConfirmed
+        return result == .goAhead
     }
 
     /// Opens the share sheet with the files of request `id`, if it is still the current one; a stale request
@@ -382,9 +416,9 @@ enum DoctorReportFiles {
     }
 }
 
-/// The system share sheet for files.
+/// The system share sheet, for files or a picture.
 struct ShareSheet: UIViewControllerRepresentable {
-    let items: [URL]
+    let items: [Any]
     let onFinish: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -394,4 +428,27 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// A picture for the share sheet, which shows no name and no preview for a bare UIImage.
+final class SharedPicture: NSObject, UIActivityItemSource {
+    private let image: UIImage
+    private let title: String
+
+    init(_ image: UIImage, title: String) {
+        self.image = image
+        self.title = title
+    }
+
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { image }
+
+    func activityViewController(_ controller: UIActivityViewController,
+                                itemForActivityType type: UIActivity.ActivityType?) -> Any? { image }
+
+    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? {
+        let preview = LPLinkMetadata()
+        preview.title = title
+        preview.imageProvider = NSItemProvider(object: image)
+        return preview
+    }
 }

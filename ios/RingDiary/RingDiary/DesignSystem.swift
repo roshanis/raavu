@@ -434,6 +434,29 @@ struct StatRow<Content: View>: View {
     }
 }
 
+/// A text and what belongs at the other end of its line; below each other at accessibility sizes, where neither
+/// has the width for its longest word.
+struct EndsRow<Leading: View, Trailing: View>: View {
+    @Environment(\.dynamicTypeSize) var typeSize
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                leading
+                trailing
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline) {
+                leading
+                Spacer(minLength: Space.s)
+                trailing
+            }
+        }
+    }
+}
+
 /// The hairline between two StatColumns (hidden when they stack).
 struct StatDivider: View {
     @Environment(\.dynamicTypeSize) var typeSize

@@ -51,6 +51,13 @@ def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
     # A steps-only read is not the first sync, and a problem that points to the Ring tab says the way there.
     assert "syncIsStepsOnly = stepsOnly" in MODEL and "stepsOnly: syncIsStepsOnly" in MODEL
     assert "FirstSetup.problemText(ring.syncProblem" in SETUP and "syncProblemText" not in SETUP
+
+
+def test_another_ring_is_searched_for_only_after_the_note_about_the_readings():
+    """Codex on PR 226: somebody else's readings stay when the ring is changed, so setup says so first."""
+    button = SETUP[SETUP.index("Button(FirstSetup.chooseAnother) { askingAnother = true }"):][:700]
+    assert "isPresented: $askingAnother" in button and "Text(FirstSetup.chooseAnotherNote)" in button
+    assert "Button(FirstSetup.chooseAnother) { ring.findRing() }" in button
     # A later settings read that is cut short takes no confirmation back, but the next whole sync gets the profile
     # again (RingKit: SettingsKnown), also after a relaunch.
     assert "known.take(result.settings, for: desiredLoggingProfile)" in MODEL
@@ -64,7 +71,7 @@ def test_what_the_first_sync_left_undone_shows_on_both_screens_after_the_tap():
 
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
-    assert "for page in ring lookalikes connecting failed syncing unfinished clock-pending settings-pending " \
+    assert "for page in ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending " \
            "synced next-unfinished next-clock-pending next-settings-pending next; do" in shots
     assert 'env["RING_DIARY_DEMO_SETUP"]' in MODEL
 

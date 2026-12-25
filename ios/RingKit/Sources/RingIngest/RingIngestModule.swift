@@ -3,7 +3,3 @@
 import RingDecode
 import RingStore
 import RingTime
-
-public enum RingIngestModule {
-    public static let sourceOfTruth = "ingest.py"
-}

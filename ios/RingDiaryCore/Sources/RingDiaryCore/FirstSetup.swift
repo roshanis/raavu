@@ -35,7 +35,24 @@ public enum FirstSetup {
         return searched ? .lookAgain : .look
     }
 
+    /// Whether the second screen shows the rings to choose from, not the saved ring: before one is saved, and after
+    /// "Choose another ring" until one is tapped and answers.
+    public static func isChoosing(ringSaved: Bool, finding: Bool, searched: Bool) -> Bool {
+        !ringSaved || finding || searched
+    }
+
     public static let later = "Do this later"
+    /// Under a saved ring, for a tap on the wrong one.
+    public static let chooseAnother = "Choose another ring"
+    /// Before the search: what the ring saved now has sent stays, which is right for a new ring and wrong for somebody
+    /// else's.
+    public static let chooseAnotherTitle = "Choose another ring?"
+    public static let chooseAnotherNote =
+        "What Raavu has read from the ring saved now stays on this iPhone and counts as yours. If that ring is yours too, that's fine. "
+        + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Ring tab > Settings > Delete all my data. "
+        + "Raavu then starts from the beginning, and you can choose your own ring."
+    /// Above the list while a ring paired to this iPhone stands first in it, ahead of nearer ones.
+    public static let pairedFirst = "A ring that is already paired to this iPhone comes first, also when another one is closer. Check that it's the ring you want to set up."
 
     // MARK: words
 
@@ -124,13 +141,16 @@ public enum FirstSetup {
     public static let partial = "Raavu couldn't complete every request to the ring. What arrived is saved."
 
     /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring
-    /// tab: setup says how to get there.
+    /// tab: the second screen has a button of its own for it, and the last one says how to get there.
     public static func problemText(_ problem: SyncProblem?, step: Step) -> String? {
         guard let text = RingWording.text(for: problem) else { return nil }
         switch problem {
+        case .anotherRingPaired? where step == .ring:
+            return RingWording.anotherRingPaired(then: "tap \(chooseAnother) and choose it again.")
+        case .ringNotRecognised? where step == .ring:
+            return RingWording.ringNotRecognised(then: "tap \(chooseAnother) and pick yours.")
         case .anotherRingPaired?, .ringNotRecognised?:
-            let way = step == .ring ? "\(RingAction.goOn.title), then \(done)" : done
-            return text + " To get there from here, tap \(way). Then open the Ring tab and tap Choose my ring again."
+            return text + " To get there from here, tap \(done). Then open the Ring tab and tap Choose my ring again."
         case .partial?:
             return partial
         default:

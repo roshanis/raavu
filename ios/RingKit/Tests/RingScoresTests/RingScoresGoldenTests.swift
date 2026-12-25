@@ -8,6 +8,7 @@ import Foundation
 import RingTime
 import XCTest
 @testable import RingScores
+@testable import RingTestSupport
 
 final class RingScoresGoldenTests: XCTestCase {
     static let goldenDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")

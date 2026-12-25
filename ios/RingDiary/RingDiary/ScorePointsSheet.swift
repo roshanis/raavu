@@ -39,11 +39,11 @@ struct ScorePointsSheet: View {
                 VStack(alignment: .leading, spacing: Space.l) {
                     ForEach(points.rows) { row in
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline) {
+                            EndsRow {
                                 Text(row.label)
                                     .font(DashFont.body)
                                     .foregroundStyle(Ink.primary)
-                                Spacer(minLength: Space.s)
+                            } trailing: {
                                 Text(row.line)
                                     .font(DashFont.body.monospacedDigit())
                                     .foregroundStyle(row.lost == 0 ? Ink.secondary : Ink.primary)

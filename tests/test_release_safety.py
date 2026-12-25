@@ -9,7 +9,7 @@ These keep three things true by test, not by habit:
   calls (`print`, `debugPrint`, `NSLog`, `dump`, `os_log`, `Logger`) may appear only inside `#if DEBUG`, and
   nothing is ever marked `privacy: .public` or `%{public}`.
 - A TestFlight build carries no test switch: the Release configurations, the shared settings file and the
-  upload script add no compilation conditions or Swift flags, so `#if DEBUG` and `#if RING_GESTURE_TEST`
+  upload script add no compilation conditions or Swift flags, so `#if DEBUG`
   code is never in it.
 
 The source is read as text with comments removed; no app code runs here.
@@ -317,7 +317,7 @@ def test_the_scanner_leaves_out_debug_branches_only():
         "#else",
         "print(debugElse)",
         "#endif",
-        "#if DEBUG || RING_GESTURE_TEST",
+        "#if DEBUG || SOME_TEST_FLAG",
         "print(notDebugOnly)",
         "#endif",
         "#if !(DEBUG)",
@@ -588,7 +588,6 @@ def test_release_configurations_add_no_compilation_conditions_or_swift_flags():
 
 def test_only_the_debug_configuration_defines_debug():
     text = PROJECT.read_text(encoding="utf-8")
-    check("RING_GESTURE_TEST" not in text, "the Xcode project sets RING_GESTURE_TEST")
     # Scalar ("DEBUG $(inherited)") or Xcode's array form ((DEBUG, "$(inherited)",)).
     values = re.findall(r"SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=\s*(\(.*?\)|\"[^\"]*\"|[^;]*);", text, flags=re.S)
     conditions = [re.findall(r"\$\(inherited\)|[^\s(),\"]+", v) for v in values]

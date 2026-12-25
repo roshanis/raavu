@@ -156,7 +156,7 @@ def test_the_last_week_card_has_its_screenshot():
     # Both sample mode values open the Trends tab.
     tabs = _code(APP / "TodayView.swift")
     assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",\n'
-            '                 "trends-scores", "trends-scores-low": tab = .trends' in tabs)
+            '                 "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends' in tabs)
     # In sample mode the card's "More about last week" is open for the two week values and closed for every
     # other; outside sample mode the card gets nil and leaves the stored state alone.
     trends_screen = " ".join(_code(APP / "TrendsScreen.swift").split())
@@ -249,8 +249,8 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     body = _braced(router, at)
     assert _statements(body)[0] == "defer { completionHandler() }"
     assert len(re.findall(r"\bcompletionHandler\b", body)) == 1
-    # Only a tap (the default action) asks for a tab, on the main actor: the weekly summary's category for Trends
-    # and the early-warning notice's for Today. The other notifications of the app have no category, so a tap on
+    # Only a tap (the default action) asks for a tab, on the main actor: the weekly summary's category for Trends,
+    # the early-warning notice's for Today and the dream question's for the diary on Trends. The other notifications of the app have no category, so a tap on
     # them changes nothing. The whole body, in this order: the guard comes before any request.
     assert " ".join(body.split()) == (
         "{ defer { completionHandler() } "
@@ -259,11 +259,15 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
         "case WeekReminder.category: Task { @MainActor in RingSyncModel.shared.requestedTab = .trends } "
         "case DriftNotice.category: "
         "Task { @MainActor in RingSyncModel.shared.requestedTab = .today } "
+        "case DreamNotice.category: "
+        "Task { @MainActor in RingSyncModel.shared.requestedDreams = true "
+        "RingSyncModel.shared.requestedTab = .trends } "
         "default: return } }")
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("categoryIdentifier") == 2
+    assert model.count("categoryIdentifier") == 3
     assert "content.categoryIdentifier = WeekReminder.category\n" in model
     assert "content.categoryIdentifier = DriftNotice.category\n" in model
+    assert "content.categoryIdentifier = DreamNotice.category\n" in model
     # The router is a stored property of RingSyncModel (the center's delegate is weak), the app's only router.
     cls = model[model.index("final class RingSyncModel: ObservableObject {"):]
     held = re.search(r"^    private let router = NotificationRouter\(\)$", cls, re.M)
@@ -273,7 +277,8 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     start = _braced(model, model.index("    func start() {"))
     assert _statements(start)[0] == "UNUserNotificationCenter.current().delegate = router"
     assert start.index(".delegate = router") < start.index("guard ")
-    assert sum(len(re.findall(r"\.delegate\s*=", _code(p))) for p in APP.glob("*.swift")) == 1
+    # (The dream diary's recorder and player have delegates of their own.)
+    assert sum(len(re.findall(r"(?<!recorder)(?<!player)\.delegate\s*=", _code(p))) for p in APP.glob("*.swift")) == 1
     assert "@Published var requestedTab: AppTab? = nil\n" in model
     # The tabs open the tab asked for and clear the request, also one made before they appeared. The first screen,
     # which has no tabs, clears it at once, so an old request never switches the tabs later. Nothing else sets it.
@@ -290,10 +295,11 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     setup = root[root.index("} else {", root.index("struct RootView: View {")):]
     setup = setup[:setup.index("\n            }\n")]
     assert " ".join(setup.split()) == ("} else { SetupView() .onChange(of: ring.requestedTab, initial: true) "
-                                        "{ _, requested in if requested != nil { ring.requestedTab = nil } }")
+                                        "{ _, requested in if requested != nil { ring.requestedDreams = false ring.requestedTab = nil } }")
     sets = sorted((p.name, value) for p in APP.glob("*.swift")
                   for value in re.findall(r"\brequestedTab\s*=(?!=)\s*([^\s}]+)", _code(p)))
-    assert sets == [("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".trends"), ("RingDiaryApp.swift", "nil"), ("TodayView.swift", "nil")]
+    assert sets == [("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".trends"),
+                    ("NotificationRouter.swift", ".trends"), ("RingDiaryApp.swift", "nil"), ("TodayView.swift", "nil")]
 
 
 def test_only_the_early_warning_notice_shows_while_the_app_is_open():

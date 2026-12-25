@@ -98,7 +98,6 @@ enum Status {
     static let fair = Color(light: 0xD9822B, dark: 0xF0A04B)
     static let fairInk = Color(light: 0xA8590F, dark: 0xF0A04B)
     static let low = Color(light: 0xD64545, dark: 0xF06A6A)
-    static let lowInk = Color(light: 0xC0392B, dark: 0xF06A6A)
 }
 
 /// Surfaces. Light mode has the Mac dashboard's page, card and line colours. Dark mode is dark green,

@@ -50,7 +50,7 @@ struct MainTabs: View {
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
-                 "trends-scores", "trends-scores-low": tab = .trends
+                 "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends
             case "battery", "battery-nights", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
@@ -113,6 +113,13 @@ struct TodayView: View {
     @AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false
     @AppStorage(CheckInFirst.skippedDayKey) private var checkInSkippedDay = ""
     @State private var checkInAnswer = CheckInFirst.Answer.unknown
+    /// The dream diary (DreamDiary): its switches and the morning "I don't remember" was tapped for.
+    @AppStorage(DreamDiary.enabledKey) private var dreamDiary = false
+    @AppStorage(DreamDiary.nightKey) private var dreamsAtNight = false
+    @AppStorage(DreamDiary.skippedDayKey) private var dreamSkippedDay = ""
+    @ObservedObject private var dreams = DreamDiaryModel.shared
+    /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
+    @State private var newDream: NewDream?
     /// The day `checkInAnswer` was reported for: it counts for that day only.
     @State private var checkInAnswerDay: String? = nil
     /// "Same order all day" (TodayMoment): on keeps one order; off lets the moment of the day choose.
@@ -297,6 +304,7 @@ struct TodayView: View {
                 }
             }
         }
+        .dreamEditor($newDream)
     }
 
     /// Ask Raavu with the trend days (the last 30 days) and the Daily tags. In sample mode the tags are
@@ -337,6 +345,7 @@ struct TodayView: View {
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }
             banners
+            dreamQuestion
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)
                     .privacyCover(privacyMode)
@@ -369,6 +378,7 @@ struct TodayView: View {
             PageHeader(title: "Today", subtitle: ring.lastSync.map { RingWording.fromRing(syncedAt: $0.at) },
                        updating: ring.isSyncing)
             banners
+            dreamQuestion
             // The same check-in decision as the dashboard, so this page never shows the morning's numbers
             // first. It is today's page by its title; Privacy mode covers it as well.
             let day = String(WallClock.isoMinute(DashboardDates.fixedNow ?? Date()).prefix(10))
@@ -387,6 +397,7 @@ struct TodayView: View {
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
+            dreamQuestion
             dayNotice(Self.readFailed, spinning: false)
         } else if ring.syncProblem == .dataFromNewerVersion {
             // The store was not opened, so nothing will load: no spinner. The banner says why and what to do.
@@ -396,6 +407,7 @@ struct TodayView: View {
             PageHeader(title: "Today", subtitle: dash.busy ? "Your ring is syncing…" : "Reading your ring data…",
                        updating: true)
             banners
+            dreamQuestion
             LoadingCards(text: dash.busy ? "Your ring is syncing…" : "Reading your ring data…")
         }
         footer(lastSync: nil)
@@ -429,6 +441,30 @@ struct TodayView: View {
         }
         if let problem = ring.syncProblemText {
             Banner(text: problem, symbol: "link")
+        }
+    }
+
+    /// The dream diary's question, above everything else because a dream is gone first: also while the ring is
+    /// syncing, before the check-in, and on the night page when "Also at night" is on. Only with today shown.
+    @ViewBuilder var dreamQuestion: some View {
+        if dash.selected == nil || dash.selected == dash.today { dreamCard }
+    }
+
+    /// The question by itself, for the pages without a day to choose: the Mac's summary, and no readings yet.
+    /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
+    @ViewBuilder var dreamCard: some View {
+        let now = Date()
+        let told = DreamDiary.Told(now, calendar: .current)
+        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute, atNight: dreamsAtNight)
+        let asks = ring.isDemo ? model.demoScreen == "dream-question"
+            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
+                              wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
+        // A recording that runs keeps its Stop button when the question's time ends.
+        if asks || (dreams.recordingSince != nil && !ring.isDemo) {
+            DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: { newDream = NewDream() }) {
+                dreamSkippedDay = day
+                ring.planDreamNotices()
+            }
         }
     }
 
@@ -704,6 +740,7 @@ struct TodayView: View {
                    subtitle: "From your Mac" + (WallClock.shown(s.generatedAt).map { " · \($0)" } ?? ""),
                    updating: model.state == .loading)
         banners
+        dreamCard
         if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
             // The note names the banner's button.
             Banner(text: msg, symbol: "clock", actionTitle: ring.phoneHasData ? Freshness.showPhoneData : nil,
@@ -772,6 +809,7 @@ struct TodayView: View {
     @ViewBuilder var noneContent: some View {
         PageHeader(title: "Today", subtitle: nil)
         banners
+        if ring.syncProblem != .dataFromNewerVersion { dreamCard }
         if ring.syncProblem == .dataFromNewerVersion {
             // The banner says it: nothing loads and a sync can't start, so no other advice.
             EmptyView()
@@ -1357,6 +1395,13 @@ private struct MorningCheckInCard: View {
     @State private var saveFailed = false
     /// Open again after an answer, to change it.
     @State private var changing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The four answers side by side; at the accessibility text sizes one under the other, where a word would not fit
+    /// a quarter of the card.
+    private var answers: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.s)) : AnyLayout(HStackLayout(spacing: Space.s))
+    }
 
     private var readinessByDay: [String: Int] {
         var out: [String: Int] = [:]
@@ -1369,11 +1414,11 @@ private struct MorningCheckInCard: View {
     var body: some View {
         DashCard(title: "Morning check-in") {
             if let contents, let log = contents.shownLog, let answered = log.feeling(on: day), !changing {
-                HStack(alignment: .firstTextBaseline) {
+                EndsRow {
                     Label("This morning: \(answered.label)", systemImage: answered.symbol)
                         .font(DashFont.body)
                         .foregroundStyle(Ink.primary)
-                    Spacer(minLength: Space.s)
+                } trailing: {
                     Button("Change") { changing = true }
                         .font(DashFont.caption.weight(.semibold))
                 }
@@ -1383,7 +1428,7 @@ private struct MorningCheckInCard: View {
                         ChartCaption(MorningCheckInFile.damagedNotice)
                     }
                     ChartCaption("How did you feel this morning?")
-                    HStack(spacing: Space.s) {
+                    answers {
                         ForEach(MorningFeeling.allCases) { feeling in
                             let selected = log.feeling(on: day) == feeling
                             Button {

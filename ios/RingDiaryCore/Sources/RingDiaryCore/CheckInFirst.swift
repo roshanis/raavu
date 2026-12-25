@@ -52,7 +52,7 @@ public enum CheckInFirst {
     public static let skip = "Skip for today"
     /// VoiceOver, in place of the covered cards.
     public static let spokenCovered = "Today's numbers are covered until you check in or skip."
-    /// The switch and its footnote on the Ring tab.
+    /// The switch and its footnote in Ring tab > Settings.
     public static let switchTitle = "Check in before the score"
     public static let switchNote = "Today asks how you feel before it shows the morning's numbers, and you can always skip."
 }

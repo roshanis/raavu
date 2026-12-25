@@ -8,10 +8,6 @@ import XCTest
 final class RingDecodeModuleTests: XCTestCase {
     let day = RingDay(year: 2024, month: 3, day: 10)!
 
-    func testModuleNamesItsSourceOfTruth() {
-        XCTAssertEqual(RingDecodeModule.sourceOfTruth, "parsers.py")
-    }
-
     func testStagesConstant() {
         XCTAssertEqual(RingDecoder.stages, [0x02: "light", 0x03: "deep", 0x04: "rem", 0x05: "awake"])
         XCTAssertEqual(RingDecoder.hexLabel(0x0A), "0x0A")

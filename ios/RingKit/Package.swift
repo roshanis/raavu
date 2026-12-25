@@ -49,21 +49,24 @@ let package = Package(
         // and its two files. Not part of the RingKit umbrella; the app imports it as its own product.
         .target(name: "RingReport", dependencies: ["RingScores", "RingTime"]),
 
+        // For tests only, in no product: the readers of the golden files.
+        .target(name: "RingTestSupport", dependencies: ["RingStore", "RingTime"], path: "Tests/RingTestSupport"),
+
         .testTarget(name: "RingTimeTests", dependencies: ["RingTime"]),
         .testTarget(name: "RingProtocolTests", dependencies: ["RingProtocol", "RingTime"]),
         .testTarget(name: "RingGuardTests", dependencies: ["RingGuard", "RingProtocol", "RingTime"], exclude: ["Golden"]),
         .testTarget(name: "RingDecodeTests", dependencies: ["RingDecode", "RingTime"], exclude: ["Golden"]),
-        .testTarget(name: "RingStoreTests", dependencies: ["RingStore", "RingTime"]),
-        .testTarget(name: "RingIngestTests", dependencies: ["RingIngest", "RingDecode", "RingStore", "RingTime"]),
-        .testTarget(name: "RingScoresTests", dependencies: ["RingScores", "RingStore", "RingTime"], exclude: ["Golden"]),
+        .testTarget(name: "RingStoreTests", dependencies: ["RingTestSupport", "RingStore", "RingTime"]),
+        .testTarget(name: "RingIngestTests", dependencies: ["RingTestSupport", "RingIngest", "RingDecode", "RingStore", "RingTime"]),
+        .testTarget(name: "RingScoresTests", dependencies: ["RingTestSupport", "RingScores", "RingStore", "RingTime"], exclude: ["Golden"]),
         .testTarget(name: "RingKitTests", dependencies: [
-            "RingKit", "RingDecode", "RingIngest", "RingScores", "RingStore", "RingTime",
+            "RingTestSupport", "RingKit", "RingDecode", "RingIngest", "RingScores", "RingStore", "RingTime",
         ], exclude: ["Golden"]),
         .testTarget(name: "RingSyncTests", dependencies: [
             "RingSync", "RingKit", "RingGuard", "RingProtocol", "RingStore", "RingTime", "RingHealth",
         ]),
         // RingScores only for `@testable import RingScores` (its stage sums are internal).
-        .testTarget(name: "RingHealthTests", dependencies: ["RingHealth", "RingStore", "RingTime", "RingScores"]),
+        .testTarget(name: "RingHealthTests", dependencies: ["RingHealth", "RingKit", "RingStore", "RingTime", "RingScores"]),
         .testTarget(name: "RingReportTests", dependencies: ["RingReport", "RingScores", "RingTime"]),
     ],
     swiftLanguageModes: [.v5]

@@ -282,7 +282,7 @@ public enum WeekReminder {
         return idPrefix + monday
     }
 
-    /// The Ring tab's sentence for this wake time: "The weekly summary comes on Mondays at 09:00, even
+    /// The sentence in Ring tab > Settings for this wake time: "The weekly summary comes on Mondays at 09:00, even
     /// after a week the ring barely recorded."
     public static func footer(wakeMinute: Int) -> String {
         "The weekly summary comes on Mondays at \(AutoSyncPolicy.clock(wakeMinute + minutesAfterWake)), "

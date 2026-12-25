@@ -6,6 +6,7 @@
 import Foundation
 import XCTest
 @testable import RingScores
+@testable import RingTestSupport
 
 /// Compares one number of a normal-range status with the golden value.
 func checkRangeNumber(_ e: GoldenJSON, _ v: Double?, _ kind: NormalRangeKind, _ ctx: String,

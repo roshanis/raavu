@@ -133,12 +133,16 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
-                         "NSFaceIDUsageDescription"}
+                         "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription",
+                         "NSMicrophoneUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
         "only after you turn this on in Raavu's settings.")
+    # Save Image in the share sheet of the tree ring's picture: iOS stops an app that has no text for it. Adding only.
+    assert info["NSPhotoLibraryAddUsageDescription"] == (
+        "Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.")
 
 
 def test_app_entitlements_hold_healthkit():
@@ -491,13 +495,12 @@ def test_the_app_publishes_the_widget_after_each_read():
     assert [ln.strip() for ln in publish.splitlines() if ln.strip()][1] == "guard !isDemo else { return }"
     assert "WidgetPublisher.publish(WidgetSnapshot.make(" in publish
     assert "read: snap != nil" in publish and "previous: WidgetPublisher.current()" in publish
-    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)",
-                 "func forgetRing()"):
+    for head in ("func setWakeMinute(_ minute: Int)", "private func keep(_ candidate: RingCandidate)"):
         body = _body(model, head)
         assert [ln.strip() for ln in body.splitlines() if ln.strip()][-2] == "publishWidget()", head
-    # Only these four, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
+    # Only these three, the Privacy mode switch (P2) and its retry at the next foreground call it, and only it and
     # the Simulator's debug file publish.
-    assert model.count("publishWidget()") == 7
+    assert model.count("publishWidget()") == 6
     assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in model
     assert "func privacyModeChanged() { publishWidget() }" in model
     publisher = _code(APP / "WidgetPublisher.swift")
@@ -725,7 +728,7 @@ def test_the_widget_reloads_once_after_a_launch():
     assert "private var widgetClock = WidgetClock(ClockText.style)" in model
     follow = _body(model, "func refreshWidgetClock(foreground: Bool)")
     assert (follow.index("guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }")
-            < follow.index("UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)")
+            < follow.index("let hidden = Self.widgetHidesReadings")
             < follow.index("let change = widgetClock.now(ClockText.style, hidden: hidden)")
             < follow.index("WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }")
             < follow.index("if change.changed { objectWillChange.send() }"))
@@ -1038,8 +1041,6 @@ def test_no_app_text_glues_a_number_to_its_unit_of_time():
     assert [(where.split(":")[0], text) for where, text in kit] == [
         ("Insights.swift", '? "long night (\\(hm(asleep)) vs 7\\u{2013}9h target)"'),
         ("Insights.swift", ': "short night (\\(hm(asleep)) vs 7h+ target)"'),
-        ("NoteWording.swift", 'values: NoteValues(bedtime: "23:30", wakeTime: "06:45", nightLength: "7h 15m", '
-                              'stepsYesterday: "6,000 steps"),'),
         ("Scores.swift", '"\\(Py.floorDiv(minutes, 60))h \\(Py.pad2(Py.floorMod(minutes, 60)))m"'),
     ]
     assert not any("unitGap" in path.read_text(encoding="utf-8") for path in kit_files)   # RingKit has no such name
@@ -1066,6 +1067,8 @@ def test_worded_texts_are_shown_with_the_gap():
         "note?", "note!", "n", "$0"]
     assert owner.findall('Text(Wording.spacedDurations(page.note.text)); .text("a"); case .text(let s):') == ["note"]
     owners = {"DashboardCards.swift": {"note", "line", "c"}, "DesignSystem.swift": {"self"},
+              # The person's own words, shown as they wrote them, and what became of a recording (no numbers).
+              "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
               "SetupView.swift": {"self"},
@@ -1723,7 +1726,7 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
     assert "attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]" in folder
     made = folder[folder.index("static func url() throws"):]
     assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
-    users = {"HealthExportRunner.swift", "GestureTestPage.swift", "SummaryModel.swift", "PhoneRingStore.swift",
+    users = {"HealthExportRunner.swift", "SummaryModel.swift", "PhoneRingStore.swift",
              "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"}
     for path in APP.rglob("*.swift"):
         code = _code(path)
@@ -1780,7 +1783,8 @@ def test_sync_triggers_wire_from_app_entry_points_into_sync_options_without_time
     # Background app-refresh & pending-connect entry points.
     assert "backgroundRefreshArmed = true" in _body(model, "func backgroundRefresh() async")
     helper = _body(model, "static func pendingConnectTrigger(")
-    assert "(backgroundRefreshArmed || applicationState == .background) ? .background : .automatic" in helper
+    assert "backgroundRefreshArmed && applicationState != .active" in helper   # opened meanwhile: not in the background
+    assert "refreshed || applicationState == .background ? .background : .automatic" in helper
     came_in = _body(model, "func ringCameIntoRange()")
     assert "Self.pendingConnectTrigger(" in came_in and "runSync(trigger: trigger)" in came_in
 

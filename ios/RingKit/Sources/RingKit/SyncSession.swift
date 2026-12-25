@@ -13,7 +13,7 @@ import RingTime
 
 extension RingLabel {
     /// The label the reply to `command` is stored under, or nil for a request whose reply is not
-    /// history (battery, settings, set time, live readings, the gesture setting read). `requestedAt` is
+    /// history (battery, settings, set time, live readings). `requestedAt` is
     /// when the request was sent: an HRV request's days_ago and the stress request's "today" count back
     /// from it, as ingest.day_for does, so a sync that runs across midnight still dates each reply
     /// correctly.
@@ -36,7 +36,7 @@ extension RingLabel {
             self = .stress(requestedAt.ringDay)
         case .v2(let type):
             self = .big(RingLabel.bigName(type))
-        case .battery, .settingsRead, .settingsWrite, .setTime, .liveStart, .liveStop, .gestureRead:
+        case .battery, .settingsRead, .settingsWrite, .setTime, .liveStart, .liveStop:
             return nil
         }
     }
@@ -102,18 +102,17 @@ public struct SyncRunTelemetry: Sendable, Equatable {
     /// Parses `"v": 1` telemetry fields out of a `sync_runs.notes` JSON object, returning nil for
     /// legacy rows (empty strings, plain strings, row-count-only JSON objects, or unknown versions).
     public static func decode(notesJSON: String) -> SyncRunTelemetry? {
-        guard let data = notesJSON.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let version = obj["v"] as? Int, version == currentVersion,
-              let duration = obj["duration_ms"] as? Int,
-              let triggerRaw = obj["trigger"] as? String,
-              let trigger = SyncTrigger(rawValue: triggerRaw),
-              let scope = obj["scope"] as? String,
-              let packets = obj["packets"] as? Int else {
-            return nil
-        }
-        return SyncRunTelemetry(version: version, durationMs: duration, trigger: trigger, scope: scope,
-                                packets: packets)
+        // Not JSONSerialization: there `true` passes as the number 1.
+        guard let notes = try? JSONDecoder().decode(Notes.self, from: Data(notesJSON.utf8)), notes.v == currentVersion,
+              let trigger = SyncTrigger(rawValue: notes.trigger) else { return nil }
+        return SyncRunTelemetry(version: notes.v, durationMs: notes.duration_ms, trigger: trigger, scope: notes.scope,
+                                packets: notes.packets)
+    }
+
+    /// The fields as they are named in the JSON.
+    private struct Notes: Decodable {
+        let v, duration_ms, packets: Int
+        let trigger, scope: String
     }
 }
 

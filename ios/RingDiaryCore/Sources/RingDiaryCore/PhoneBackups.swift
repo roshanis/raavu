@@ -290,7 +290,7 @@ public enum PhoneBackupWording {
 
     // MARK: About
 
-    /// The Ring tab's About sentence about the internet, now that backups may go to iCloud Drive.
+    /// The About sentence in Ring tab > Settings about the internet, now that backups may go to iCloud Drive.
     public static let aboutInternet =
         "It never sends anything over the internet itself. If you keep backups in iCloud Drive, iCloud uploads them, locked, to your Apple account."
 }

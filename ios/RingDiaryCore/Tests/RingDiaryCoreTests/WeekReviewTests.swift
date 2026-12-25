@@ -156,6 +156,35 @@ final class WeekReviewRuleTests: XCTestCase {
         }
     }
 
+    /// What "Sleep times" says of a night cut to under 3 hours (`SleepTimesWording.shortNight`): its length is left out, its
+    /// scores and overnight readings count, and Ask skips it. The report's side: `testDayFromMetricsKeepsOnlyValidNights`.
+    func testAShortNightLosesOnlyItsLength() throws {
+        let days = (0..<7).map { back in
+            day(back) { d in
+                let short = back == 2
+                d.nightMinutes = short ? 90 : 480
+                d.stageMinutes = ["light": short ? 80 : 420]
+                d.sleep = 70
+                d.hrvNight = short ? 88 : 40
+            }
+        }
+        let r = review(days)
+        XCTAssertEqual(r.facts[.asleep]?.weekCount, 6)
+        XCTAssertEqual(r.facts[.asleep]?.week, 420)
+        XCTAssertEqual(r.facts[.sleep]?.weekCount, 7)
+        XCTAssertEqual(r.facts[.hrv]?.weekCount, 7)
+        XCTAssertEqual(r.facts[.hrv]?.week, 47)
+
+        let nights = days.map {
+            AskNight(day: $0.iso, asleepMinutes: $0.stageMinutes["light"], inBedMinutes: $0.nightMinutes, bedtimeMinute: 1380,
+                     wakeMinute: 420, restingHR: 55)
+        }
+        let answer = AskRaavu.facts(for: .sleep(.last7Days), nights: nights, tags: DayTagLog(), today: end, lastNightIn: true,
+                                    locale: Locale(identifier: "en_GB"))
+        XCTAssertTrue(answer.plain.contains("6 nights counted"), answer.plain)
+        XCTAssertTrue(SleepTimesWording.shortNight.hasSuffix("Its scores and overnight readings still count."))
+    }
+
     func testScoreAverageRoundsHalfAwayFromZero() {
         // (70 + 72 + 73 + 75) / 4 = 72.5: half away from zero gives 73, half to even would give 72.
         let r = review(zip(0..., [70, 72, 73, 75]).map { counting(.sleep, $0.0, $0.1) })

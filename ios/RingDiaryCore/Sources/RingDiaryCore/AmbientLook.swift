@@ -79,7 +79,7 @@ public enum AmbientLook {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// The picker and its footnote on the Ring tab.
+    /// The picker and its footnote in Ring tab > Settings.
     public static let pickerTitle = "Look"
     public static let pickerNote = "Ambient adds a faint tint and horizon behind the scores on Today. Plain leaves them out."
 }

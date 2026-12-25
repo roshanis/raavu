@@ -9,6 +9,8 @@ import SwiftUI
 struct RingDiaryApp: App {
     /// Ring tab > Settings > Delete all my data. While a deletion is not finished, nothing below is opened or started.
     @StateObject private var deletion = DeleteAllRun.shared
+    /// Ring tab > Settings > App lock. It reads only its own switch.
+    @ObservedObject private var lock = AppLock.shared
 
     init() {
         ClockText.followPhone()
@@ -21,16 +23,20 @@ struct RingDiaryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if deletion.state.hidesApp {
-                DeleteAllScreen(run: deletion)
-            } else {
-                // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
-                // deletion would take along.
-                AppWithData()
-                    .disabled(deletion.blocksWork)
-                    .accessibilityHidden(deletion.blocksWork)
-                    .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
+            Group {
+                if deletion.state.hidesApp {
+                    DeleteAllScreen(run: deletion)
+                } else {
+                    // While Face ID is asked nothing on the screens can be tapped, so nothing new is added that the
+                    // deletion would take along.
+                    AppWithData()
+                        .disabled(deletion.blocksWork)
+                        .accessibilityHidden(deletion.blocksWork)
+                        .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
+                }
             }
+            .accessibilityHidden(lock.cover != .none)
+            .overlay { if lock.cover != .none { AppLockCover(lock: lock) } }
         }
         .backgroundTask(.appRefresh(RingBackground.refreshTaskID)) {
             guard await !DeleteAllRun.shared.blocksWork else { return }
@@ -44,7 +50,7 @@ struct RingDiaryApp: App {
 struct AppWithData: View {
     @StateObject private var model = SummaryModel()
     @StateObject private var ring = RingSyncModel.shared
-    /// Sending sleep and steps to Apple Health, off until turned on (the Ring tab's "Apple Health" card).
+    /// Sending sleep and steps to Apple Health, off until turned on (Ring tab > Settings > Apple Health).
     @StateObject private var health = HealthExportModel.shared
     @Environment(\.scenePhase) private var scenePhase
     /// The person's pick of units; nil until they pick.
@@ -113,7 +119,10 @@ struct RootView: View {
                     // The first screen has no tabs: a tab asked for by a notification tap is dropped at once,
                     // so it can never switch the tabs when they appear later.
                     .onChange(of: ring.requestedTab, initial: true) { _, requested in
-                        if requested != nil { ring.requestedTab = nil }
+                        if requested != nil {
+                            ring.requestedDreams = false
+                            ring.requestedTab = nil
+                        }
                     }
             }
         }

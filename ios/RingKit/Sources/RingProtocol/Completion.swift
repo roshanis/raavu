@@ -63,9 +63,6 @@ extension RingCommand {
             }
         case .liveStart(let kind): return .liveStream(kind)
         case .liveStop: return .singleReply(id: RingCommandID.liveStop, replyOptional: true)
-        // One reply whose byte 0 is 3B ends it; BB (the error form, §2) fails it. Its layout after the
-        // id is not known.
-        case .gestureRead: return .singleReply(id: RingCommandID.gestureSetting, replyOptional: false)
         }
     }
 }

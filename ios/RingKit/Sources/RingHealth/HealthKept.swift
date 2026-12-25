@@ -105,9 +105,15 @@ public struct HealthKept: Equatable, Sendable {
     }
 
     /// The note at `url` for showing it: nil when there is none, or it makes no sense or can't be read. Changes nothing.
+    /// One that was stopped just before it got its name counts, as in `load`.
     public static func peek(_ url: URL) -> HealthKept? {
-        guard case .note(let kept)? = try? find(url) else { return nil }
-        return kept
+        switch try? find(url) {
+        case .note(let kept)?: return kept
+        case .nothing?:
+            guard case .note(let kept)? = try? find(staging(url)) else { return nil }
+            return kept
+        case .damage?, nil: return nil
+        }
     }
 
     /// Writes the note and has it on the disk before it returns: what comes next may be the deletion of the ledger. A
@@ -160,6 +166,9 @@ public struct HealthKept: Equatable, Sendable {
     /// day in the ledger or the day already noted when one is later (the phone's clock may have been set back since).
     /// Whatever the ledger says or misses, no day is left out. `ledgerPath` is nil when there is no ledger. Throws when a
     /// ledger that may be whole can't be read, or the note is not certain to be on the disk: then the ledger must stay.
+    ///
+    /// `today` is the day the deletion was confirmed, also when it is finished days later: nothing is sent in between, and
+    /// the person was told a date that starts there.
     public static func remember(ledgerPath: String?, note: URL, today: RingDay) throws {
         try remember(ledgerPath: ledgerPath, note: note, today: today, lastDay: HealthLedger.lastDay)
     }

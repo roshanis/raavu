@@ -109,7 +109,8 @@ final class DeleteAllTests: XCTestCase {
 
     func testTheRingFolderGoesWithEveryFileInItAndTheMarkStays() throws {
         for name in ["ring.db", "ring.db-wal", "ring.db-shm", "day-tags.json", "day-tags.json.damaged-2",
-                     "morning-checkins.json", "experiments.json", "health-export.db", "later/new-file"] {
+                     "morning-checkins.json", "experiments.json", "health-export.db", "gesture-test.log",
+                     "later/new-file"] {
             try write("Ring/" + name)
         }
         let mark = mark()
@@ -278,6 +279,8 @@ final class DeleteAllFlowTests: XCTestCase {
         /// The stored switch: while it is on, a working app sends.
         var sending = true
         var log: [String] = []
+        /// What each pass over the phone was told: when the deletion was confirmed.
+        var confirmed: [Date] = []
         init(_ folder: URL) { self.folder = folder }
 
         func has(_ name: String) -> Bool {
@@ -342,7 +345,8 @@ final class DeleteAllFlowTests: XCTestCase {
             working = false
         }
 
-        func erase() async -> [DeleteAllData.Left] {
+        func erase(confirmed: Date) async -> [DeleteAllData.Left] {
+            phone.confirmed.append(confirmed)
             XCTAssertTrue(phone.has(DeleteAllMark.eraseName), "never without the mark")
             phone.log.append("erase")
             await at?("erase")
@@ -393,10 +397,17 @@ final class DeleteAllFlowTests: XCTestCase {
             // A write that slipped through all the same is gone after the second pass.
             phone.data = ["slipped through"]
             phone.log = []
+            // A week later: the pass that finishes it is told the day it was confirmed.
+            let then = Date(timeIntervalSinceNow: -7 * 86_400)
+            try? FileManager.default.setAttributes([.modificationDate: then],
+                                                   ofItemAtPath: phone.folder.appendingPathComponent(DeleteAllMark.eraseName).path)
             let next = App(phone)
             XCTAssertEqual(next.flow.state, .finishing)
             XCTAssertFalse(next.working)
             await next.flow.retry()
+            let told = Array(phone.confirmed.suffix(2))
+            XCTAssertEqual(told[0].timeIntervalSinceNow, 0, accuracy: 60)
+            XCTAssertEqual(told[1].timeIntervalSince(then), 0, accuracy: 1)
             XCTAssertEqual(phone.log, ["erase"], "nothing was open, so nothing is opened to be closed")
             XCTAssertEqual(phone.data, [])
             assertOpen(next)
@@ -582,6 +593,20 @@ final class DeleteAllFlowTests: XCTestCase {
         XCTAssertEqual(phone.data, [])
         XCTAssertEqual(phone.health, ["steps", "sleep"])
         XCTAssertFalse(phone.has(DeleteAllMark.healthName))
+    }
+
+    /// Closed during the Health part, and at the next start the person wants it gone on the phone only: this run never
+    /// opened the data, so there is nothing to close and the app starts like new at once.
+    func test_D8_deletingAfterAStopNeedsNoSecondStart() async {
+        XCTAssertTrue(DeleteAllMark(DeleteAllMark.healthName, in: phone.folder).set())
+        let app = App(phone)
+        XCTAssertEqual(app.flow.state, .healthLeft(.interrupted))
+        await app.flow.deleteOnPhoneOnly()
+        assertOpen(app)
+        XCTAssertEqual(phone.data, [])
+        XCTAssertEqual(phone.log, ["erase"])
+        XCTAssertEqual(phone.confirmed.count, 1)
+        XCTAssertEqual(phone.confirmed[0].timeIntervalSinceNow, 0, accuracy: 60, "confirmed in this run")
     }
 
     /// Stopped right after the Health mark, with the switch still on (or on again, because it never reached the disk).

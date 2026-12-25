@@ -1,5 +1,4 @@
 import Foundation
-import LocalAuthentication
 import RingDiaryCore
 import UIKit
 import UserNotifications
@@ -38,7 +37,7 @@ final class DeleteAllRun: ObservableObject {
     func keepData() { flow.keepData() }
 }
 
-/// Deletes the ring folder (database, tags, check-ins, experiments, Health record), the app's temporary copies, every
+/// Deletes the ring folder (database, tags, check-ins, dreams, experiments, Health record), the app's temporary copies, every
 /// setting, the widget's entry and all notifications. It never touches a folder the person chose, or the keys that
 /// open their backups.
 @MainActor
@@ -56,15 +55,16 @@ final class DeleteAllWorker: DeleteAllWork {
 
     func closeData() async {
         DataGate.shared.set(shut: true)
+        DreamDiaryModel.shared.closeForDeletion()
         await RingSyncModel.shared.closeForDeletion()
     }
 
-    func erase() async -> [DeleteAllData.Left] {
+    func erase(confirmed: Date) async -> [DeleteAllData.Left] {
         DataGate.shared.set(shut: true)
         var left: [DeleteAllData.Left] = []
         // The note comes before the ledger goes: after that nobody knows what stayed in Health.
         left += DeleteAllData.removeRing(RingFolder.path, healthRecord: HealthExportRunner.ledgerFileName) {
-            HealthExportRunner.noteWhatStaysInHealth(ledger: $0)
+            HealthExportRunner.noteWhatStaysInHealth(ledger: $0, confirmed: confirmed)
         }
         if !DeleteAllData.emptyTemporary(FileManager.default.temporaryDirectory, isOurs: TempCopiesOnDisk.isOurs) {
             left.append(.temporaryCopies)
@@ -105,17 +105,7 @@ final class DeleteAllWorker: DeleteAllWork {
     /// Face ID, Touch ID or the passcode. A phone without a passcode has nothing to ask, so there the
     /// confirmation is enough; any other reason it can't ask means no.
     nonisolated func confirmed() async -> Bool {
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            return error?.code == LAError.passcodeNotSet.rawValue
-        }
-        return await withCheckedContinuation { done in
-            context.evaluatePolicy(.deviceOwnerAuthentication,
-                                   localizedReason: DeleteAllWording.unlockReason) { ok, _ in
-                done.resume(returning: ok)
-            }
-        }
+        await DeviceOwner.ask(DeleteAllWording.unlockReason).allowsAction
     }
 
     /// Up to 3 seconds for the app to be active again after the Face ID question.

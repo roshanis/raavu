@@ -29,14 +29,12 @@
 /reference/store.py                           @roshanis
 /reference/ingest.py                          @roshanis
 /scripts/backup_db.sh                   @roshanis
-/reference/note_ai.py                         @roshanis
-/reference/note_prompt.txt                    @roshanis
+/reference/note_facts.py                      @roshanis
 /docs/PRIVACY.md                        @roshanis
 /ios/RingKit/Sources/RingStore/         @roshanis
 /ios/RingKit/Sources/RingHealth/        @roshanis
 /ios/RingKit/Sources/RingIngest/        @roshanis
 /ios/RingKit/Sources/CSQLite/           @roshanis
-/ios/RingDiaryCore/Sources/RingDiaryCore/ClaudeNote.swift   @roshanis
 
 # Signing, entitlements, install scripts and background jobs
 /ios/RingDiary/Config/                  @roshanis

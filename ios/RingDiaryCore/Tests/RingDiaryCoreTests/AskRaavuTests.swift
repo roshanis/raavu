@@ -55,10 +55,10 @@ final class AskRaavuTests: XCTestCase {
         // The counts: 30 nights in, 29 of them before the sync, with the pending sentence.
         let pre = AskRaavu.facts(for: .sleep(.last30Days), nights: nights(), tags: DayTagLog(), today: today,
                                  lastNightIn: false, locale: en)
-        XCTAssertTrue(pre.lines[0].contains("29 nights recorded") && pre.plain.contains(AskRaavu.pendingLine), pre.plain)
+        XCTAssertTrue(pre.lines[0].contains("29 nights counted") && pre.plain.contains(AskRaavu.pendingLine), pre.plain)
         let post = AskRaavu.facts(for: .sleep(.last30Days), nights: nights(), tags: DayTagLog(), today: today,
                                   lastNightIn: true, locale: en)
-        XCTAssertTrue(post.lines[0].contains("30 nights recorded") && !post.plain.contains(AskRaavu.pendingLine),
+        XCTAssertTrue(post.lines[0].contains("30 nights counted") && !post.plain.contains(AskRaavu.pendingLine),
                       post.plain)
     }
 
@@ -71,7 +71,7 @@ final class AskRaavuTests: XCTestCase {
         }
         let f = AskRaavu.facts(for: .sleep(.lastWeek), nights: ns, tags: DayTagLog(), today: today,
                                lastNightIn: true, locale: en)
-        XCTAssertTrue(f.lines[0].contains("7 nights recorded"), f.plain)
+        XCTAssertTrue(f.lines[0].contains("7 nights counted"), f.plain)
         XCTAssertTrue(sp(f.plain).contains("Average time asleep: 6 h 30 m, out of 8 h in bed."), f.plain)
         XCTAssertTrue(sp(f.plain).contains("Average bedtime 23:00. Average wake-up 07:00."), f.plain)
         XCTAssertTrue(sp(f.plain).contains("other 23 nights"), f.plain)
@@ -320,13 +320,13 @@ final class AskRaavuTests: XCTestCase {
     func testFewNightsWaitForSeven() {
         let f = AskRaavu.facts(for: .improveSleep, nights: Array(nights().suffix(3)), tags: DayTagLog(),
                                today: today, lastNightIn: true, locale: en)
-        XCTAssertTrue(sp(f.plain).contains("3 recorded nights"), f.plain)
+        XCTAssertTrue(sp(f.plain).contains("3 nights in the last 30 days count for this."), f.plain)
     }
 
     func testTipsKeepTheWellnessWording() {
         let tips = [AskTips.regularBedtime, AskTips.earlierBedtime, AskTips.weekendWake, AskTips.steady]
             + TagKind.allCases.map(AskTips.tagWeek)
-        // The same parts of words RingKit's AskCheck bans, so a tip can be repeated in a worded answer.
+        // Parts of words about health, causes or danger.
         let banned = ["diagnos", "disease", "disorder", "illness", "sick", "symptom", "medic", "treat", "cure",
                       "therap", "doctor", "clinic", "condition", "dangerous", "harmful", "warning", "worr", "caus",
                       "due to", "leads to", "damag", "unhealthy"]

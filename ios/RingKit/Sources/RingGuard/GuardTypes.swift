@@ -56,17 +56,6 @@ public enum GuardCharacteristic: Sendable, Equatable, CaseIterable {
     }
 }
 
-/// Whether a context may ask the ring about its gesture setting (0x3B). Source of truth: the gesture
-/// design, stage A (reads only). Only RingSync's gesture test run sets anything but `.none`; the sync
-/// engine never does. There is no value that admits a gesture write.
-public enum GestureAccess: Sendable, Equatable {
-    /// Every 0x3B packet is refused, as is every 0x3C packet in every context.
-    case none
-    /// Admits exactly `3B 01 01` with bytes 3 to 14 all 00 (the gesture setting read), in read-only mode
-    /// or higher. Every other 0x3B packet is still refused.
-    case read
-}
-
 /// What the guard needs to know besides the packet.
 public struct GuardContext: Sendable, Equatable {
     /// The mode this build of the app was approved for.
@@ -77,16 +66,12 @@ public struct GuardContext: Sendable, Equatable {
     public var hostNow: WallSecond
     /// True once this sync has pulled the history. The clock set (0x01) is refused before that.
     public var historyPulled: Bool
-    /// Whether the gesture setting read may be sent. `.none` unless the caller says otherwise.
-    public var gesture: GestureAccess
 
-    public init(buildMode: GuardMode, markerMode: GuardMode, hostNow: WallSecond, historyPulled: Bool = false,
-                gesture: GestureAccess = .none) {
+    public init(buildMode: GuardMode, markerMode: GuardMode, hostNow: WallSecond, historyPulled: Bool = false) {
         self.buildMode = buildMode
         self.markerMode = markerMode
         self.hostNow = hostNow
         self.historyPulled = historyPulled
-        self.gesture = gesture
     }
 
     /// `min(buildMode, markerMode)`: the guard never lets through more than either allows.
@@ -102,8 +87,7 @@ public struct GuardRefusal: Error, Equatable, Sendable, CustomStringConvertible 
         case length
         /// Byte 15 is not the sum of bytes 0-14 (low 8 bits).
         case checksum
-        /// A command id that is never sent (0x08 power off, 0xFF factory reset, ...), or the gesture
-        /// setting's prayer counter `3B 02 01 03`.
+        /// A command id that is never sent (0x08 power off, 0xFF factory reset, ...).
         case forbiddenCommand
         /// A command id (or V2 frame) not on the allow-list.
         case notOnAllowList

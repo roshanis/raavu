@@ -44,6 +44,11 @@ public struct DeleteAllMark: Sendable {
         return info.st_mode & S_IFMT == S_IFREG && info.st_size == 0 ? .present : .absent
     }
 
+    /// When the mark was written; setting it again changes nothing about that. Nil when the phone can't say.
+    public var made: Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
     /// Writes the mark and has it on the disk before it returns; false when it is not certain to be there.
     public func set() -> Bool {
         let folder = url.deletingLastPathComponent()
@@ -226,8 +231,9 @@ public protocol DeleteAllWork: AnyObject {
     /// The erase mark is set, and this run of the app had its data open: closes it, and waits until nothing that was
     /// running can write any more.
     func closeData() async
-    /// Deletes everything on the phone, and says what is left.
-    func erase() async -> [DeleteAllData.Left]
+    /// Deletes everything on the phone, and says what is left. `confirmed`: when the person confirmed it, which is
+    /// days ago when an earlier run of the app was stopped before the end.
+    func erase(confirmed: Date) async -> [DeleteAllData.Left]
     /// No deletion after all, or a finished one: the app syncs and plans as always again.
     func resume()
 }
@@ -372,7 +378,6 @@ public final class DeleteAllFlow {
     private func beginErase() async {
         message = nil
         guard marks.set(eraseMark) else { return couldNotStart(eraseMark) }
-        opened = true
         await erase()
     }
 
@@ -389,7 +394,7 @@ public final class DeleteAllFlow {
     private func erase() async {
         state = .erasing
         if opened { await work.closeData() }
-        var left = await work.erase()
+        var left = await work.erase(confirmed: eraseMark.made ?? Date())
         if left.isEmpty, !marks.clear(healthMark) { left = [.mark] }
         if !left.isEmpty {
             state = .failed(left)
@@ -445,7 +450,7 @@ public final class DataGate: @unchecked Sendable {
 
 public enum DeleteAllWording {
     public static let title = "Delete all my data"
-    public static let intro = "This deletes everything Raavu keeps on this iPhone: your ring history and scores, tags, check-ins, experiments, settings, and the numbers on the widget. It can't be undone."
+    public static let intro = "This deletes everything Raavu keeps on this iPhone: your ring history and scores, tags, check-ins, dreams, experiments, settings, and the numbers on the widget. It can't be undone."
     public static let staysHeader = "What this doesn't delete"
     public static let stays = [
         "Your ring's own memory. It holds its last few days, and Raavu reads them again if you set the ring up again.",
@@ -507,7 +512,7 @@ public enum DeleteAllWording {
             if result.failed { why.append("Health didn't remove everything. Keep Raavu open while it tries again.") }
             if result.refusedSleep || result.refusedSteps {
                 let what = result.refusedSleep && result.refusedSteps ? "sleep and steps" : result.refusedSleep ? "sleep" : "steps"
-                why.append("Health doesn't let Raavu remove \(what), so anything it ever sent there is still there. To allow it, open the Health app, your profile, then Apps, Raavu.")
+                why.append("Health doesn't let Raavu remove \(what), so what is left of it stays there. To allow it, open the Health app, your profile, then Apps, Raavu.")
             }
             if result.olderMayRemain { why.append(HealthWording.olderMayRemain) }
             if let none = HealthWording.foundNone(result) {

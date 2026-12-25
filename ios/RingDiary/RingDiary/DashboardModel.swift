@@ -168,7 +168,8 @@ final class DashboardModel: ObservableObject {
             deepMinutes: page.night?.totals["deep"],
             inBedMinutes: page.night.map { Int($0.end.timeIntervalSince($0.start) / 60) },
             recordedAt: String(WallClock.isoMinute(Date()).suffix(5)),
-            build: Self.installedBuild
+            build: Self.installedBuild,
+            correction: page.corrections
         )
         let result = log.record(snap)
         guard result.changed else { return }

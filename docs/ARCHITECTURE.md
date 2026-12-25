@@ -59,8 +59,6 @@ These rules apply to every AI feature in the Raavu iPhone app.
 7. **Show the dashboard without waiting for AI.** Today displays the available data and plain note immediately.
 8. **Protect [human autonomy and psychological well-being](#core-design-principles).** A morning note must never use worry or suspense to get someone to check again.
 
-The iPhone app never runs `reference/note_ai.py`, a Mac reference module that can send phrases to Claude. The unused request builder in `ClaudeNote.swift` is a candidate for removal. Connecting it to an external API would violate these principles.
-
 See [Privacy](PRIVACY.md) for the separate choices you control about backups, Apple Health and sharing.
 
 ## Repository layout
@@ -91,10 +89,9 @@ Generator scripts under `tools/` keep Python and Swift aligned without duplicati
 | `tools/make_schema_golden.py` | Exact SQLite `CREATE TABLE` / index schema parity (`store.py` <-> `RingStore`) |
 | `tools/make_reparse_golden.py` | Offline raw-packet replay parity (`ingest.py` <-> `RingIngest`) |
 | `tools/make_import_golden.py` | Add-only history import and conflict counting (`HistoryImport`) |
-| `tools/make_scores_golden.py` | Daily Sleep / Readiness / Activity scores (`scores.py` <-> `RingScores`) |
+| `tools/make_scores_golden.py` | Daily Sleep / Readiness / Activity scores and the plain morning note (`scores.py`, `note_facts.py` <-> `RingScores`) |
 | `tools/make_drift_golden.py` | Multi-night body-drift early-warning nudge (`body_drift.py` <-> `RingScores`) |
 | `tools/make_promise_golden.py` | 40 random made-up months through the scores and the nudge, with the promises in `docs/PROMISES.md` checked on both sides |
-| `tools/make_note_wording_golden.py` | Plain morning-note sentences (`note_facts.py` <-> `NoteWording`) |
 | `tools/make_dashboard_golden.py` | Dashboard day metrics, trends, and battery overview |
 | `tools/make_e2e_golden.py` | End-to-end raw packet ingest -> SQLite -> scores replay |
 | `tools/make_today_fixture.py` | `today.json` payload contract between Mac and iPhone |

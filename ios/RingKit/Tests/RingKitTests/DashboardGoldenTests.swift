@@ -10,6 +10,7 @@ import RingKit
 import RingScores
 import RingStore
 import RingTime
+@testable import RingTestSupport
 
 final class DashboardGoldenTests: XCTestCase {
     static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")

@@ -7,10 +7,10 @@ public enum SleepBalanceWording {
     /// The window Sleep debt and Regularity read (SleepBalance.windowDays).
     static let window = 7
 
-    /// "the last 7 nights" when all 7 have a record, else "the 4 recorded nights of the last 7": the record's
+    /// "the last 7 nights" when all 7 count, else "the 4 counted nights of the last 7": the record's
     /// gaps are never read as a run of nights.
     static func span(_ nights: Int) -> String {
-        nights >= window ? "the last \(window) nights" : "the \(nights) recorded nights of the last \(window)"
+        nights >= window ? "the last \(window) nights" : "the \(nights) counted nights of the last \(window)"
     }
 
     /// "None", "45 m", "3 h 20 m" (`DashboardWording.shortDuration`); nil while there are too few nights.
@@ -31,7 +31,7 @@ public enum SleepBalanceWording {
             // the record does not show).
             band = nights >= window
                 ? "Time in bed reached your sleep need on each of the last \(window) nights."
-                : "\(nights) of the last \(window) nights were recorded. Time in bed reached your sleep need on all \(nights)."
+                : "\(nights) of the last \(window) nights count. Time in bed reached your sleep need on all \(nights)."
         } else if debt < 120 {
             band = "Low: a little short over " + span(nights) + "."
         } else if debt <= 300 {
@@ -93,7 +93,7 @@ public enum SleepBalanceWording {
 
     // MARK: your own sleep need and the 14-night picture
 
-    /// Where the Ring tab keeps the need the person set, in minutes (0 or missing = Automatic).
+    /// Where Settings keeps the need the person set, in minutes (0 or missing = Automatic).
     public static let ownNeedKey = "sleep.own-need-minutes"
     public static let ownNeedTitle = "Your sleep need"
     public static let automatic = "Automatic"
@@ -128,15 +128,15 @@ public enum SleepBalanceWording {
     /// The picture shows once it has at least this many nights.
     public static let pictureMinNights = 4
 
-    /// One VoiceOver sentence for the picture: "Last 14 nights: 12 recorded, 5 shorter than your sleep need of
+    /// One VoiceOver sentence for the picture: "Last 14 nights: 12 counted, 5 shorter than your sleep need of
     /// 8 h. Shortest 5 h 50 m, longest 8 h 40 m."
     public static func pictureSpoken(_ nights: [Int?], need: Int) -> String {
         let recorded = nights.compactMap { $0 }
         guard let lo = recorded.min(), let hi = recorded.max() else {
-            return "Last \(nights.count) nights: none recorded."
+            return "Last \(nights.count) nights: none counted."
         }
         let short = recorded.filter { $0 < need }.count
-        return "Last \(nights.count) nights: \(recorded.count) recorded, \(short) shorter than your sleep need of "
+        return "Last \(nights.count) nights: \(recorded.count) counted, \(short) shorter than your sleep need of "
             + "\(DashboardWording.shortDuration(need)). Shortest \(DashboardWording.shortDuration(lo)), "
             + "longest \(DashboardWording.shortDuration(hi))."
     }

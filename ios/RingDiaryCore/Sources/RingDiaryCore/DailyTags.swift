@@ -78,6 +78,11 @@ public struct DayTagLog: Equatable, Sendable {
         Set((days[day] ?? []).compactMap(TagKind.init(rawValue:)))
     }
 
+    /// Every day `tag` was tapped for.
+    public func days(with tag: TagKind) -> Set<String> {
+        Set(days.filter { $0.value.contains(tag.rawValue) }.keys)
+    }
+
     /// The ids for `day` that this build does not know, in their order.
     public func unknownIDs(on day: String) -> [String] {
         (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil }

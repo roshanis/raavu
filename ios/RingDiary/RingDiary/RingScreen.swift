@@ -43,19 +43,6 @@ struct RingScreen: View {
                     }
 
                     RingSettingsSection()
-
-#if RING_GESTURE_TEST
-                    Section {
-                        NavigationLink {
-                            GestureTestPage()
-                        } label: {
-                            Label(GestureTestWording.entry, systemImage: "hand.wave")
-                        }
-                    } footer: {
-                        Text(GestureTestWording.entryFooter).foregroundStyle(Ink.secondary)
-                    }
-                    .listRowBackground(Surface.card)
-#endif
                 }
                 .groupedPage()
                 .onScrollGeometryChange(for: Bool.self) { g in

@@ -16,7 +16,8 @@ struct TrendsScreen: View {
     @Environment(\.units) private var unitSystem
     @State var range = 7
     @State var scrolled = false
-
+    @State private var showDreams = false
+    private var showsSampleDreams: Bool { model.isDemo && model.demoScreen == "dream-diary" }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
     /// starts only then). A struct, because a mixed array literal would not be Equatable.
@@ -86,11 +87,17 @@ struct TrendsScreen: View {
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
                         }
+                        // Whatever the last days hold: both are about older nights too. Neither shows a reading.
+                        if ring.syncProblem != .dataFromNewerVersion {
+                            DreamDiaryCard(forced: showsSampleDreams) { showDreams = true }
+                            if ring.phoneHasData && ring.syncProblem != .cannotOpenData || model.isDemo { TreeRingCard() }
+                        }
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl + Space.xl)
                 }
                 .dashPage()
+                .onAppear { if !showsSampleDreams { DreamDiaryModel.shared.load(sample: model.isDemo) } }
                 .onScrollGeometryChange(for: Bool.self) { g in
                     g.contentOffset.y + g.contentInsets.top > 44
                 } action: { _, isScrolled in
@@ -132,6 +139,27 @@ struct TrendsScreen: View {
                     }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
                 }
+            }
+            .onChange(of: ring.requestedDreams, initial: true) { _, requested in
+                guard requested else { return }
+                // Where the diary's card is hidden too: the banner is the only thing to do then.
+                showDreams = ring.syncProblem != .dataFromNewerVersion
+                ring.requestedDreams = false
+            }
+            .navigationDestination(isPresented: $showDreams) {
+                DreamDiaryPage(trends: dash.index?.trends ?? [], sample: model.isDemo)
+            }
+            .task {
+                // Sample mode only: the diary with two made-up dreams, for a screenshot.
+                guard showsSampleDreams else { return }
+                for _ in 0..<30 where dash.index == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let days = dash.index?.trends.suffix(2).map(\.iso), days.count == 2 else { return }
+                DreamDiaryModel.shared.showSample([
+                    Dream(id: "\(days[1])-074100", day: days[1], minute: 461,
+                          text: "A train that ran along the sea. Everyone on board knew the song.", recorded: false),
+                    Dream(id: "\(days[0])-073200", day: days[0], minute: 452, text: "", recorded: true),
+                ])
+                showDreams = true
             }
             .navigationTitle(scrolled ? "Trends" : "")
             .navigationBarTitleDisplayMode(.inline)

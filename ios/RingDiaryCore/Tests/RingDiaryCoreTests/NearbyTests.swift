@@ -7,16 +7,15 @@ import XCTest
 
 final class NearbyPolicyTests: XCTestCase {
     func testMayStartOnlyWhenTheLinkIsFree() {
-        XCTAssertTrue(NearbyPolicy.mayStart(syncRunning: false, choosingRing: false, linkHeld: false, testRunning: false))
-        // Each of the four alone blocks.
-        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: true, choosingRing: false, linkHeld: false, testRunning: false))
-        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: false, choosingRing: true, linkHeld: false, testRunning: false))
-        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: false, choosingRing: false, linkHeld: true, testRunning: false))
-        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: false, choosingRing: false, linkHeld: false, testRunning: true))
+        XCTAssertTrue(NearbyPolicy.mayStart(syncRunning: false, choosingRing: false, linkHeld: false))
+        // Each of the three alone blocks.
+        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: true, choosingRing: false, linkHeld: false))
+        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: false, choosingRing: true, linkHeld: false))
+        XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: false, choosingRing: false, linkHeld: true))
         // And any mix of them.
-        for mask in 1 ..< 16 {
+        for mask in 1 ..< 8 {
             XCTAssertFalse(NearbyPolicy.mayStart(syncRunning: mask & 1 != 0, choosingRing: mask & 2 != 0,
-                                                 linkHeld: mask & 4 != 0, testRunning: mask & 8 != 0), "\(mask)")
+                                                 linkHeld: mask & 4 != 0), "\(mask)")
         }
     }
 

@@ -9,11 +9,15 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Raavu reads your ring's data over Bluetooth to work out your scores on this phone.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Raavu asks for Face ID before it deletes all your data.</string>
+	<string>Raavu asks for Face ID before it deletes, shares or restores your data, and before it opens if you turn on App lock.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Raavu doesn't read anything from Health.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere. A backup of your iPhone includes it.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

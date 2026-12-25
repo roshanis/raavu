@@ -16,6 +16,7 @@ import RingKit
 import RingScores
 import RingStore
 import RingTime
+@testable import RingTestSupport
 
 final class BatteryOverviewGoldenTests: XCTestCase {
     static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -208,6 +209,58 @@ final class BatteryOverviewGoldenTests: XCTestCase {
             let history = try phoneAfterImport(c, backup: dir.appendingPathComponent("ring-\(k).db").path)
             try check(c, history, "imported")
         }
+    }
+
+    /// Codex on PR 226: ring A said 12% in the minute of the change. Whether B answers in that minute or not, A's level
+    /// never shows; B's own does.
+    func testTheMinuteOfTheChangeCountsOnlyWithTheNewRingsReading() throws {
+        let change = try XCTUnwrap(WallMinute(iso: "2026-04-14T10:00")), since = try XCTUnwrap(change.adding(minutes: 1))
+        func start(before: Int?, after: Int?) throws -> (WallMinute, [Double]) {
+            let history = try RingHistory.inMemory()
+            if let before { try history.recordBattery(percent: before, charging: false, at: change, source: "sync") }
+            let held = try history.batteryReadings(at: change)
+            if let after { try history.recordBattery(percent: after, charging: false, at: change, source: "sync") }
+            let start = try history.batteryStart(since, before: held)
+            return (start, try history.batteryOverview(through: change.ringDay, now: since, ringSince: start).levels.map(\.percent))
+        }
+        XCTAssertTrue(try start(before: 12, after: nil) == (since, []))
+        XCTAssertTrue(try start(before: 12, after: 92) == (change, [92]))
+        XCTAssertTrue(try start(before: nil, after: 92) == (change, [92]))
+        XCTAssertTrue(try start(before: nil, after: nil) == (since, []))
+    }
+
+    /// After a change of ring the card starts at the change: no level, estimate, warning or night of the ring before. The
+    /// stored rows stay.
+    func testTheCardStartsAgainWithAnotherRing() throws {
+        let history = try RingHistory.inMemory()
+        func read(_ iso: String, _ percent: Int) throws {
+            try history.recordBattery(percent: percent, charging: false, at: try XCTUnwrap(WallMinute(iso: iso)), source: "sync")
+        }
+        func overview(since: String?) throws -> BatteryOverview {
+            let now = try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00"))
+            return try history.batteryOverview(through: now.ringDay, now: now, ringSince: since.flatMap(WallMinute.init(iso:)))
+        }
+        try history.database.connection.execute("INSERT INTO samples (kind, ts, value) VALUES ('battery', '2026-04-14T07:00', 70)")
+        XCTAssertEqual(try overview(since: nil).levels.map(\.percent), [70])
+        XCTAssertEqual(try overview(since: "2026-04-14T10:00").levels, [], "the older kind of reading")
+
+        for (iso, percent) in [("2026-04-13T22:00", 40), ("2026-04-14T07:30", 30), ("2026-04-14T09:59", 18)] { try read(iso, percent) }
+        XCTAssertTrue(try overview(since: nil).projection.warn)
+        XCTAssertEqual(try overview(since: nil).nights.count, 1)
+        let changed = try overview(since: "2026-04-14T10:00")
+        XCTAssertEqual(changed, BatteryOverview(levels: [], label: BatteryStats.levelLabel(nil), lastPercent: nil,
+                                                projection: BatteryStats.projection([], now: try XCTUnwrap(WallMinute(iso: "2026-04-15T10:00"))),
+                                                drainRates: []))
+
+        for (iso, percent) in [("2026-04-14T10:00", 90), ("2026-04-14T14:00", 86), ("2026-04-14T22:00", 80), ("2026-04-15T07:00", 71)] {
+            try read(iso, percent)
+        }
+        let after = try overview(since: "2026-04-14T10:00")
+        XCTAssertEqual(after.levels.map(\.percent), [90, 86, 80, 71])
+        XCTAssertEqual(after.drainRates.first?.percentPerHour, 1)
+        XCTAssertEqual(after.nights.map(\.startPercent), [80])
+        XCTAssertFalse(after.projection.warn)
+        XCTAssertEqual(try history.batteryReadings().count, 7)
     }
 
     /// The import route for one row, stated by hand: a recovered row to the second without a level.

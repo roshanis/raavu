@@ -43,6 +43,8 @@ struct SettingsPage: View {
 
                 NotificationsSection()
 
+                DreamSection()
+
                 Section {
                     // The units in use, so one row is always picked; written only when the person picks.
                     Picker("Units", selection: Binding(get: { unitSystem.rawValue },
@@ -69,7 +71,8 @@ struct SettingsPage: View {
                     Toggle("Privacy mode", isOn: $privacyMode)
                         .onChange(of: privacyMode) { _, _ in ring.privacyModeChanged() }
                         .settingNote(SettingsLayout.privacyNote)
-                    if privacyMode && ring.widgetMayShowOldScores {
+                    AppLockRow()
+                    if ring.widgetMayShowOldScores {
                         Label(WidgetWrite.oldScoresWarning, systemImage: "exclamationmark.triangle")
                             .font(DashFont.body)
                             .foregroundStyle(Status.fairInk)

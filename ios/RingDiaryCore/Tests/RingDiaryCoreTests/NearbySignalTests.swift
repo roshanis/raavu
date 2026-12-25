@@ -402,9 +402,9 @@ final class NearbyMeterTests: XCTestCase {
 }
 
 final class NearbyRefusalTests: XCTestCase {
-    private func refusal(sample: Bool = false, sync: Bool = false, choosing: Bool = false, test: Bool = false,
+    private func refusal(sample: Bool = false, sync: Bool = false, choosing: Bool = false,
                          left: Int = 10, range: NearbyRange = .inRange) -> String? {
-        NearbyWording.refusal(sampleMode: sample, syncRunning: sync, choosingRing: choosing, testRunning: test,
+        NearbyWording.refusal(sampleMode: sample, syncRunning: sync, choosingRing: choosing,
                               sessionsLeft: left, range: range)
     }
 
@@ -417,7 +417,6 @@ final class NearbyRefusalTests: XCTestCase {
         XCTAssertEqual(refusal(sample: true), "Ring nearby needs your own ring.")
         XCTAssertEqual(refusal(sync: true), "Your ring is syncing. You can start when the sync is done.")
         XCTAssertEqual(refusal(choosing: true), "Your ring is syncing. You can start when the sync is done.")
-        XCTAssertEqual(refusal(test: true), "Your ring is syncing. You can start when the sync is done.")
         XCTAssertEqual(refusal(left: 0),
                        "That's 10 looks today. To save your ring's battery, Ring nearby can look again tomorrow.")
         XCTAssertEqual(refusal(left: -1),
@@ -432,12 +431,11 @@ final class NearbyRefusalTests: XCTestCase {
 
     func testTheOrder() {
         // Sample mode first, whatever else holds.
-        XCTAssertEqual(refusal(sample: true, sync: true, choosing: true, test: true, left: 0, range: .off),
+        XCTAssertEqual(refusal(sample: true, sync: true, choosing: true, left: 0, range: .off),
                        NearbyWording.sampleMode)
-        // Then a sync, the chooser or a test.
+        // Then a sync or the chooser.
         XCTAssertEqual(refusal(sync: true, left: 0, range: .notInRange), NearbyWording.busy)
         XCTAssertEqual(refusal(choosing: true, left: 0, range: .unknown), NearbyWording.busy)
-        XCTAssertEqual(refusal(test: true, left: 0, range: .allowedNot), NearbyWording.busy)
         // Then the day's limit, before the range.
         XCTAssertEqual(refusal(left: 0, range: .notInRange), NearbyWording.dailyLimit)
         // Then the range: everything but in range has its line.

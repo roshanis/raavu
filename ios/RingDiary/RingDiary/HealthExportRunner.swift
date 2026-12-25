@@ -76,9 +76,10 @@ actor HealthExportRunner {
     private static var keptURL: URL { RingFolder.support.appendingPathComponent(keptFileName, isDirectory: false) }
 
     /// Delete all my data, before it deletes the ledger at `ledger` (nil when there is none): notes the day up to which
-    /// a later export leaves Health alone. False when that is not certain to be noted.
-    static func noteWhatStaysInHealth(ledger: String?, now: Date = Date()) -> Bool {
-        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else { return false }
+    /// a later export leaves Health alone. False when that is not certain to be noted. `confirmed`: when the
+    /// person confirmed the deletion.
+    static func noteWhatStaysInHealth(ledger: String?, confirmed: Date) -> Bool {
+        guard let today = WallMinute(instant: confirmed, timeZone: .current)?.ringDay else { return false }
         return (try? HealthKept.remember(ledgerPath: ledger, note: keptURL, today: today)) != nil
     }
 

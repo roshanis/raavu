@@ -7,10 +7,6 @@ import XCTest
 @testable import RingScores
 
 final class RingScoresModuleTests: XCTestCase {
-    func testModuleNamesItsSourceOfTruth() {
-        XCTAssertEqual(RingScoresModule.sourceOfTruth, "scores.py")
-    }
-
     func testSumMatchesPython312() {
         XCTAssertEqual(Py.sum(Array(repeating: 0.1, count: 10)), 1.0)
         XCTAssertEqual(Py.sum([1e16, 1.0, 1.0]), 1.0000000000000002e16)

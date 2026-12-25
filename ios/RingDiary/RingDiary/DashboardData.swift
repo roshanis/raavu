@@ -95,6 +95,12 @@ struct NightBlock: Sendable, Equatable {
     let asleep: Int
 }
 
+/// A night's start and end as stored times.
+struct NightTimes: Sendable, Equatable {
+    let startISO: String
+    let endISO: String
+}
+
 /// One vital: the value, the person's 14-day average, and how they compare, worked out once here (off the main
 /// thread) so the Vitals card and the strip under Today's score rings always say the same thing.
 struct VitalBlock: Identifiable, Sendable, Equatable {
@@ -161,6 +167,12 @@ struct DayPage: Sendable, Equatable {
     /// Sleep debt and regularity over the 7 nights up to this day; set by the store after the page is
     /// built (nil in sample pages and when the read failed).
     var balance: SleepBalance? = nil
+    /// The ring's own times of a night whose times the person corrected; set by the store.
+    var recordedNight: NightTimes? = nil
+    /// Whether a correction is stored for this night, also one that doesn't fit it any more; set by the store.
+    var isCorrected = false
+    /// The corrected sleep times this page's scores were worked out with (`RingHistory.correctionStamp`); set by the store.
+    var corrections: String? = nil
     /// Today's page only: the hourly steps of the 14 days before, for the step pace line; set by the store.
     var stepHistory: [HourlyStepDay]? = nil
     /// The morning note's body rule for this day (`DashboardDay.bodySignals`): no bedtime line then.

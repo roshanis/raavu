@@ -1,4 +1,4 @@
-// RingDiaryCore: the texts of the Ring tab's "Report for your doctor" row and page (docs/IPHONE.md,
+// RingDiaryCore: the texts of Ring tab > Settings > "Report for your doctor" row and page (docs/IPHONE.md,
 // "Report for your doctor"). The report's own texts are in RingKit's RingReport (ReportWording).
 
 public enum DoctorReportWording {
@@ -10,8 +10,8 @@ public enum DoctorReportWording {
 
     public static let pageTitle = "Report for your doctor"
     public static let intro =
-        "Choose how many days to include. The report shows what your ring recorded, with averages, and how "
-        + "each number is made. It is made on this iPhone and goes only where you share it."
+        "Choose how many days to include. The report shows what your ring recorded, with any sleep times "
+        + "you corrected, averages, and how each number is made. It is made on this iPhone and goes only where you share it."
     public static let lengthLabel = "Days in the report"
     public static let nameLabel = "Name on the report (optional)"
     public static let nameFooter = "The name is printed on the report only. Raavu does not keep it."

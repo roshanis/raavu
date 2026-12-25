@@ -27,9 +27,6 @@ public enum RingCommandID {
     public static let liveStart: UInt8 = 0x69
     public static let liveStop: UInt8 = 0x6A
     public static let deviceEvent: UInt8 = 0x73
-    /// The gesture setting (not in docs/PROTOCOL.md; see `RingCommand.gestureRead`). Only its read,
-    /// `3B 01 01`, is ever encoded.
-    public static let gestureSetting: UInt8 = 0x3B
 
     /// Ids RingKit never sends: power off (08) and factory reset (FF) from §8, and the others the
     /// project refuses (C9, CA, 7F, 80, 0F, 04, A1, and 1E, the live keep-alive). No `RingCommand`

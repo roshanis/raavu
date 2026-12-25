@@ -2,21 +2,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore"
 APP = ROOT / "ios" / "RingDiary" / "RingDiary"
-
-
-def test_display_polish_core_exists_and_has_no_em_dash():
-    src = (CORE / "DisplayPolish.swift").read_text(encoding="utf-8")
-    assert "—" not in src
-    for sym in (
-        "public enum UnitSystem",
-        "public enum DisplayPreferences",
-        "public enum UnitFormatting",
-        "public struct ScoreComparison",
-        "public enum SyncStageKind",
-    ):
-        assert sym in src, sym
 
 
 def test_live_sync_stages_and_animations_are_wired():

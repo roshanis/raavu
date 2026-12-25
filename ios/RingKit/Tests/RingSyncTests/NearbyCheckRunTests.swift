@@ -440,7 +440,7 @@ final class NearbyCheckRunTests: XCTestCase {
         let other = makeFake()
         let otherLog = ReadingLog()
         let otherRun = makeRun(other, otherLog)
-        let gate = GestureTestGate()
+        let gate = TestGate()
         let holder = TaskHolder()
         otherLog.onEach = { count in if count == 3 { holder.cancel() } }
         let task = Task {
@@ -545,7 +545,7 @@ final class NearbyCheckRunTests: XCTestCase {
 
     func testASecondRunIsAlreadyRunning() async {
         let link = NearbyStubLink(clock: VirtualClock())
-        let gate = GestureTestGate()
+        let gate = TestGate()
         link.firstConnectWaitsFor = gate
         let log = ReadingLog()
         let run = NearbyCheckRun(link: link, clock: link.clock, sessionLength: .seconds(3), onReading: log.callback)
@@ -571,7 +571,7 @@ final class NearbyCheckRunTests: XCTestCase {
 
     /// Starts a run over a stub that sleeps in real time at `point`, then stops it with `stop` once the
     /// stub is there, and checks it ended at once and let the ring go.
-    func assertPromptCancel(at point: KeyPath<NearbyStubLink, GestureTestGate>, setUp: (NearbyStubLink) -> Void,
+    func assertPromptCancel(at point: KeyPath<NearbyStubLink, TestGate>, setUp: (NearbyStubLink) -> Void,
                             byTask: Bool, file: StaticString = #filePath, line: UInt = #line) async {
         let link = NearbyStubLink(clock: SystemSyncClock())
         setUp(link)
@@ -773,14 +773,14 @@ final class NearbyStubLink: RingSignalReading, @unchecked Sendable {
     /// Set before the run starts.
     var connectSleeps = false
     var readSleeps = false
-    var firstConnectWaitsFor: GestureTestGate?
+    var firstConnectWaitsFor: TestGate?
     var readAnswer: Int? = -60
     /// Thrown by `nextEvent(timeout: .zero)` when set.
     var zeroWaitError: (any Error)?
     /// Marked when a connect, a read or a wait between reads starts.
-    let connecting = GestureTestGate()
-    let reading = GestureTestGate()
-    let waiting = GestureTestGate()
+    let connecting = TestGate()
+    let reading = TestGate()
+    let waiting = TestGate()
 
     init(clock: any SyncClock) {
         self.clock = clock

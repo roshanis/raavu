@@ -48,10 +48,10 @@ def test_every_place_the_app_stores_something_is_covered():
 
 def test_the_pass_covers_files_copies_settings_widget_and_notifications():
     worker = _code(APP / "DeleteAllRun.swift")
-    run = _function(worker, "func erase() async")
+    run = _function(worker, "func erase(confirmed: Date) async")
     # The gate first, then the note of what stays in Health before the ledger goes, and the settings last.
     steps = ["DataGate.shared.set(shut: true)", "DeleteAllData.removeRing(RingFolder.path, healthRecord: HealthExportRunner.ledgerFileName)",
-             "HealthExportRunner.noteWhatStaysInHealth(ledger: $0)", "FileManager.default.temporaryDirectory",
+             "HealthExportRunner.noteWhatStaysInHealth(ledger: $0, confirmed: confirmed)", "FileManager.default.temporaryDirectory",
              "WidgetPublisher.removeForDeletion()", "Self.removeNotifications()",
              "DeleteAllData.removeSettings(domain: domain)", "CFPreferencesAppSynchronize("]
     at = [run.index(step) for step in steps]
@@ -75,11 +75,11 @@ def test_running_plans_are_stopped_and_waited_for_and_none_adds_anything_after()
     ring = _code(APP / "RingSyncModel.swift")
     close = _function(ring, "func closeForDeletion() async")
     running = re.search(r"let running = \[([^\]]*)\]", close)[1]
-    assert running == "startTask, reminderPlan, weekPlan, expiryPlan, driftTask"
+    assert running == "startTask, reminderPlan, weekPlan, dreamPlan, expiryPlan, driftTask"
     assert close.index("task?.cancel()") < close.index("await task?.value")
     # Every notification is added in one of those tasks, right after a look at its cancellation.
     adds = [m.start() for m in re.finditer(r"await center\.add\(", ring)]
-    assert len(adds) == 4 == len(re.findall(r"\bcenter\.add\(|\.add\(request\)", ring))
+    assert len(adds) == 5 == len(re.findall(r"\bcenter\.add\(|\.add\(request\)", ring))
     for at in adds:
         opened = max(ring.rfind(f"{name} = Task {{", 0, at) for name in running.split(", "))
         assert opened > 0 and "Task.isCancelled" in ring[opened:at]
@@ -94,7 +94,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
                    "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac()",
                    "func chooseBackupFolder(", "func backUpNow()", "func weekSettled(", "func markWeekSeen(",
-                   "func restorePhoneBackup(", "func startNearby() async", "func runGestureTest() async"):
+                   "func restorePhoneBackup(", "func startNearby() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
     assert "DeleteAllRun.shared.blocksWork" in _function(health, "func trigger(_ trigger: HealthTrigger)")
@@ -127,8 +127,12 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     for opener in ("func makeFiles()", "func makeDataFiles()"):
         make = _function(report, opener)
         assert make.index("blocksWork") < make.index("Self.writing += 1") < make.index("Task.detached")
-        assert make.index("show(urls") < make.index("Self.writing -= 1")
-    assert "aTestIsRunning" in ring[ring.index("var busyForDeletion"):][:200]
+        # Counted until the files are shown. Without a confirmation nothing was written, so the count ends there.
+        refused, written = make.split("Task.detached")
+        assert written.index("show(urls") < written.index("Self.writing -= 1")
+        assert refused.count("Self.writing -= 1") == 1
+        assert refused.index("await ownerConfirms(") < refused.index("Self.writing -= 1") < refused.index("return\n            }")
+    assert "exclusiveLinkUse" in ring[ring.index("var busyForDeletion"):][:200]
     summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
     for code, opener in ((summary, "func reload("), (summary, "private func apply("), (summary, "func usePickedFolder("),
                          (days, "private func recordRevision(")):
@@ -148,9 +152,15 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
 
 def test_face_id_has_its_text_and_a_failed_question_means_no():
     info = plistlib.loads((IOS / "RingDiary" / "Config" / "Info.plist").read_bytes())
-    assert info["NSFaceIDUsageDescription"] == "Raavu asks for Face ID before it deletes all your data."
+    assert info["NSFaceIDUsageDescription"] == (
+        "Raavu asks for Face ID before it deletes, shares or restores your data, and before it opens if you turn on "
+        "App lock.")
     asked = _function(_code(APP / "DeleteAllRun.swift"), "nonisolated func confirmed() async -> Bool")
-    assert "return error?.code == LAError.passcodeNotSet.rawValue" in asked
+    assert "await DeviceOwner.ask(DeleteAllWording.unlockReason).allowsAction" in asked
+    # Only a phone without a passcode may go on without an answer (OwnerAnswer.allowsAction, AppLockTests).
+    owner = _function(_code(APP / "AppLock.swift"), "enum DeviceOwner")
+    assert "return error?.code == LAError.passcodeNotSet.rawValue ? .noPasscode : .refused" in owner
+    assert "ok ? .confirmed : .refused" in owner
 
 
 def test_the_page_says_what_happens_with_health():

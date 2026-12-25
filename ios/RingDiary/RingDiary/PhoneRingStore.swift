@@ -67,9 +67,56 @@ actor PhoneRingStore {
     /// Last week's summary, worked out once per week end and generation (nil: no day of the 35 had data).
     private var weekCache: (end: RingDay, generation: Int, review: WeekReview?)?
 
-    private init(history: RingHistory, reader: RingHistory? = nil) {
+    private init(history: RingHistory, reader: RingHistory? = nil, sleepTimes file: URL? = nil) {
         self.history = history
         self.reader = reader
+        sleepTimesFile = file
+        guard let file else { return }
+        do {
+            let times = try SleepTimes.read(file)
+            history.sleepTimes = times
+            reader?.sleepTimes = times
+        } catch {
+            sleepTimesProblem = error as? SleepTimes.FileError ?? .notReadable
+        }
+    }
+
+    // MARK: corrected sleep times
+
+    /// Where the corrected sleep times are kept; nil in sample mode, where they last until the app closes.
+    private var sleepTimesFile: URL?
+    /// Why the file could not be read; the ring's own times show then. A damaged one is kept beside the next file, one that
+    /// can't be opened now is left alone and nothing is saved.
+    private var sleepTimesProblem: SleepTimes.FileError?
+
+    private func setSleepTimes(_ times: SleepTimes) {
+        history.sleepTimes = times
+        reader?.sleepTimes = times
+    }
+
+    /// The times to choose from for the night that ended on `iso`, and the ones it has now.
+    func sleepTimeChoices(_ iso: String) throws -> SleepTimeChoices? {
+        guard !syncing else { throw StoreError.busy }
+        guard let day = RingDay(iso: iso), var choices = try history.sleepTimeChoices(for: day) else { return nil }
+        choices.earlierLost = sleepTimesProblem != nil
+        return choices
+    }
+
+    /// Keeps the corrected times of one night (nil for the ring's own), on the disk first. The ring's rows don't change.
+    func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
+        guard !syncing else { throw StoreError.busy }
+        guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
+        // A sync may have brought another night since the sheet was opened.
+        if let correction, try history.recordedNight(for: day).map(correction.isInside) != true { throw StoreError.busy }
+        var times = history.sleepTimes
+        times[day] = correction
+        guard times != history.sleepTimes else { return }
+        var damaged: Data?
+        if case .damaged(let bytes) = sleepTimesProblem { damaged = bytes }
+        if let sleepTimesFile { try times.write(to: sleepTimesFile, keeping: damaged) }
+        sleepTimesProblem = nil
+        setSleepTimes(times)
+        dataChanged()
     }
 
     /// Where the four reads that work during a sync read: `history` when no sync runs, as every other
@@ -106,7 +153,7 @@ actor PhoneRingStore {
                 reader = nil  // any other reader failure: the history works as before, without a reader
             }
         }
-        return PhoneRingStore(history: history, reader: reader)
+        return PhoneRingStore(history: history, reader: reader, sleepTimes: try RingFolder.file(SleepTimes.fileName))
     }
 
 #if DEBUG && targetEnvironment(simulator)
@@ -152,6 +199,17 @@ actor PhoneRingStore {
         defer { dataChanged() }
         let pin = UserDefaultsPinStore().load()
         let clockBefore = PhoneRingStore.clockMemory(for: pin)
+        // A sync in the minute of a change of ring: what the ring before left in that minute.
+        let batteryStart = PhoneRingStore.batterySince
+        let changeMinute = batteryStart?.adding(minutes: -1)
+        let batteryBefore = changeMinute == PhoneRingStore.wallNow().minute
+            ? changeMinute.flatMap { try? history.batteryReadings(at: $0) } : nil
+        defer {
+            if let batteryStart, let batteryBefore, PhoneRingStore.batterySince == batteryStart,
+               let start = try? history.batteryStart(batteryStart, before: batteryBefore) {
+                UserDefaults.standard.set(start.iso, forKey: PhoneRingStore.batterySinceKey)
+            }
+        }
         let engine = SyncEngine(link: link, history: history, buildMode: PhoneRingStore.buildMode,
                                 settingsWrites: profile != nil,
                                 markerMode: { PhoneRingStore.markerMode() },
@@ -205,6 +263,7 @@ actor PhoneRingStore {
     }
 
     /// UserDefaults keys of the last clock set: its local day and the phone's UTC offset then.
+    static let batterySinceKey = "ringsync.battery-since"
     static let clockDayKey = "ringsync.clock-set-day"
     static let clockOffsetKey = "ringsync.clock-set-offset"
 
@@ -278,6 +337,19 @@ actor PhoneRingStore {
     /// past readings, stay.
     static func forgetRingZone() { RingZoneBinding.save(open: true, for: nil) }
 
+    /// When another ring was chosen (or this one forgotten), as the phone's wall clock said it. The battery card starts there:
+    /// the readings before are another ring's. Nil on a phone that has had one ring, and in sample mode.
+    static var batterySince: WallMinute? {
+        guard RingSyncModel.demoFile == nil else { return nil }
+        return UserDefaults.standard.string(forKey: batterySinceKey).flatMap(WallMinute.init(iso:))
+    }
+
+    /// The card starts with the minute after this one (`RingHistory.batteryStart`).
+    static func restartBattery() {
+        let minute = wallNow().minute
+        UserDefaults.standard.set((minute.adding(minutes: 1) ?? minute).iso, forKey: batterySinceKey)
+    }
+
     /// Whether a full sync now should set the ring's clock.
     static func clockDue(now: Date) -> Bool {
         let zone = TimeZone.current
@@ -301,10 +373,10 @@ actor PhoneRingStore {
         return try storedNight(for: today, in: store)
     }
 
-    /// The night stored for `today` and when it ended: the one the screens show (the longest that ended
-    /// on that day), or `.missing` when none is stored.
+    /// The night stored for `today` and when it ended: the longest that ended on that day, or `.missing` when none is
+    /// stored. As the ring recorded it, whatever the person corrected: it decides what the next sync asks the ring for.
     private func storedNight(for today: RingDay, in store: RingHistory) throws -> NightOnPhone {
-        let end = try store.sleepRecord(for: today).flatMap { PhoneRingStore.date($0.end) }
+        let end = try store.recordedNight(for: today).flatMap { PhoneRingStore.date($0.end) }
         return end.map { NightOnPhone.ended($0) } ?? .missing
     }
 
@@ -500,7 +572,7 @@ actor PhoneRingStore {
             days = try store.dashboardDays(through: today)
             if !syncing { dashboardCache = (today, generation, days) }
         }
-        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute))
+        let battery = BatteryPage(try store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince))
         return DashboardIndex(today: today.iso, days: days.map(\.date.iso), trends: days.map(TrendDay.init),
                               battery: battery)
     }
@@ -526,6 +598,16 @@ actor PhoneRingStore {
         return review
     }
 
+    /// The nights of the `count` calendar days up to `end`, for the Tree Ring picture (`TreeRing`), without its travel
+    /// tags. Read-only; nothing is kept. Refused (`busy`) while a sync runs. The page asks for a month at a time.
+    func treeNights(through end: RingDay, count: Int) throws -> [TreeNight] {
+        guard !syncing else { throw StoreError.busy }
+        return try history.dashboardDays(through: end, count: count).map {
+            let day = TrendDay($0)
+            return TreeNight(iso: day.iso, asleep: day.asleepMinutes, readiness: day.readiness)
+        }
+    }
+
     /// Everything the cards show for one day (scores, last night, vitals, activity and the series
     /// through the day). Kept until the next sync or import. A page already worked out is served even
     /// while a sync runs: it is a plain value that touches no history, and the sync's end empties the
@@ -546,6 +628,12 @@ actor PhoneRingStore {
         let entry = try cachedEntry ?? store.dashboardDay(for: day)
         var page = DayPage(entry, intraday: try store.intraday(for: day))
         page.balance = try? store.sleepBalance(for: day, ownNeed: own)
+        page.corrections = store.correctionStamp(for: day)
+        page.isCorrected = store.sleepTimes[day] != nil
+        if page.isCorrected, let ring = try store.recordedNight(for: day), let night = page.night,
+           ring.start.iso != night.startISO || ring.end.iso != night.endISO {
+            page.recordedNight = NightTimes(startISO: ring.start.iso, endISO: ring.end.iso)
+        }
         if day == PhoneRingStore.wallNow().minute.ringDay, page.hourly != nil {
             // Today's step pace is worked out on the card, through the last whole hour before the
             // steps were read (`ActivityCard.stepPace`); the store gives it the 14 days before.

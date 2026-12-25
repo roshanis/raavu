@@ -720,6 +720,33 @@ final class HealthExporterTests: XCTestCase {
         XCTAssertEqual(try noted().through?.iso, "2026-12-05")
     }
 
+    /// Stopped before the note got its name: the card already shows the date the next export goes by.
+    func test_D8_theCardShowsANoteThatWaitsForItsName() throws {
+        try remember(ledger: false)
+        try FileManager.default.moveItem(at: note, to: note.appendingPathExtension("new"))
+        XCTAssertEqual(HealthKept.peek(note)?.through?.iso, "2026-11-21")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path), "looking changes nothing")
+        XCTAssertEqual(try noted().through?.iso, "2026-11-21")
+    }
+
+    /// Confirmed on the 19th and finished a week later: both passes are told the 19th, so the date the person was told
+    /// stays. Also when the first pass was stopped before it noted anything, and only an older date is there (Codex).
+    func test_D8_finishingADeletionLaterKeepsItsDate() throws {
+        for older in [nil, "2026-11-07", "2026-11-09", HealthKept.beforeAll.iso] {
+            for ledger in [false, true] {
+                try? FileManager.default.removeItem(at: note)
+                try older.flatMap(RingDay.init(iso:)).map { try HealthKept(through: $0).write(note) }
+                try remember(ledger: ledger)
+                XCTAssertEqual(try noted().through?.iso, "2026-11-21", "\(older ?? "no note") \(ledger)")
+                try remember(ledger: false)
+                XCTAssertEqual(try noted().through?.iso, "2026-11-21")
+            }
+        }
+        // A deletion confirmed later notes its own date.
+        try remember(ledger: false, today: try XCTUnwrap(E.d19.adding(days: 7)))
+        XCTAssertEqual(try noted().through?.iso, "2026-11-28")
+    }
+
     /// A ledger that is damaged, empty, without its table, a folder or a link changes nothing about the day, and is not
     /// changed itself.
     func test_D8_noLedgerShortensWhatIsLeftAlone() throws {

@@ -3,6 +3,8 @@
 // and settings replies, §6 history replies, §7 V2 payloads, §8 unsolicited packets). Every reply is
 // made of synthetic values and checked with RingProtocol's own `RingPacket(validating:)` and
 // `BigDataFrame(validating:)` before it is handed out.
+// Debug builds only: tests and the pretend rings use it, and the app on TestFlight has none of it.
+#if DEBUG
 import Foundation
 import RingGuard
 import RingProtocol
@@ -172,13 +174,6 @@ public enum SyntheticRing {
 
     /// An error reply (§2): the request id with the high bit set.
     public static func errorReply(_ id: UInt8) -> [UInt8] { packet(id | 0x80, []) }
-
-    /// A reply to the gesture setting read in the shape the gesture design expects: `3B 01 01`, then a
-    /// mode byte and a strength byte, then 00. That layout is a guess (not in docs/PROTOCOL.md, not
-    /// yet seen from this ring); the values here are made up.
-    public static func gestureSetting(mode: UInt8, strength: UInt8) -> [UInt8] {
-        packet(RingCommandID.gestureSetting, [0x01, 0x01, mode, strength])
-    }
 }
 
 /// One scripted answer to a signal read (`FakeRing.readSignal`). All values are made up.
@@ -816,8 +811,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
             return SyntheticRing.chunks(frame).map { .bigData($0) }
         case .liveStart, .liveStop:
             return []
-        case .gestureRead:
-            return [.uart(SyntheticRing.gestureSetting(mode: 0x00, strength: 0x04))]
         }
     }
 }
+#endif

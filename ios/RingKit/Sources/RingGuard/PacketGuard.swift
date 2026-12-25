@@ -1,8 +1,6 @@
 // RingGuard: the verdict on one packet. The checks of ring_guard.py's `_verdict` in the same order,
 // then the tightened exact payload shapes, the mode and the context (history pulled, host clock).
 // Source of truth: ring_guard.py and the iPhone plan's "The guard"; packet layouts from docs/PROTOCOL.md.
-// One addition ring_guard.py does not have: the gesture setting read `3B 01 01`, admitted only in a context
-// with `GestureAccess.read` (the gesture design, stage A). Without it, 0x3B is refused as before.
 // The guard golden (Tests/RingGuardTests/Golden/guard-python.json) checks that every packet Python
 // refuses is refused here too.
 import Foundation
@@ -25,13 +23,9 @@ public enum PacketGuard {
     public static let activityHistory: UInt8 = 0x43
     public static let liveStart: UInt8 = 0x69
     public static let liveStop: UInt8 = 0x6A
-    /// The gesture setting (not in docs/PROTOCOL.md; the gesture design). Not on the allow-list: only
-    /// its read, in a context with `GestureAccess.read`, passes (`gestureRefusal`).
-    public static let gestureSetting: UInt8 = 0x3B
 
     /// The UART command ids that may ever be written, each still subject to the shape, mode and context
-    /// checks. Every other id is refused, except the gesture setting read `3B 01 01`, which only a context
-    /// with `GestureAccess.read` admits.
+    /// checks. Every other id is refused in every context.
     public static let allowedCommands: Set<UInt8> = [
         setTime, battery, hrLog, hrSetting, spo2Setting, stressSetting, stressHistory, hrvSetting,
         hrvHistory, temperatureSetting, activityHistory, liveStart, liveStop,
@@ -119,7 +113,6 @@ public enum PacketGuard {
         if let why = forbiddenCommands[cmd] {
             return GuardRefusal(.forbiddenCommand, "command 0x\(hex(cmd)) (\(why)) is forbidden")
         }
-        if cmd == gestureSetting { return gestureRefusal(p, context: context) }
         guard allowedCommands.contains(cmd) else {
             return GuardRefusal(.notOnAllowList, "command 0x\(hex(cmd)) is not on the allow-list")
         }
@@ -133,26 +126,6 @@ public enum PacketGuard {
         if let refusal = shapeRefusal(cmd, p) { return refusal }
         if let refusal = modeRefusal(cmd, p, mode: context.effectiveMode) { return refusal }
         return contextRefusal(cmd, p, context: context)
-    }
-
-    /// The gesture setting (0x3B). `3B 02 01 03` selects the prayer counter and is refused in every
-    /// context with its own reason. Without `GestureAccess.read` every other 0x3B packet is refused as
-    /// not on the allow-list, as before. With it, only `3B 01 01` followed by 00 to byte 14 passes, and
-    /// only in read-only mode or higher (probe refuses it).
-    static func gestureRefusal(_ p: [UInt8], context: GuardContext) -> GuardRefusal? {
-        if p[1] == opWrite && p[2] == 0x01 && p[3] == 0x03 {
-            return GuardRefusal(.forbiddenCommand, "gesture setting 3b 02 01 03 (prayer counter) is never sent")
-        }
-        guard context.gesture == .read else {
-            return GuardRefusal(.notOnAllowList, "command 0x\(hex(gestureSetting)) is not on the allow-list")
-        }
-        guard p[1] == opRead, p[2] == 0x01, zero(p, from: 3) else {
-            return shape(gestureSetting, "only the gesture setting read 3b 01 01 may be sent")
-        }
-        guard context.effectiveMode >= .readOnly else {
-            return GuardRefusal(.mode, "command 0x\(hex(gestureSetting)) is not allowed in \(context.effectiveMode) mode")
-        }
-        return nil
     }
 
     /// The sum of bytes 0-14, low 8 bits (docs/PROTOCOL.md §2).

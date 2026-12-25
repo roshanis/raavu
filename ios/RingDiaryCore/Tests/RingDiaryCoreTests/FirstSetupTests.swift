@@ -112,13 +112,30 @@ final class FirstSetupTests: XCTestCase {
         }
     }
 
-    /// Choose my ring is not on setup's screens, so a problem that names it says the way there.
+    /// After a tap on the wrong ring: the list shows again while the search runs and after it, and goes once a ring answers.
+    func testASavedRingCanBeChosenAgain() {
+        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: false, finding: false, searched: false))
+        XCTAssertFalse(FirstSetup.isChoosing(ringSaved: true, finding: false, searched: false))
+        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: true, finding: true, searched: false))
+        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: true, finding: false, searched: true))
+        // The saved ring stays until then, so Continue does too.
+        XCTAssertEqual(FirstSetup.action(ringSaved: true, searched: true), .goOn)
+    }
+
+    /// Choose my ring is on the Ring tab, so a problem that names it says what to tap here, or the way there.
     func testAProblemThatNeedsTheRingTabSaysHowToGetThere() throws {
         for problem in [SyncProblem.anotherRingPaired, .ringNotRecognised] {
             let usual = try XCTUnwrap(RingWording.text(for: problem))
-            XCTAssertEqual(FirstSetup.problemText(problem, step: .ring),
-                           usual + " To get there from here, tap Continue, then Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
+            // On the setup screen only its own button is named, once.
+            let here = try XCTUnwrap(FirstSetup.problemText(problem, step: .ring))
+            XCTAssertTrue(here.contains(", tap Choose another ring and ") || here.contains(", then tap Choose another ring and "), here)
+            for word in ["Choose my ring", "Ring tab"] { XCTAssertFalse(here.contains(word), here) }
+            XCTAssertEqual(here.prefix(100), usual.prefix(100))
             XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " To get there from here, tap Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
+        }
+        // Somebody else's ring may have been read already: its readings don't go by themselves.
+        for words in ["stays on this iPhone and counts as yours", "someone else's", "Ring tab > Settings > Delete all my data"] {
+            XCTAssertTrue(FirstSetup.chooseAnotherNote.contains(words), words)
         }
         // An answer is missing, but not necessarily one with history.
         let partial = try XCTUnwrap(FirstSetup.problemText(.partial, step: .next))

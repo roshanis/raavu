@@ -35,10 +35,7 @@ final class PromiseGuardTests: XCTestCase {
         var out: [GuardContext] = []
         for mode in GuardMode.allCases {
             for pulled in [false, true] {
-                for gesture in [GestureAccess.none, .read] {
-                    out.append(GuardContext(buildMode: mode, markerMode: mode, hostNow: testNow,
-                                            historyPulled: pulled, gesture: gesture))
-                }
+                out.append(GuardContext(buildMode: mode, markerMode: mode, hostNow: testNow, historyPulled: pulled))
             }
         }
         return out
@@ -94,13 +91,7 @@ final class PromiseGuardTests: XCTestCase {
             let context = rng.pick(contexts)
             if PacketGuard.verdict(p, on: .uartWrite, context: context).refusal == nil {
                 passed.insert(cmd)
-                // The one exception: the gesture setting read 3B 01 01, only where a context admits it.
-                if cmd == 0x3B {
-                    XCTAssertEqual(context.gesture, .read)
-                    XCTAssertEqual(Array(p[0..<3]), [0x3B, 0x01, 0x01])
-                } else {
-                    XCTAssertTrue(allowed.contains(cmd), String(format: "0x%02x passed", cmd))
-                }
+                XCTAssertTrue(allowed.contains(cmd), String(format: "0x%02x passed", cmd))
             }
         }
         XCTAssertFalse(passed.isEmpty, "no random packet ever passed")
@@ -119,6 +110,51 @@ final class PromiseGuardTests: XCTestCase {
         for frame in v2Allowed { XCTAssertNil(PacketGuard.verdict(frame, on: .v2Write, context: full).refusal) }
         let other = "00002A19-0000-1000-8000-00805F9B34FB"   // a standard characteristic, not the ring's write
         XCTAssertNotNil(PacketGuard.verdict(packet(0x03), characteristic: other, context: full).refusal)
+    }
+
+    /// 3B is the setting other apps use for ring gestures. A test build once read it (`3B 01 01`); nothing sends
+    /// it now, in any shape: the read, every write, the prayer counter `3B 02 01 03`, and any byte after them.
+    /// The same goes for 3C, for the event ids 02 and 1D, and for A1, which is forbidden by name.
+    func test_R1_noGestureOrEventCommandPassesInAnyContext() {
+        let golden = try? GuardGolden.load()
+        XCTAssertNotNil(golden)
+        var payloads: [[UInt8]] = [[], [0x01], [0x02], [0x03], [0x04], [0x05], [0x06], [UInt8](repeating: 0xFF, count: 14)]
+        for b1 in 0...255 {
+            for b2: UInt8 in [0x00, 0x01, 0x02, 0x03, 0x05, 0x07, 0xFF] { payloads.append([UInt8(b1), b2]) }
+        }
+        for mode: UInt8 in 0...10 {
+            for strength: UInt8 in [0x00, 0x01, 0x05, 0x0A] { payloads.append([0x02, 0x01, mode, strength]) }
+        }
+        for offset in 3...14 {
+            for value: UInt8 in [0x01, 0x05, 0xFF] {
+                var payload = [UInt8](repeating: 0, count: 14)
+                payload[0] = 0x01
+                payload[1] = 0x01
+                payload[offset - 1] = value
+                payloads.append(payload)
+            }
+        }
+        for tail: [UInt8] in [[0x01], [0x0A, 0x00, 0x01], [0xFF]] { payloads.append([0x02, 0x01, 0x03] + tail) }
+        XCTAssertTrue(payloads.contains([0x01, 0x01]))
+        for context in everyContext() {
+            for payload in payloads {
+                for cmd: UInt8 in [0x3B, 0x3C, 0x02, 0x1D] {
+                    XCTAssertEqual(PacketGuard.verdict(packet(cmd, payload), on: .uartWrite, context: context).refusal?.kind,
+                                   .notOnAllowList, "\(PacketGuard.hex(cmd)) \(payload) \(context)")
+                }
+                XCTAssertEqual(PacketGuard.verdict(packet(0xA1, payload), on: .uartWrite, context: context).refusal?.kind,
+                               .forbiddenCommand)
+            }
+        }
+        // The Mac's guard refuses every one it was asked about too, the read and three writes among them.
+        let rows = (golden?.cases ?? []).filter { $0.channel == "uart" && $0.hex.count == 32 }
+        for shape: [UInt8] in [[0x01, 0x01], [0x02, 0x01, 0x01, 0x05], [0x02, 0x01, 0x00, 0x05], [0x02, 0x01, 0x03, 0x05]] {
+            let key = packet(0x3B, shape).map { PacketGuard.hex($0) }.joined()
+            XCTAssertTrue(rows.contains { $0.hex == key }, "golden lacks \(key)")
+        }
+        for row in rows where row.hex.hasPrefix("3b") || row.hex.hasPrefix("3c") {
+            XCTAssertGreaterThanOrEqual(row.reason, 0, row.hex)
+        }
     }
 
     func test_R2_theClockIsNeverSetBeforeTheHistoryIsRead() {

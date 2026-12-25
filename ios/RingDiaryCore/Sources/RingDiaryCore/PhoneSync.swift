@@ -342,7 +342,7 @@ public struct AutoSyncPolicy: Sendable {
 
     /// The wake time when the person has not chosen one: 07:30.
     public static let defaultWakeMinute = 7 * 60 + 30
-    /// The wake times the Ring tab offers: every 15 minutes from 05:00 to 10:00.
+    /// The wake times Ring tab > Settings offers: every 15 minutes from 05:00 to 10:00.
     public static let wakeChoices: [Int] = Array(stride(from: 5 * 60, through: 10 * 60, by: 15))
 
     /// The policy for a person who wakes at `wakeMinute` (minutes after midnight). The reminder comes an
@@ -766,10 +766,18 @@ extension RingWording {
     /// Shown when another ring is paired to this phone and the chosen ring was not reached. The only sync
     /// problem line that mentions Forget: the ring the person chose, paired to this phone, is normal. It
     /// never tells the person to pick the paired ring: that ring may be someone else's.
-    public static let anotherRingPaired =
-        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, tap Choose my ring and choose it again."
-    public static let ringNotRecognised =
-        "Raavu saw a ring that looks like yours, but this iPhone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then open the Ring tab, tap Choose my ring again and pick yours."
+    public static let anotherRingPaired = anotherRingPaired(then: "tap Choose my ring and choose it again.")
+    public static let ringNotRecognised = ringNotRecognised(then: "open the Ring tab, tap Choose my ring again and pick yours.")
+
+    /// Both end with where to choose a ring: the Ring tab, or the first setup's own button (`FirstSetup.problemText`).
+    static func anotherRingPaired(then choose: String) -> String {
+        "Another ring is paired to this iPhone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open iPhone Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. If it is the ring you wear, \(choose)"
+    }
+
+    static func ringNotRecognised(then choose: String) -> String {
+        "Raavu saw a ring that looks like yours, but this iPhone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then \(choose)"
+    }
+
     /// After "Apply logging settings to ring", when the ring's settings did not come back. Nil when the ring
     /// was not reached: the sync problem's own line is on the same card and says what to do, and a second
     /// line would give other advice.

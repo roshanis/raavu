@@ -97,8 +97,9 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
     /// "COLMI Ring 2". Being listed connects nothing: the person taps, and the services are checked first.
     public static func canBeListed(name: String?) -> Bool {
         if looksLikeRing(name: name) { return true }
-        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        return name == "COLMI Ring" || ["COLMI Ring ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
+        // The brand in any letter case, as `FirstSetup.modelNote` reads it.
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else { return false }
+        return name == "COLMI RING" || ["COLMI RING ", "COLMI R0", "COLMI R1"].contains { name.hasPrefix($0) }
     }
 
     /// A name iOS gives as blank is no name: what the ring advertised then counts.

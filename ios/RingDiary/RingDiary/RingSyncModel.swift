@@ -147,6 +147,9 @@ final class RingSyncModel: ObservableObject {
     /// The Monday notification of the weekly summary is on (Ring tab > Settings > Notifications > Weekly summary). Off until
     /// the person turns it on.
     @Published private(set) var weekReminderOn: Bool
+    /// The dream diary's morning notification, and whether iOS said no when it was last turned on.
+    @Published private(set) var dreamNoticeOn: Bool
+    @Published private(set) var dreamNoticeRefused = false
     /// The early-warning notice's switch (`DriftNotice`), off unless turned on.
     @Published private(set) var driftNoticeOn: Bool
     /// The early-warning notice being handed to iOS, if any.
@@ -156,7 +159,9 @@ final class RingSyncModel: ObservableObject {
     /// The tab a tap on a notification asked for (`NotificationRouter`). The tabs or the first screen,
     /// whichever shows, set it back to nil at once.
     @Published var requestedTab: AppTab? = nil
-    /// The person's wake time, minutes after midnight (Ring tab). Automatic syncs wait for it; the
+    /// A tap on the dream diary's notification: Trends opens the diary and clears it.
+    @Published var requestedDreams = false
+    /// The person's wake time, minutes after midnight (Ring tab > Settings). Automatic syncs wait for it; the
     /// morning reminder comes an hour later.
     @Published private(set) var wakeMinute: Int
     /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic.
@@ -217,6 +222,7 @@ final class RingSyncModel: ObservableObject {
     /// Serialized notification plans; each waits for the previous one so stale plans never overwrite newer state.
     private var reminderPlan: Task<Void, Never>?
     private var weekPlan: Task<Void, Never>?
+    private var dreamPlan: Task<Void, Never>?
     private var expiryPlan: Task<Void, Never>?
     private var driftTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -298,6 +304,7 @@ final class RingSyncModel: ObservableObject {
         RetiredSettings.removeAll(from: defaults)
         remindersOn = defaults.bool(forKey: Key.reminders)
         weekReminderOn = defaults.bool(forKey: Key.weekReminder)
+        dreamNoticeOn = defaults.bool(forKey: DreamDiary.noticeKey)
         driftNoticeOn = defaults.bool(forKey: Key.driftNotice)
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
@@ -445,7 +452,7 @@ final class RingSyncModel: ObservableObject {
     /// The app has sampled the phone clock on activation or on a later locale notification.
     func refreshWidgetClock(foreground: Bool) {
         guard !DeleteAllRun.shared.blocksWork, !isDemo else { return }
-        let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
+        let hidden = Self.widgetHidesReadings
         let change = widgetClock.now(ClockText.style, hidden: hidden)
         WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }
         if change.changed { objectWillChange.send() }
@@ -550,6 +557,20 @@ final class RingSyncModel: ObservableObject {
         phoneDataVersion += 1
     }
 
+    /// The times the "Correct the sleep times" sheet offers for a day; nil without a night, or while a sync runs.
+    func sleepTimeChoices(_ day: String) async -> SleepTimeChoices? {
+        guard let store else { return nil }
+        return try? await store.sleepTimeChoices(day)
+    }
+
+    /// Keeps the corrected times of a night (nil for the ring's own) and has the pages read again. False when it couldn't
+    /// be kept: nothing changed then.
+    func correctSleep(_ day: String, to correction: SleepCorrection?) async -> Bool {
+        guard let store, (try? await store.correctSleep(day, to: correction)) != nil else { return false }
+        await refreshPhoneSummary()   // the widget and the pages, as after a sync
+        return true
+    }
+
     // MARK: choosing the ring
 
     /// Choose my ring: never while a sync runs (its scan would take over the sync's search for the ring).
@@ -557,9 +578,6 @@ final class RingSyncModel: ObservableObject {
     func findRing() {
         guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
         guard !DeleteAllRun.shared.blocksWork else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
         let link = makeLink()
         armTimer?.cancel()
         link.cancelPendingConnect()
@@ -599,9 +617,6 @@ final class RingSyncModel: ObservableObject {
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
         guard !DeleteAllRun.shared.blocksWork, !mustBeAlone(candidate) else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
         let nextPin: RingPin
         switch RingPin.choice(candidate, current: pinStore.load()) {
         case .pin(let pin): nextPin = pin
@@ -718,6 +733,8 @@ final class RingSyncModel: ObservableObject {
         defaults.removeObject(forKey: Key.loggingUnread)
         PhoneRingStore.forgetRingZone()
         PhoneRingStore.forgetClockSet()
+        PhoneRingStore.restartBattery()
+        phoneDataVersion += 1   // the battery card still shows the ring before
     }
 
     /// What is kept of the ring's settings, as the last sync that read them left it.
@@ -742,25 +759,10 @@ final class RingSyncModel: ObservableObject {
         return FirstSetup.mustBeAlone(candidate.name, among: candidates.filter { isChosenRing($0) != true }.map(\.name))
     }
 
-    func forgetRing() {
-        guard !isDemo, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayFindRing else { return }
-#endif
-        link?.cancelPendingConnect()
-        pinStore.save(nil)
-        ringName = nil
-        pairedToThisPhone = false
-        defaults.removeObject(forKey: Key.ringName)
-        resetDeviceSyncState()
-        planAutomaticSync()
-        publishWidget()
-    }
-
     // MARK: deleting everything (DeleteAllRun)
 
     /// Something is reading or writing the phone's data or using the ring's link: a deletion waits.
-    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving || aTestIsRunning }
+    var busyForDeletion: Bool { busyForBackup || exclusiveLinkUse || backups.isSaving }
 
     /// The deletion was confirmed and its mark is set: stop every plan, let the ring go and close the database, then
     /// wait for the plans that were already running. Each looks at its cancellation or at `blocksWork` before it
@@ -775,7 +777,7 @@ final class RingSyncModel: ObservableObject {
 #if canImport(BackgroundTasks)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: RingBackground.refreshTaskID)
 #endif
-        let running = [startTask, reminderPlan, weekPlan, expiryPlan, driftTask]
+        let running = [startTask, reminderPlan, weekPlan, dreamPlan, expiryPlan, driftTask]
         for task in running { task?.cancel() }
         for task in running { await task?.value }
     }
@@ -863,9 +865,6 @@ final class RingSyncModel: ObservableObject {
         guard !exclusiveLinkUse else { return }  // a page holds the connection: never drop it here
         guard connectingTo == nil else { return }  // a tapped ring is being tried on this link
         guard syncTask == nil else { return }   // a sync is running and owns the connection
-#if RING_GESTURE_TEST
-        guard linkLock.mayUsePendingConnect else { return }   // the gesture test owns the connection
-#endif
         openStoreIfNeeded()
         let trigger = Self.pendingConnectTrigger(backgroundRefreshArmed: backgroundRefreshArmed,
                                                  applicationState: UIApplication.shared.applicationState)
@@ -877,10 +876,12 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// What started a sync over the pending connect, for the sync log. Opening the app starts its own sync
-    /// (`syncAsOnOpening`), so with the app in front it is a sync that came due by itself.
+    /// (`syncAsOnOpening`), so with the app in front it is a sync that came due by itself, also when a background
+    /// refresh armed it: that one can end after the app was opened.
     static func pendingConnectTrigger(backgroundRefreshArmed: Bool,
                                       applicationState: UIApplication.State) -> SyncTrigger {
-        (backgroundRefreshArmed || applicationState == .background) ? .background : .automatic
+        let refreshed = backgroundRefreshArmed && applicationState != .active
+        return refreshed || applicationState == .background ? .background : .automatic
     }
 
     /// Starts a sync. False, and nothing started, when one runs already, Choose my ring is searching, a page
@@ -897,9 +898,6 @@ final class RingSyncModel: ObservableObject {
                          profile: SettingsProfile? = nil, trigger: SyncTrigger) -> Bool {
         guard syncTask == nil, !isFinding, !exclusiveLinkUse else { return false }
         guard !DeleteAllRun.shared.blocksWork else { return false }
-#if RING_GESTURE_TEST
-        guard linkLock.maySync else { return false }
-#endif
         openStoreIfNeeded()
         guard let store else {
             if syncProblem != .dataFromNewerVersion { syncProblem = .cannotOpenData }
@@ -1015,7 +1013,7 @@ final class RingSyncModel: ObservableObject {
             case .v2(.sleep): return .sleep
             case .v2(.spo2): return .spo2
             case .v2(.temperature): return .temperature
-            case .liveStart, .liveStop, .gestureRead: return .updating
+            case .liveStart, .liveStop: return .updating
             }
         }
     }
@@ -1168,6 +1166,7 @@ final class RingSyncModel: ObservableObject {
         ClockText.followPhone()   // a background run may write notifications before the app is next opened
         planReminders()
         planWeekReminders()
+        planDreamNotices()
         planExpiryWarnings()
         scheduleBackgroundRefresh()
         armIfDue()
@@ -1178,9 +1177,6 @@ final class RingSyncModel: ObservableObject {
         armTimer = nil
         // Never arm what could not be used: without the database a connection would only be let go again.
         guard let link, store != nil, pinStore.load() != nil, syncTask == nil, !isFinding, !exclusiveLinkUse else { return }
-#if RING_GESTURE_TEST
-        guard linkLock.mayUsePendingConnect else { return }
-#endif
         let now = Date()
         let next = policy.nextAutoSync(log, now: now)
         if next <= now {
@@ -1414,6 +1410,67 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
+    // MARK: the dream diary's notification
+
+    /// Turning it on asks for notification permission (only then), as the Monday notification does.
+    func setDreamNotice(_ on: Bool) {
+        dreamNoticeRefused = false
+        guard !isDemo else {
+            dreamNoticeOn = on
+            return
+        }
+        guard on else {
+            dreamNoticeOn = false
+            defaults.set(false, forKey: DreamDiary.noticeKey)
+            planDreamNotices()
+            return
+        }
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
+            dreamNoticeOn = granted
+            defaults.set(granted, forKey: DreamDiary.noticeKey)
+            dreamNoticeRefused = !granted
+            planDreamNotices()
+        }
+    }
+
+    /// The question at the wake-up time of the next days (`DreamNotice.dates`), while the diary and its notification
+    /// are on, without the mornings that are answered. No sound, and passive: iOS lists it without lighting the
+    /// screen. Renewed as the other notifications are, and after each change in the diary.
+    func planDreamNotices() {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        let center = UNUserNotificationCenter.current()
+        let calendar = policy.calendar
+        let answered = DreamDiaryModel.answeredDays()
+        let dates = dreamNoticeOn && defaults.bool(forKey: DreamDiary.enabledKey)
+            ? DreamNotice.dates(now: Date(), wakeMinute: wakeMinute, done: answered, calendar: calendar) : []
+        let today = DreamNotice.id(Date(), calendar: calendar)
+        let previous = dreamPlan
+        dreamPlan = Task {
+            await previous?.value
+            let ours = await center.pendingNotificationRequests().map(\.identifier)
+                .filter { $0.hasPrefix(DreamNotice.idPrefix) }
+            center.removePendingNotificationRequests(withIdentifiers: ours)
+            if answered.contains(String(today.dropFirst(DreamNotice.idPrefix.count))) {
+                center.removeDeliveredNotifications(withIdentifiers: [today])
+            }
+            for date in dates {
+                guard !Task.isCancelled else { return }
+                let content = UNMutableNotificationContent()
+                content.title = DreamNotice.title
+                content.body = DreamNotice.body
+                content.interruptionLevel = .passive
+                content.categoryIdentifier = DreamNotice.category
+                let when = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                let request = UNNotificationRequest(identifier: DreamNotice.id(date, calendar: calendar), content: content,
+                                                    trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+                try? await center.add(request)
+            }
+        }
+    }
+
     // MARK: the app-expiry warnings
 
     /// When this install stops opening (free Apple ID: 7 days after install), or nil.
@@ -1491,11 +1548,18 @@ final class RingSyncModel: ObservableObject {
     /// already holds: the last summary read that worked, whether a ring is chosen, the wake time, the last
     /// syncs and when the app stops opening. Before any read worked since launch, the entry this install wrote
     /// keeps its days and night end (`WidgetSnapshot.make`). Never in sample mode.
-    /// Called when Privacy mode is switched (Ring tab > Settings > Display), so the widget follows it at once (P2).
+    /// Called when Privacy mode or App lock is switched (Ring tab > Settings > Display), so the widget follows it at
+    /// once (P2).
     func privacyModeChanged() { publishWidget() }
 
-    /// Privacy mode is on but the widget's entry could neither be replaced nor removed
-    /// (`WidgetWrite.widgetMayShowOldScores`): the Ring tab shows a warning under the switch until a later
+    private static var widgetHidesReadings: Bool {
+        DisplayPreferences.widgetHidesReadings(
+            privacyMode: UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey),
+            appLock: UserDefaults.standard.bool(forKey: AppLockFlow.key))
+    }
+
+    /// Privacy mode or App lock is on but the widget's entry could neither be replaced nor removed
+    /// (`WidgetWrite.widgetMayShowOldScores`): Settings shows a warning under the switch until a later
     /// publish confirms the hidden entry or the removal (P2).
     @Published private(set) var widgetMayShowOldScores = false
 
@@ -1503,7 +1567,7 @@ final class RingSyncModel: ObservableObject {
         guard !isDemo else { return }
         guard !DeleteAllRun.shared.blocksWork else { return }
         let snap = lastPhoneSnapshot
-        let hidden = UserDefaults.standard.bool(forKey: DisplayPreferences.privacyModeKey)
+        let hidden = Self.widgetHidesReadings
         let outcome = WidgetPublisher.publish(WidgetSnapshot.make(
             summary: snap?.summary, todayReadinessNights: snap?.todayReadinessNights, nightEnd: snap?.night.end,
             read: snap != nil, ringChosen: pinStore.load() != nil, wakeMinute: wakeMinute, lastSync: lastSync?.at,
@@ -1594,6 +1658,12 @@ final class RingSyncModel: ObservableObject {
         isImporting = true
         importSummary = nil
         Task {
+            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
+            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
+                importSummary = ImportSummary(title: AppLockWording.notImported, lines: [])
+                isImporting = false
+                return
+            }
             var imported = false
             let copied = await SummaryModel.runBlockingIO {
                 MacBackupCopy.newest(bookmark: bookmark)
@@ -1642,6 +1712,12 @@ final class RingSyncModel: ObservableObject {
         isImporting = true
         restoreSummary = nil
         Task {
+            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
+            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
+                restoreSummary = ImportSummary(title: AppLockWording.notRestored, lines: [])
+                isImporting = false
+                return
+            }
             var imported = false
             let copied = await SummaryModel.runBlockingIO {
                 MacBackupCopy.copyPickedBackup(url)
@@ -1827,32 +1903,22 @@ final class RingSyncModel: ObservableObject {
     /// Today's day and how many sessions started on it ("day", "count"), for the daily limit.
     private static let nearbySessionsKey = "nearby.sessions"
 
-    /// Whether a test page's run holds the ring (the gesture test, in test builds only).
-    private var aTestIsRunning: Bool {
-#if RING_GESTURE_TEST
-        return gestureTest != nil
-#else
-        return false
-#endif
-    }
-
     /// The line under a disabled Start looking, or nil when a session may start (`NearbyWording.refusal`),
     /// for the "connected now" state the page last saw.
     func nearbyRefusal(range: NearbyRange) -> String? {
         NearbyWording.refusal(sampleMode: isDemo, syncRunning: syncTask != nil, choosingRing: isFinding,
-                              testRunning: aTestIsRunning, sessionsLeft: nearbySessionsLeft(), range: range)
+                              sessionsLeft: nearbySessionsLeft(), range: range)
     }
 
     /// Runs one Ring nearby session, from the tap on Start looking or Look again: connects only through the
     /// link iOS holds with the chosen ring, reads its signal strength about once a second for up to 3 minutes
     /// and lets the ring go (RingSync's `NearbyCheckRun`). No command is sent to the ring. Nil, and nothing
-    /// started, while a sync, the chooser, a test or another page holds the link, in sample mode, with no
+    /// started, while a sync, the chooser or another page holds the link, in sample mode, with no
     /// ring chosen, when iOS does not hold the ring now, when the app is not in front, or after 10 sessions
     /// today; a tap that starts nothing changes nothing here (the page asks the "connected now" line again
     /// and says why). The screen stays awake only while the session runs.
     func startNearby() async -> NearbyEnd? {
-        guard NearbyPolicy.mayStart(syncRunning: syncTask != nil, choosingRing: isFinding, linkHeld: exclusiveLinkUse,
-                                    testRunning: aTestIsRunning),
+        guard NearbyPolicy.mayStart(syncRunning: syncTask != nil, choosingRing: isFinding, linkHeld: exclusiveLinkUse),
               !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil, nearbyRange() == .inRange, nearbySessionsLeft() > 0,
               UIApplication.shared.applicationState == .active else { return nil }
         // The page holds the link from here until its run has let the ring go.
@@ -1977,77 +2043,6 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: End of Ring nearby, the meter
 
-#if RING_GESTURE_TEST
-    // MARK: the gesture test (test builds only)
-
-    /// The gesture test that is running (GestureTestPage.swift), or nil.
-    @Published private(set) var gestureTest: GestureTestRun? = nil
-    /// The task that runs `gestureTest`, kept so that a stop ends the run's waits at once.
-    private var gestureTask: Task<GestureTestResult, Never>?
-    /// The background time asked for while the gesture test runs. Kept apart from a sync's
-    /// `backgroundTaskID`, so neither ever ends the other's.
-    private var gestureBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-
-    /// Who uses the ring's connection now (RingDiaryCore's `RingLinkLock`): a sync, Choose my ring and the
-    /// gesture test never overlap.
-    var linkLock: RingLinkLock {
-        RingLinkLock(syncRunning: syncTask != nil, findingRing: isFinding, gestureTestRunning: gestureTest != nil,
-                     exclusiveLinkUse: exclusiveLinkUse)
-    }
-
-    /// Runs the gesture test once, over the same Bluetooth link the syncs use: the battery read, then the
-    /// gesture setting read when the battery is above 10 % and off the charger, nothing else (RingSync's
-    /// `GestureTestRun`). Nil, and nothing started, while a sync, Choose my ring or another test runs, in
-    /// sample mode, or when no ring is chosen. Adds the packets to the test log. The test runs in a task
-    /// this model keeps, with the extra background time iOS allows; when that runs out, the test stops and
-    /// the ring is let go.
-    func runGestureTest() async -> GestureTestResult? {
-        guard linkLock.mayStartGestureTest, !isDemo, !DeleteAllRun.shared.blocksWork, pinStore.load() != nil else { return nil }
-        armTimer?.cancel()
-        armTimer = nil
-        let link = makeLink()
-        link.cancelPendingConnect()
-        let run = GestureTestRun(link: link, buildMode: PhoneRingStore.buildMode,
-                                 markerMode: { PhoneRingStore.markerMode() },
-                                 wallNow: { PhoneRingStore.wallNow() })
-        gestureTest = run
-        gestureBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Gesture test") {
-            MainActor.assumeIsolated { RingSyncModel.shared.gestureBackgroundTimeRanOut() }
-        }
-        let task = Task { await run.run() }
-        gestureTask = task
-        let result = await task.value
-        gestureTask = nil
-        gestureTest = nil
-        endGestureBackgroundTask()
-        GestureTestLog.append(result.logLines)
-        planAutomaticSync()
-        return result
-    }
-
-    /// Stops the running gesture test, if any: sets the run's stop flag and cancels the task that runs it,
-    /// so the link's cancellable waits end at once. The run then lets the ring go.
-    func cancelGestureTest() {
-        gestureTest?.cancel()
-        gestureTask?.cancel()
-    }
-
-    /// The background time ran out while the gesture test ran: stop it and drop the connection before the
-    /// app is suspended (as `backgroundTimeRanOut` does for a sync).
-    private func gestureBackgroundTimeRanOut() {
-        gestureTest?.cancel()
-        gestureTask?.cancel()
-        link?.cancelConnectionNow()
-        endGestureBackgroundTask()
-    }
-
-    private func endGestureBackgroundTask() {
-        guard gestureBackgroundTaskID != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(gestureBackgroundTaskID)
-        gestureBackgroundTaskID = .invalid
-    }
-#endif
-
     // MARK: sample mode
 
 #if DEBUG && targetEnvironment(simulator)
@@ -2129,6 +2124,11 @@ final class RingSyncModel: ObservableObject {
             searched = true
             candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: sample.name, rssi: -60),
                           RingCandidate(peripheralID: UUID(), address: nil, name: nil, rssi: -70)]
+        case "another":   // "Choose another ring" after a ring was saved
+            ringName = sample.name
+            searched = true
+            candidates = [RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: 0, pairedToThisPhone: true),
+                          sample]
         case "unfinished", "next-unfinished":
             ringName = sample.name
             syncProblem = .interrupted

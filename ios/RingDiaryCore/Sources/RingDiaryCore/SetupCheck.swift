@@ -1,6 +1,6 @@
 import Foundation
 
-/// The phone's setup check (#129, the Ring tab's Check setup): one line per check, OK, CHECK or PROBLEM,
+/// The phone's setup check (#129, Check setup in Ring tab > Settings): one line per check, OK, CHECK or PROBLEM,
 /// as the Mac's `doctor.py` prints them. It is worked out from facts the app already holds and reads no
 /// readings: its text holds no reading, ring name, identifier or error text, so it can be pasted into a
 /// bug report as it is. It sends nothing to the ring and starts no sync.

@@ -91,6 +91,29 @@ final class PhoneBackupRestoreTests: XCTestCase {
         XCTAssertEqual(try fresh.dashboardDays(through: today), try phone.dashboardDays(through: today))
     }
 
+    /// Before 0.6.0 a note could be worded by Claude or Apple Intelligence. The code that did it is gone, and its
+    /// rows are kept: a backup holds every column, a restore brings them back, and a second restore changes nothing.
+    func testANoteAnOldVersionWordedSurvivesABackupAndARestore() throws {
+        let phone = try makeHistory(at: path("ring.db"))
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-17"))
+        let old = RingStore.MorningNote(
+            day: day, createdAt: try XCTUnwrap(WallMinute(iso: "2026-11-17T07:58")),
+            facts: #"{"last_night":"recorded"}"#, noteValues: #"{"values":{"night_length":"7h 15m"}}"#,
+            plain: "Your ring's sleep record last night was 7h 15m.", fixed: "A last sentence.", source: "ai",
+            aiText: "Your ring's sleep record last night was 7h 15m, from 23:30 to 06:45.", reason: "ok",
+            sent: "sleep length: {night_length}\n", sentInstructions: "Join the fixed phrases.", sentAt: "2026-11-17T07:57")
+        try phone.database.saveNote(old)
+        let copy = try phone.writeBackup(toPath: path("ring-phone-2026-11-19.db"))
+        let fresh = try RingHistory(path: path("new-phone.db"))
+        XCTAssertEqual(try fresh.importPhoneBackup(atPath: copy.path, now: now).tables["morning_notes"]?.added, 1)
+        XCTAssertEqual(try fresh.database.note(for: day), old)
+        // The phone's own note for the day is worked out from the readings, whatever the old row says.
+        XCTAssertEqual(try fresh.report(for: day), try phone.report(for: day))
+        XCTAssertFalse(try XCTUnwrap(fresh.report(for: day)).noteText.contains("23:30 to 06:45"))
+        XCTAssertEqual(try fresh.importPhoneBackup(atPath: copy.path, now: now).rowsAdded, 0)
+        XCTAssertEqual(try fresh.database.note(for: day), old)
+    }
+
     func testRestoringTheSameBackupTwiceAddsNothing() throws {
         let phone = try makeHistory(at: path("ring.db"))
         let copy = try phone.writeBackup(toPath: path("ring-phone-2026-11-19.db"))

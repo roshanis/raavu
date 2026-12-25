@@ -112,7 +112,7 @@ reasons only (the folder was called `mac/` until
   promise tests. Change them only together with the matching Swift and
   the golden files: `reference/parsers.py`, `reference/ingest.py`, `reference/store.py`,
   `reference/scores.py`, `reference/battery_stats.py`, `reference/body_drift.py`,
-  `reference/ring_guard.py`, `reference/note_facts.py`, `reference/note_ai.py`,
+  `reference/ring_guard.py`, `reference/note_facts.py`,
   `reference/demo_data.py`, and the numbers in `reference/build_dashboard.py`
   (`build_data`, `day_baseline`).
 - **Spare manual sync.** `./raavu pin`, `./raavu sync`, `./raavu backup` and

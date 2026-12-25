@@ -26,14 +26,14 @@ with synthetic golden files, never from anything else.
 | `CSQLite` | — | System library for Linux (`libsqlite3-dev`). Sources write `#if canImport(SQLite3)` / `import SQLite3` / `#else` / `import CSQLite`. Linked only on Linux. |
 | `CZlib` | — | System library for Linux (`zlib1g-dev`) used by `RingStore` for gzip compression and verification. On iOS and macOS, `RingStore` links `-lz` directly. |
 | `RingTime` | `docs/PROTOCOL.md` §4 | Naive wall-clock minutes. Gregorian calendar at `secondsFromGMT: 0`. `YYYY-MM-DDTHH:MM` and `YYYY-MM-DD`. BCD helpers. Never `Calendar.current`. |
-| `RingProtocol` | `docs/PROTOCOL.md` **only**, except the gesture setting read (`3B 01 01`), which comes from the gesture design until it has been seen on this ring | 16-byte packets; checksum = sum of bytes 0–14 & 0xFF; BCD time; error = `id \| 0x80`; completion markers per command. The settings profile (PROTOCOL.md §5) lives here too. |
-| `RingGuard` | the tightened `reference/ring_guard.py`, plus the gesture setting read for the gesture test | No raw-bytes API: a closed `RingCommand` enum, a second check of the encoded bytes, exact payload shapes, modes (`.probe`, `.readOnly`, `.owner`, `.live`), gesture access (`.none`, `.read`). |
+| `RingProtocol` | `docs/PROTOCOL.md` **only** | 16-byte packets; checksum = sum of bytes 0–14 & 0xFF; BCD time; error = `id \| 0x80`; completion markers per command. The settings profile (PROTOCOL.md §5) lives here too. |
+| `RingGuard` | the tightened `reference/ring_guard.py` | No raw-bytes API: a closed `RingCommand` enum, a second check of the encoded bytes, exact payload shapes, modes (`.probe`, `.readOnly`, `.owner`, `.live`). |
 | `RingDecode` | `parsers.py`, `docs/PARSER-INTERFACE.md`, `docs/DECODER-NOTES.md` | Bounds-checked `Data` view, never traps; `.toNearestOrEven`; `en_US_POSIX`. |
 | `RingStore` | `store.py` | store.py's schema and additive migrations, character for character; `withNoDeletes` (no DELETE on `samples` or `raw_packets`, no UPDATE of `raw_packets`); plain INSERT for raw packets with one batch number per reply batch. |
 | `RingIngest` | `ingest.py` | All five labels; re-parse replays `raw_packets` in id order, one batch per `batch` number (contiguous `(synced_at, label)` runs for older rows), in one transaction. |
 | `RingScores` | `scores.py` (`battery_stats.py`, `note_facts.py` for those parts) | Same results as the Mac on the same rows. |
-| `RingKit` | — | Umbrella: `import RingKit` re-exports the seven modules in `RingKitModules.names`, `RingTime` to `RingScores` above; `RingSync`, `RingHealth` and `RingReport` are separate products. `RingHistory` is the thin facade the app uses; `syncSession(at:_:)`, `syncSessionAsync(at:_:)` and `RingLabel(command:requestedAt:)` are the sync engine's glue. |
-| `RingSync` | `docs/PROTOCOL.md` and the RingKit API **only** (the gesture test: the gesture design; `NearbyCheckRun`: the Ring nearby design) | The sync engine (a separate product). `RingLink` transport, `SyncEngine` actor, `FakeRing`; `CoreBluetoothLink` only under `#if canImport(CoreBluetooth)`. Writes only `GuardedWrite`s; discovers only the UART and V2 services. `GestureTestRun`: the gesture test's reads, the battery and then, only when the battery is above 10 % and not charging (`GestureTestRun.batteryRange`), `3B 01 01`; nothing else. `NearbyCheckRun` (the app's Ring nearby runs it): connects only through the link iOS already holds and reads the ring's signal strength on the phone; it sends nothing to the ring. |
+| `RingKit` | — | Umbrella: `import RingKit` re-exports the seven modules `RingTime` to `RingScores` above; `RingSync`, `RingHealth` and `RingReport` are separate products. `RingHistory` is the thin facade the app uses; `syncSession(at:_:)`, `syncSessionAsync(at:_:)` and `RingLabel(command:requestedAt:)` are the sync engine's glue. |
+| `RingSync` | `docs/PROTOCOL.md` and the RingKit API **only** (`NearbyCheckRun`: the Ring nearby design) | The sync engine (a separate product). `RingLink` transport, `SyncEngine` actor, `FakeRing`; `CoreBluetoothLink` only under `#if canImport(CoreBluetooth)`. Writes only `GuardedWrite`s; discovers only the UART and V2 services. `NearbyCheckRun` (the app's Ring nearby runs it): connects only through the link iOS already holds and reads the ring's signal strength on the phone; it sends nothing to the ring. |
 | `RingHealth` | `docs/PROTOCOL.md` §4, §6.1 and §7.3, `RingTime` and `RingStore`'s rows | A separate product, not in the umbrella. The log of the ring clock sets the phone made: `ClockSet` (the wall second written and the phone's UTC offset, text `YYYY-MM-DDTHH:MM:SS\|-21600`, sign always written, at most 18 hours) and `ClockSetLog` (append, keep the newest 200, parse dropping bad entries, and `recording`, which puts a seed at 12:00:00 of the day the app stored before the log existed in an empty log first, only when that is before the new set). `RingClockMap` turns the ring's wall times into real moments: the log's entries sorted by real moment make segments (an entry with the same offset as the one before it is dropped), the phone's zone rules (`ZoneRules`) cover the time before the first entry, a steps slot read with a segment's offset fits it when it overlaps it, a night when it lies inside it (120 seconds of slack at each edge); exactly one fitting offset places it, otherwise it is left out. `HealthMapping` turns the stored steps slots and each wake day's night into `HealthSample`s (900-second steps samples; an in-bed sample and one per light, deep, REM or awake stage, light as core) with fixed identifiers (`HealthIDs`, prefix `roshiring.`), and says which slots and nights it left as they are. `HealthDevice` holds the device constants "Ring", "Colmi", "R09". `HealthPlan` compares each group in the window (a ring day of steps, a wake day's night) with the ledger: a sample with no ledger row is written with the run stamp (`max(now, high-water + 1)`), one whose start, end or value changed with `max(run stamp, ledger version + 1)`, an equal one not at all (but a night with any sample written is written whole), and a ledger row no longer wanted is deleted; skipped nights and kept slots are left as they are, and nothing the ledger doesn't know is deleted. `HealthKept` is a small file with one date: days up to it get no plan. Delete all my data notes it, and so does a new install before it makes its database (`noteInstall`), because an earlier install may have left entries the ledger can't know. An install from before that rule gets its note at its next export or removal (`decide`). `HealthLedger` keeps what was written in its own SQLite table `health_samples`, apart from the ring's database, marking each group before it is applied and recording it after, each in one transaction. `HealthExporter.run` applies the plans oldest first through a `HealthWriting` writer (the marks, save, delete, then the ledger; a mark has value -1, which no wanted sample has, so after a group stopped half-way, the next run that plans it writes again each of its marked samples still wanted), stores the run stamp, or the largest version the run writes when that is greater, before its first mark, save or delete, stops at the first failure, and leaves a kind that is not allowed alone; `HealthExporter.removeAll` deletes each allowed kind and removes each kind's ledger rows, which stay for an allowed kind whose ledger read or delete failed and for a kind whose ledger removal failed. `FakeHealthWriter` is the in-memory writer the tests use. The app keeps the log's texts in UserDefaults. |
 | `RingReport` | the doctor report plan (`docs/IPHONE.md`, "Report for your doctor"), `docs/ACCURACY.md` and RingScores' `DayMetrics` | A separate product, not in the umbrella. `DoctorReport`: a window of 30, 60 or 90 days ending today (`ReportWindow`), one `ReportDay` per day from the app's day metrics (a night only when it is 3 to 16 hours), and per measure (`ReportMetric`: sleep record, resting heart rate (night), night HRV, night SpO2, night skin temperature, steps) the days with data, average, lowest, highest and the two halves compared with a fixed allowance (`ReportSummary`); the usual bedtime and wake time are the middle of the valid nights (`ReportSleepTimes`). Fixed formats with no locale (`ReportFormat`) and fixed texts with no judgement words (`ReportWording`). `ReportSample` makes synthetic reports for tests and pictures. `FHIRReport`: the report as a FHIR R4 (4.0.1) JSON `Bundle` of type `collection`: a `Patient` (with the name only when one was typed), the ring as a `Device`, and one `Observation` per measure and day with data (LOINC codes, UCUM units, the night or the day as `effectivePeriod` with the phone's offset, how the number is made as a note). Night HRV has a local code, not a LOINC one, because the ring does not publish how it works out the value. Identifiers are UUID-shaped (version 8) from a seed and the resource's name; `JSONText` writes the keys in a fixed order, so the same report gives the same bytes. `ReportPDF`: the report as a US Letter PDF (page 1: period, optional name, the wellness note, the summary table and how each number is made; then a daily chart per measure; then every day in a table, newest first; a footer with page numbers on each page), drawn by `PDFDocument`, a small PDF 1.4 writer with the two standard Helvetica fonts in WinAnsiEncoding (characters outside it are written as "?"; the FHIR file keeps the name as typed), lines, rectangles and dots. Same bytes for the same report. `DataExport`: plain daily JSON (`raavu-daily-export`, version 1) and CSV export (`docs/EXPORT.md`), at most 90 days and 256 KB, with no name or identifiers. `TempExport`: per-request temporary directory writer (removes the folder on failure) and `TempExport.Ticket` so a stale share request removes only its own folder. |
 
@@ -73,7 +73,7 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
 - `RingCommand`: the closed set of requests: `.battery`, `.activity(daysAgo: 0...6)`, `.hrLog(day:)`,
   `.hrv(daysAgo: 0...6)`, `.stress`, `.settingsRead(kind)`, `.settingsWrite(setting)`,
   `.setTime(wallSecond, language:)`, `.v2(.sleep/.spo2/.temperature)`, `.liveStart(.heartRate/.spo2)`,
-  `.liveStop(...)`, `.gestureRead` (`3B 01 01`, not in PROTOCOL.md; there is no gesture write). `encoded()` gives an `EncodedCommand` (bytes plus `.uartWrite` or `.v2Write`), or
+  `.liveStop(...)`. `encoded()` gives an `EncodedCommand` (bytes plus `.uartWrite` or `.v2Write`), or
   throws `argumentOutOfRange` for anything PROTOCOL.md does not allow. Both are `package`: only
   RingKit's own modules (RingGuard) can reach the encoder, so app code gets bytes only through
   `PacketGuard.prepare`. No id in `RingCommandID.neverSent` is ever encoded.
@@ -109,23 +109,18 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
   8 days of the host's today; `01` valid BCD, language 0 or 1, within ±2 minutes of the host clock and
   only once `historyPulled` is set; `69 01 01` / `69 03 25`; `6A 01 00 00` / `6A 03 00 00`; the three
   V2 frames byte for byte. Unused bytes must be `00`.
-- Always refused: `08 FF C9 CA 7F 80` (as in `ring_guard.py`) and `04 0F A1 1E`, settings deletes, the
-  gesture setting's prayer counter `3B 02 01 03` (with its own reason), and every id not on the
-  allow-list. The one exception to the allow-list: with `GestureAccess.read` (only RingSync's
-  `GestureTestRun` sets it; the default is `.none`) the gesture setting read `3B 01 01`, bytes 3 to 14
-  all `00`, passes in read-only mode or higher. Every other `3B` packet, and every `3C`, `02` and `1D`
-  packet, is refused in every context.
-- `GuardContext` holds the build mode, the marker mode, the host's wall clock, the history flag and the
-  gesture access. The effective mode is `min(build, marker)`: `.probe` (battery `03` only) < `.readOnly` (history, battery,
+- Always refused: `08 FF C9 CA 7F 80` (as in `ring_guard.py`) and `04 0F A1 1E`, settings deletes, and
+  every id not on the allow-list, in every context. Among those are `3B` (the setting other apps use for
+  ring gestures), `3C`, `02` and `1D`, which `PromiseGuardTests` tries in every shape.
+- `GuardContext` holds the build mode, the marker mode, the host's wall clock and the history flag. The effective mode is `min(build, marker)`: `.probe` (battery `03` only) < `.readOnly` (history, battery,
   settings reads, V2 frames and the live stop `6A`; no `01`, no settings writes) < `.owner` (adds `01`
   and the recorded settings writes) < `.live` (adds the live start `69`).
 - Parity: `tools/make_guard_golden.py` runs the current Python `_verdict` over all 256 ids × a payload
   set and writes `Tests/RingGuardTests/Golden/guard-python.json` (synthetic packets only;
   `tests/test_guard_golden.py` fails when it is out of date). The Swift test checks that every packet
   Python refuses is refused here too, that the settings commands and V2 frames agree both ways, and
-  that every extra refusal is one of the planned tightenings listed in `GuardGoldenTests`. It runs with
-  gesture access `.none`, so both guards refuse every `3B` packet there; `ring_guard.py` refuses `3B`
-  everywhere, so no Mac tool can send it.
+  that every extra refusal is one of the planned tightenings listed in `GuardGoldenTests`. Both guards refuse every `3B`
+  packet, so no Mac tool can send one either.
 - `PacketGuard.prepare(_ command: RingCommand, context:)` is the only way outside RingKit to get bytes to
   write (`RingCommand.encoded()` is `package`, and `tests/test_ringkit_rules.py` fails if it is made
   public or called outside RingGuard): it
@@ -183,7 +178,7 @@ random, truncated and sliced inputs and check that nothing traps.
   `upsertSteps`, `upsertSleep` (a new night replaces every night it overlaps or that has its start, with
   its stages), `recordRun` (a failed run never overwrites a successful one of the same minute),
   `addBattery`, `saveNote`. Reads: `series`,
-  `sleepForDay`, `syncedOK`, `batteryHistory`, `note(for:)`, `linkSamples`. store.py's `day_metrics` has
+  `sleepForDay`, `syncedOK`, `batteryHistory`, `note(for:)`. store.py's `day_metrics` has
   one port, RingScores' `DayMetrics.compute` (Python's compensated float `sum()`), reached through
   `RingHistory.metrics(for:)`.
 - `withNoDeletes {}`: while it runs, any DELETE on `samples` or `raw_packets`, and any UPDATE of
@@ -371,9 +366,9 @@ around every write, skipping V2 frames whose CRC fails, and the sync session's r
   stage totals, the night), read in one pass; `dashboardDay(for:)`; `intraday(for:)` → `DayIntraday`
   (`_intraday`: hr, hrv, spo2, stress and temp from 18:00 the evening before, steps per hour,
   kcal; `overnightHR(night:)` and `lowest(_:)` as the Mac's overnight card picks them);
-  `batteryOverview(through:count:now:)` → levels, label, projection, drain rates and the nights whose
+  `batteryOverview(through:count:now:ringSince:)` → levels, label, projection, drain rates and the nights whose
   evening reading is in the window (no link hours; the label is the last known level in the window, without
-  the Mac page's fallback to the last sync's level);
+  the Mac page's fallback to the last sync's level; `ringSince` leaves out the ring before a change);
   `hasReadings()`. The pure parts live in RingScores (`Dashboard.swift`). `DashboardGoldenTests`
   replays e2e.json and compares them with `Golden/dashboard.json` (`tools/make_dashboard_golden.py`,
   three pages of build_data). `BatteryOverviewGoldenTests` replays `Golden/battery_overview.json` (the

@@ -92,7 +92,8 @@ def test_the_ring_tab_warns_when_the_widget_may_still_show_old_scores():
     """Codex's second review of PR 109: if the widget's entry can be neither replaced nor removed, the switch
     must not quietly promise the widget is hidden."""
     ring = _read("SettingsPage.swift")
-    assert "if privacyMode && ring.widgetMayShowOldScores {" in ring
+    # Set only while Privacy mode or App lock hides the widget's readings (the last line).
+    assert "if ring.widgetMayShowOldScores {" in ring
     assert 'Label(WidgetWrite.oldScoresWarning, systemImage: "exclamationmark.triangle")' in ring
     assert '.accessibilityLabel("Warning. " + WidgetWrite.oldScoresWarning)' in ring
     sync = _read("RingSyncModel.swift")
