@@ -142,7 +142,7 @@ final class UsualComparisonTests: XCTestCase {
     func testAScoreWithoutItsSleepIsNotCompared() throws {
         let noSleep = all.subtracting(["sleep"])
         let lost = try XCTUnwrap(unlike(noSleep, scored(Array(repeating: (88, all), count: 10))))
-        XCTAssertEqual(lost.line, "Not compared: different readings counted this time")
+        XCTAssertEqual(lost.line, "Different readings counted this time, so not compared")
         XCTAssertEqual(lost.detail, "Previous night doesn't count in this score, as it did on 10 of your last 10 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
         let back = try XCTUnwrap(unlike(all, scored(Array(repeating: (100, noSleep), count: 10))))
@@ -192,7 +192,7 @@ final class UsualComparisonTests: XCTestCase {
             let earlier = scored((1..<day).map { $0 < 8 ? (62, ["sleep"]) : (73, now) })
             let line = unlike(now, earlier)?.line
             if day < 15 {
-                XCTAssertEqual(line, day == 8 ? "Not compared: different readings counted this time"
+                XCTAssertEqual(line, day == 8 ? "Different readings counted this time, so not compared"
                                    : "Not compared yet: \(day - 8) of 7 days like this one")
                 XCTAssertNil(usual(73, now, earlier))
             } else {
@@ -208,7 +208,7 @@ final class UsualComparisonTests: XCTestCase {
     func testANewWayOfScoringIsNoGain() throws {
         let ranged = Set(all.map { ["hrv", "resting_hr"].contains($0) ? ScoreBasis.rangePart($0) : $0 })
         let first = try XCTUnwrap(unlike(ranged, scored(Array(repeating: (92, all), count: 27))))
-        XCTAssertEqual(first.line, "Not compared: scored in another way than before")
+        XCTAssertEqual(first.line, "Scored in another way than before, so not compared")
         XCTAssertEqual(unlike(ranged, scored(Array(repeating: (92, all), count: 25) + Array(repeating: (99, ranged), count: 3)))?.line,
                        "Not compared yet: 3 of 7 days like this one")
         XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now. It was scored another way on 27 of your last 27 scored days. "
@@ -228,7 +228,7 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertTrue(back.detail.hasPrefix("HRV balance is scored against your last 14 days now. It was scored another way on 20 of"), back.detail)
         // A part that is gone is said as before, whichever way it was scored.
         let lost = try XCTUnwrap(unlike(ranged.subtracting(["sleep"]), scored(Array(repeating: (92, ranged), count: 9))))
-        XCTAssertEqual(lost.line, "Not compared: different readings counted this time")
+        XCTAssertEqual(lost.line, "Different readings counted this time, so not compared")
         XCTAssertTrue(lost.detail.hasPrefix("Previous night doesn't count in this score, as it did on 9 of"), lost.detail)
     }
 
@@ -254,7 +254,7 @@ final class UsualComparisonTests: XCTestCase {
                             (own(92, hours: 89, temperature: 92, neither: 89),
                              "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")] {
             let unlike = try XCTUnwrap(UsualComparison.unlike(day: "2026-11-29", basis: now, points: first))
-            XCTAssertEqual(unlike.line, "Not compared: scored in another way than before")
+            XCTAssertEqual(unlike.line, "Scored in another way than before, so not compared")
             XCTAssertTrue(unlike.detail.hasPrefix(text + " on 14 of your last 14 scored days. That alone"), unlike.detail)
             XCTAssertNil(UsualComparison.compute(day: "2026-11-29", score: 92, basis: now, points: first))
             XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 92, basis: now, points: first))

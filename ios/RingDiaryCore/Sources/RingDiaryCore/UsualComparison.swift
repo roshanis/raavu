@@ -162,7 +162,7 @@ public struct UsualComparison: Equatable, Sendable {
         let line: String
         if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.fits(last) {
             line = last.names == basis.names
-                ? "Not compared: scored in another way than before" : "Not compared: different readings counted this time"
+                ? "Scored in another way than before, so not compared" : "Different readings counted this time, so not compared"
         } else {
             line = "Not compared yet: \(same.count) of \(minimumDays) days like this one"
         }

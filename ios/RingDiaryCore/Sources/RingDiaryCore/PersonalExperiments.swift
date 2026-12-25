@@ -481,7 +481,7 @@ public enum ExperimentEvaluator {
         let taggedStr = Wording.duration(minutes: bed.taggedMean) ?? "\(bed.taggedMean)\(Wording.unitGap)m"
         let otherStr = Wording.duration(minutes: bed.otherMean) ?? "\(bed.otherMean)\(Wording.unitGap)m"
         let diffMins = abs(bed.difference)
-        let diffStr = Wording.duration(minutes: diffMins) ?? "\(diffMins)\(Wording.unitGap)m"
+        let diffStr = DashboardWording.shortDuration(diffMins)
 
         let bedSentence: String
         switch bed.direction {
