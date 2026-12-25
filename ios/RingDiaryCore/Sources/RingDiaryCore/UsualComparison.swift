@@ -199,8 +199,10 @@ public struct UsualComparison: Equatable, Sendable {
         for (own, part, text) in [
             ("sleep_hours", "sleep", "Previous night's times are scored against fixed hours now. They were scored against your own usual hours"),
             ("temperature", "temperature", "Skin temperature is scored against a fixed swing now. It was scored against your own usual one"),
-        ] where !basis.own.contains(own) && basis.part(part) != nil && others.contains(where: { $0.ownThatMatter.contains(own) }) {
-            // It counts every day that used it, also those it moved by a point or two.
+        ] where !basis.own.contains(own) && basis.part(part) != nil
+            && others.contains(where: { $0.ownThatMatter.contains(own) && !basis.isLike($0) }) {
+            // Named only when it can have set a day apart. Then it counts every day that used it, also those it moved
+            // by a point or two.
             found.append((others.filter { $0.part(part) != nil && $0.own.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }

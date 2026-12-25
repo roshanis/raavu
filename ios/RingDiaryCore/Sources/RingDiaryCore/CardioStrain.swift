@@ -273,6 +273,7 @@ public struct DynamicDailyTarget: Equatable, Sendable {
         self.strainLow = strainLow
         self.strainHigh = strainHigh
         self.title = title
+        takeItEasy = tier == .recovery
     }
 
     /// The day's target, or nil when the day has no Readiness score: the Activity card then shows the count
@@ -298,7 +299,7 @@ public struct DynamicDailyTarget: Equatable, Sendable {
         baselineSteps: Int? = nil
     ) -> DynamicDailyTarget {
         var target = tiered(readiness: readiness, flagged: flagged || earlyWarning, baselineSteps: baselineSteps)
-        target.takeItEasy = flagged || earlyWarning || target.tier == .recovery
+        target.takeItEasy = target.takeItEasy || flagged || earlyWarning
         return target
     }
 

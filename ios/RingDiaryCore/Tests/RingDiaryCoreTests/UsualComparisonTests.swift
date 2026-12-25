@@ -362,6 +362,17 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertFalse(unlike.detail.contains("Skin temperature"), unlike.detail)
     }
 
+    /// Antigravity, PR 245: days that count are never named as what set other days apart.
+    func testALostYardstickIsNotNamedWhenItsDaysCount() throws {
+        let earlier = own(92, hours: 90, temperature: 90, neither: 88)
+        let noSleep = ScoreBasis(parts: all.subtracting(["sleep"]))
+        let points = days(Array(repeating: (92, earlier), count: 10) + [(95, noSleep)])
+        let now = ScoreBasis(parts: all, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 90, []: 88])
+        let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 90, basis: now, points: points))
+        XCTAssertEqual([c.days, c.scoredDays], [10, 11])
+        XCTAssertEqual(c.leftOut?.contains("which it didn't on 1 of your last 11 scored days."), true, c.leftOut ?? "nil")
+    }
+
     /// Codex, round 5: on day 15 the own temperature swing gives 2 points more today, and the 7 days with activity balance
     /// have a usual of 89 where today's way would give them 91. "3 above" was only the change of yardstick.
     func testATwoPointGainAndALowerUsualDontAddUp() throws {

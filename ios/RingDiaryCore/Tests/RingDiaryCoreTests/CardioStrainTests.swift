@@ -158,6 +158,7 @@ final class CardioStrainTests: XCTestCase {
         XCTAssertTrue(push.isWellPast(steps: push.stepGoal * 6 / 5))
         // A recovery day says "Take it a bit easier today.", so far more steps than its low target are no "nice".
         XCTAssertFalse(DynamicDailyTarget.forDay(readiness: 60).isWellPast(steps: 30_000))
+        XCTAssertFalse(DynamicDailyTarget(tier: .recovery, stepGoal: 6_000, strainLow: 4, strainHigh: 8.5, title: "Recovery day").isWellPast(steps: 7_200))
         // No steps, an impossible count, or no target: nothing.
         XCTAssertFalse(steady.isWellPast(steps: nil))
         XCTAssertFalse(steady.isWellPast(steps: 0))
