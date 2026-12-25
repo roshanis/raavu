@@ -14,11 +14,11 @@ public struct ReleaseNotes: Equatable, Sendable {
         version: "0.7.0",
         day: "2026-12-25",
         changes: [
-            "Trends draws your nights as a tree ring. In the evening, pick a bedtime and see how your mornings went.",
-            "You can pick a later start or an earlier end for a night. What the ring recorded is kept.",
+            "Trends has your nights as a tree ring. On Today in the evening, pick a bedtime to see how mornings went.",
+            "Under Last night, pick a later start or an earlier end for a night. What the ring recorded is kept.",
             "Ask Raavu answers four more questions and can show the numbers behind them.",
-            "New in Ring tab > Settings: App lock, a dream diary, and one file with all your days.",
-            "Sharing and restoring now ask for Face ID, Touch ID or your passcode, also with App lock off.",
+            "Turn on App lock and a dream diary in Ring tab > Settings. One file with all your days is there too.",
+            "With a passcode set, Raavu checks it's you before sharing or restoring ring data, even with App lock off.",
             "Raavu checks whether a difference in tags or Readiness still holds between days that are alike.",
         ])
 
