@@ -94,3 +94,17 @@ def test_the_docs_say_where_dreams_are_and_that_they_are_not_backed_up():
     assert "minutesBefore = 120" in core and "minutesAfter = 240" in core and "nightMinutes = 600" in core
     assert "dreams.json" in (ROOT / "docs/FAQ.md").read_text()
     assert "dreams" in (CORE / "SettingsLayout.swift").read_text()
+
+
+def test_sample_mode_opens_trends_for_every_screen_trends_shows():
+    """Sample mode opens a screen by its name, and Trends' own screens need the Trends tab first. The diary's name was
+    missing there, so its sample picture showed Today."""
+    names = set()
+    for page in ["TrendsScreen.swift", "TreeRingPage.swift"]:
+        names |= set(re.findall(r'\b(?:demoScreen|screen) == "([a-z0-9-]+)"', _code(APP / page)))
+    assert {"tree-ring", "dream-diary", "trends-day"} <= names
+    tabs = re.search(r"switch screen \{(.*?): tab = \.trends", _body(TODAY, "struct MainTabs"), re.S)
+    assert names <= set(re.findall(r'"([a-z0-9-]+)"', tabs[1])), names
+    shots = (ROOT / "tools/ios_screenshots.sh").read_text()
+    for name in ["tree-ring", "dream-diary", "dream-question"]:
+        assert re.search(r'shot "[^"]*-\$look" %s\b' % name, shots), name

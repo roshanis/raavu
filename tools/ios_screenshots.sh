@@ -236,6 +236,7 @@ for look in light dark; do
   # animation is long done within shot's 6 s.
   shot "13-card-readiness-$look" card-readiness   # the Readiness card, as a tap on its ring opens it
   shot "13b-card-hrv-$look" card-hrv              # the HRV card, as a tap on the vitals strip opens it
+  shot "04c-dream-question-$look" dream-question  # "What were you dreaming?", above the scores
   shot "10-today-bottom-$look" end
   shot "11-folded-cards-$look" folded        # under the scores, every card folded to one line (FoldCard)
   shot "11b-checkin-first-$look" checkin-first   # "Check in before the score": numbers covered until an answer or Skip
@@ -252,11 +253,15 @@ for look in light dark; do
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
   shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
+  shot "08g-dream-diary-$look" dream-diary   # the dream diary with two made-up dreams, opened from its card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
   shot "08e2-trends-scores-largest-$look" trends-scores
+  shot "08e4-tree-ring-largest-$look" tree-ring
+  shot "08g2-dream-diary-largest-$look" dream-diary
+  shot "04c2-dream-question-largest-$look" dream-question
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)
   shot "13d-ask-declined-largest-$look" ask-declined   # a question off the list: the suggestion and the examples
   shot "08e3-trends-scores-low-largest-$look" trends-scores-low   # the Activity row with its lower axis label

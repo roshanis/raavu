@@ -155,7 +155,7 @@ def test_the_last_week_card_has_its_screenshot():
     # Both sample mode values open the Trends tab.
     tabs = _code(APP / "TodayView.swift")
     assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",\n'
-            '                 "trends-scores", "trends-scores-low", "tree-ring": tab = .trends' in tabs)
+            '                 "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends' in tabs)
     # In sample mode the card's "More about last week" is open for the two week values and closed for every
     # other; outside sample mode the card gets nil and leaves the stored state alone.
     trends_screen = " ".join(_code(APP / "TrendsScreen.swift").split())
@@ -257,6 +257,8 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
         "switch response.notification.request.content.categoryIdentifier { "
         "case WeekReminder.category: Task { @MainActor in RingSyncModel.shared.requestedTab = .trends } "
         "case DriftNotice.category: "
+        "Task { @MainActor in RingSyncModel.shared.requestedTab = .today } "
+        "case DreamNotice.category: "
         "Task { @MainActor in RingSyncModel.shared.requestedTab = .today } "
         "default: return } }")
     model = _code(APP / "RingSyncModel.swift")
