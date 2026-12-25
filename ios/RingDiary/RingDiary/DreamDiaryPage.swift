@@ -20,9 +20,6 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     @Published private(set) var recordingSince: Date?
     /// The dream whose recording plays.
     @Published private(set) var playing: String?
-    /// The words of a new dream until they are saved or cancelled. Kept here, in memory only, because the page under the
-    /// editor can change and take the editor along: a first sync ends, or the question's time does.
-    var draft: String?
 
     private var stored: DreamFile.Contents?
     private var sample = false
@@ -110,14 +107,14 @@ final class DreamDiaryModel: NSObject, ObservableObject {
                        atNight: UserDefaults.standard.bool(forKey: DreamDiary.nightKey))
     }
 
-    private func newDream(text: String, recorded: Bool) -> Dream? {
+    private func newDream(text: String, recorded: Bool, told: DreamDiary.Told = .init(Date(), calendar: .current)) -> Dream? {
         guard let log else { return nil }
-        let told = DreamDiary.Told(Date(), calendar: .current)
         return Dream(id: log.freeID(told), day: Self.day(told), minute: told.minute, text: text, recorded: recorded)
     }
 
-    func write(_ text: String) -> Bool {
-        guard DreamDiary.fits(text), let dream = newDream(text: text, recorded: false) else { return false }
+    /// `told`: when the editor was opened. One left open until the next day still belongs to its own morning.
+    func write(_ text: String, told: DreamDiary.Told) -> Bool {
+        guard DreamDiary.fits(text), let dream = newDream(text: text, recorded: false, told: told) else { return false }
         return change { $0.add(dream) }
     }
 
@@ -318,7 +315,6 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         log = nil
         problem = nil
         notice.clear()
-        draft = nil
     }
 }
 
@@ -345,6 +341,7 @@ extension DreamDiaryModel: AVAudioRecorderDelegate, AVAudioPlayerDelegate {
 struct DreamQuestionCard: View {
     let day: String
     let sample: Bool
+    let onWrite: () -> Void
     let onSkip: () -> Void
     @ObservedObject private var diary = DreamDiaryModel.shared
     @State private var adding = false
@@ -364,7 +361,7 @@ struct DreamQuestionCard: View {
                     }
                     DreamProblem()
                 } else {
-                    DreamInput(sample: sample) { adding = false }
+                    DreamInput(sample: sample, onWrite: onWrite)
                     if saved == 0, diary.recordingSince == nil {
                         Button(DreamWording.forgot, action: onSkip)
                             .font(DashFont.body)
@@ -378,6 +375,7 @@ struct DreamQuestionCard: View {
             diary.load(sample: sample)
         }
         .onDisappear { diary.pageGone() }
+        .onChange(of: diary.log?.dreams(on: day).count) { _, _ in adding = false }
         .onChange(of: day) { _, _ in
             adding = false
             diary.load(sample: sample)
@@ -385,12 +383,19 @@ struct DreamQuestionCard: View {
     }
 }
 
-/// Write it down, Record it, and the running recording. The same on Today and in the diary.
+/// A dream that is about to be written, from the tap on Write it down.
+struct NewDream: Identifiable {
+    let id = UUID()
+    let told = DreamDiary.Told(Date(), calendar: .current)
+}
+
+/// Write it down, Record it, and the running recording. The same on Today and in the diary. The editor belongs to the page
+/// (`dreamEditor`), not to this: Today moves the question when a sync ends, and takes it away when its time is over, and an
+/// editor that hangs on it would go too, with every word in it.
 struct DreamInput: View {
     let sample: Bool
-    var onSaved: () -> Void = {}
+    let onWrite: () -> Void
     @ObservedObject private var diary = DreamDiaryModel.shared
-    @State private var writing = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var row: AnyLayout {
@@ -415,7 +420,6 @@ struct DreamInput: View {
                 .accessibilityElement(children: .combine)
                 DreamButton(title: DreamWording.stop, symbol: "stop.fill", prominent: true) {
                     diary.stopRecording()
-                    onSaved()
                 }
             } else if diary.unreadable {
                 ChartCaption(DreamWording.unreadable)
@@ -423,7 +427,7 @@ struct DreamInput: View {
                     .font(DashFont.body)
             } else {
                 row {
-                    DreamButton(title: DreamWording.write, symbol: "square.and.pencil") { writing = true }
+                    DreamButton(title: DreamWording.write, symbol: "square.and.pencil", action: onWrite)
                     DreamButton(title: DreamWording.record, symbol: "mic") {
                         Task { await diary.record() }
                     }
@@ -433,11 +437,15 @@ struct DreamInput: View {
         }
         .onAppear { diary.inputAppeared() }
         .onDisappear { diary.inputGone() }
-        .sheet(isPresented: $writing) {
-            DreamEditor(title: DreamWording.title, text: diary.draft ?? "", mayBeEmpty: false, keep: { diary.draft = $0 }) { text in
-                guard diary.write(text) else { return false }
-                onSaved()
-                return true
+    }
+}
+
+extension View {
+    /// The editor for `NewDream`, on a part of the page that stays for as long as the page does.
+    @MainActor func dreamEditor(_ new: Binding<NewDream?>) -> some View {
+        sheet(item: new) { dream in
+            DreamEditor(title: DreamWording.title, text: "", mayBeEmpty: false) {
+                DreamDiaryModel.shared.write($0, told: dream.told)
             }
         }
     }
@@ -481,8 +489,6 @@ struct DreamEditor: View {
     let title: String
     @State var text: String
     let mayBeEmpty: Bool
-    /// Called with every change, and with nil once the text is saved or cancelled.
-    var keep: (String?) -> Void = { _ in }
     let onSave: (String) -> Bool
     @State private var failed = false
     @State private var changed = false
@@ -513,26 +519,18 @@ struct DreamEditor: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        if onSave(text) { close() } else { failed = true }
+                        if onSave(text) { dismiss() } else { failed = true }
                     }
                     .disabled(isEmpty && !mayBeEmpty || !DreamDiary.fits(text))
                 }
             }
         }
         .interactiveDismissDisabled(changed)
-        .onChange(of: text) { _, new in
-            changed = true
-            keep(new.isEmpty ? nil : new)
-        }
+        .onChange(of: text) { _, _ in changed = true }
         .onAppear { focused = true }
-    }
-
-    private func close() {
-        keep(nil)
-        dismiss()
     }
 }
 
@@ -576,6 +574,7 @@ struct DreamDiaryPage: View {
     @ObservedObject private var diary = DreamDiaryModel.shared
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
+    @State private var writing: NewDream?
     @State private var editing: Dream?
     @State private var deleting: Dream?
 
@@ -586,10 +585,10 @@ struct DreamDiaryPage: View {
                 // cover, as on Today: a dream can be added while the earlier ones and their nights are hidden.
                 DashCard(title: DreamWording.add) {
                     VStack(alignment: .leading, spacing: Space.m) {
-                        DreamInput(sample: sample)
+                        DreamInput(sample: sample) { writing = NewDream() }
                         // A dream just added is under the cover: how many there are says that it was saved.
                         if privacyMode, let count = diary.log?.dreams.count, count > 0 {
-                            Label(DreamWording.saved(count), systemImage: "checkmark")
+                            Label(DreamWording.inDiary(count), systemImage: "checkmark")
                                 .font(DashFont.body)
                                 .foregroundStyle(Ink.primary)
                         }
@@ -624,6 +623,7 @@ struct DreamDiaryPage: View {
             diary.pageGone()
             diary.stopPlaying()
         }
+        .dreamEditor($writing)
         .sheet(item: $editing) { dream in
             DreamEditor(title: DreamWording.title, text: dream.text, mayBeEmpty: dream.recorded) {
                 diary.setText($0, id: dream.id)

@@ -30,10 +30,10 @@ def test_a_dream_can_be_told_on_every_today_page_and_in_privacy_mode():
     summary never asked."""
     page = " ".join(_body(PAGE, "struct DreamDiaryPage").split())
     # The cover stands over the earlier dreams and their nights only: it closes the lazy list, below Write and Record.
-    assert page.index("DreamInput(sample: sample)") < page.index("LazyVStack(")
+    assert page.index("DreamInput(sample: sample) { writing = NewDream() }") < page.index("LazyVStack(")
     assert "ChartCaption(DreamWording.kept) } .privacyCover(privacyMode) } .padding(" in page
     assert page.count(".privacyCover(") == 1
-    assert "if privacyMode, let count = diary.log?.dreams.count, count > 0 { Label(DreamWording.saved(count)" in page
+    assert "if privacyMode, let count = diary.log?.dreams.count, count > 0 { Label(DreamWording.inDiary(count)" in page
     card = _body(TODAY, "var dreamCard")
     assert "DreamQuestionCard(" in card and "privacy" not in card and "dash." not in card
     assert _body(TODAY, "var dreamQuestion").count("dreamCard") == 1
@@ -41,15 +41,24 @@ def test_a_dream_can_be_told_on_every_today_page_and_in_privacy_mode():
     assert "if ring.syncProblem != .dataFromNewerVersion { dreamCard }" in _body(TODAY, "var noneContent")
 
 
-def test_a_text_survives_its_page():
-    """A first sync, or the end of the question's time, takes the card and its editor away while someone writes."""
-    assert "text: diary.draft ?? \"\"" in PAGE and "keep: { diary.draft = $0 }" in PAGE
-    editor = " ".join(_body(PAGE, "struct DreamEditor").split())
-    assert "keep(new.isEmpty ? nil : new)" in editor and "keep(nil) dismiss()" in editor
-    assert editor.count("dismiss()") == 1, "Save and Cancel both let go of the text"
-    assert "dreams.draft != nil" in _body(TODAY, "var dreamCard")
-    assert "draft = nil" in _body(MODEL, "func closeForDeletion(")
-    assert "@Published var draft" not in PAGE, "Today would be drawn again with every letter"
+def test_the_editor_is_not_part_of_the_card():
+    """A first sync, or the end of the question's time, took the card away while someone wrote, and the editor with it."""
+    for part in ["struct DreamInput", "struct DreamQuestionCard"]:
+        assert "DreamEditor(" not in _body(PAGE, part) and ".sheet(" not in _body(PAGE, part), part
+    # On Today it hangs on the whole page, outside everything that a sync, the clock or the source of the numbers swaps.
+    body = TODAY[TODAY.index("struct TodayView: View"):]
+    body = body[body.index("    var body: some View {\n"):]
+    body = body[:body.index("\n    }\n")]
+    assert body.startswith("    var body: some View {\n        NavigationStack {\n")
+    assert body.endswith("\n        }\n        .dreamEditor($newDream)") and TODAY.count(".dreamEditor(") == 1
+    assert ".dreamEditor($writing)" in _body(PAGE, "struct DreamDiaryPage")
+
+
+def test_a_text_belongs_to_the_morning_it_was_begun():
+    """An editor left open until the next day filed yesterday's dream under today."""
+    assert "let told = DreamDiary.Told(Date(), calendar: .current)" in _body(PAGE, "struct NewDream")
+    assert "DreamDiaryModel.shared.write($0, told: dream.told)" in PAGE
+    assert "newDream(text: text, recorded: false, told: told)" in _body(MODEL, "func write(")
 
 
 def test_the_notification_is_silent_and_passive_and_needs_both_switches():
@@ -151,7 +160,7 @@ def test_deleting_everything_closes_the_diary_first():
 
 def test_a_dream_that_cannot_be_saved_is_not_thrown_away():
     editor = _body(PAGE, "struct DreamEditor")
-    assert "if onSave(text) { close() } else { failed = true }" in editor
+    assert "if onSave(text) { dismiss() } else { failed = true }" in editor
     assert ".interactiveDismissDisabled(changed)" in editor
     assert "!DreamDiary.fits(text)" in editor and "DreamWording.tooLong" in editor
     assert ".withLostRecordings(files: files" in _body(MODEL, "func load(")
