@@ -145,19 +145,41 @@ final class AppLockTests: XCTestCase {
         XCTAssertTrue(OwnerAnswer.confirmed.allowsAction)
         XCTAssertTrue(OwnerAnswer.noPasscode.allowsAction)
         XCTAssertFalse(OwnerAnswer.refused.allowsAction)
-        for (answer, result) in [(OwnerAnswer.confirmed, OwnerCheck.Result.goAhead), (.noPasscode, .goAhead),
-                                 (.refused, .notConfirmed)] {
-            let got = await OwnerCheck.run(ask: { answer }, stillWanted: { true })
+        let phone = Phone(on: false, .confirmed, .confirmed, .noPasscode, .refused)
+        for result in [OwnerCheck.goAhead, .goAhead, .goAhead, .notConfirmed] {
+            let got = await phone.lock.confirm(AppLockWording.shareReason)
             XCTAssertEqual(got, result)
         }
+        XCTAssertEqual(phone.reasons.count, 4)
         // The page closed, or other days were picked, while iOS asked.
+        phone.answers = [.confirmed]
         var wanted = true
-        let changed = await OwnerCheck.run(ask: { wanted = false; return .confirmed }, stillWanted: { wanted })
+        phone.whileAsking = { wanted = false }
+        let changed = await phone.lock.confirm(AppLockWording.shareReason) { wanted }
         XCTAssertEqual(changed, .outdated)
-        var asked = false
-        let late = await OwnerCheck.run(ask: { asked = true; return .confirmed }, stillWanted: { false })
+        let late = await phone.lock.confirm(AppLockWording.shareReason) { wanted }
         XCTAssertEqual(late, .outdated)
-        XCTAssertFalse(asked)
+        XCTAssertEqual(phone.reasons.count, 5, "a page that closed already asks nothing")
+    }
+
+    /// A yes that arrives after Raavu left the screen makes, shares and restores nothing, also when it is open again by then.
+    func testAYesFromBeforeRaavuWasLeftCountsForNothing() async {
+        for on in [false, true] {
+            let phone = Phone(on: on, .confirmed, .confirmed, .confirmed)
+            await phone.open()
+            phone.whileAsking = {
+                phone.whileAsking = {}
+                phone.lock.left()
+                await phone.open()
+            }
+            let old = await phone.lock.confirm(AppLockWording.restoreReason)
+            XCTAssertEqual(old, .outdated)
+            phone.answers = [.confirmed]
+            // Control Center or the question itself in front of Raavu is not leaving it.
+            phone.whileAsking = { phone.lock.stoodAside(); _ = phone.lock.came() }
+            let new = await phone.lock.confirm(AppLockWording.restoreReason)
+            XCTAssertEqual(new, .goAhead)
+        }
     }
 
     func testTheWidgetHidesReadingsWithEitherSwitch() {

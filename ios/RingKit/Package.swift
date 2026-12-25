@@ -66,7 +66,7 @@ let package = Package(
             "RingSync", "RingKit", "RingGuard", "RingProtocol", "RingStore", "RingTime", "RingHealth",
         ]),
         // RingScores only for `@testable import RingScores` (its stage sums are internal).
-        .testTarget(name: "RingHealthTests", dependencies: ["RingHealth", "RingStore", "RingTime", "RingScores"]),
+        .testTarget(name: "RingHealthTests", dependencies: ["RingHealth", "RingKit", "RingStore", "RingTime", "RingScores"]),
         .testTarget(name: "RingReportTests", dependencies: ["RingReport", "RingScores", "RingTime"]),
     ],
     swiftLanguageModes: [.v5]

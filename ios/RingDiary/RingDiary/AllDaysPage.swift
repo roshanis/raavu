@@ -3,6 +3,7 @@ import RingDiaryCore
 import RingKit
 import RingReport
 import SwiftUI
+import UIKit
 
 /// The Settings page's "Your data" section: one row that opens the page (docs/EXPORT.md, "All your days in one file").
 struct AllDaysSection: View {
@@ -74,6 +75,9 @@ struct AllDaysPage: View {
             }
         }
         .onChange(of: privacyMode) { _, hidden in if hidden { export.cancel() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            export.leftTheApp()
+        }
         .onDisappear { export.cancel() }
     }
 }
@@ -128,8 +132,7 @@ final class AllDaysModel: ObservableObject {
     }
 
     private func write(store: PhoneRingStore, id: UUID, dir: URL) async throws -> [URL] {
-        let result = await OwnerCheck.run(ask: { await DeviceOwner.ask(AppLockWording.shareReason) },
-                                          stillWanted: { self.ticket.isCurrent(id) })
+        let result = await DeviceOwner.confirm(AppLockWording.shareReason) { self.ticket.isCurrent(id) }
         guard result == .goAhead else { throw result == .notConfirmed ? Stop.notConfirmed : Stop.ended }
         progress = AllDaysWording.making
         guard let first = try await store.firstDay() else { throw Stop.empty }
@@ -164,6 +167,9 @@ final class AllDaysModel: ObservableObject {
                                         options: [.atomic, .completeFileProtection])
         }.value
     }
+
+    /// The confirmation was for this visit: what is being made is dropped.
+    func leftTheApp() { ticket.invalidate() }
 
     /// The page closed or Privacy mode came on: what is being made is dropped, and an open share sheet closes.
     func cancel() {

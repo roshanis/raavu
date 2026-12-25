@@ -52,6 +52,20 @@ final class TreeRingTests: XCTestCase {
         XCTAssertEqual(TreeRing(nights(100) { _ in (420, 80, false) })?.knots, [])
     }
 
+    /// A night without the ring ends the trip only when its day has no Travel tag; a day that isn't there has none.
+    func testANightWithoutTheRingBetweenTwoTrips() throws {
+        func knots(taggedGap: Bool, missing: Bool = false) throws -> Int {
+            var all = nights(30) { ($0 == 14 ? nil : 420, 80, $0 == 13 || $0 == 15 || (taggedGap && $0 == 14)) }
+            if missing { all.remove(at: 14) }
+            let t = try XCTUnwrap(TreeRing(all))
+            XCTAssertEqual(t.rings.count, 29)
+            return t.knots.count
+        }
+        XCTAssertEqual(try knots(taggedGap: false), 2)
+        XCTAssertEqual(try knots(taggedGap: false, missing: true), 2)
+        XCTAssertEqual(try knots(taggedGap: true), 1)
+    }
+
     /// The lines never leave the picture, never cross the middle, and are the same every time.
     func testOutlines() throws {
         let t = try XCTUnwrap(TreeRing(nights(365) { i in (420 + (i * 37) % 90 - 45, 80 + (i * 13) % 20 - 10, (120...130).contains(i)) }))

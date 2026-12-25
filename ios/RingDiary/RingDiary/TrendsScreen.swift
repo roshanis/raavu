@@ -87,6 +87,11 @@ struct TrendsScreen: View {
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
                         }
+                        // Always, whatever the last days hold: both are about older nights too. Neither shows a reading.
+                        DreamDiaryCard(sample: model.isDemo, forced: model.isDemo && model.demoScreen == "dream-diary") {
+                            showDreams = true
+                        }
+                        if ring.phoneHasData || model.isDemo { TreeRingCard() }
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl + Space.xl)
@@ -237,9 +242,7 @@ struct TrendsScreen: View {
                 readsFile: !model.isDemo
             )
             WeekendSleepCard(trends: index.trends)
-            DreamDiaryCard(sample: model.isDemo, forced: model.isDemo && model.demoScreen == "dream-diary") { showDreams = true }
             DataCoverageCard(trends: index.trends, throughISO: index.today)
-            TreeRingCard()
         }
     }
 }

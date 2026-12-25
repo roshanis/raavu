@@ -58,7 +58,7 @@ public enum AllDaysExport {
 
     static let columns: [Column] = [
         Column(name: "date", meaning: "The day. A night belongs to the day it ended on.") { $0.numbers.date.iso },
-        Column(name: "bed_start", meaning: "When the sleep record began, local time.") { $0.numbers.night?.start.iso },
+        Column(name: "bed_start", meaning: "When the night began, local time: the ring's sleep record, or the time you corrected.") { $0.numbers.night?.start.iso },
         Column(name: "bed_end", meaning: "When it ended.") { $0.numbers.night?.end.iso },
         Column(name: "time_in_bed_min", meaning: "Minutes from bed_start to bed_end, time awake included.") { report(.sleep, 0, $0) },
         Column(name: "asleep_min", meaning: "Minutes asleep: light, deep and REM together.") { row in

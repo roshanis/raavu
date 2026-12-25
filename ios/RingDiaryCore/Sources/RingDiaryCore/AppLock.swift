@@ -16,19 +16,11 @@ public enum OwnerAnswer: Sendable, Equatable {
     public var allowsAction: Bool { self != .refused }
 }
 
-/// Asks once more before one action, and says whether it may still go ahead: the page may have closed, or shown other
-/// days, while iOS was asking.
-public enum OwnerCheck {
-    public enum Result: Sendable, Equatable { case goAhead, notConfirmed, outdated }
-
-    @MainActor
-    public static func run(ask: @MainActor () async -> OwnerAnswer,
-                           stillWanted: @MainActor () -> Bool) async -> Result {
-        guard stillWanted() else { return .outdated }
-        let answer = await ask()
-        guard stillWanted() else { return .outdated }
-        return answer.allowsAction ? .goAhead : .notConfirmed
-    }
+/// The answer to the question before one action (`AppLockFlow.confirm`).
+public enum OwnerCheck: Sendable, Equatable {
+    case goAhead, notConfirmed
+    /// Raavu left the screen, or the page closed or shows other days, while iOS was asking: nothing happens.
+    case outdated
 }
 
 /// The app lock. Off until the person turns it on. Once on, the app opens covered; one confirmation opens it until
@@ -58,7 +50,7 @@ public final class AppLockFlow {
     private var askedThisVisit = false
     private var asking = false
     private var lastAnswer: OwnerAnswer?
-    /// Goes up each time Raavu leaves for the background: an answer to an older question opens nothing.
+    /// Goes up each time Raavu leaves for the background: an answer to an older question opens and allows nothing.
     private var visit = 0
 
     /// Why the switch didn't change, for the line under it.
@@ -132,6 +124,16 @@ public final class AppLockFlow {
         changed()
     }
 
+    /// Asks iOS before sharing or restoring, also with App lock off. `stillWanted` is asked before the question and again
+    /// after the answer.
+    public func confirm(_ reason: String, stillWanted: () -> Bool = { true }) async -> OwnerCheck {
+        guard stillWanted() else { return .outdated }
+        let asked = visit
+        let answer = await ask(reason)
+        guard asked == visit, stillWanted() else { return .outdated }
+        return answer.allowsAction ? .goAhead : .notConfirmed
+    }
+
     private func question(_ reason: String) async -> (said: OwnerAnswer, now: Bool) {
         asking = true
         changed()
@@ -160,9 +162,11 @@ public enum AppLockWording {
     public static let turnOnReason = "Confirm that you want to turn on App lock."
     public static let turnOffReason = "Confirm that you want to turn off App lock."
     public static let shareReason = "Confirm that you want to share your readings."
+    public static let sharePictureReason = "Confirm that you want to share your tree ring picture."
     public static let restoreReason = "Confirm that you want to add a backup's history to this iPhone."
     public static let notShared = "Not confirmed, so nothing was made or shared."
     public static let notRestored = "Not confirmed, so nothing was restored."
+    public static let notImported = "Not confirmed, so nothing was imported."
 
     public static func line(_ answer: OwnerAnswer?) -> String? {
         switch answer {
@@ -173,7 +177,7 @@ public enum AppLockWording {
     }
 
     public static let all = [switchTitle, switchNote, title, button, refused, noPasscodeLocked, noPasscode, staysOff, staysOn,
-                             unlockReason, turnOnReason, turnOffReason, shareReason, restoreReason, notShared, notRestored]
+                             unlockReason, turnOnReason, turnOffReason, shareReason, sharePictureReason, restoreReason, notShared, notRestored, notImported]
 }
 
 extension DisplayPreferences {

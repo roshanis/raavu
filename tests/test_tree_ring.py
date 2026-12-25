@@ -16,10 +16,19 @@ def test_the_picture_is_drawn_without_text():
 def test_privacy_mode_covers_the_picture_and_its_sharing():
     page = PAGE[PAGE.index("struct TreeRingPage"):PAGE.index("enum TreeRingPicture")]
     assert "picture\n                    .privacyCover(privacyMode)" in page
-    assert page.count("ShareLink(") == 1
+    assert page.count("ShareSheet(") == 1
     shown = page.index("if case .done(_, let square, let tall) = state, !privacyMode {")
     shares = [k for k in range(len(page)) if page.startswith("share(square,", k) or page.startswith("share(tall,", k)]
     assert len(shares) == 2 and all(shown < k < shown + 300 for k in shares)
+
+
+def test_the_tree_ring_and_the_diary_do_not_depend_on_the_last_days():
+    """Both are about older nights: a week without the ring must not take the way to them off Trends."""
+    trends = (APP / "TrendsScreen.swift").read_text()
+    cards = trends[trends.index("func content("):trends.index("// MARK: - Personal experiments")]
+    body = trends[trends.index("var body: some View"):trends.index("func content(")]
+    for card in ("DreamDiaryCard(", "TreeRingCard()"):
+        assert card in body and card not in cards, card
 
 
 def test_a_sync_goes_first_and_nothing_is_kept():

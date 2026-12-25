@@ -61,6 +61,7 @@ public struct TreeRing: Equatable, Sendable {
 
     /// Nil with fewer than `minimumNights` nights that have sleep stages. Only the last `maximumNights` are used.
     public init?(_ nights: [TreeNight]) {
+        let travelled = Set(nights.filter(\.travel).compactMap { IsoDay.days($0.iso) })
         let slept = nights.filter { ($0.asleep ?? 0) > 0 }.sorted { $0.iso < $1.iso }.suffix(Self.maximumNights)
         guard slept.count >= Self.minimumNights else { return nil }
         let nights = Array(slept)
@@ -81,10 +82,15 @@ public struct TreeRing: Equatable, Sendable {
             return Ring(radius: core + (1 - core) * sum / total, width: (1 - core) * width / total, shade: shade)
         }
 
-        // Travel days next to each other are one knot, at the middle night of the stretch.
+        // Travel days next to each other are one knot, at the middle night of the stretch. A night without a ring in between
+        // belongs to the trip only when its day is tagged Travel too.
+        func isOneTrip(_ a: Int, _ b: Int) -> Bool {
+            guard let from = IsoDay.days(nights[a].iso), let to = IsoDay.days(nights[b].iso), from < to else { return false }
+            return (from...to).allSatisfy(travelled.contains)
+        }
         var stretches: [ClosedRange<Int>] = []
         for i in nights.indices where nights[i].travel {
-            if let last = stretches.last, last.upperBound == i - 1 {
+            if let last = stretches.last, last.upperBound == i - 1, isOneTrip(i - 1, i) {
                 stretches[stretches.count - 1] = last.lowerBound...i
             } else {
                 stretches.append(i...i)
@@ -184,7 +190,7 @@ public enum TreeRingWording {
     public static let explanation = "One ring for every night with sleep stages, up to a year, with the oldest in the middle. "
         + "A wide ring is a night longer than your own middle night, a narrow one a shorter night. "
         + "A light ring is a morning with a Readiness above your middle score, a dark one below it. "
-        + "Days you tagged Travel leave a knot."
+        + "Days in a row that you tagged Travel leave a knot, for the \(TreeRing.maximumKnots) longest trips at most."
     public static let privacy = "The picture has no numbers, dates or names in it. It is drawn on this phone and goes nowhere unless you share it."
     public static let open = "Show your tree ring"
     public static let share = "Share picture"

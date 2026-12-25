@@ -44,6 +44,11 @@ struct TreeRingPage: View {
     /// Privacy mode (P2): the picture is covered and can't be shared until it is off.
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @State private var state = Drawing.reading
+    @State private var asking = false
+    @State private var notConfirmed = false
+    /// The picture while the share sheet is open.
+    @State private var sharing: UIImage?
+    @State private var gone = false
 
     private enum Drawing {
         case reading, early(Int), failed
@@ -68,18 +73,27 @@ struct TreeRingPage: View {
                 if case .done(_, let square, let tall) = state, !privacyMode {
                     share(square, TreeRingWording.share)
                     share(tall, TreeRingWording.shareTall)
+                    if notConfirmed {
+                        Text(AppLockWording.notShared).font(DashFont.body).foregroundStyle(Status.fairInk)
+                    }
                 }
                 Text(TreeRingWording.privacy)
                     .font(DashFont.body)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, Space.l)
+            .padding(.top, Space.l)
+            .padding(.bottom, Space.xxl + Space.xl)
         }
         .dashPage()
         .navigationTitle(TreeRingWording.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: LoadKey(version: ring.phoneDataVersion, syncing: ring.isSyncing)) { await load() }
+        .onAppear { gone = false }
+        .onDisappear { gone = true }
+        .sheet(isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } })) {
+            if let sharing { ShareSheet(items: [sharing]) { self.sharing = nil }.ignoresSafeArea() }
+        }
     }
 
     @ViewBuilder private var picture: some View {
@@ -106,13 +120,22 @@ struct TreeRingPage: View {
     }
 
     private func share(_ image: UIImage, _ title: String) -> some View {
-        ShareLink(item: Image(uiImage: image),
-                  preview: SharePreview(TreeRingWording.title, image: Image(uiImage: image))) {
+        Button {
+            asking = true
+            notConfirmed = false
+            Task {
+                let answer = await DeviceOwner.confirm(AppLockWording.sharePictureReason) { !gone && !privacyMode }
+                asking = false
+                notConfirmed = answer == .notConfirmed
+                if answer == .goAhead { sharing = image }
+            }
+        } label: {
             Label(title, systemImage: "square.and.arrow.up")
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
                 .frame(minHeight: 44)
         }
+        .disabled(asking)
     }
 
     private func load() async {

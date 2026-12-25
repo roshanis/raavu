@@ -14,8 +14,8 @@ public enum ReportWording {
     /// Under the wellness note: what the report is for.
     public static let purpose =
         "This report was made on the person's own iPhone, from their own ring, to bring to a conversation "
-        + "with their doctor. It shows what the ring recorded; it does not interpret it. Do not use it to "
-        + "make decisions about your health on its own."
+        + "with their doctor. It shows what the ring recorded, with any sleep times the person corrected in the "
+        + "app; it does not interpret it. Do not use it to make decisions about your health on its own."
 
     /// The short wellness line in the footer of every page, so a page printed or shared on its own
     /// still says what the numbers are.

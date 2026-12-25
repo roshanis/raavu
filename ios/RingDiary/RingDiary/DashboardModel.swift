@@ -169,7 +169,7 @@ final class DashboardModel: ObservableObject {
             inBedMinutes: page.night.map { Int($0.end.timeIntervalSince($0.start) / 60) },
             recordedAt: String(WallClock.isoMinute(Date()).suffix(5)),
             build: Self.installedBuild,
-            correction: page.recordedNight == nil ? nil : page.night.map { $0.startISO + "/" + $0.endISO }
+            correction: page.corrections
         )
         let result = log.record(snap)
         guard result.changed else { return }

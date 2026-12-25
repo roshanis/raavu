@@ -171,6 +171,9 @@ struct DoctorReportPage: View {
             // A report refused during a sync is read again when it ends.
             if !syncing, report.state == .busy { report.load(store: ring.dashboardStore) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            report.leftTheApp()
+        }
         .onDisappear {
             report.cancel()
         }
@@ -280,6 +283,9 @@ final class DoctorReportModel: ObservableObject {
         ticket.invalidate()
     }
 
+    /// The confirmation was for this visit: files still being written are removed when their writing ends.
+    func leftTheApp() { ticket.invalidate() }
+
     /// Makes the two files for the report shown, with the name as typed now, then opens the share sheet.
     func makeFiles() {
         guard !RingSyncModel.pretendsRings, case .ready(let shown) = state, !shown.isEmpty, !making, !makingData,
@@ -333,8 +339,9 @@ final class DoctorReportModel: ObservableObject {
     /// Face ID, Touch ID or the passcode, once for making and sharing, and only for the days on screen now: a page that
     /// closed or shows other days makes nothing.
     private func ownerConfirms(_ shown: DoctorReport, id: UUID) async -> Bool {
-        let result = await OwnerCheck.run(ask: { await DeviceOwner.ask(AppLockWording.shareReason) },
-                                          stillWanted: { self.ticket.isCurrent(id) && self.state == .ready(shown) })
+        let result = await DeviceOwner.confirm(AppLockWording.shareReason) {
+            self.ticket.isCurrent(id) && self.state == .ready(shown)
+        }
         notConfirmed = result == .notConfirmed
         return result == .goAhead
     }
@@ -408,9 +415,9 @@ enum DoctorReportFiles {
     }
 }
 
-/// The system share sheet for files.
+/// The system share sheet, for files or a picture.
 struct ShareSheet: UIViewControllerRepresentable {
-    let items: [URL]
+    let items: [Any]
     let onFinish: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {

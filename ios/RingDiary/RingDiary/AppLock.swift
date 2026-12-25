@@ -5,6 +5,12 @@ import UIKit
 
 /// Asks iOS for Face ID, Touch ID or the passcode. A new question each time: no earlier answer counts.
 enum DeviceOwner {
+    /// Before sharing or restoring (`AppLockFlow.confirm`).
+    @MainActor
+    static func confirm(_ reason: String, stillWanted: () -> Bool = { true }) async -> OwnerCheck {
+        await AppLock.shared.confirm(reason, stillWanted: stillWanted)
+    }
+
     static func ask(_ reason: String) async -> OwnerAnswer {
         let context = LAContext()
         var error: NSError?
@@ -61,6 +67,9 @@ final class AppLock: ObservableObject {
 
     func unlock() { Task { await flow.unlock() } }
     func setOn(_ on: Bool) { Task { await flow.setOn(on) } }
+    func confirm(_ reason: String, stillWanted: () -> Bool) async -> OwnerCheck {
+        await flow.confirm(reason, stillWanted: stillWanted)
+    }
 
     private func show() {
         if cover != flow.cover { cover = flow.cover }
@@ -78,8 +87,11 @@ final class AppLock: ObservableObject {
         }
     }
 
+    /// One for the scene on the screen. iOS can drop a scene in the background while syncs keep Raavu running, and make a
+    /// new one when it is opened again: a window of the old one would cover nothing.
     private func makeWindow(_ scene: UIWindowScene?) {
-        guard window == nil, let scene else { return }
+        guard let scene, window?.windowScene !== scene else { return }
+        window?.isHidden = true
         let made = UIWindow(windowScene: scene)
         made.windowLevel = .alert + 1
         let host = UIHostingController(rootView: AppLockCover(lock: self))

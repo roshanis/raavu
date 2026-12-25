@@ -21,6 +21,18 @@ def test_every_read_of_a_night_goes_through_the_correction():
         assert "database.sleepForDay(" not in text and "database.sleepSessions(" not in text, path.name
 
 
+def test_a_correction_never_changes_what_the_ring_is_asked():
+    """The end of last night decides whether a sync reads the night again: the ring's own end, never the corrected one."""
+    store = (APP / "PhoneRingStore.swift").read_text()
+    stored = store[store.index("private func storedNight("):]
+    stored = stored[:stored.index("\n    }\n")]
+    assert "store.recordedNight(for: today)" in stored and "sleepRecord" not in stored
+    assert store.count("NightOnPhone.ended(") == 1 and store.count("try storedNight(for: today, in: store)") == 2
+    # And a score that moved with a correction, also of an earlier night, isn't called a newer sync.
+    assert "page.corrections = store.correctionStamp(for: day)" in store
+    assert "correction: page.corrections" in (APP / "DashboardModel.swift").read_text()
+
+
 def test_a_correction_writes_only_its_own_file():
     for path in (KIT / "SleepTimes.swift", APP / "SleepTimesSheet.swift"):
         text = path.read_text()
@@ -29,7 +41,8 @@ def test_a_correction_writes_only_its_own_file():
     save = store[store.index("func correctSleep("):]
     save = save[:save.index("\n    }\n")]
     # Refused during a sync and over a file that can't be read, and on the disk before it is shown.
-    assert "guard !syncing" in save and "guard sleepTimesReadable" in save
+    assert "guard !syncing" in save and "guard sleepTimesProblem != .notReadable" in save
+    assert "keeping: damaged" in save, "a damaged file is kept beside the new one"
     assert save.index("times.write(to:") < save.index("setSleepTimes(times)") < save.index("dataChanged()")
 
 

@@ -14,7 +14,7 @@ EXPORT = (ROOT / "ios/RingKit/Sources/RingReport/AllDaysExport.swift").read_text
 
 def test_the_file_is_made_only_after_the_owner_confirms_and_only_with_every_part():
     write = PAGE[PAGE.index("private func write("):PAGE.index("/// The page closed or Privacy mode")]
-    assert write.index("OwnerCheck.run(") < write.index("store.firstDay()") < write.index("TempExport.write(into: dir")
+    assert write.index("DeviceOwner.confirm(") < write.index("store.firstDay()") < write.index("TempExport.write(into: dir")
     assert "DayTagStore.read().shownLog, let felt = MorningCheckInStore.read().shownLog else { throw Stop.unreadable }" in write
     assert ".completeFileProtection]" in write and "FileProtectionType.complete" in write
     make = PAGE[PAGE.index("func make(store:"):PAGE.index("private func write(")]

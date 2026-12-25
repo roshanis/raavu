@@ -46,7 +46,7 @@ public enum DataExport {
         "Wellness estimates from a consumer smart ring, not medical measurements.",
         "One row per calendar day. Night values belong to the night that ended on that day.",
         "null means no reading that day; it never means zero.",
-        "time_in_bed_min is the ring's sleep record from start to end, including time awake.",
+        "time_in_bed_min is the night from start to end, including time awake: the ring's sleep record, or the times the person corrected. Only nights of 3 to 16 hours are in it.",
     ]
 
     /// The text of one field on one day, or nil when there is no reading.

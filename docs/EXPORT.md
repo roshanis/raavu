@@ -38,7 +38,7 @@ in JSON and an empty cell in CSV. It never means zero.
 | Field | Unit | Meaning |
 |---|---|---|
 | `date` | | The calendar day, `YYYY-MM-DD`. Night values belong to the night that ended on this day |
-| `bed_start`, `bed_end` | | The ring's sleep record for that night, local time `YYYY-MM-DDTHH:MM`; only for a record of 3 to 16 hours |
+| `bed_start`, `bed_end` | | The night's start and end, local time `YYYY-MM-DDTHH:MM`: the ring's sleep record, or the times you corrected (`docs/SCORES.md`, "Corrected sleep times"); only for a night of 3 to 16 hours |
 | `time_in_bed_min` | min | Minutes from `bed_start` to `bed_end`, including time awake |
 | `resting_hr_bpm` | beats/minute | Resting heart rate for the night: the median of its lowest 3 valid readings (`docs/SCORES.md`), whole number |
 | `hrv_ms` | ms | Mean of the ring's own night HRV values, 1 decimal |

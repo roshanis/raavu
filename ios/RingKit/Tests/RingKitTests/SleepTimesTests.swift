@@ -76,6 +76,60 @@ final class SleepTimesTests: XCTestCase {
         XCTAssertEqual(SleepCorrection(start: m("2026-11-01T23:00")).applied(to: longer).end, longer.end)
     }
 
+    /// Stage codes the ring sends that the app doesn't know are no sleep: a night of only those has no score, and Apple
+    /// Health would lose it.
+    func testACutLeavesSomeSleep() {
+        let night = RingStore.SleepSession(start: m("2026-11-01T22:00"), end: m("2026-11-02T01:30"), stages: [
+            RingStore.SleepStage(start: m("2026-11-01T22:00"), stage: "light", minutes: 120),
+            RingStore.SleepStage(start: m("2026-11-02T00:00"), stage: "0x07", minutes: 90),
+        ])
+        let late = SleepCorrection(start: m("2026-11-02T00:00"))
+        XCTAssertEqual(late.applied(to: night), night)
+        XCTAssertFalse(late.fits(night))
+        XCTAssertTrue(SleepCorrection(end: m("2026-11-02T00:00")).fits(night))
+    }
+
+    /// The sheet's choices: what is offered, what fits, and which sides become a correction.
+    func testTheSheet() throws {
+        let history = try RingHistory.inMemory()
+        XCTAssertNil(try history.sleepTimeChoices(for: day))
+        try history.database.upsertSleep([couch])
+        let plain = try XCTUnwrap(try history.sleepTimeChoices(for: day))
+        XCTAssertFalse(plain.corrected)
+        XCTAssertEqual(plain.correction(start: couch.start, end: couch.end), SleepCorrection())
+        XCTAssertEqual(plain.correction(start: m("2026-11-01T23:00"), end: couch.end), SleepCorrection(start: m("2026-11-01T23:00")))
+        XCTAssertTrue(plain.fits(start: m("2026-11-02T05:30"), end: m("2026-11-02T06:30")))
+        XCTAssertFalse(plain.fits(start: m("2026-11-02T05:30"), end: m("2026-11-02T05:30")))
+        XCTAssertTrue(plain.isShort(start: m("2026-11-02T05:30"), end: m("2026-11-02T06:30")))
+        XCTAssertFalse(plain.isShort(start: m("2026-11-01T23:00"), end: m("2026-11-02T02:00")))
+
+        // In the middle of a stage since a later sync: still on offer. One that doesn't fit any more can still be taken back.
+        history.sleepTimes[day] = SleepCorrection(start: m("2026-11-02T00:00"))
+        XCTAssertTrue(try XCTUnwrap(try history.sleepTimeChoices(for: day)).starts.contains(m("2026-11-02T00:00")))
+        history.sleepTimes[day] = SleepCorrection(start: m("2026-11-02T06:45"))
+        let masked = try XCTUnwrap(try history.sleepTimeChoices(for: day))
+        XCTAssertEqual([masked.start, masked.end], [couch.start, couch.end])
+        XCTAssertTrue(masked.corrected)
+    }
+
+    /// A day's scores read earlier nights too, so a change there is not a newer sync either, and taking it back is one more.
+    func testTheStampChangesWithEveryNightTheScoresRead() throws {
+        let history = try RingHistory.inMemory()
+        func stamp() -> String? { history.correctionStamp(for: day) }
+        XCTAssertNil(stamp())
+        history.sleepTimes[day.adding(days: -1)!] = SleepCorrection(start: m("2026-10-31T23:00"))
+        let first = stamp()
+        XCTAssertEqual(first, "2026-11-01 2026-10-31T23:00/")
+        history.sleepTimes[day] = SleepCorrection(end: m("2026-11-02T06:30"))
+        XCTAssertNotEqual(stamp(), first)
+        history.sleepTimes[day] = nil
+        XCTAssertEqual(stamp(), first)
+        history.sleepTimes[day.adding(days: -1)!] = nil
+        history.sleepTimes[day.adding(days: 1)!] = SleepCorrection(start: m("2026-11-02T23:00"))
+        history.sleepTimes[day.adding(days: -60)!] = SleepCorrection(start: m("2026-09-02T23:00"))
+        XCTAssertNil(stamp(), "a later night, or one too long ago, is in none of this day's scores")
+    }
+
     func testTheTimesOnOffer() {
         let c = SleepCorrection.choices(for: couch)
         XCTAssertEqual(c.starts.map(\.iso), ["2026-11-01T21:00", "2026-11-01T22:30", "2026-11-01T23:00", "2026-11-02T01:00", "2026-11-02T05:30"])
@@ -92,9 +146,31 @@ final class SleepTimesTests: XCTestCase {
         XCTAssertEqual(times.nights.count, 1, "a correction of nothing is none")
         try times.write(to: url)
         XCTAssertEqual(try SleepTimes.read(url), times)
-        for bad in ["", "{}", #"{"kind":"raavu-sleep-times","schema":2,"nights":{}}"#] {
+    }
+
+    /// One field that makes no sense counts as a damaged file: its bytes are kept when new times are saved, and never written over.
+    func testADamagedFileIsKept() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sleep-times-\(UUID().uuidString).json")
+        let copies = ["damaged", "damaged-2"].map { url.appendingPathExtension($0) }
+        defer { for file in copies + [url] { try? FileManager.default.removeItem(at: file) } }
+        func file(_ nights: String) -> String { #"{"kind":"raavu-sleep-times","nights":{\#(nights)},"schema":1}"# }
+        var times = SleepTimes()
+        times[day] = SleepCorrection(start: m("2026-11-01T23:00"))
+        for bad in ["", "{}", #"{"kind":"raavu-sleep-times","schema":2,"nights":{}}"#,
+                    file(#""2026-11-02":{"start":"23 o'clock","end":"2026-11-02T06:30"}"#), file(#""today":{"end":"2026-11-02T06:30"}"#),
+                    file(#""2026-11-02":{}"#)] {
             try Data(bad.utf8).write(to: url)
-            XCTAssertThrowsError(try SleepTimes.read(url), bad)
+            XCTAssertThrowsError(try SleepTimes.read(url), bad) { XCTAssertEqual($0 as? SleepTimes.FileError, .damaged(Data(bad.utf8))) }
         }
+        try times.write(to: url, keeping: Data("old".utf8))
+        try times.write(to: url, keeping: Data("old".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copies[1].path), "the same bytes are kept once")
+        try times.write(to: url, keeping: Data("older".utf8))
+        XCTAssertEqual(try copies.map { try String(contentsOf: $0, encoding: .utf8) }, ["old", "older"])
+        XCTAssertEqual(try SleepTimes.read(url), times)
+        // There, but it can't be read: nobody may write over it.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try SleepTimes.read(url)) { XCTAssertEqual($0 as? SleepTimes.FileError, .notReadable) }
     }
 }
