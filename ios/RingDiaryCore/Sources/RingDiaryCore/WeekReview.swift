@@ -236,7 +236,8 @@ public struct WeekReview: Equatable, Sendable {
         guard let direction = shown.direction else { return true }
         let week = week.filter { value(.readiness, $0) != nil }, before = before.filter { value(.readiness, $0) != nil }
         // At least 4 of 7 days, so no other parts can have as many. The person's own sleep hours and temperature swing
-        // (`ScoreBasis`) are known after 14 nights, before the ranges that every day here has, so they aren't asked for.
+        // (`ScoreBasis`) aren't asked for: they are mostly known after 14 nights, before the ranges that every day here
+        // has. Sleep times that settle only later can still give a difference (issue 210).
         let counts = Dictionary(grouping: week, by: \.readinessParts).mapValues(\.count)
         guard let parts = counts.first(where: { $0.value >= minWeekDays })?.key else { return false }
         if (week + before).allSatisfy({ $0.readinessParts == parts }) { return true }
