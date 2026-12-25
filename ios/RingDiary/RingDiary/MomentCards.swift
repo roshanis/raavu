@@ -124,7 +124,7 @@ struct StepsNowCard: View {
                     .font(DashFont.caption).foregroundStyle(Ink.secondary)
             }
             if let hours = page.activeHours, stepsReadAt != nil {
-                MomentPair(left: ("\(hours)", "hours with movement"), right: nil)
+                MomentPair(left: ("\(hours)", TodayMoment.hoursLabel(hours)), right: nil)
             }
         }
         .frame(maxWidth: .infinity)
@@ -276,7 +276,8 @@ struct YourDayCard: View {
                 if activityInProgress { return ("…", "Activity, in progress") }
                 return page.activity.score.map { ("\($0)", "Activity") }
             }()
-            MomentPair(left: (page.activeHours.map { "\($0)" } ?? "–", "hours with movement"), right: activity)
+            MomentPair(left: (page.activeHours.map { "\($0)" } ?? "–", TodayMoment.hoursLabel(page.activeHours)),
+                       right: activity)
         }
         .frame(maxWidth: .infinity)
         .dashCard()

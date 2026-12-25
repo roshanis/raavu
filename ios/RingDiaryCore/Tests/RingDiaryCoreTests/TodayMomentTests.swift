@@ -106,6 +106,8 @@ final class TodayMomentTests: XCTestCase {
         XCTAssertEqual(TodayMoment.readLine(readMinute: 14 * 60 + 5, now: 14 * 60 + 10), "Steps read at 14:05")
         XCTAssertEqual(TodayMoment.readLine(readMinute: 7 * 60 + 42, now: 14 * 60 + 10),
                        "Steps read at 07:42 · pull down to update")
+        XCTAssertEqual([nil, 0, 1, 2].map(TodayMoment.hoursLabel),
+                       ["hours with movement", "hours with movement", "hour with movement", "hours with movement"])
         // Calm words only: nothing ahead, behind, on track, a deadline or a live recording.
         for text in [TodayMoment.paceLine(usualByNow: 100, throughHour: 9) ?? "", TodayMoment.trackLine(projected: 100),
                      TodayMoment.nightLine, TodayMoment.noStepsYet, TodayMoment.bedWindow(bedMinute: 0, wakeMinute: 1)] {

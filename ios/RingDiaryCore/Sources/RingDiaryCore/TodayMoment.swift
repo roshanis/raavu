@@ -282,6 +282,9 @@ public enum TodayMoment {
             ? "Steps read at \(clock) · pull down to update" : "Steps read at \(clock)"
     }
 
+    /// Under the number of the day's active hours, or under "–" without one.
+    public static func hoursLabel(_ hours: Int?) -> String { hours == 1 ? "hour with movement" : "hours with movement" }
+
     public static let tonightTitle = "Tonight"
 
     /// The night ahead as a window, not a deadline: "23:00 – 06:30".
