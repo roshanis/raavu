@@ -107,7 +107,7 @@ actor PhoneRingStore {
         guard !syncing else { throw StoreError.busy }
         guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
         // A sync may have brought another night since the sheet was opened.
-        if let correction, try history.recordedNight(for: day).map(correction.fits) != true { throw StoreError.busy }
+        if let correction, try history.recordedNight(for: day).map(correction.isInside) != true { throw StoreError.busy }
         var times = history.sleepTimes
         times[day] = correction
         guard times != history.sleepTimes else { return }

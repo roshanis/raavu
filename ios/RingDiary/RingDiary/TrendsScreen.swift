@@ -142,7 +142,8 @@ struct TrendsScreen: View {
             }
             .onChange(of: ring.requestedDreams, initial: true) { _, requested in
                 guard requested else { return }
-                showDreams = true
+                // Where the diary's card is hidden too: the banner is the only thing to do then.
+                showDreams = ring.syncProblem != .dataFromNewerVersion
                 ring.requestedDreams = false
             }
             .navigationDestination(isPresented: $showDreams) {

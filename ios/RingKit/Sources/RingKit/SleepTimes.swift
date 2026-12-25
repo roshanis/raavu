@@ -25,6 +25,12 @@ public struct SleepCorrection: Equatable, Sendable {
     /// Whether the corrected times leave enough of `night`.
     public func fits(_ night: RingStore.SleepSession) -> Bool { cut(night) != nil }
 
+    /// Whether each corrected time also cuts something off `night`. One chosen for a night that a sync has replaced since
+    /// can lie outside the new one: it would be kept and change nothing.
+    public func isInside(_ night: RingStore.SleepSession) -> Bool {
+        fits(night) && start.map { $0 > night.start } != false && end.map { $0 < night.end } != false
+    }
+
     /// Nil when another night is stored for the day, when almost nothing would be left, or when no stage that counts as
     /// sleep would be left in a night that has one: the scores, and the night in Apple Health, would be gone.
     private func cut(_ night: RingStore.SleepSession) -> RingStore.SleepSession? {

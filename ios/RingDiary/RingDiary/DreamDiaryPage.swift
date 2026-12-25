@@ -20,6 +20,9 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     @Published private(set) var recordingSince: Date?
     /// The dream whose recording plays.
     @Published private(set) var playing: String?
+    /// The words of a new dream until they are saved or cancelled. Kept here, in memory only, because the page under the
+    /// editor can change and take the editor along: a first sync ends, or the question's time does.
+    var draft: String?
 
     private var stored: DreamFile.Contents?
     private var sample = false
@@ -315,6 +318,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         log = nil
         problem = nil
         notice.clear()
+        draft = nil
     }
 }
 
@@ -430,7 +434,7 @@ struct DreamInput: View {
         .onAppear { diary.inputAppeared() }
         .onDisappear { diary.inputGone() }
         .sheet(isPresented: $writing) {
-            DreamEditor(title: DreamWording.title, text: "", mayBeEmpty: false) { text in
+            DreamEditor(title: DreamWording.title, text: diary.draft ?? "", mayBeEmpty: false, keep: { diary.draft = $0 }) { text in
                 guard diary.write(text) else { return false }
                 onSaved()
                 return true
@@ -477,6 +481,8 @@ struct DreamEditor: View {
     let title: String
     @State var text: String
     let mayBeEmpty: Bool
+    /// Called with every change, and with nil once the text is saved or cancelled.
+    var keep: (String?) -> Void = { _ in }
     let onSave: (String) -> Bool
     @State private var failed = false
     @State private var changed = false
@@ -507,18 +513,26 @@ struct DreamEditor: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        if onSave(text) { dismiss() } else { failed = true }
+                        if onSave(text) { close() } else { failed = true }
                     }
                     .disabled(isEmpty && !mayBeEmpty || !DreamDiary.fits(text))
                 }
             }
         }
         .interactiveDismissDisabled(changed)
-        .onChange(of: text) { _, _ in changed = true }
+        .onChange(of: text) { _, new in
+            changed = true
+            keep(new.isEmpty ? nil : new)
+        }
         .onAppear { focused = true }
+    }
+
+    private func close() {
+        keep(nil)
+        dismiss()
     }
 }
 
@@ -568,9 +582,18 @@ struct DreamDiaryPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
-                // Outside the lazy list: scrolling to older dreams doesn't end a recording.
+                // Outside the lazy list: scrolling to older dreams doesn't end a recording. And outside the Privacy mode
+                // cover, as on Today: a dream can be added while the earlier ones and their nights are hidden.
                 DashCard(title: DreamWording.add) {
-                    DreamInput(sample: sample)
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        DreamInput(sample: sample)
+                        // A dream just added is under the cover: how many there are says that it was saved.
+                        if privacyMode, let count = diary.log?.dreams.count, count > 0 {
+                            Label(DreamWording.saved(count), systemImage: "checkmark")
+                                .font(DashFont.body)
+                                .foregroundStyle(Ink.primary)
+                        }
+                    }
                 }
                 LazyVStack(alignment: .leading, spacing: Space.xl) {
                     if let log = diary.log {
@@ -585,8 +608,8 @@ struct DreamDiaryPage: View {
                     }
                     ChartCaption(DreamWording.kept)
                 }
+                .privacyCover(privacyMode)
             }
-            .privacyCover(privacyMode)
             .padding(.top, Space.xs)
             .padding(.bottom, Space.xxl + Space.xl)
         }
