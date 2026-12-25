@@ -155,7 +155,7 @@ struct AskSheet: View {
                     }
                     .textSelection(.enabled)
                     if !facts.numbers.isEmpty {
-                        DisclosureGroup(AskTexts.showNumbers, isExpanded: $numbersOpen) {
+                        DisclosureGroup(isExpanded: $numbersOpen) {
                             VStack(alignment: .leading, spacing: Space.xs) {
                                 ForEach(Array(facts.numbers.enumerated()), id: \.offset) { _, line in
                                     Text(line).font(DashFont.caption).foregroundStyle(Ink.secondary)
@@ -165,9 +165,13 @@ struct AskSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, Space.xs)
                             .textSelection(.enabled)
+                        } label: {
+                            // Set on the text itself: the group's label would centre a second line.
+                            Text(AskTexts.showNumbers)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(DashFont.body)
-                        .multilineTextAlignment(.leading)
                     }
                 } else {
                     Text(AskQuestions.notOnList)

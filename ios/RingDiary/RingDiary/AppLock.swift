@@ -161,6 +161,7 @@ struct AppLockRow: View {
 
     var body: some View {
         Toggle(AppLockWording.switchTitle, isOn: Binding(get: { lock.isOn }, set: { lock.setOn($0) }))
+            .tint(Status.good)
             .settingNote(AppLockWording.switchNote)
         if let message = lock.message {
             Text(message).foregroundStyle(Status.fairInk)

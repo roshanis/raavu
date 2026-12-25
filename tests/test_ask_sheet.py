@@ -78,7 +78,8 @@ def test_question_buttons_share_one_look_and_are_pictured_at_the_largest_text():
 def test_a_comparison_shows_its_numbers_and_gets_whole_days_only():
     """Issue 151: the figures behind an answer open under it, and a day still going on never counts as a day's steps."""
     sheet = (APP / "AskSheet.swift").read_text()
-    assert "if !facts.numbers.isEmpty {" in sheet and "DisclosureGroup(AskTexts.showNumbers, isExpanded: $numbersOpen)" in sheet
+    assert "if !facts.numbers.isEmpty {" in sheet and "DisclosureGroup(isExpanded: $numbersOpen)" in sheet
+    assert sheet.count("Text(AskTexts.showNumbers)") == 1
     # Folded again for each new question, which also comes into view.
     asked = sheet[sheet.index("private func ask(_ question"):]
     assert "numbersOpen = false" in asked[:asked.index("job = Task")]

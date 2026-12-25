@@ -98,3 +98,13 @@ def test_the_rows_symbol_column_grows_with_the_text_size():
     row = row[:row.index("\n}")]
     assert re.search(r"@ScaledMetric\(relativeTo: \.body\) private var widest", row)
     assert "icon.frame(width: max(28, widest)" in row
+
+
+def test_every_switch_that_is_on_is_green():
+    """Without a colour of its own a switch takes the page's, which is nearly white in dark mode."""
+    seen = 0
+    for path in sorted(APP.glob("*.swift")):
+        for after in path.read_text().split("Toggle(")[1:]:
+            seen += 1
+            assert ".tint(Status.good)" in after[:600], (path.name, after[:80])
+    assert seen >= 20
