@@ -1,6 +1,8 @@
 /// The words around corrected sleep times (Today > Last night).
 public enum SleepTimesWording {
     public static let title = "Correct the sleep times"
+    /// The sheet's own title, short enough for the largest text between Cancel and Save.
+    public static let sheetTitle = "Sleep times"
     public static let fellAsleep = "Fell asleep"
     public static let wokeUp = "Woke up"
     public static let footer = "For a night the ring began while you were still awake, or ended after you got up. Scores and "

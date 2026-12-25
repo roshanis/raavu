@@ -1,9 +1,11 @@
 """Corrected sleep times (issue 76): they sit on top of the ring's night, which is never rewritten."""
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "ios" / "RingDiary" / "RingDiary"
 KIT = ROOT / "ios" / "RingKit" / "Sources" / "RingKit"
+CORE = ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore"
 
 
 def test_every_read_of_a_night_goes_through_the_correction():
@@ -36,3 +38,12 @@ def test_the_docs_say_where_the_corrections_are():
     assert name in (KIT / "SleepTimes.swift").read_text()
     for doc in ("PRIVACY.md", "FAQ.md", "SCORES.md"):
         assert "sleep-times.json`" in (ROOT / "docs" / doc).read_text(), doc
+
+
+def test_the_sheet_looks_like_the_rest_of_the_app():
+    """The app's own page and card colours, and a title that fits between Cancel and Save at the largest text size."""
+    sheet = (APP / "SleepTimesSheet.swift").read_text()
+    assert ".groupedPage()" in sheet and ".listRowBackground(Surface.card)" in sheet
+    assert ".navigationTitle(SleepTimesWording.sheetTitle)" in sheet
+    title = re.search(r'sheetTitle = "([^"]+)"', (CORE / "SleepTimesWording.swift").read_text())[1]
+    assert len(title) <= 12
