@@ -43,7 +43,25 @@ def test_a_correction_writes_only_its_own_file():
     # Refused during a sync and over a file that can't be read, and on the disk before it is shown.
     assert "guard !syncing" in save and "guard sleepTimesProblem != .notReadable" in save
     assert "keeping: damaged" in save, "a damaged file is kept beside the new one"
+    # Checked against the night that is stored now, not the one the sheet was opened with.
+    assert save.index("history.recordedNight(for: day).map(correction.fits)") < save.index("times.write(to:")
     assert save.index("times.write(to:") < save.index("setSleepTimes(times)") < save.index("dataChanged()")
+
+
+def test_a_short_night_says_what_still_counts():
+    """The length of a night under 3 hours is left out; its scores and readings stay, in the report too."""
+    note = (CORE / "SleepTimesWording.swift").read_text()
+    note = note[note.index("static let shortNight"):note.index("static let nothingToChoose")]
+    assert "the length of a night" in note and "scores and overnight readings still count" in note
+    scores = (ROOT / "docs/SCORES.md").read_text()
+    assert "its length is in no average" in scores and "still count, in averages and in the report too" in scores
+
+
+def test_a_night_that_cannot_be_read_keeps_the_way_back():
+    cards = (APP / "DashboardCards.swift").read_text()
+    unreadable = cards[cards.index("case .unreadable = SleepStagesState.of(totals: night.totals)"):]
+    unreadable = unreadable[:unreadable.index("} else if let night")]
+    assert "if page.isCorrected { SleepTimesRow(" in unreadable
 
 
 def test_the_docs_say_where_the_corrections_are():

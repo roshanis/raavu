@@ -146,6 +146,32 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual(DreamRecording.file(id: "2026-12-20-031500"), files[3])
     }
 
+    /// The recording also ends because the person leaves: the message waits for the next page, and goes once seen.
+    func testTheMessageWaitsForAPage() {
+        var notice = RecordingNotice()
+        notice.pageAppeared()
+        notice.pageGone()
+        notice.settle()
+        notice.raise("lost")   // half a second after the page went
+        notice.settle()
+        XCTAssertEqual(notice.text, "lost")
+        notice.pageAppeared()
+        XCTAssertEqual(notice.text, "lost")
+        notice.pageGone()
+        notice.pageAppeared()   // the question only moved to another place on Today
+        notice.settle()
+        XCTAssertEqual(notice.text, "lost")
+        notice.pageGone()
+        notice.settle()
+        XCTAssertNil(notice.text)
+
+        notice.pageAppeared()
+        notice.raise("cut short")   // seen at once
+        notice.pageGone()
+        notice.settle()
+        XCTAssertNil(notice.text)
+    }
+
     /// Only what plays counts as saved, and what is missing is said.
     func testWhatBecomesOfARecording() {
         func outcome(_ ran: Double, _ length: Double?, _ complete: Bool = true, finished: Bool = true) -> DreamRecording.Outcome {
@@ -179,7 +205,9 @@ final class DreamDiaryTests: XCTestCase {
         let huge = box("mdat", [UInt8](repeating: 255, count: 8), size: 1)
         let toTheEnd = box("mdat", [1, 2], size: 0)
 
-        let whole: [Data] = [head + sound + index, head + index + sound, head + long + index, head + box("moov", [1], size: 0)]
+        var whole: [Data] = [head + sound + index, head + index + sound, head + long + index]
+        whole.append(head + sound + box("moov", [1], size: 0))
+        whole.append(head + index + sound.dropLast())   // plays up to where it breaks off
         for file in whole {
             XCTAssertTrue(DreamRecording.isFinished(file))
             let slice = (Data([9, 9]) + file).dropFirst(2)
@@ -188,6 +216,9 @@ final class DreamDiaryTests: XCTestCase {
         var cut: [Data] = [Data(), Data([0, 0]), head, head + sound, head + toTheEnd, head + index.dropLast(), head + huge]
         cut.append(head + box("mdat", size: 3) + index)
         cut.append(head + box("mdat", size: 1))
+        cut.append(head + sound + box("moov"))   // an index of nothing
+        cut.append(head + index)                 // no sound
+        cut.append(head + box("mdat") + index)
         for (n, file) in cut.enumerated() { XCTAssertFalse(DreamRecording.isFinished(file), "\(n)") }
     }
 

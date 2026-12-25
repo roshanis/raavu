@@ -87,11 +87,11 @@ struct TrendsScreen: View {
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
                         }
-                        // Always, whatever the last days hold: both are about older nights too. Neither shows a reading.
-                        DreamDiaryCard(forced: showsSampleDreams) {
-                            showDreams = true
+                        // Whatever the last days hold: both are about older nights too. Neither shows a reading.
+                        if ring.syncProblem != .dataFromNewerVersion {
+                            DreamDiaryCard(forced: showsSampleDreams) { showDreams = true }
+                            if ring.phoneHasData && ring.syncProblem != .cannotOpenData || model.isDemo { TreeRingCard() }
                         }
-                        if ring.phoneHasData || model.isDemo { TreeRingCard() }
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl + Space.xl)
@@ -139,6 +139,11 @@ struct TrendsScreen: View {
                     }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
                 }
+            }
+            .onChange(of: ring.requestedDreams, initial: true) { _, requested in
+                guard requested else { return }
+                showDreams = true
+                ring.requestedDreams = false
             }
             .navigationDestination(isPresented: $showDreams) {
                 DreamDiaryPage(trends: dash.index?.trends ?? [], sample: model.isDemo)

@@ -119,7 +119,7 @@ struct RootView: View {
                     // The first screen has no tabs: a tab asked for by a notification tap is dropped at once,
                     // so it can never switch the tabs when they appear later.
                     .onChange(of: ring.requestedTab, initial: true) { _, requested in
-                        if requested != nil { ring.requestedTab = nil }
+                        if requested != nil { ring.requestedTab = nil; ring.requestedDreams = false }
                     }
             }
         }

@@ -152,6 +152,8 @@ struct DayPage: Sendable, Equatable {
     var balance: SleepBalance? = nil
     /// The ring's own times of a night whose times the person corrected; set by the store.
     var recordedNight: NightTimes? = nil
+    /// Whether a correction is stored for this night, also one that doesn't fit it any more; set by the store.
+    var isCorrected = false
     /// The corrected sleep times this page's scores were worked out with (`RingHistory.correctionStamp`); set by the store.
     var corrections: String? = nil
     /// Today's page only: the hourly steps of the 14 days before, for the step pace line; set by the store.

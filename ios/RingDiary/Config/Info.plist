@@ -17,7 +17,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere.</string>
+	<string>Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere. A backup of your iPhone includes it.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

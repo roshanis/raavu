@@ -164,12 +164,7 @@ struct TreeRingPage: View {
             state = .failed
             return
         }
-        for i in nights.indices {
-            // A day's tags go with the night after it.
-            guard let before = RingDay(iso: nights[i].iso)?.adding(days: -1)?.iso else { continue }
-            nights[i].travel = tags.tags(on: before).contains(.travel)
-        }
-        guard let tree = TreeRing(nights) else {
+        guard let tree = TreeRing(nights, travelDays: tags.days(with: .travel)) else {
             state = .early(nights.filter { ($0.asleep ?? 0) > 0 }.count)
             return
         }

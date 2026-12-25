@@ -30,6 +30,13 @@ def test_the_tree_ring_and_the_diary_do_not_depend_on_the_last_days():
     for card in ("DreamDiaryCard(", "TreeRingCard()"):
         assert card in body and card not in cards, card
     assert "DreamDiaryModel.shared.load(sample: model.isDemo)" in body, "read by the page: an empty card has no onAppear"
+    # With a database of a newer version, Trends shows only that line (docs/IPHONE.md).
+    assert body.index("if ring.syncProblem != .dataFromNewerVersion {") < body.index("DreamDiaryCard(")
+
+
+def test_the_tags_are_read_from_the_calendar_not_from_the_nights():
+    """A day without any reading isn't among the nights, and its Travel tag still keeps a trip in one piece."""
+    assert "TreeRing(nights, travelDays: tags.days(with: .travel))" in PAGE
 
 
 def test_a_sync_goes_first_and_nothing_is_kept():
