@@ -164,6 +164,14 @@ final class PromiseDisplayTests: XCTestCase {
         let like = try XCTUnwrap(UsualComparison.compute(day: "2026-11-30", score: 85, basis: all, points: readiness))
         XCTAssertEqual([like.usual, like.days], [76, 7])
         XCTAssertNil(UsualComparison.compute(day: "2026-11-30", score: 85, basis: night, points: readiness))
+        // The same readings scored in another way: HRV against the usual range, and the person's own sleep hours when
+        // they move this score by more than 2 points.
+        let range = ScoreBasis(parts: [ScoreBasis.rangePart("hrv"), "resting_hr", "sleep"])
+        XCTAssertNil(UsualComparison.compute(day: "2026-11-30", score: 85, basis: range, points: readiness))
+        for (fixed, compared) in [(83, true), (82, false)] {
+            let own = ScoreBasis(parts: all.parts, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 85, []: fixed])
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: readiness) != nil, compared)
+        }
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])
         XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, points: withSelfAndLater)?.usual, 76)
