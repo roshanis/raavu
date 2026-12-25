@@ -66,9 +66,26 @@ struct WidgetFace: View {
 
     // MARK: scores
 
+    /// At a text size where the lines don't fit the widget they are drawn at the first smaller one where they do, and
+    /// in the end with the footer shrunk to one line. The small size stops growing at the first Accessibility size: beyond
+    /// it the number leaves no room for "Readiness".
+    @ViewBuilder private func scores(_ s: WidgetScores?) -> some View {
+        if size == .small {
+            scoreLines(s).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        } else {
+            ViewThatFits(in: .vertical) {
+                scoreLines(s)
+                scoreLines(s).dynamicTypeSize(.accessibility1)
+                scoreLines(s).dynamicTypeSize(.xxxLarge)
+                scoreLines(s).dynamicTypeSize(.large)
+                scoreLines(s, wholeFooter: false).dynamicTypeSize(.large)
+            }
+        }
+    }
+
     /// The header (small: "Needs your Mac" in place of "Today" near the app's expiry), the two rings
     /// and, on the medium size, one footer line. `scores` nil: the placeholder, with no header, band or footer.
-    private func scores(_ s: WidgetScores?) -> some View {
+    private func scoreLines(_ s: WidgetScores?, wholeFooter: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: size == .small ? Space.s : 6) {
             if let s, !scoresHidden, let title = header(s) {
                 Text(title)
@@ -77,8 +94,8 @@ struct WidgetFace: View {
                     .lineLimit(1)
                     .minimumScaleFactor(size == .small ? 0.5 : 0.8)   // "Needs your Mac" at the largest text sizes
             }
-            if size == .small, s == nil, textSize.isAccessibilitySize {
-                // Without the header the 52pt rings would still fit, with their names cut to "Re…".
+            if size == .small, textSize.isAccessibilitySize {
+                // The 52pt rings can still fit, but their names would be cut to "Re…".
                 textRows(s)
             } else if size == .small {
                 // Both axes: the 60pt rings need 132pt of width, more than the 148pt and 158pt small widgets hold.
@@ -96,7 +113,7 @@ struct WidgetFace: View {
                     textRows(s)
                 }
             } else {
-                // Width only: the 72pt rings keep their height, and the footer shrinks instead (design 3.15).
+                // Width only: the 72pt rings keep their height, and the footer or the text size gives way (design 3.15).
                 ViewThatFits(in: .horizontal) {
                     mediumColumns(s, bands: true)
                     // The band words go first when the text is large.
@@ -112,8 +129,9 @@ struct WidgetFace: View {
                     Text(footer)
                         .font(.footnote)
                         .foregroundStyle(Ink.secondary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .lineLimit(wholeFooter ? nil : 1)
+                        .minimumScaleFactor(0.7)
+                        .fixedSize(horizontal: false, vertical: wholeFooter)
                 }
             }
         }
@@ -138,7 +156,7 @@ struct WidgetFace: View {
                 .font(.footnote)
                 .foregroundStyle(Ink.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
                 .frame(maxWidth: 66)
         }
     }
@@ -152,7 +170,7 @@ struct WidgetFace: View {
                 .font(.footnote)
                 .foregroundStyle(Ink.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.55)
                 .frame(maxWidth: 52)
         }
     }

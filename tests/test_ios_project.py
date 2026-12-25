@@ -754,11 +754,19 @@ def test_the_widgets_lines_fit_it_at_the_largest_text_sizes():
     assert choices[:4] == ["messageLines(state)", "messageLines(state).dynamicTypeSize(.xxxLarge)",
                            "messageLines(state).dynamicTypeSize(.large)",
                            "messageLines(state, symbol: false).dynamicTypeSize(.large)"]
-    # The small size's names shrink before they are cut, and a face without scores or a header, where rings would
-    # still fit but their names would not, takes the rows of text too.
+    scores = _body(faces, "private func scores(_ s: WidgetScores?) -> some View")
+    choices = [ln.strip() for ln in scores[scores.index("ViewThatFits(in: .vertical) {"):].splitlines()[1:]]
+    assert choices[:5] == ["scoreLines(s)", "scoreLines(s).dynamicTypeSize(.accessibility1)",
+                           "scoreLines(s).dynamicTypeSize(.xxxLarge)", "scoreLines(s).dynamicTypeSize(.large)",
+                           "scoreLines(s, wholeFooter: false).dynamicTypeSize(.large)"]
+    # Its height counts whole: a footer cut short would seem to fit.
+    assert ".fixedSize(horizontal: false, vertical: wholeFooter)" in _body(faces, "private func scoreLines(")
+    # The small size's names shrink before they are cut, and at the Accessibility sizes, where rings would still fit but
+    # their names would not, it takes the rows of text, which stop growing while both words and numbers have room.
+    assert "scoreLines(s).dynamicTypeSize(...DynamicTypeSize.accessibility1)" in scores
     row = _body(faces, "private func textRow(_ name: String, _ score: Int?) -> some View")
     assert ".minimumScaleFactor(size == .small ? 0.4 : 0.7)" in row
-    assert re.search(r"if size == \.small, s == nil, textSize\.isAccessibilitySize \{\s+textRows\(s\)", faces)
+    assert re.search(r"if size == \.small, textSize\.isAccessibilitySize \{\s+textRows\(s\)", faces)
 
 
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():

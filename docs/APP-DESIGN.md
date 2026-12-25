@@ -473,10 +473,11 @@ The widget (`ios/RingDiary/Shared/WidgetFaces.swift`, `WidgetFace`), in two size
 - **The rings** are drawn by `ScoreArc` (`ios/RingDiary/Shared/ScoreArc.swift`), the same track and arc as `ScoreRing` (3.3), with no
   animation and no state: a widget is drawn once, so an animation on appear would leave its arc at 0. `ScoreRing` draws through
   `ScoreArc` too and keeps its own animation.
-- **Text size and width:** `ViewThatFits`, on both axes for the small face and on the width alone for the medium face, whose
-  72pt rings keep their height while its footer shrinks. At the largest sizes the small face drops the rings for two rows
-  ("Readiness 86", "Sleep 90"); the medium face drops the band words first, then shrinks its rings to 60pt, and at the
-  Accessibility sizes, where even those columns are wider than the widget, shows the same two rows.
+- **Text size and width:** `ViewThatFits`. The small face shows rings while they and their names fit, and at the Accessibility
+  sizes two rows ("Readiness 86", "Sleep 90"), which stop growing at the first of these sizes. The medium face drops the band
+  words first, then shrinks its rings to 60pt, and shows the same two rows where even those are too wide. A widget can't
+  scroll, so when its lines are too tall for it they step down (first Accessibility size, `xxxLarge`, `large`) until all fit;
+  in the end the footer shrinks to one line.
 - **Tinted and clear Home Screens:** the arcs carry `.widgetAccentable()` and the track is white at 25%; the numbers stay primary.
 - **VoiceOver:** one element, `WidgetWording.spoken` ("Raavu. Today. Readiness 86, good, calibrating: a rough estimate. Sleep 90,
   good. Synced 07:42.").
