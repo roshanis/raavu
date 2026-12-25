@@ -1,4 +1,5 @@
 import Foundation
+import LinkPresentation
 import RingDiaryCore
 import RingKit
 import RingReport
@@ -427,4 +428,27 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// A picture for the share sheet, which shows no name and no preview for a bare UIImage.
+final class SharedPicture: NSObject, UIActivityItemSource {
+    private let image: UIImage
+    private let title: String
+
+    init(_ image: UIImage, title: String) {
+        self.image = image
+        self.title = title
+    }
+
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { image }
+
+    func activityViewController(_ controller: UIActivityViewController,
+                                itemForActivityType type: UIActivity.ActivityType?) -> Any? { image }
+
+    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? {
+        let preview = LPLinkMetadata()
+        preview.title = title
+        preview.imageProvider = NSItemProvider(object: image)
+        return preview
+    }
 }

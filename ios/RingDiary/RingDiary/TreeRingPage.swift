@@ -92,7 +92,7 @@ struct TreeRingPage: View {
         .onAppear { gone = false }
         .onDisappear { gone = true }
         .sheet(isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } })) {
-            if let sharing { ShareSheet(items: [sharing]) { self.sharing = nil }.ignoresSafeArea() }
+            if let sharing { ShareSheet(items: [SharedPicture(sharing, title: TreeRingWording.title)]) { self.sharing = nil }.ignoresSafeArea() }
         }
     }
 

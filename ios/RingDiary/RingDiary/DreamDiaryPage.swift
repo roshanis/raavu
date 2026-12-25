@@ -495,35 +495,31 @@ struct DreamEditor: View {
 
 /// On Trends, while the diary is on or holds a dream.
 struct DreamDiaryCard: View {
-    let sample: Bool
     let forced: Bool
     let onOpen: () -> Void
     @AppStorage(DreamDiary.enabledKey) private var enabled = false
     @ObservedObject private var diary = DreamDiaryModel.shared
 
     var body: some View {
-        // Always a view, so the diary is read also while there is no card yet.
-        VStack(spacing: 0) {
-            if enabled || forced || !(diary.log?.dreams.isEmpty ?? true) {
-                Button(action: onOpen) {
-                    HStack {
-                        Label(DreamWording.title, systemImage: "moon.stars")
-                            .foregroundStyle(Ink.primary)
-                        Spacer(minLength: Space.s)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Ink.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .font(DashFont.cardTitle)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+        // Nothing at all while there is no card, or the page would keep a gap for it. So Trends reads the diary.
+        if enabled || forced || !(diary.log?.dreams.isEmpty ?? true) {
+            Button(action: onOpen) {
+                HStack {
+                    Label(DreamWording.title, systemImage: "moon.stars")
+                        .foregroundStyle(Ink.primary)
+                    Spacer(minLength: Space.s)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Ink.secondary)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .dashCard()
+                .font(DashFont.cardTitle)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .dashCard()
         }
-        .onAppear { if !forced { diary.load(sample: sample) } }
     }
 }
 
@@ -533,6 +529,7 @@ struct DreamDiaryPage: View {
     let trends: [TrendDay]
     let sample: Bool
     @ObservedObject private var diary = DreamDiaryModel.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @State private var editing: Dream?
     @State private var deleting: Dream?
@@ -590,9 +587,13 @@ struct DreamDiaryPage: View {
     private func row(_ dream: Dream) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline) {
-                Text(ClockText.minute(dream.minute))
-                    .monospacedDigit()
-                if dream.recorded { Text(DreamWording.voice) }
+                let labels = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                labels {
+                    Text(ClockText.minute(dream.minute))
+                        .monospacedDigit()
+                    if dream.recorded { Text(DreamWording.voice) }
+                }
                 Spacer(minLength: Space.s)
                 Menu {
                     Button(dream.text.isEmpty ? DreamWording.addWords : DreamWording.edit, systemImage: "pencil") {

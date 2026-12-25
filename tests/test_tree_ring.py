@@ -29,6 +29,7 @@ def test_the_tree_ring_and_the_diary_do_not_depend_on_the_last_days():
     body = trends[trends.index("var body: some View"):trends.index("func content(")]
     for card in ("DreamDiaryCard(", "TreeRingCard()"):
         assert card in body and card not in cards, card
+    assert "DreamDiaryModel.shared.load(sample: model.isDemo)" in body, "read by the page: an empty card has no onAppear"
 
 
 def test_a_sync_goes_first_and_nothing_is_kept():
