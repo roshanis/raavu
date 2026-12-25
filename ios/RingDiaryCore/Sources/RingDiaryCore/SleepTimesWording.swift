@@ -12,7 +12,7 @@ public enum SleepTimesWording {
     public static let tooShort = "At least 1 hour, with some sleep in it, has to be left between the two times."
     /// Under the times while what is left is shorter than the averages take.
     public static let shortNight = "Under 3 hours, the length of a night is left out of averages and of the report for your "
-        + "doctor, and Ask skips the night. Its scores and overnight readings still count."
+        + "doctor. Ask and the morning note's averages skip the night. Its scores and overnight readings still count elsewhere."
     /// A night in one piece, or a short one: the only times on offer are the ring's.
     public static let nothingToChoose = "There is no other time to choose for this night. The times on offer are where a "
         + "sleep stage begins or ends, with at least 1 hour left."

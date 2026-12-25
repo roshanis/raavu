@@ -105,6 +105,11 @@ struct SleepTimesSheet: View {
         saving = true
         Task {
             failed = !(await ring.correctSleep(day, to: correction))
+            // Refused when a sync brought another night meanwhile: the times on offer are that night's now, so that the
+            // next Save can work. During the sync there are none, and the ones on the page stay.
+            if failed, let now = await ring.sleepTimeChoices(day), now != choices {
+                (choices, start, end) = (now, now.start, now.end)
+            }
             saving = false
             if !failed { dismiss() }
         }

@@ -55,7 +55,7 @@ def test_a_short_night_says_what_still_counts():
     note = note[note.index("static let shortNight"):note.index("static let nothingToChoose")]
     assert "the length of a night" in note and "scores and overnight readings still count" in note
     scores = (ROOT / "docs/SCORES.md").read_text()
-    assert "its length is in no average" in scores and "still count in averages. The report, which has no scores, keeps its overnight readings." in scores
+    assert "its length is in no average" in scores and "still count in the other averages. The report, which has no scores, keeps its overnight readings." in scores
 
 
 def test_a_night_that_cannot_be_read_keeps_the_way_back():
@@ -70,6 +70,13 @@ def test_the_docs_say_where_the_corrections_are():
     assert name in (KIT / "SleepTimes.swift").read_text()
     for doc in ("PRIVACY.md", "FAQ.md", "SCORES.md"):
         assert "sleep-times.json`" in (ROOT / "docs" / doc).read_text(), doc
+
+
+def test_a_refused_save_offers_the_times_of_the_night_that_is_there_now():
+    """A sync brought another night while the sheet was open: Save refused the old times, and refused them again."""
+    save = (APP / "SleepTimesSheet.swift").read_text().split("private func save(")[1]
+    assert "if failed, let now = await ring.sleepTimeChoices(day), now != choices {" in save
+    assert "(choices, start, end) = (now, now.start, now.end)" in save
 
 
 def test_the_sheet_looks_like_the_rest_of_the_app():
