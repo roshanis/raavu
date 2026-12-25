@@ -120,9 +120,10 @@ public struct UsualComparison: Equatable, Sendable {
         }
         guard changed else { return false }
 
-        // Keep the number if every group independently shows the same direction.
+        // Keep the number if every group shows the same by itself, and one of them has days enough for a usual.
+        guard groups.values.contains(where: { $0.count >= Self.minimumDays }) else { return true }
         return !groups.allSatisfy { method, days in
-            guard days.count >= Self.minimumDays, let score = basis.scoreWithOnly[method] else { return false }
+            guard let score = basis.scoreWithOnly[method] else { return false }
             let middle = Self.median(days.compactMap { scoreOf($0, by: method) ?? $0.score })
             return Self.standing(delta: score - middle, within: near) == shown
         }
@@ -188,7 +189,8 @@ public struct UsualComparison: Equatable, Sendable {
             let against = ScoreBasis.isRange(now) ? "usual range" : "last 14 days"
             found.append((otherWay, "\(label) is scored against your \(against) now. It was scored another way"))
         }
-        for own in basis.ownThatMatter.sorted() {
+        // Named only when it can have set a day apart, here and below.
+        for own in basis.ownThatMatter.sorted() where others.contains(where: { !$0.own.contains(own) && !basis.ownFits($0) }) {
             let (part, text) = own == "sleep_hours"
                 ? ("sleep", "Previous night's times are scored against your own usual hours now. They were scored against fixed hours")
                 : ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")
@@ -201,8 +203,7 @@ public struct UsualComparison: Equatable, Sendable {
             ("temperature", "temperature", "Skin temperature is scored against a fixed swing now. It was scored against your own usual one"),
         ] where !basis.own.contains(own) && basis.part(part) != nil
             && others.contains(where: { $0.ownThatMatter.contains(own) && !$0.ownFits(basis) }) {
-            // Named only when it can have set a day apart. Then it counts every day that used it, also those it moved
-            // by a point or two.
+            // It counts every day that used it, also those it moved by a point or two.
             found.append((others.filter { $0.part(part) != nil && $0.own.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }

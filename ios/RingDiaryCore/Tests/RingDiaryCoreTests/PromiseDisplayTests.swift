@@ -188,6 +188,7 @@ final class PromiseDisplayTests: XCTestCase {
             XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: sleep(85, fixed: fixed), points: nights)?.line, line)
         }
         // The same night again and again, some with fixed hours and some with the person's own, is never above or below.
+        // Up to 2 points apart all 14 count; from 3 on only those scored like the day shown, and 6 of them are too few.
         for change in -12...12 {
             let kinds = [(90, sleep(90)), (90 + change, sleep(90 + change, fixed: 90))]
             for first in 0...14 {
@@ -197,7 +198,10 @@ final class PromiseDisplayTests: XCTestCase {
                         return TrendScorePoint(iso: "2026-11-\(16 + i)", score: kind.0, basis: kind.1)
                     }
                     for (score, basis) in kinds {
-                        guard let c = UsualComparison.compute(day: "2026-11-30", score: score, basis: basis, points: points) else { continue }
+                        let c = UsualComparison.compute(day: "2026-11-30", score: score, basis: basis, points: points)
+                        let count = abs(change) <= 2 ? 14 : points.filter { $0.basis?.own == basis.own }.count
+                        XCTAssertEqual(c?.days, count < 7 ? nil : count, "\(change), \(first)")
+                        guard let c else { continue }
                         XCTAssertTrue(["about usual", "right at usual"].contains(c.shortLine), "\(change), \(first): \(c.shortLine)")
                     }
                 }

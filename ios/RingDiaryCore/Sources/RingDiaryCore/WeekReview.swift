@@ -180,7 +180,7 @@ public struct WeekReview: Equatable, Sendable {
             review.facts[kind] = fact(kind, week: week.compactMap { value(kind, $0) },
                                       before: before.compactMap { value(kind, $0) })
         }
-        for (kind, holds) in [(Kind.readiness, holdsBetweenLikeDays), (.sleep, holdsWithFixedHours)] {
+        for (kind, holds) in [(Kind.readiness, holdsBetweenLikeDays), (.sleep, holdsBetweenNightsScoredAlike)] {
             guard let shown = review.facts[kind], !holds(shown, week, before) else { continue }
             review.facts[kind]?.direction = nil
             review.facts[kind]?.difference = nil
@@ -252,11 +252,16 @@ public struct WeekReview: Equatable, Sendable {
     }
 
     /// The same for Sleep. The change from fixed hours to the person's own can add up to 10 points to the same night
-    /// (issue 234). So when some of these nights had one and some the other, all are looked at with fixed hours.
-    static func holdsWithFixedHours(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
+    /// (issue 234). So when some of these nights had one and some the other, the difference has to show between those
+    /// with the same, when both sides have enough of them, or with fixed hours for all.
+    static func holdsBetweenNightsScoredAlike(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
         guard let direction = shown.direction else { return true }
         let nights = (week + before).filter { value(.sleep, $0) != nil }
         guard Set(nights.map(\.sleepOwnHours)).count > 1 else { return true }
+        func scored(_ days: [WeekDay], own: Bool) -> [Double] { days.filter { $0.sleepOwnHours == own }.compactMap { value(.sleep, $0) } }
+        if [true, false].contains(where: { own in
+            shows(direction, shown.difference ?? 0, in: fact(.sleep, week: scored(week, own: own), before: scored(before, own: own)))
+        }) { return true }
         func values(_ days: [WeekDay]) -> [Double] { days.compactMap { $0.sleepWithFixedHours.map(Double.init) } }
         return shows(direction, shown.difference ?? 0, in: fact(.sleep, week: values(week), before: values(before)))
     }

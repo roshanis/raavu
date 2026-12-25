@@ -181,6 +181,14 @@ final class WeekReviewRuleTests: XCTestCase {
         // A change that the fixed hours show too is named, and so is any once every night was scored alike.
         XCTAssertEqual(week { $0 < 7 ? (92, 90, true) : (82, 82, false) }.facts[.sleep]?.direction, .higher)
         XCTAssertEqual(week { $0 < 7 ? (92, 82, true) : (82, 82, true) }.facts[.sleep]?.direction, .higher)
+        // So is one between nights that all used the own hours, when fixed hours hide it: 97 against 100, 4 below.
+        for (now, fixed, earlier) in [(97, 97, 21), (96, 100, 27)] {
+            let f = try XCTUnwrap(week { $0 < 7 ? (now, fixed, true) : $0 < 7 + earlier ? (100, 98, true) : (100, 100, false) }.facts[.sleep])
+            XCTAssertEqual(f.direction, .lower)
+            XCTAssertEqual(f.difference, 100 - now)
+        }
+        // With 13 such nights before, too few for an average, only the fixed hours count.
+        XCTAssertEqual(week { $0 < 7 ? (97, 97, true) : $0 < 20 ? (100, 96, true) : (100, 100, false) }.facts[.sleep]?.unlike, true)
         // Most people sleep inside the fixed hours: nothing changes for them.
         XCTAssertEqual(week { (82, 82, $0 < 10) }.facts[.sleep]?.direction, .same)
     }

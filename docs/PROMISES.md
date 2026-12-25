@@ -49,11 +49,10 @@ update to this page and its tests in the same pull request (see AGENTS.md).
   shown. For Readiness and Sleep, only the days that counted the same readings in the same way as
   the day shown are used, because a missing reading alone can move the score. One change is
   allowed: from fixed sleep hours or a fixed temperature swing to your own, or back. A day on the
-  other side of it still counts if it moves neither day's score by more than 2 points, and a
-  difference that comes only from this change reads as about your usual. The day itself never
-  counts, and it needs 7 such days first. A day with no step readings at all has no Activity score
-  and is left out: the ring stores nothing for such a day, so the app cannot tell 0 steps from a
-  day the ring was not worn.
+  other side of it still counts if it moves neither day's score by more than 2 points, and this
+  change alone is never called a gain or a loss. The day itself never counts, and it needs 7 such
+  days first. A day with no step readings at all has no Activity score and is left out: the ring
+  stores nothing for such a day, so the app cannot tell 0 steps from a day the ring was not worn.
 
 (There is no S9. It said a 1-unit change never moved a score much, but a score can jump in rare cases;
 the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Where a score can jump".)
