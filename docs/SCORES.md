@@ -133,10 +133,10 @@ The iPhone app shows these under "Last night" (`ios/RingKit/Sources/RingScores/S
 
 In the evening the Tonight card opens a page where you pick a bedtime in steps of 15 minutes and see your own Readiness after nights that began around it (iPhone only, `NightPreview`). It looks back and forecasts nothing.
 
-- **Which nights.** Those of the last 180 days whose Readiness counted the same readings as the newest one (see "When Readiness is not compared with your usual"). It needs 30 of them, and 7 that began within 30 minutes of the time you picked. When 7 of those are the same kind of night as tonight (before a weekday, or before a Saturday or Sunday), only those count, and the sentence says so.
+- **Which nights.** It needs 30 nights with a Readiness score in the last 180 days. Only those whose score counted the same readings are put together (see "When Readiness is not compared with your usual"): the newest such group with at least 14 nights. It also needs 7 of them that began within 30 minutes of the time you picked. When 7 of those are the same kind of night as tonight (before a weekday, or before a Saturday or Sunday), only those count, and the sentence says so.
 - **"Mostly 78 to 88".** The lowest and the highest tenth of those scores are left out. With fewer than 10 nights all count.
 - **The nights themselves** are listed under it with their date, bedtime and score.
-- **How often it was right.** For each of the last 30 mornings the range is worked out from the nights before it alone, and the page says how many scores were in it.
+- **How often it was right.** For the newest of those mornings, 30 at most, the range is worked out from the nights before each alone, and the page says how many scores were in it.
 - Steps, tags and sleep debt aren't taken into account. No score changes, and nothing is stored.
 
 ## Four moments on Today

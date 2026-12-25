@@ -14,8 +14,10 @@ def _number(name):
 def test_the_docs_name_the_limits():
     text = (ROOT / "docs/SCORES.md").read_text().split("## Before you go to bed")[1].split("\n## ")[0]
     assert f"last {_number('historyDays')} days" in text
-    assert f"needs {_number('minimumHistory')} of them, and {_number('minimumNights')} that began within {_number('window')} minutes" in text
-    assert f"last {_number('checkedMornings')} mornings" in text
+    assert f"needs {_number('minimumHistory')} nights with a Readiness score" in text
+    assert f"at least {_number('minimumAlike')} nights" in text
+    assert f"needs {_number('minimumNights')} of them that began within {_number('window')} minutes" in text
+    assert f"those mornings, {_number('checkedMornings')} at most" in text
 
 
 def test_it_stores_and_sends_nothing():
@@ -26,3 +28,10 @@ def test_it_stores_and_sends_nothing():
     body = store[store.index("func previewNights("):]
     body = body[:body.index("\n    }\n")]
     assert "guard !syncing" in body and "basis: d.scores.readinessBasis" in body
+
+
+def test_the_page_counts_every_scored_night_before_it_waits():
+    """"You have 3" was shown to someone with 30 scored nights: it counted only those scored like the newest one."""
+    assert "scored = all.count" in SHEET and "if scored < NightPreview.minimumHistory" in SHEET
+    assert "NightPreviewWording.learning(scored)" in SHEET
+    assert ".groupedPage()" in SHEET and ".listRowBackground(Surface.card)" in SHEET

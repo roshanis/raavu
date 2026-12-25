@@ -9,6 +9,8 @@ struct NightPreviewSheet: View {
     @State var bedMinute: Int
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.dismiss) private var dismiss
+    /// The nights with a score, and those of them that can be put together.
+    @State private var scored = 0
     @State private var nights: [PreviewNight]?
     @State private var record: String?
     @State private var looked = false
@@ -18,18 +20,22 @@ struct NightPreviewSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let nights {
-                    if nights.count < NightPreview.minimumHistory {
-                        Text(NightPreviewWording.learning(nights.count)).foregroundStyle(Ink.secondary)
+                Group {
+                    if let nights {
+                        if scored < NightPreview.minimumHistory {
+                            Text(NightPreviewWording.learning(scored)).foregroundStyle(Ink.secondary)
+                        } else {
+                            found(nights)
+                        }
+                    } else if looked {
+                        Text(NightPreviewWording.notNow).foregroundStyle(Ink.secondary)
                     } else {
-                        found(nights)
+                        ProgressView()
                     }
-                } else if looked {
-                    Text(NightPreviewWording.notNow).foregroundStyle(Ink.secondary)
-                } else {
-                    ProgressView()
                 }
+                .listRowBackground(Surface.card)
             }
+            .groupedPage()
             .navigationTitle(NightPreviewWording.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -38,6 +44,7 @@ struct NightPreviewSheet: View {
             if let all = await ring.previewNights() {
                 let comparable = NightPreview.comparable(all)
                 record = NightPreview.record(nights: comparable).map(NightPreviewWording.record)
+                scored = all.count
                 nights = comparable
             }
             looked = true

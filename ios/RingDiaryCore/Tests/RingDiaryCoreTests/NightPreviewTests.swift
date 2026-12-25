@@ -34,8 +34,10 @@ final class NightPreviewTests: XCTestCase {
     func testTheLimits() throws {
         let same = nights(30) { _, _ in (23 * 60, 80) }
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-30", nights: same))
-        XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-29", nights: same), "29 nights before it")
-        XCTAssertNil(NightPreview.record(nights: same))
+        XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-07", nights: same), "7 nights before it")
+        XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60, wakeDay: "2026-11-06", nights: same), "6 nights before it")
+        XCTAssertEqual(NightPreview.record(nights: same)?.of, 23, "each has 7 nights before it")
+        XCTAssertNil(NightPreview.record(nights: Array(same.prefix(13))), "only 6 have")
         // Exactly 30 minutes away counts, 31 doesn't.
         XCTAssertNotNil(NightPreview.compute(bedMinute: 23 * 60 + 30, wakeDay: "2026-11-30", nights: same))
         XCTAssertNil(NightPreview.compute(bedMinute: 23 * 60 + 31, wakeDay: "2026-11-30", nights: same))
@@ -59,12 +61,27 @@ final class NightPreviewTests: XCTestCase {
 
     /// A score without HRV isn't put next to one with it.
     func testOnlyScoresFromTheSameReadings() {
-        var all = nights(40) { _, _ in (23 * 60, 80) }
-        for k in 20..<40 {
-            all[k] = PreviewNight(iso: all[k].iso, bedMinute: 23 * 60, readiness: 99, basis: ScoreBasis(parts: ["sleep"]))
-        }
-        XCTAssertEqual(NightPreview.comparable(all).count, 20)
+        XCTAssertEqual(NightPreview.comparable(split(40) { $0 < 20 }).map(\.readiness), Array(repeating: 80, count: 20))
         XCTAssertEqual(NightPreview.comparable([]), [])
+    }
+
+    /// The newest night's own kind only when 14 nights share it: one night without HRV, or the first weeks with the
+    /// normal range, leave the page with the nights it had.
+    func testAFewNightsOfAnotherKindDoNotEmptyThePage() {
+        XCTAssertEqual(NightPreview.comparable(split(31) { $0 > 0 }).count, 30, "last night had no HRV")
+        XCTAssertEqual(NightPreview.comparable(split(30) { $0 < 3 }).map(\.readiness), Array(repeating: 99, count: 27))
+        XCTAssertEqual(NightPreview.comparable(split(41) { $0 < 13 }).count, 28, "13 of the new kind aren't enough")
+        XCTAssertEqual(NightPreview.comparable(split(42) { $0 < 14 }).map(\.readiness), Array(repeating: 80, count: 14))
+        XCTAssertEqual(NightPreview.comparable(split(26) { $0 < 13 }), [])
+        XCTAssertEqual(NightPreview.comparable(split(42) { $0 < 14 }.shuffled()).map(\.iso),
+                       nights(14) { _, _ in (0, 0) }.map(\.iso), "newest first, whatever the order they come in")
+    }
+
+    /// Nights scoring 80 where `counted` says so, and the others 99, without HRV.
+    private func split(_ count: Int, _ counted: (Int) -> Bool) -> [PreviewNight] {
+        nights(count) { _, _ in (23 * 60, 80) }.enumerated().map { back, night in
+            counted(back) ? night : PreviewNight(iso: night.iso, bedMinute: night.bedMinute, readiness: 99, basis: ScoreBasis(parts: ["sleep"]))
+        }
     }
 
     func testWordsPromiseNothing() {

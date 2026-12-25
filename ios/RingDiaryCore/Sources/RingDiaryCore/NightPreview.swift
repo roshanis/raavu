@@ -23,13 +23,15 @@ public struct PreviewNight: Equatable, Sendable {
 public struct NightPreview: Equatable, Sendable {
     /// Days of history it reads.
     public static let historyDays = 180
-    /// Nights that count the same parts as the newest one, before anything is shown.
+    /// Nights with a Readiness score, before anything is shown.
     public static let minimumHistory = 30
+    /// Nights whose score counted the same parts, before they are looked at together.
+    public static let minimumAlike = 14
     /// Nights around the picked time.
     public static let minimumNights = 7
     /// A night is similar when it began at most this many minutes earlier or later.
     public static let window = 30
-    /// The mornings the range is checked on.
+    /// The most mornings the range is checked on.
     public static let checkedMornings = 30
 
     /// Most scores were in here: the lowest and the highest tenth are left out.
@@ -41,19 +43,19 @@ public struct NightPreview: Equatable, Sendable {
     /// "Weekday" or "weekend" of the morning after tonight.
     public let weekend: Bool
 
-    /// The nights that can be put together: those whose score counted the same parts as the newest one's.
+    /// The nights that can be put together, newest first: those whose score counted the same parts. Of several such
+    /// groups, the one with the newest night among those of `minimumAlike` or more, so one night without HRV, or the
+    /// first weeks after the scores began to use the normal range, doesn't empty the page.
     public static func comparable(_ nights: [PreviewNight]) -> [PreviewNight] {
         let sorted = nights.sorted { $0.iso > $1.iso }
-        guard let newest = sorted.first else { return [] }
-        return sorted.filter { $0.basis.parts == newest.basis.parts }
+        let groups = Dictionary(grouping: sorted, by: \.basis.parts)
+        return sorted.lazy.compactMap { groups[$0.basis.parts] }.first { $0.count >= minimumAlike } ?? []
     }
 
     /// What followed nights that began around `bedMinute`, for the night that ends on `wakeDay`. Nil with too few of them.
     /// `nights` is `comparable`; only nights before `wakeDay` count.
     public static func compute(bedMinute: Int, wakeDay: String, nights: [PreviewNight]) -> NightPreview? {
-        let earlier = nights.filter { $0.iso < wakeDay }
-        guard earlier.count >= minimumHistory else { return nil }
-        let near = earlier.filter { apart($0.bedMinute, bedMinute) <= window }
+        let near = nights.filter { $0.iso < wakeDay && apart($0.bedMinute, bedMinute) <= window }
         let weekend = StepPaceComparison.isWeekend(wakeDay)
         let alike = near.filter { StepPaceComparison.isWeekend($0.iso) == weekend }
         let used = alike.count >= minimumNights ? alike : near
@@ -64,7 +66,7 @@ public struct NightPreview: Equatable, Sendable {
                             sameKindOfDay: used.count == alike.count, weekend: weekend)
     }
 
-    /// How often it would have been right: for each of the last mornings, the range from the nights before it alone, and
+    /// How often it would have been right: for each of the newest of these mornings, the range from the nights before it alone, and
     /// whether that morning's score was in it. Nil when it could be checked on fewer than `minimumNights`.
     public static func record(nights: [PreviewNight]) -> (inRange: Int, of: Int)? {
         var hits = 0, checked = 0
@@ -91,7 +93,8 @@ public enum NightPreviewWording {
     public static let open = "What followed your earlier and later nights"
     public static let bedtime = "Going to bed at"
     public static let notNow = "Your nights can't be read right now. If a sync is running, try again when it has ended."
-    public static let footer = "This looks back at your own nights. It isn't a forecast: how you sleep, train and feel changes the score too."
+    public static let footer = "This looks back at your own nights, and only at those whose score counted the same readings. "
+        + "It isn't a forecast: how you sleep, train and feel changes the score too."
 
     /// "After 14 weekday nights that began within 30 minutes of 23:00, your Readiness was mostly 78 to 88."
     public static func line(_ p: NightPreview, bedtime: String) -> String {
@@ -102,16 +105,17 @@ public enum NightPreviewWording {
     }
 
     public static func tooFew(bedtime: String) -> String {
-        "Fewer than \(NightPreview.minimumNights) of your nights began within \(NightPreview.window) minutes of \(bedtime), so there is nothing to show for that time."
+        "Fewer than \(NightPreview.minimumNights) of the nights that can be compared began within "
+            + "\(NightPreview.window) minutes of \(bedtime), so there is nothing to show for that time."
     }
 
     /// Before there is enough history at all.
     public static func learning(_ count: Int) -> String {
-        "This needs \(NightPreview.minimumHistory) nights with a Readiness score that counted the same readings. You have \(count) in the last \(NightPreview.historyDays) days."
+        "This needs \(NightPreview.minimumHistory) nights with a Readiness score. You have \(count) in the last \(NightPreview.historyDays) days."
     }
 
     public static func record(_ r: (inRange: Int, of: Int)) -> String {
-        "Checked on your last \(r.of) mornings, using only the nights before each: \(r.inRange) scores were in the range."
+        "Checked on \(r.of) earlier mornings, using only the nights before each: \(r.inRange) scores were in the range."
     }
 
     public static func nightsTitle(_ count: Int) -> String { "The \(count) nights" }
