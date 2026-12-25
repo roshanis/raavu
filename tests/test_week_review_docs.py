@@ -294,7 +294,7 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     setup = root[root.index("} else {", root.index("struct RootView: View {")):]
     setup = setup[:setup.index("\n            }\n")]
     assert " ".join(setup.split()) == ("} else { SetupView() .onChange(of: ring.requestedTab, initial: true) "
-                                        "{ _, requested in if requested != nil { ring.requestedTab = nil; ring.requestedDreams = false } }")
+                                        "{ _, requested in if requested != nil { ring.requestedDreams = false ring.requestedTab = nil } }")
     sets = sorted((p.name, value) for p in APP.glob("*.swift")
                   for value in re.findall(r"\brequestedTab\s*=(?!=)\s*([^\s}]+)", _code(p)))
     assert sets == [("NotificationRouter.swift", ".today"), ("NotificationRouter.swift", ".trends"),
