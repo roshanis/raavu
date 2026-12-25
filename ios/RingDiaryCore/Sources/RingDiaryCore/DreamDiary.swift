@@ -347,6 +347,9 @@ public enum DreamWording {
     /// Under the question once a dream is saved for the morning.
     public static func saved(_ count: Int) -> String { count == 1 ? "1 dream saved" : "\(count) dreams saved" }
 
+    /// On the diary page while Privacy mode hides the dreams.
+    public static func inDiary(_ count: Int) -> String { count == 1 ? "1 dream in the diary" : "\(count) dreams in the diary" }
+
     /// The night beside its dreams: "Asleep for 7 h 12 min". Nil without a night.
     public static func night(asleepMinutes: Int?) -> String? {
         Wording.duration(minutes: asleepMinutes).map { "Asleep for \($0)" }

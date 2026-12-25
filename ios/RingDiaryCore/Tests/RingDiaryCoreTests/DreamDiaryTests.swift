@@ -261,6 +261,7 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual(DreamWording.length(42.9), "0:42")
         XCTAssertEqual(DreamWording.length(125), "2:05")
         XCTAssertEqual(DreamWording.saved(1), "1 dream saved")
+        XCTAssertEqual([1, 2].map(DreamWording.inDiary), ["1 dream in the diary", "2 dreams in the diary"])
         XCTAssertNil(DreamWording.night(asleepMinutes: nil))
         XCTAssertTrue(DreamWording.night(asleepMinutes: 432)!.hasPrefix("Asleep for 7"))
         let words = [DreamWording.kept, DreamWording.switchNote, DreamWording.empty, DreamWording.nightNote]

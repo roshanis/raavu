@@ -118,6 +118,8 @@ struct TodayView: View {
     @AppStorage(DreamDiary.nightKey) private var dreamsAtNight = false
     @AppStorage(DreamDiary.skippedDayKey) private var dreamSkippedDay = ""
     @ObservedObject private var dreams = DreamDiaryModel.shared
+    /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
+    @State private var newDream: NewDream?
     /// The day `checkInAnswer` was reported for: it counts for that day only.
     @State private var checkInAnswerDay: String? = nil
     /// "Same order all day" (TodayMoment): on keeps one order; off lets the moment of the day choose.
@@ -302,6 +304,7 @@ struct TodayView: View {
                 }
             }
         }
+        .dreamEditor($newDream)
     }
 
     /// Ask Raavu with the trend days (the last 30 days) and the Daily tags. In sample mode the tags are
@@ -459,10 +462,9 @@ struct TodayView: View {
         let asks = ring.isDemo ? model.demoScreen == "dream-question"
             : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
                               wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
-        // A recording that runs keeps its Stop button when the question's time ends, and a text its editor.
-        if asks || ((dreams.recordingSince != nil || dreams.draft != nil) && !ring.isDemo) {
-            DreamQuestionCard(day: day, sample: ring.isDemo) {
-                dreams.draft = nil
+        // A recording that runs keeps its Stop button when the question's time ends.
+        if asks || (dreams.recordingSince != nil && !ring.isDemo) {
+            DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: { newDream = NewDream() }) {
                 dreamSkippedDay = day
                 ring.planDreamNotices()
             }
