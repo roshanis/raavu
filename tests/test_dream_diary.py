@@ -45,7 +45,8 @@ def test_the_microphone_runs_only_after_a_tap_and_stops_when_the_app_is_left():
     assert "stopRecording()" in _body(MODEL, "func leftTheApp(")
     info = plistlib.loads((ROOT / "ios/RingDiary/Config/Info.plist").read_bytes())
     assert info["NSMicrophoneUsageDescription"] == (
-        "Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere.")
+        "Raavu records a dream when you tap Record it. It keeps the recording on this iPhone and sends it nowhere. "
+        "A backup of your iPhone includes it.")
     assert "audio" not in info["UIBackgroundModes"]
 
 
@@ -53,7 +54,8 @@ def test_the_microphone_never_runs_without_its_stop_button():
     # Another day, tab or page takes the button away: the recording ends, and a start that waited for iOS doesn't begin.
     question = _body(PAGE, "struct DreamInput")
     assert ".onAppear { diary.inputAppeared() }" in question and ".onDisappear { diary.inputGone() }" in question
-    assert "if inputs == 0 { stopRecording() }" in _body(MODEL, "func inputGone(")
+    assert "if !Task.isCancelled, inputs == 0 { stopRecording() }" in _body(MODEL, "func inputGone(")
+    assert "ending?.cancel()" in _body(MODEL, "func inputAppeared("), "an older wait never ends a newer recording"
     start = _body(MODEL, "func record(")
     assert start.index("requestRecordPermission()") < start.index("inputs > 0") < start.index("AVAudioRecorder(")
     # Swiped away in the app switcher, which gives no notice of the background.
@@ -66,10 +68,36 @@ def test_the_microphone_never_runs_without_its_stop_button():
 def test_only_a_recording_that_plays_is_in_the_diary():
     stop = _body(MODEL, "func stopRecording(")
     assert stop.index("recorder.stop()") < stop.index("DreamRecording.outcome(") < stop.index("$0.add(dream)")
-    assert "problem = DreamWording.recordingLost" in stop and "problem = DreamWording.recordingCutShort" in stop
-    assert "stopRecording(complete: flag)" in PAGE
-    assert "stopRecording(complete: false)" in _body(PAGE, "func audioRecorderEncodeErrorDidOccur(")
+    assert "recorderEnded(ended, complete: flag)" in PAGE
+    assert "recorderEnded(ended, complete: false)" in _body(PAGE, "func audioRecorderEncodeErrorDidOccur(")
+    assert "ObjectIdentifier(recorder) == ended" in _body(MODEL, "func recorderEnded("), "an older recorder's end"
     assert "ContinuousClock" in MODEL, "the phone's clock can jump while a dream is recorded"
+
+
+def test_a_lost_recording_is_said_on_a_page_that_is_there():
+    # The recording also ends because the person leaves. `problem` goes when the diary is read again; the notice stays.
+    stop = _body(MODEL, "func stopRecording(")
+    for text in ["recordingLost", "recordingCutShort"]:
+        assert f"notice.raise(DreamWording.{text})" in stop, text
+    load = _body(MODEL, "func load(")
+    assert "problem = nil" in load and "notice.clear()" not in load
+    # A file that nothing can play is removed only while a page can say so.
+    assert load.index("where notice.isOnScreen") < load.index("removeItem(at:") < load.index("DreamWording.recordingBroken")
+    for page in ["struct DreamQuestionCard", "struct DreamDiaryPage"]:
+        body = _body(PAGE, page)
+        assert body.index("diary.pageAppeared()") < body.index("diary.load(sample: sample)"), page
+        assert "diary.pageGone()" in body, page
+    assert "diary.notice.text" in _body(PAGE, "struct DreamProblem")
+
+
+def test_the_notification_opens_the_diary():
+    """Today asks only on today's page and for some hours, so a tap goes to the page that always takes a dream."""
+    router = _code(APP / "NotificationRouter.swift")
+    case = router[router.index("case DreamNotice.category:"):router.index("default:")]
+    assert "requestedDreams = true" in case and "requestedTab = .trends" in case
+    trends = _code(APP / "TrendsScreen.swift")
+    asked = trends[trends.index(".onChange(of: ring.requestedDreams, initial: true)"):][:260]
+    assert "showDreams = true" in asked and "ring.requestedDreams = false" in asked
 
 
 def test_dreams_are_read_by_the_diary_only():
@@ -117,6 +145,8 @@ def test_the_docs_say_where_dreams_are_and_that_they_are_not_backed_up():
     kept = re.search(r'kept = "([^"]+)"', core)[1]
     assert "sends them nowhere" in kept and "backed up to iCloud or a computer, they are in that backup" in kept
     assert "stay on this iPhone" not in core
+    switch = re.search(r'switchNote = "([^"]+)"', core)[1]
+    assert "A backup of the iPhone includes them" in switch and "Your backups don't" in switch
     guide = (ROOT / "docs/IPHONE.md").read_text()
     assert "- **Dream diary** (off until you turn on Ring tab > Settings > Ask about dreams)." in guide
     assert "Raavu never wakes you for it" in guide

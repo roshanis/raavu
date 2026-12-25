@@ -15,14 +15,11 @@ public struct TreeNight: Equatable, Sendable {
     /// Minutes asleep in the night that ended on this day; nil without a night that has stages.
     public var asleep: Int?
     public var readiness: Int?
-    /// The day before was tagged Travel: a day's tags go with the night after it.
-    public var travel: Bool
 
-    public init(iso: String, asleep: Int?, readiness: Int?, travel: Bool = false) {
+    public init(iso: String, asleep: Int?, readiness: Int?) {
         self.iso = iso
         self.asleep = asleep
         self.readiness = readiness
-        self.travel = travel
     }
 }
 
@@ -60,8 +57,8 @@ public struct TreeRing: Equatable, Sendable {
     // MARK: From nights to rings
 
     /// Nil with fewer than `minimumNights` nights that have sleep stages. Only the last `maximumNights` are used.
-    public init?(_ nights: [TreeNight]) {
-        let travelled = Set(nights.filter(\.travel).compactMap { IsoDay.days($0.iso) })
+    /// `travelDays`: every day tagged Travel, also those of nights that aren't in `nights`.
+    public init?(_ nights: [TreeNight], travelDays: Set<String> = []) {
         let slept = nights.filter { ($0.asleep ?? 0) > 0 }.sorted { $0.iso < $1.iso }.suffix(Self.maximumNights)
         guard slept.count >= Self.minimumNights else { return nil }
         let nights = Array(slept)
@@ -82,24 +79,25 @@ public struct TreeRing: Equatable, Sendable {
             return Ring(radius: core + (1 - core) * sum / total, width: (1 - core) * width / total, shade: shade)
         }
 
-        // Travel days next to each other are one knot, at the middle night of the stretch. A night without a ring in between
-        // belongs to the trip only when its day is tagged Travel too.
-        func isOneTrip(_ a: Int, _ b: Int) -> Bool {
-            guard let from = IsoDay.days(nights[a].iso), let to = IsoDay.days(nights[b].iso), from < to else { return false }
-            return (from...to).allSatisfy(travelled.contains)
-        }
-        var stretches: [ClosedRange<Int>] = []
-        for i in nights.indices where nights[i].travel {
-            if let last = stretches.last, last.upperBound == i - 1, isOneTrip(i - 1, i) {
-                stretches[stretches.count - 1] = last.lowerBound...i
+        // Days in a row tagged Travel are one trip and one knot, at the middle one of its nights. A day's tags go with the
+        // night after it. The calendar decides, not the rings: a trip goes on over a night without the ring.
+        let calendar = nights.map { IsoDay.days($0.iso) ?? 0 }
+        var trips: [ClosedRange<Int>] = []
+        for day in travelDays.compactMap(IsoDay.days).map({ $0 + 1 }).sorted() {
+            if let last = trips.last, last.upperBound == day - 1 {
+                trips[trips.count - 1] = last.lowerBound...day
             } else {
-                stretches.append(i...i)
+                trips.append(day...day)
             }
         }
-        let longest = stretches.sorted { ($0.count, $0.lowerBound) > ($1.count, $1.lowerBound) }.prefix(Self.maximumKnots)
+        let shown = trips.compactMap { trip -> (days: Int, rings: [Int])? in
+            let rings = calendar.indices.filter { trip.contains(calendar[$0]) }
+            return rings.isEmpty ? nil : (trip.count, rings)
+        }
+        let longest = shown.sorted { ($0.days, $0.rings[0]) > ($1.days, $1.rings[0]) }.prefix(Self.maximumKnots)
         let placed = rings
-        knots = longest.sorted { $0.lowerBound < $1.lowerBound }.enumerated().map { n, stretch in
-            let ring = placed[(stretch.lowerBound + stretch.upperBound) / 2]
+        knots = longest.sorted { $0.rings[0] < $1.rings[0] }.enumerated().map { n, trip in
+            let ring = placed[trip.rings[(trip.rings.count - 1) / 2]]
             // The golden angle keeps any number of them apart. Near the middle a knot is smaller, near the bark too.
             let size = min(nights.count < 60 ? 0.05 : 0.036, ring.radius * 0.3, max(0.012, (1 - ring.radius) * 0.6))
             return Knot(radius: ring.radius, angle: (3.7 + 2.399963 * Double(n)).truncatingRemainder(dividingBy: 2 * .pi),

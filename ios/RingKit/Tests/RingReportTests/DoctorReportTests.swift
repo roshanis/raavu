@@ -40,6 +40,7 @@ final class DoctorReportTests: XCTestCase {
         let short = ReportDay(metrics("2026-11-20T03:00", "2026-11-20T05:59"))
         XCTAssertNil(short.night)
         XCTAssertEqual(short.restingHR, 55)
+        XCTAssertEqual(short.value(.hrv), 41.5)
         XCTAssertEqual(ReportDay(metrics("2026-11-20T03:00", "2026-11-20T06:00")).night?.minutes, 180)
         XCTAssertNil(ReportDay(metrics("2026-11-19T13:00", "2026-11-20T05:01")).night)
         XCTAssertEqual(ReportDay(metrics("2026-11-19T13:00", "2026-11-20T05:00")).night?.minutes, 960)

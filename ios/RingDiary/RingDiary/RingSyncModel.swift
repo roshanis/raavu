@@ -159,6 +159,8 @@ final class RingSyncModel: ObservableObject {
     /// The tab a tap on a notification asked for (`NotificationRouter`). The tabs or the first screen,
     /// whichever shows, set it back to nil at once.
     @Published var requestedTab: AppTab? = nil
+    /// A tap on the dream diary's notification: Trends opens the diary and clears it.
+    @Published var requestedDreams = false
     /// The person's wake time, minutes after midnight (Ring tab > Settings). Automatic syncs wait for it; the
     /// morning reminder comes an hour later.
     @Published private(set) var wakeMinute: Int

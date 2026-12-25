@@ -106,6 +106,8 @@ actor PhoneRingStore {
     func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
         guard !syncing else { throw StoreError.busy }
         guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else { throw SleepTimes.FileError.notReadable }
+        // A sync may have brought another night since the sheet was opened.
+        if let correction, try history.recordedNight(for: day).map(correction.fits) != true { throw StoreError.busy }
         var times = history.sleepTimes
         times[day] = correction
         guard times != history.sleepTimes else { return }
@@ -656,7 +658,8 @@ actor PhoneRingStore {
         var page = DayPage(entry, intraday: try store.intraday(for: day))
         page.balance = try? store.sleepBalance(for: day, ownNeed: own)
         page.corrections = store.correctionStamp(for: day)
-        if store.sleepTimes[day] != nil, let ring = try store.recordedNight(for: day), let night = page.night,
+        page.isCorrected = store.sleepTimes[day] != nil
+        if page.isCorrected, let ring = try store.recordedNight(for: day), let night = page.night,
            ring.start.iso != night.startISO || ring.end.iso != night.endISO {
             page.recordedNight = NightTimes(startISO: ring.start.iso, endISO: ring.end.iso)
         }

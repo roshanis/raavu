@@ -918,6 +918,7 @@ struct LastNightCard: View {
                 // Only stage codes the app can't read (#22): the session's times stay in the title row,
                 // but no chart, no "Asleep" and no score, so nothing unknown is shown as sleep or as awake.
                 EmptyState(line, symbol: "questionmark.circle")
+                if page.isCorrected { SleepTimesRow(day: page.iso, recorded: page.recordedNight) }   // the way back
             } else if let night = page.night, !night.spans.isEmpty {
                 Module(title: "Sleep stages", info: .sleepStages) {
                     hypnogram(night)

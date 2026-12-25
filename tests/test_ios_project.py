@@ -1091,7 +1091,8 @@ def test_worded_texts_are_shown_with_the_gap():
         "note?", "note!", "n", "$0"]
     assert owner.findall('Text(Wording.spacedDurations(page.note.text)); .text("a"); case .text(let s):') == ["note"]
     owners = {"DashboardCards.swift": {"note", "line", "c"}, "DesignSystem.swift": {"self"},
-              "DreamDiaryPage.swift": {"dream", "!dream"},   # the person's own words, shown as they wrote them
+              # The person's own words, shown as they wrote them, and what became of a recording (no numbers).
+              "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
               "SetupView.swift": {"self"},

@@ -16,6 +16,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     @Published private(set) var unreadable = false
     @Published private(set) var damaged = false
     @Published var problem: String?
+    @Published private(set) var notice = RecordingNotice()
     @Published private(set) var recordingSince: Date?
     /// The dream whose recording plays.
     @Published private(set) var playing: String?
@@ -32,6 +33,8 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     private var began = ContinuousClock.now
     /// How many `DreamInput`s are on the screen: only they show that the microphone runs, and stop it.
     private var inputs = 0
+    /// The wait after the last one went.
+    private var ending: Task<Void, Never>?
 
     private override init() {
         super.init()
@@ -60,9 +63,9 @@ final class DreamDiaryModel: NSObject, ObservableObject {
             damaged = contents.isDamaged
             let found = contents.shownLog?.withLostRecordings(files: files, day: { Self.day($0) }, finished: { Self.isFinished($0) })
             log = found?.log
-            for file in found?.broken ?? [] {
-                // Nothing can play it, and no page would show it: said once, and removed.
-                if (try? FileManager.default.removeItem(at: RingFolder.file(file))) != nil { problem = DreamWording.recordingBroken }
+            // Nothing can play these, and no page would show them: removed once a page is there to say so.
+            for file in found?.broken ?? [] where notice.isOnScreen {
+                if (try? FileManager.default.removeItem(at: RingFolder.file(file))) != nil { notice.raise(DreamWording.recordingBroken) }
             }
         } catch {
             stored = .unreadable
@@ -150,15 +153,29 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         return DreamRecording.isFinished(bytes)
     }
 
-    func inputAppeared() { inputs += 1 }
+    func inputAppeared() {
+        inputs += 1
+        ending?.cancel()
+    }
 
     /// Another day, tab or page: the recording is saved. Not when Today only moves the question to another place, for
     /// example when a sync brings the day's cards.
     func inputGone() {
         inputs -= 1
+        ending?.cancel()
+        ending = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled, inputs == 0 { stopRecording() }
+        }
+    }
+
+    func pageAppeared() { notice.pageAppeared() }
+
+    func pageGone() {
+        notice.pageGone()
         Task {
             try? await Task.sleep(for: .milliseconds(500))
-            if inputs == 0 { stopRecording() }
+            notice.settle()
         }
     }
 
@@ -172,6 +189,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         defer { starting = false }
         stopPlaying()
         problem = nil
+        notice.clear()
         guard await AVAudioApplication.requestRecordPermission() else {
             problem = DreamWording.noMicrophone
             return
@@ -220,11 +238,17 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         case .tap: recorder.deleteRecording()
         case .lost:
             recorder.deleteRecording()
-            problem = DreamWording.recordingLost
+            notice.raise(DreamWording.recordingLost)
         case .keep, .cutShort:
             // Not saved: the recording's own file stays, and the diary shows it again the next time it is read.
-            if change({ $0.add(dream) }), outcome == .cutShort { problem = DreamWording.recordingCutShort }
+            if change({ $0.add(dream) }), outcome == .cutShort { notice.raise(DreamWording.recordingCutShort) }
         }
+    }
+
+    /// iOS says that a recorder ended. Too late for one that is no longer in use.
+    private func recorderEnded(_ ended: ObjectIdentifier, complete: Bool) {
+        guard let recorder, ObjectIdentifier(recorder) == ended else { return }
+        stopRecording(complete: complete)
     }
 
     // MARK: playing
@@ -290,17 +314,20 @@ final class DreamDiaryModel: NSObject, ObservableObject {
         stored = nil
         log = nil
         problem = nil
+        notice.clear()
     }
 }
 
 extension DreamDiaryModel: AVAudioRecorderDelegate, AVAudioPlayerDelegate {
     /// The longest recording is reached, or it failed (`stopRecording` takes the delegate away first).
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        Task { @MainActor in self.stopRecording(complete: flag) }
+        let ended = ObjectIdentifier(recorder)
+        Task { @MainActor in self.recorderEnded(ended, complete: flag) }
     }
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        Task { @MainActor in self.stopRecording(complete: false) }
+        let ended = ObjectIdentifier(recorder)
+        Task { @MainActor in self.recorderEnded(ended, complete: false) }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -342,7 +369,11 @@ struct DreamQuestionCard: View {
                 }
             }
         }
-        .onAppear { diary.load(sample: sample) }
+        .onAppear {
+            diary.pageAppeared()
+            diary.load(sample: sample)
+        }
+        .onDisappear { diary.pageGone() }
         .onChange(of: day) { _, _ in
             adding = false
             diary.load(sample: sample)
@@ -412,8 +443,8 @@ private struct DreamProblem: View {
     @ObservedObject private var diary = DreamDiaryModel.shared
 
     var body: some View {
-        if let problem = diary.problem {
-            Text(problem)
+        ForEach([diary.notice.text, diary.problem].compactMap(\.self), id: \.self) { line in
+            Text(line)
                 .font(DashFont.caption)
                 .foregroundStyle(Status.fairInk)
                 .fixedSize(horizontal: false, vertical: true)
@@ -562,7 +593,14 @@ struct DreamDiaryPage: View {
         .dashPage()
         .navigationTitle(DreamWording.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { diary.stopPlaying() }
+        .onAppear {
+            diary.pageAppeared()
+            diary.load(sample: sample)
+        }
+        .onDisappear {
+            diary.pageGone()
+            diary.stopPlaying()
+        }
         .sheet(item: $editing) { dream in
             DreamEditor(title: DreamWording.title, text: dream.text, mayBeEmpty: dream.recorded) {
                 diary.setText($0, id: dream.id)

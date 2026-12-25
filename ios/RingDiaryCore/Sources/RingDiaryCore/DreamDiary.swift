@@ -89,6 +89,41 @@ public struct DreamLog: Equatable, Sendable {
     }
 }
 
+/// What became of a lost or shortened recording. A recording also ends because the person leaves, and then no page is
+/// there to say so: the message stays until a page that shows it was on the screen.
+public struct RecordingNotice: Equatable, Sendable {
+    public private(set) var text: String?
+    private var seen = false
+    private var pages = 0
+
+    public init() {}
+
+    /// Whether a page that shows the message is on the screen.
+    public var isOnScreen: Bool { pages > 0 }
+
+    public mutating func raise(_ text: String) {
+        self.text = text
+        seen = isOnScreen
+    }
+
+    public mutating func pageAppeared() {
+        pages += 1
+        if text != nil { seen = true }
+    }
+
+    public mutating func pageGone() { pages -= 1 }
+
+    /// A moment after a page went, when it is clear that no other took its place.
+    public mutating func settle() {
+        if !isOnScreen, seen { clear() }
+    }
+
+    public mutating func clear() {
+        text = nil
+        seen = false
+    }
+}
+
 /// The recordings' file names, next to dreams.json.
 public enum DreamRecording {
     static let prefix = "dream-"
@@ -117,9 +152,10 @@ public enum DreamRecording {
         return complete && (length ?? 0) >= ran - 2 ? .keep : .cutShort
     }
 
-    /// Whether the bytes of an .m4a hold its index, the "moov" box, which is written when a recording ends. Without it no
-    /// player can make anything of the sound. Read here and not asked of a player, which can also fail for a moment with a
-    /// file that is fine. One whose sound breaks off after the index plays up to there, so it counts.
+    /// Whether the bytes of an .m4a hold sound (the "mdat" box) and its index, the "moov" box, which is written when a
+    /// recording ends. Without it no player can make anything of the sound. Read here and not asked of a player, which can
+    /// also fail for a moment with a file that is fine. One whose sound breaks off after the index plays up to there, so
+    /// it counts.
     public static func isFinished(_ file: Data) -> Bool {
         let file = Data(file)   // counted from 0
         func number(_ at: Int, _ bytes: Int) -> Int? {
@@ -128,18 +164,22 @@ public enum DreamRecording {
             for byte in file[at..<at + bytes] { value = value << 8 | UInt64(byte) }
             return Int(exactly: value)
         }
-        var at = 0
+        var at = 0, index = false, sound = false
         while var size = number(at, 4), at + 8 <= file.count {
             if size == 1 {
-                guard let long = number(at + 8, 8) else { return false }
+                guard let long = number(at + 8, 8) else { break }
                 size = long
             }
             let end = size == 0 ? file.count : at.addingReportingOverflow(size).partialValue
-            guard end >= at + 8, end <= file.count else { return false }
-            if file[at + 4..<at + 8] == Data("moov".utf8) { return true }
+            let inside = at + (number(at, 4) == 1 ? 16 : 8)
+            guard end >= inside else { break }
+            let name = file[at + 4..<at + 8]
+            if name == Data("mdat".utf8), min(end, file.count) > inside { sound = true }
+            guard end <= file.count else { break }
+            if name == Data("moov".utf8), end > inside { index = true }
             at = end
         }
-        return false
+        return index && sound
     }
 
     /// Digits and hyphens only, so an identifier read from a file can never point anywhere else.
@@ -285,7 +325,7 @@ public enum DreamWording {
     public static let kept = "Raavu keeps your dreams on this iPhone and sends them nowhere. If the iPhone is backed up to iCloud or a computer, they are in that backup, like the rest of Raavu's data. They are part of no score, and Raavu doesn't interpret them."
 
     public static let switchTitle = "Ask about dreams"
-    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. Raavu keeps both on this iPhone and sends them nowhere."
+    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. Raavu keeps both on this iPhone and sends them nowhere. A backup of the iPhone includes them; the copies Raavu makes in Your backups don't."
     public static let noticeSwitch = "Morning notification"
     public static let noticeNote = "Comes at your wake-up time, without a sound and without lighting the screen."
     public static let nightSwitch = "Also at night"

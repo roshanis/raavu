@@ -7,11 +7,12 @@ public enum SleepTimesWording {
     public static let wokeUp = "Woke up"
     public static let footer = "For a night the ring began while you were still awake, or ended after you got up. Scores and "
         + "averages use the times you save. What the ring recorded is kept, and you can go back to it. "
-        + "If Raavu sends sleep to Apple Health, a night of the last 30 days that Raavu sent changes there too, "
+        + "If Raavu sends sleep to Apple Health, a night of the last 30 days that Raavu sent usually changes there too, "
         + "the next time Raavu sends."
     public static let tooShort = "At least 1 hour, with some sleep in it, has to be left between the two times."
     /// Under the times while what is left is shorter than the averages take.
-    public static let shortNight = "A night under 3 hours is left out of averages, the report for your doctor and Ask."
+    public static let shortNight = "Under 3 hours, the length of a night is left out of averages and of the report for your "
+        + "doctor, and Ask skips the night. Its scores and overnight readings still count."
     /// A night in one piece, or a short one: the only times on offer are the ring's.
     public static let nothingToChoose = "There is no other time to choose for this night. The times on offer are where a "
         + "sleep stage begins or ends, with at least 1 hour left."
