@@ -23,6 +23,7 @@ struct WidgetFace: View {
     /// A tinted or clear Home Screen: the arcs take the accent and the track is a faint white.
     let accented: Bool
     @Environment(\.redactionReasons) private var redactionReasons
+    @Environment(\.dynamicTypeSize) private var textSize
 
     /// iOS draws a hidden copy of the face (a locked phone, or its own placeholder): the placeholder, with no
     /// arc, number, header, band, message or footer, and VoiceOver reads the placeholder's words.
@@ -74,9 +75,12 @@ struct WidgetFace: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Ink.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(size == .small ? 0.5 : 0.8)   // "Needs your Mac" at the largest text sizes
             }
-            if size == .small {
+            if size == .small, s == nil, textSize.isAccessibilitySize {
+                // Without the header the 52pt rings would still fit, with their names cut to "Re…".
+                textRows(s)
+            } else if size == .small {
                 // Both axes: the 60pt rings need 132pt of width, more than the 148pt and 158pt small widgets hold.
                 ViewThatFits(in: [.horizontal, .vertical]) {
                     HStack(alignment: .top, spacing: Space.m) {
@@ -89,10 +93,7 @@ struct WidgetFace: View {
                         compactRing(WidgetWording.sleepName, s?.sleep, color: Metric.sleep)
                     }
                     // The largest text sizes: two rows of text, no rings.
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        textRow(WidgetWording.readinessName, s?.readiness)
-                        textRow(WidgetWording.sleepName, s?.sleep)
-                    }
+                    textRows(s)
                 }
             } else {
                 // Width only: the 72pt rings keep their height, and the footer shrinks instead (design 3.15).
@@ -104,10 +105,7 @@ struct WidgetFace: View {
                     mediumColumns(s, bands: false, diameter: 60)
                     // At the Accessibility text sizes even the 60pt columns are wider than the widget: two rows
                     // of text, no rings, as on the small size.
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        textRow(WidgetWording.readinessName, s?.readiness)
-                        textRow(WidgetWording.sleepName, s?.sleep)
-                    }
+                    textRows(s)
                 }
                 if let s, !scoresHidden,
                    let footer = WidgetWording.footer(.scores(s), expiry, calendar: calendar, locale: locale) {
@@ -159,14 +157,22 @@ struct WidgetFace: View {
         }
     }
 
+    /// The two scores as rows of text, no rings.
+    private func textRows(_ s: WidgetScores?) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            textRow(WidgetWording.readinessName, s?.readiness)
+            textRow(WidgetWording.sleepName, s?.sleep)
+        }
+    }
+
     /// "Readiness 86", for the largest text sizes. The number keeps layout priority so a narrow widget
-    /// truncates the label before it ever drops the score.
+    /// shrinks the label before it ever drops the score.
     private func textRow(_ name: String, _ score: Int?) -> some View {
         let shown = scoresHidden ? nil : score
         return HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(name)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(size == .small ? 0.4 : 0.7)
             Text(WidgetWording.number(shown))
                 .monospacedDigit()
                 .lineLimit(1)
@@ -240,17 +246,28 @@ struct WidgetFace: View {
     // MARK: the states without scores
 
     /// The state's symbol, then its lines, as the app's empty states; the expiry line under them on the medium
-    /// size, and "Needs your Mac" over them on the small one. No rings.
+    /// size, and "Needs your Mac" over them on the small one. No rings. At a text size where they don't fit the
+    /// widget they are drawn at the first smaller one where they do, in the end without the symbol.
     private func message(_ state: WidgetState) -> some View {
+        ViewThatFits(in: .vertical) {
+            messageLines(state)
+            messageLines(state).dynamicTypeSize(.xxxLarge)
+            messageLines(state).dynamicTypeSize(.large)
+            messageLines(state, symbol: false).dynamicTypeSize(.large)
+        }
+    }
+
+    private func messageLines(_ state: WidgetState, symbol: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if size == .small, let title = WidgetWording.smallHeader(state, expiry) {
                 Text(title)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Ink.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             }
-            if let symbol = WidgetDisplay.symbol(state) {
-                Image(systemName: symbol)
+            if symbol, let name = WidgetDisplay.symbol(state) {
+                Image(systemName: name)
                     .font(.title2)
                     .foregroundStyle(Ink.secondary)
             }
@@ -258,7 +275,6 @@ struct WidgetFace: View {
                 Text(line)
                     .font(DashFont.body)
                     .foregroundStyle(Ink.secondary)
-                    .minimumScaleFactor(0.65)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if size == .medium, let footer = WidgetWording.footer(state, expiry, calendar: calendar, locale: locale) {

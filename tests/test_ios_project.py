@@ -745,6 +745,22 @@ def test_the_widget_reloads_once_after_a_launch():
                     "WidgetCenter.shared.reloadTimelines(ofKind: WidgetShare.widgetKind)", "return true"]
 
 
+def test_the_widgets_lines_fit_it_at_the_largest_text_sizes():
+    # A widget can't scroll. Lines that keep their height at the phone's own text size, with nothing else to choose
+    # from, run over its edges, so each smaller choice follows in turn and the last leaves out the symbol.
+    faces = _code(SHARED_DIR / "WidgetFaces.swift")
+    message = _body(faces, "private func message(_ state: WidgetState) -> some View")
+    choices = [ln.strip() for ln in message[message.index("ViewThatFits(in: .vertical) {"):].splitlines()[1:]]
+    assert choices[:4] == ["messageLines(state)", "messageLines(state).dynamicTypeSize(.xxxLarge)",
+                           "messageLines(state).dynamicTypeSize(.large)",
+                           "messageLines(state, symbol: false).dynamicTypeSize(.large)"]
+    # The small size's names shrink before they are cut, and a face without scores or a header, where rings would
+    # still fit but their names would not, takes the rows of text too.
+    row = _body(faces, "private func textRow(_ name: String, _ score: Int?) -> some View")
+    assert ".minimumScaleFactor(size == .small ? 0.4 : 0.7)" in row
+    assert re.search(r"if size == \.small, s == nil, textSize\.isAccessibilitySize \{\s+textRows\(s\)", faces)
+
+
 def test_the_faces_hide_the_scores_when_ios_hides_the_widget():
     # If a locked phone shows a hidden copy of the last face instead of the placeholder, the rings draw only their
     # tracks and no number, the band words and the medium footer are left out, the score views are marked privacy
