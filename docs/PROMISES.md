@@ -46,7 +46,9 @@ update to this page and its tests in the same pull request (see AGENTS.md).
   early-warning nudge shows, or your body signals or Readiness say take it easy, the daily activity
   target never says "Push day" and Readiness never says "Good to go."
 - **S13** "Compared with you" uses the median of your own scores on the 28 days before the day
-  shown. The day itself never counts, and it needs 7 scored days first. A day with no step readings
+  shown. For Readiness, only the days that counted the same readings in the same way as the day
+  shown are used, because a missing reading alone can move the score. The day itself never counts,
+  and it needs 7 such days first. A day with no step readings
   at all has no Activity score and is left out: the ring stores nothing for such a day, so the app
   cannot tell 0 steps from a day the ring was not worn.
 

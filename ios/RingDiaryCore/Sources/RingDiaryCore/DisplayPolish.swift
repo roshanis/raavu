@@ -177,9 +177,6 @@ public struct ScoreBasis: Equatable, Sendable {
         parts == earlier.parts && moved(from: own, to: own.intersection(earlier.own)) <= points
     }
 
-    /// This score, worked out as the earlier day's was: only with the own yardsticks both had. Nil when not known.
-    func score(as earlier: ScoreBasis) -> Int? { scoreWithOnly[own.intersection(earlier.own)] }
-
     /// How many points this score moves from one set of own yardsticks to another.
     private func moved(from: Set<String>, to: Set<String>) -> Int {
         guard let a = scoreWithOnly[from], let b = scoreWithOnly[to] else { return 0 }

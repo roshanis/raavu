@@ -29,7 +29,7 @@ struct ScorePointsSheet: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(Ink.primary)
                         .accessibilityAddTraits(.isHeader)
-                    if let text = request.usual.map({ "\($0.detail) \($0.line)." }) ?? request.notCompared {
+                    if let text = request.usual.map({ $0.detailForSheet }) ?? request.notCompared {
                         Text(text)
                             .font(DashFont.body)
                             .foregroundStyle(Ink.secondary)

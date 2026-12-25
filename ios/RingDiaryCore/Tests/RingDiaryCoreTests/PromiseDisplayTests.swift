@@ -157,6 +157,13 @@ final class PromiseDisplayTests: XCTestCase {
         XCTAssertEqual(c.usual, 76)
         XCTAssertEqual(c.delta, 9)
         XCTAssertEqual(c.line, "Compared with you: 9 above your usual")
+        // For Readiness, 3 days without their night don't count: 7 like days are left, and their median is still 76.
+        let all = ScoreBasis(parts: ["hrv", "resting_hr", "sleep"]), night = ScoreBasis(parts: ["hrv", "resting_hr"])
+        let readiness = week.map { TrendScorePoint(iso: $0.0, score: $0.1, basis: all) }
+            + (20...22).map { TrendScorePoint(iso: "2026-11-\($0)", score: 100, basis: night) }
+        let like = try XCTUnwrap(UsualComparison.compute(day: "2026-11-30", score: 85, basis: all, points: readiness))
+        XCTAssertEqual([like.usual, like.days], [76, 7])
+        XCTAssertNil(UsualComparison.compute(day: "2026-11-30", score: 85, basis: night, points: readiness))
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])
         XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, points: withSelfAndLater)?.usual, 76)

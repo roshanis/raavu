@@ -3,7 +3,7 @@ import Foundation
 /// "Compared with you": one day's score next to the person's own usual, the line under the big number on
 /// Today. The usual is the median of the scores on the 28 days before the day shown (the day itself never
 /// counts), so one odd morning moves it little. It compares a person only with their own history, never
-/// with other people, and it changes no score: it only reads the numbers the app already shows.
+/// with other people, and it changes no score: only the scores the app shows go into the displayed median.
 public struct UsualComparison: Equatable, Sendable {
     /// Where the day stands next to the usual. The morning tint reads this, never the score itself.
     public enum Standing: String, Equatable, Sendable {
@@ -28,14 +28,16 @@ public struct UsualComparison: Equatable, Sendable {
     public private(set) var scoredDays: Int?
     /// What sets most of the days left out apart from this one.
     public private(set) var leftOut: String?
-    /// The score would be at the usual if it had been worked out as some of those days were. Two points more today and a
-    /// lower usual can add up to "3 above" that way, so no difference is claimed, unless each way shows it by itself.
+    /// Changing how sleep or temperature counts makes the direction uncertain.
     public private(set) var couldBeTheYardstick = false
 
     public var standing: Standing {
-        if couldBeTheYardstick { return .atUsual }
-        if delta > Self.nearPoints { return .above }
-        if delta < -Self.nearPoints { return .below }
+        couldBeTheYardstick ? .atUsual : Self.standing(delta: delta)
+    }
+
+    private static func standing(delta: Int) -> Standing {
+        if delta > nearPoints { return .above }
+        if delta < -nearPoints { return .below }
         return .atUsual
     }
 
@@ -56,9 +58,14 @@ public struct UsualComparison: Equatable, Sendable {
             + (leftOut.map { " " + $0 } ?? "") + yardstickNote
     }
 
+    /// "Why this score?" already gives the comparison in the note when the difference is uncertain.
+    public var detailForSheet: String {
+        couldBeTheYardstick ? detail : "\(detail) \(line)."
+    }
+
     private var yardstickNote: String {
-        couldBeTheYardstick ? " Some of them were scored against fixed sleep hours or a fixed temperature swing. "
-            + "That makes a small difference less certain, so this one counts as about your usual." : ""
+        couldBeTheYardstick ? " Some days used fixed sleep hours or a fixed temperature swing. "
+            + "That makes the comparison less certain, so this one counts as about your usual." : ""
     }
 
     func phrase(usual: String) -> String {
@@ -73,16 +80,17 @@ public struct UsualComparison: Equatable, Sendable {
     public static func compute(day: String, score: Int?, basis: ScoreBasis? = nil,
                                points: [TrendScorePoint]) -> UsualComparison? {
         guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
+        return compute(score: score, basis: basis, earlier: earlier)
+    }
+
+    /// Reuse the same window when checking a four-week high.
+    static func compute(score: Int, basis: ScoreBasis?, earlier: [TrendScorePoint]) -> UsualComparison? {
         let same = like(basis, earlier)
         guard same.count >= minimumDays else { return nil }
         let usual = median(same.compactMap(\.score))
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
         if let basis, out.standing != .atUsual {
-            let moved = same.contains { day in
-                guard let asThen = day.basis.flatMap(basis.score(as:)) else { return false }
-                return UsualComparison(usual: usual, delta: asThen - usual, days: 0).standing != out.standing
-            }
-            out.couldBeTheYardstick = moved && !eachWayAgrees(out.standing, basis, same)
+            out.couldBeTheYardstick = out.uncertain(basis, same)
         }
         if let basis, same.count < earlier.count {
             out.scoredDays = earlier.count
@@ -91,13 +99,27 @@ public struct UsualComparison: Equatable, Sendable {
         return out
     }
 
-    /// Whether each way the days of `same` were scored gives `standing` by itself: this score worked out that way, next
-    /// to the usual of only its own days, `minimumDays` of them. The change of yardstick can't be the reason then.
-    private static func eachWayAgrees(_ standing: Standing, _ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
-        Dictionary(grouping: same) { $0.basis.map { basis.own.intersection($0.own) } }.values.allSatisfy { days in
-            guard days.count >= minimumDays, let asThen = days[0].basis.flatMap(basis.score(as:)) else { return false }
-            let usual = median(days.compactMap(\.score))
-            return UsualComparison(usual: usual, delta: asThen - usual, days: days.count).standing == standing
+    /// Check both sides under each earlier method. Changing only today's score can hide a real
+    /// difference or create one when the middle of the earlier scores moves. Never drop a day
+    /// to make this check. If a method isn't available for every day, keep the displayed middle.
+    private func uncertain(_ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
+        let groups = Dictionary(grouping: same) { day in
+            day.basis.map { basis.own.intersection($0.own) } ?? basis.own
+        }
+        let changed = groups.keys.contains { method in
+            guard method != basis.own, let score = basis.scoreWithOnly[method] else { return false }
+            let scores = same.compactMap { day in
+                day.basis?.own == method ? day.score : day.basis?.scoreWithOnly[method]
+            }
+            let middle = scores.count == same.count ? Self.median(scores) : usual
+            return Self.standing(delta: score - middle) != standing
+        }
+        guard changed else { return false }
+
+        // Keep the number if every group independently shows the same direction.
+        return !groups.allSatisfy { method, days in
+            guard days.count >= Self.minimumDays, let score = basis.scoreWithOnly[method] else { return false }
+            return Self.standing(delta: score - Self.median(days.compactMap(\.score))) == standing
         }
     }
 
