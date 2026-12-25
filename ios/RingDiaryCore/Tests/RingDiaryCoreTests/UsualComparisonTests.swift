@@ -365,8 +365,9 @@ final class UsualComparisonTests: XCTestCase {
     /// Antigravity, PR 245: days that count are never named as what set other days apart.
     func testALostYardstickIsNotNamedWhenItsDaysCount() throws {
         let earlier = own(92, hours: 90, temperature: 90, neither: 88)
-        let noSleep = ScoreBasis(parts: all.subtracting(["sleep"]))
-        let points = days(Array(repeating: (92, earlier), count: 10) + [(95, noSleep)])
+        // The day left out has the same yardsticks, but no sleep.
+        let noSleep = ScoreBasis(parts: all.subtracting(["sleep"]), own: both, scoreWithOnly: earlier.scoreWithOnly)
+        let points = days(Array(repeating: (92, earlier), count: 10) + [(92, noSleep)])
         let now = ScoreBasis(parts: all, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 90, []: 88])
         let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 90, basis: now, points: points))
         XCTAssertEqual([c.days, c.scoredDays], [10, 11])

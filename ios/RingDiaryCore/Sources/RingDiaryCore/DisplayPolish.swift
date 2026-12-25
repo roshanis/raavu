@@ -175,7 +175,12 @@ public struct ScoreBasis: Equatable, Sendable {
     /// Whether this day can stand next to another: the same parts, and with only the yardsticks both days had this score
     /// would be the same, give or take `points`. So nobody waits for a change of yardstick that did next to nothing.
     func fits(_ other: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
-        parts == other.parts && moved(from: own, to: own.intersection(other.own)) <= points
+        parts == other.parts && ownFits(other, within: points)
+    }
+
+    /// Whether the yardsticks alone let this day stand next to another, whatever else counted.
+    func ownFits(_ other: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        moved(from: own, to: own.intersection(other.own)) <= points
     }
 
     /// Whether two days were scored alike: each of them can stand next to the other.

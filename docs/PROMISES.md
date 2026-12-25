@@ -47,9 +47,10 @@ update to this page and its tests in the same pull request (see AGENTS.md).
   target never says "Push day" and Readiness never says "Good to go."
 - **S13** "Compared with you" uses the median of your own scores on the 28 days before the day
   shown. For Readiness and Sleep, only the days that counted the same readings in the same way as
-  the day shown are used, because a missing reading alone can move the score. A change between
-  fixed sleep hours or a fixed temperature swing and your own may move it by at most 2 points, and
-  a difference that comes only from that change reads "about your usual". The day itself never
+  the day shown are used, because a missing reading alone can move the score. One change is
+  allowed: from fixed sleep hours or a fixed temperature swing to your own, or back. A day on the
+  other side of it still counts if it moves neither day's score by more than 2 points, and a
+  difference that comes only from this change reads as about your usual. The day itself never
   counts, and it needs 7 such days first. A day with no step readings at all has no Activity score
   and is left out: the ring stores nothing for such a day, so the app cannot tell 0 steps from a
   day the ring was not worn.
