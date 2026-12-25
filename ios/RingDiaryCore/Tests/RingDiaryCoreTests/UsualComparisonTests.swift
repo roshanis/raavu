@@ -332,6 +332,36 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
+    /// Codex on PR 245: a change of yardstick that moves the score by a point or two keeps the days, but "2 above usual"
+    /// was only that change, and "1 above" was a night that is worse under the same hours.
+    func testAPointOrTwoFromTheYardstickAloneIsNoGainOrLoss() throws {
+        let fixed = days(Array(repeating: (98, sleep(98)), count: 14))
+        for (score, fixedScore, text) in [(100, 98, "about usual"), (99, 97, "about usual"), (100, 99, "2 above usual"),
+                                          (97, 96, "1 below usual"), (98, 96, "right at usual")] {
+            let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: score, basis: sleep(score, fixed: fixedScore), points: fixed))
+            XCTAssertEqual(c.shortLine, text, "\(score)")
+            XCTAssertEqual(c.standing, .atUsual)
+            XCTAssertEqual(c.days, 14)
+        }
+        // The other way round: the own hours are gone after a break.
+        let own = days(Array(repeating: (100, sleep(100, fixed: 98)), count: 13))
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 98, basis: sleep(98), points: own)?.shortLine, "about usual")
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 97, basis: sleep(97), points: own)?.shortLine, "about usual")
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 94, basis: sleep(94), points: own)?.shortLine, "6 below usual")
+    }
+
+    /// Codex on PR 245: all 28 days used their own hours, but the sheet counted only the 23 on which that moved the score by
+    /// more than 2 points.
+    func testALostYardstickIsCountedOnEveryDayThatUsedIt() throws {
+        let strong = own(100, hours: 100, temperature: 97, neither: 97), weak = own(97, hours: 97, temperature: 99, neither: 99)
+        let points = days(Array(repeating: (100, strong), count: 23) + Array(repeating: (97, weak), count: 5))
+        let now = ScoreBasis(parts: all, own: ["temperature"], scoreWithOnly: [["temperature"]: 97, []: 97])
+        let unlike = try XCTUnwrap(UsualComparison.unlike(day: "2026-11-29", basis: now, points: points))
+        XCTAssertTrue(unlike.detail.contains("against your own usual hours on 28 of your last 28 scored days."), unlike.detail)
+        // A yardstick that never moved a score by more than 2 points set no day apart, so it isn't named.
+        XCTAssertFalse(unlike.detail.contains("Skin temperature"), unlike.detail)
+    }
+
     /// Codex, round 5: on day 15 the own temperature swing gives 2 points more today, and the 7 days with activity balance
     /// have a usual of 89 where today's way would give them 91. "3 above" was only the change of yardstick.
     func testATwoPointGainAndALowerUsualDontAddUp() throws {
@@ -345,9 +375,10 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual([c.line, c.shortLine], ["Compared with you: about your usual", "about usual"])
         XCTAssertTrue(c.detail.hasPrefix("Your usual is 89, ") && c.detail.hasSuffix("so this one counts as about your usual."), c.detail)
         XCTAssertEqual(AmbientLook.eveningRecap(steps: 6000, readiness: 92, usual: c)?.contains("about your usual"), true)
-        // A larger difference holds either way, and one at the usual stays as it is.
+        // A larger difference holds either way. A small one that turns around under the fixed way (88 against 89) doesn't.
         XCTAssertEqual(try compare(own(94, hours: 92, temperature: 94, neither: 92)).line, "Compared with you: 5 above your usual")
-        XCTAssertEqual(try compare(own(90, hours: 88, temperature: 90, neither: 88)).line, "Compared with you: 1 above your usual")
+        XCTAssertEqual(try compare(own(90, hours: 88, temperature: 90, neither: 88)).line, "Compared with you: about your usual")
+        XCTAssertEqual(try compare(own(90, hours: 90, temperature: 90, neither: 90)).line, "Compared with you: 1 above your usual")
         // The same for a loss.
         XCTAssertEqual(try compare(own(86, hours: 88, temperature: 86, neither: 88)).standing, .atUsual)
         XCTAssertEqual(try compare(own(84, hours: 86, temperature: 84, neither: 86)).standing, .below)
@@ -459,9 +490,9 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertTrue(u.couldBeTheYardstick)
         XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 92, basis: uncertain, points: window))
         // A clear high still counts, including a one-point high without uncertainty.
-        for score in [90, 93] {
-            let now = own(score, hours: score, temperature: score - 1, neither: score - 1)
-            XCTAssertTrue(AmbientLook.isPersonalBest(day: "2026-11-29", score: score, basis: now, points: window))
+        for (score, neither, high) in [(90, 90, true), (90, 89, false), (93, 92, true)] {
+            let now = own(score, hours: score, temperature: neither, neither: neither)
+            XCTAssertEqual(AmbientLook.isPersonalBest(day: "2026-11-29", score: score, basis: now, points: window), high, "\(score), \(neither)")
         }
     }
 

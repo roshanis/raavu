@@ -131,6 +131,20 @@ def test_unpair_takes_the_pinned_ring_by_its_name_end():
     assert pick_unpair_target(PEERS, PIN)[0] is A
 
 
+def test_unpair_never_takes_a_ring_by_the_name_every_new_one_has():
+    """Codex on PR 245: with "ng 2" typed for "COLMI Ring 2" and only another person's R09 held, that one was taken."""
+    other = [(B, "COLMI Ring 2", "66666666-7777-8888-9999-000000000000")]
+    both = [(A, "COLMI Ring 2", "11111111-2222-3333-4444-555555555555"), *other]
+    for name_end in ("ng 2", "NG 2", ""):
+        for held in (other, both):
+            ring, why = pick_unpair_target(held, {**PIN, "name_end": name_end})
+            assert ring is None and "can't tell" in why
+    known = {**PIN, "name_end": "ng 2", "mac_peripheral_id": both[0][2]}
+    assert pick_unpair_target(both, known)[0] is A
+    assert pick_unpair_target(other, known)[0] is None
+    assert pick_unpair_target(other, None)[0] is B  # no pin: the one ring this Mac holds
+
+
 def test_unpair_leaves_everything_when_the_pinned_ring_is_not_held():
     pin = {**PIN, "name_end": "0000"}
     ring, why = pick_unpair_target(PEERS, pin)

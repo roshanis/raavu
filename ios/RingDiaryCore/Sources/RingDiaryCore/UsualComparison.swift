@@ -35,9 +35,9 @@ public struct UsualComparison: Equatable, Sendable {
         couldBeTheYardstick ? .atUsual : Self.standing(delta: delta)
     }
 
-    private static func standing(delta: Int) -> Standing {
-        if delta > nearPoints { return .above }
-        if delta < -nearPoints { return .below }
+    private static func standing(delta: Int, within points: Int = nearPoints) -> Standing {
+        if delta > points { return .above }
+        if delta < -points { return .below }
         return .atUsual
     }
 
@@ -89,7 +89,7 @@ public struct UsualComparison: Equatable, Sendable {
         guard same.count >= minimumDays else { return nil }
         let usual = median(same.compactMap(\.score))
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
-        if let basis, out.standing != .atUsual {
+        if let basis, out.delta != 0 {
             out.couldBeTheYardstick = out.uncertain(basis, same)
         }
         if let basis, same.count < earlier.count {
@@ -102,7 +102,10 @@ public struct UsualComparison: Equatable, Sendable {
     /// Check both sides under each earlier method. Changing only today's score can hide a real
     /// difference or create one when the middle of the earlier scores moves. Never drop a day
     /// to make this check. If a method isn't available for every day, keep the displayed middle.
+    /// A difference that gets a tint has to keep it. A smaller one has to stay above or below.
     private func uncertain(_ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
+        let near = abs(delta) > Self.nearPoints ? Self.nearPoints : 0
+        let shown = Self.standing(delta: delta, within: near)
         let groups = Dictionary(grouping: same) { day in
             day.basis.map { basis.own.intersection($0.own) } ?? basis.own
         }
@@ -113,14 +116,15 @@ public struct UsualComparison: Equatable, Sendable {
             guard let score = basis.scoreWithOnly[method] else { return false }
             let scores = same.compactMap { scoreOf($0, by: method) }
             let middle = scores.count == same.count ? Self.median(scores) : usual
-            return Self.standing(delta: score - middle) != standing
+            return Self.standing(delta: score - middle, within: near) != shown
         }
         guard changed else { return false }
 
         // Keep the number if every group independently shows the same direction.
         return !groups.allSatisfy { method, days in
             guard days.count >= Self.minimumDays, let score = basis.scoreWithOnly[method] else { return false }
-            return Self.standing(delta: score - Self.median(days.compactMap { scoreOf($0, by: method) ?? $0.score })) == standing
+            let middle = Self.median(days.compactMap { scoreOf($0, by: method) ?? $0.score })
+            return Self.standing(delta: score - middle, within: near) == shown
         }
     }
 
@@ -195,8 +199,9 @@ public struct UsualComparison: Equatable, Sendable {
         for (own, part, text) in [
             ("sleep_hours", "sleep", "Previous night's times are scored against fixed hours now. They were scored against your own usual hours"),
             ("temperature", "temperature", "Skin temperature is scored against a fixed swing now. It was scored against your own usual one"),
-        ] where !basis.own.contains(own) && basis.part(part) != nil {
-            found.append((others.filter { $0.ownThatMatter.contains(own) }.count, text))
+        ] where !basis.own.contains(own) && basis.part(part) != nil && others.contains(where: { $0.ownThatMatter.contains(own) }) {
+            // It counts every day that used it, also those it moved by a point or two.
+            found.append((others.filter { $0.part(part) != nil && $0.own.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }
             .map { "\($0.text) on \($0.days) of your last \(earlier.count) scored days." }

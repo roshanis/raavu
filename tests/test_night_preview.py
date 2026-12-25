@@ -75,5 +75,8 @@ def test_the_page_can_be_opened_with_the_same_order_all_day():
     assert 'public static let sameOrderKey = "display.same-order-all-day"' in \
         (ROOT / "ios/RingDiaryCore/Sources/RingDiaryCore/TodayMoment.swift").read_text()
     shots = (ROOT / "tools/ios_screenshots.sh").read_text()
-    assert 'shot "04d-same-order-night-$look" sleep-need -display.same-order-all-day YES' in shots
+    assert 'DEMO_DB="$DATA/sample-late-night.db" shot "04d-same-order-night-$look" sleep-need ' \
+           '-display.same-order-all-day YES' in shots
+    # The line hides on an evening whose note says "earlier" unless last night began later, so that sample's night is late.
+    assert '--db "$DATA/sample-late-night.db" --night-end 07:42' in shots
     assert '"$UDID" "$BUNDLE" "${@:3}" >/dev/null' in shots

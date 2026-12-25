@@ -179,11 +179,29 @@ final class PromiseDisplayTests: XCTestCase {
             XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: readiness) != nil, compared)
         }
         // Sleep: a change from fixed hours to the person's own can give the same night 10 points more (issue 234).
-        let fixedHours = ScoreBasis(parts: ["timing"], scoreWithOnly: [[]: 76])
-        let sleep = week.map { TrendScorePoint(iso: $0.0, score: $0.1, basis: fixedHours) }
-        for (fixed, compared) in [(84, true), (75, false)] {
-            let own = ScoreBasis(parts: ["timing"], own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 85, []: fixed])
-            XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: sleep)?.delta, compared ? 9 : nil)
+        func sleep(_ score: Int, fixed: Int? = nil) -> ScoreBasis {
+            fixed.map { ScoreBasis(parts: ["timing"], own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: score, []: $0]) }
+                ?? ScoreBasis(parts: ["timing"], scoreWithOnly: [[]: score])
+        }
+        let nights = week.map { TrendScorePoint(iso: $0.0, score: $0.1, basis: sleep($0.1 ?? 0)) }
+        for (fixed, line) in [(84, "Compared with you: 9 above your usual"), (75, nil)] {
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: sleep(85, fixed: fixed), points: nights)?.line, line)
+        }
+        // The same night again and again, some with fixed hours and some with the person's own, is never above or below.
+        for change in -12...12 {
+            let kinds = [(90, sleep(90)), (90 + change, sleep(90 + change, fixed: 90))]
+            for first in 0...14 {
+                for firstKind in 0...1 {
+                    let points = (0..<14).map { i -> TrendScorePoint in
+                        let kind = kinds[i < first ? firstKind : 1 - firstKind]
+                        return TrendScorePoint(iso: "2026-11-\(16 + i)", score: kind.0, basis: kind.1)
+                    }
+                    for (score, basis) in kinds {
+                        guard let c = UsualComparison.compute(day: "2026-11-30", score: score, basis: basis, points: points) else { continue }
+                        XCTAssertTrue(["about usual", "right at usual"].contains(c.shortLine), "\(change), \(first): \(c.shortLine)")
+                    }
+                }
+            }
         }
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])

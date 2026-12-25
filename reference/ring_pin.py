@@ -136,8 +136,9 @@ def pick_unpair_target(peers: list[tuple[object, str | None, str | None]], pin: 
     """The one ring macOS holds that tools/unpair_ring.py may release, and why. `peers` holds
     (peripheral, name, this Mac's identifier) for rings macOS holds right now (`looks_like_ring` and
     offering the ring's service). With a pin that knows this Mac's identifier, only that ring. With a pin
-    that knows only the end of the ring's name, only a ring whose name ends that way. Without a pin, the
-    one ring there is (an unpinned Mac must still be able to release its ring). Never a guess between two.
+    that knows only the end of the ring's name, only a ring named "..._XXXX" with that end: "COLMI Ring 2" is
+    the name of every new R09, so it tells nothing. Without a pin, the one ring there is (an unpinned Mac
+    must still be able to release its ring). Never a guess between two.
     Returns (peripheral or None, reason)."""
     if not peers:
         return None, "No ring is held by this Mac (already unpaired, out of range, or asleep). Nothing to do."
@@ -146,8 +147,8 @@ def pick_unpair_target(peers: list[tuple[object, str | None, str | None]], pin: 
     if known:
         hits = [p for p, _n, ident in peers if ident and ident.upper() == known.upper()]
         why = "the pinned ring"
-    elif name_end:
-        hits = [p for p, n, _i in peers if (n or "").upper().endswith(name_end.upper())]
+    elif pin is not None:
+        hits = [p for p, n, _i in peers if name_end and (n or "").strip().upper().endswith("_" + name_end.upper())]
         why = f"the pinned ring (name ending {name_end})"
     else:
         hits = [p for p, _n, _i in peers]
@@ -155,7 +156,8 @@ def pick_unpair_target(peers: list[tuple[object, str | None, str | None]], pin: 
     if len(hits) == 1:
         return hits[0], why
     if not hits:
-        return None, (f"This Mac holds {len(peers)} ring(s), but not the pinned one, so nothing is changed.")
+        return None, (f"This Mac holds {len(peers)} ring(s), but not the pinned one, or can't tell that it is, "
+                      "so nothing is changed.")
     return None, f"{len(hits)} rings match; refusing to guess, so nothing is changed."
 
 
