@@ -28,8 +28,11 @@ final class MorningCheckInTests: XCTestCase {
             }
         }
 
+        XCTAssertEqual(MorningCheckInFile.read(file), .none)
+        XCTAssertFalse(MorningCheckInFile.read(file).isDamaged)
         try MorningCheckInFile.save(log, to: file, was: .none)
         XCTAssertEqual(MorningCheckInFile.read(file), .log(log))
+        XCTAssertFalse(MorningCheckInFile.read(file).isDamaged)
 
         let agreement = try XCTUnwrap(CheckInAgreement.evaluate(log: log, readinessByDay: scores))
         XCTAssertEqual(agreement.matchedDays, 12)

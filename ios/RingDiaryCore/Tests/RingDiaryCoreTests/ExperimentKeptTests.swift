@@ -192,6 +192,8 @@ final class ExperimentKeptTests: XCTestCase {
         }
         XCTAssertTrue(note([-9, -8, -7, -6, 3, 4, 6, 9, 12]).hasSuffix(Self.weeks + " Travel was also tagged on 4 of the 4 nights after some or a lot "
                                                                       + "(4 nights before and 5 during in all), so the two can't be told apart."))
+        XCTAssertTrue(note([3, 6, 9, 12]).hasSuffix(" (none before and 4 during in all), so the two can't be told apart."))
+        XCTAssertTrue(note([-9, 3, 6, 9, 12]).hasSuffix(" (1 night before and 4 during in all), so the two can't be told apart."))
         XCTAssertTrue(note([-9, -8, -7, -6, 1, 2, 4, 5]).hasSuffix(Self.weeks + " 4 nights before and 4 during were tagged Travel."))
     }
 

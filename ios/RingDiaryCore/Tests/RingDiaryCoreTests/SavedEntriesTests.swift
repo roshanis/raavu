@@ -187,9 +187,11 @@ final class SavedEntriesTests: XCTestCase {
             XCTAssertEqual(SavedEntries.damage(in: folder), mark, broken)
         }
         let one = #"{"days":{"2026-12-01":3,"2026-12-02":["alcohol"]},"kind":"ring-diary-tags","schema":1}"#
-        // One bad day, then the whole file before anything was tapped, the same again, and a day that lost its only tag.
+        // One bad day, then another one in a file of the same length, then the whole file, all before anything was tapped.
+        // Then the same again, and a day that lost its only tag.
         try damage(.tags, one, tap: false)
-        for broken in ["{broken", "{broken", one, #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#, "{broken", "{"] {
+        try damage(.tags, #"{"days":{"2026-12-01":["alcohol"],"2026-12-02":3},"kind":"ring-diary-tags","schema":1}"#, tap: false)
+        for broken in ["{broken", "{broken", one, #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#, "{broken", "{", "{broken", "{"] {
             try damage(.tags, broken)
         }
         for _ in 0..<2 {

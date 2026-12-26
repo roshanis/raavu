@@ -288,11 +288,11 @@ public enum DayTagFile {
 
     /// Keeps `bytes` in the first copy name of `url` not yet used (`damagedCopyURL(for:number:)`), so an earlier copy is
     /// never written over, and returns it. Each time a file is damaged gets its own copy, also with bytes that an earlier
-    /// one holds, as `SavedEntries.damage` goes by them. Nil when the file has been written since and a copy holds them.
+    /// one holds, as `SavedEntries.damage` goes by them. Nil when the file is seen to have been written since and a copy holds them.
     /// Throws `SaveError.noRoomForCopy` when every name up to `maxDamagedCopies` is taken, and any failure to write the copy.
     private static func keepCopy(_ bytes: Data, of url: URL) throws -> URL? {
         let copies = damagedCopies(of: url)
-        if (try? Data(contentsOf: url)) != bytes, copies.contains(where: { (try? Data(contentsOf: $0)) == bytes }) { return nil }
+        if let now = try? Data(contentsOf: url), now != bytes, copies.contains(where: { (try? Data(contentsOf: $0)) == bytes }) { return nil }
         guard copies.count < maxDamagedCopies else { throw SaveError.noRoomForCopy }
         let copy = damagedCopyURL(for: url, number: copies.count + 1)
         try bytes.write(to: copy, options: .atomic)

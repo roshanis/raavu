@@ -36,7 +36,9 @@ enum ExperimentMix {
         }
         // Travel that goes along with the habit has the two periods in the same line.
         let travel = counts { $0.tags?.contains(.travel) == true }
-        let along = sameNights(habit, group, base: sorted.base, travel: travel.map { " (\($0.text) in all)" } ?? "")
+        let trips = [sorted.base, sorted.all].map { $0.nights.filter { $0.tags?.contains(.travel) == true }.count }
+        let before = trips[0] == 0 ? "none" : "\(trips[0]) \(trips[0] == 1 ? "night" : "nights")"
+        let along = sameNights(habit, group, base: sorted.base, travel: " (\(before) before and \(trips[1]) during in all)")
         if let line = along?.line ?? lateNights(habit, group, base: sorted.base, headline: headline) { out.append(line) }
         if let travel, along?.tag != .travel { out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel.") }
         if let warned = counts(\.warned) { out.append("On \(warned.text), \(harder).") }
