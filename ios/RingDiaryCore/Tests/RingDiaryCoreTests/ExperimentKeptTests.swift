@@ -171,7 +171,28 @@ final class ExperimentKeptTests: XCTestCase {
             for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
             for d in 0..<10 { log.toggle(.travel, on: self.day(d)) }
             for d in [-9, -8, -7] { log.toggle(.travel, on: self.day(d)) }
-        }.detailNote, Self.weeks + " 3 nights before and 10 during were tagged Travel, so the two can't be told apart.")
+        }.detailNote, Self.weeks + " Travel was also tagged on 10 of the 14 nights after magnesium (3 nights before and 10 during in all), "
+                       + "so the two can't be told apart.")
+    }
+
+    /// In steps, the line is about the step where the change begins: as many trips before and during say nothing by themselves.
+    func testTravelOnTheNightsOfOneStep() throws {
+        func note(_ trips: [Int]) -> String {
+            var log = DayTagLog()
+            for d in -14..<0 { log.toggle(.workout, on: day(d)) }
+            for d in 0..<14 { log.pick(.yes([3, 6, 9, 12].contains(d) ? 1 + d % 2 : 0), for: .magnesium, on: day(d)) }
+            for d in trips { log.toggle(.travel, on: day(d)) }
+            let nights = (-14..<14).map { d in
+                ExperimentDay(day: day(d + 1), inBedMinutes: ([3, 6, 9, 12].contains(d) ? 480 : 420) + (d + 20) % 2, restingHR: 57)
+            }
+            let out = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.magnesium), startDay: day(0), targetDays: 14, mode: .habit),
+                                                   log: log, days: nights, today: day(14), lastNightIn: true)
+            XCTAssertEqual(out.headline?.steps.map(\.begins), [false, false, true])
+            return out.detailNote
+        }
+        XCTAssertTrue(note([-9, -8, -7, -6, 3, 4, 6, 9, 12]).hasSuffix(Self.weeks + " Travel was also tagged on 4 of the 4 nights after some or a lot "
+                                                                      + "(4 nights before and 5 during in all), so the two can't be told apart."))
+        XCTAssertTrue(note([-9, -8, -7, -6, 1, 2, 4, 5]).hasSuffix(Self.weeks + " 4 nights before and 4 during were tagged Travel."))
     }
 
     /// Only nights with the reading the card is about, resting heart rate here, are in its counts: not 5 trips without one.

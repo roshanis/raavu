@@ -167,26 +167,34 @@ final class SavedEntriesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file(.checkIns))), mine)
     }
 
-    /// How often a file was found damaged only goes up when one is damaged again: not at the tap that follows.
-    func testDamageIsCountedOnce() throws {
-        XCTAssertEqual(SavedEntries.damage(in: folder), 0)
+    /// Each damage gives another mark, and the tap that follows keeps it.
+    func testEveryDamageLeavesItsMark() throws {
+        XCTAssertEqual(SavedEntries.damage(in: folder), "")
         try tags(["2026-12-01": ["alcohol"]]).write(to: file(.tags))
-        XCTAssertEqual(SavedEntries.damage(in: folder), 0)
-        // The third is the first again, the fourth a day that has lost its only tag.
-        for (n, broken) in ["{broken", #"{"days":{"2026-12-01":3},"kind":"ring-diary-tags","schema":1}"#, "{broken",
-                            #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#].enumerated() {
-            try Data(broken.utf8).write(to: file(.tags))
-            XCTAssertEqual(SavedEntries.damage(in: folder), n + 1)
-            try DayTagFile.save(DayTagLog(days: ["2026-12-05": ["travel"]]), to: file(.tags), was: DayTagFile.read(file(.tags)))
-            XCTAssertEqual(SavedEntries.damage(in: folder), n + 1)
+        XCTAssertEqual(SavedEntries.damage(in: folder), "")
+        var marks = [""]
+        func damage(_ kind: SavedEntries.Kind, _ broken: String, tap: Bool = true) throws {
+            try Data(broken.utf8).write(to: file(kind))
+            let mark = SavedEntries.damage(in: folder)
+            XCTAssertFalse(marks.contains(mark), broken)
+            marks.append(mark)
+            guard tap else { return }
+            switch kind {
+            case .tags: try DayTagFile.save(DayTagLog(days: ["2026-12-05": ["travel"]]), to: file(kind), was: DayTagFile.read(file(kind)))
+            case .checkIns: try MorningCheckInFile.save(MorningCheckInLog(), to: file(kind), was: MorningCheckInFile.read(file(kind)))
+            case .experiments: try ExperimentFile.save(ExperimentLog(), to: file(kind), was: ExperimentFile.read(file(kind)))
+            }
+            XCTAssertEqual(SavedEntries.damage(in: folder), mark, broken)
         }
-        for n in 0..<2 {
-            try Data("{".utf8).write(to: file(.checkIns))
-            try Data("{".utf8).write(to: file(.experiments))
-            XCTAssertEqual(SavedEntries.damage(in: folder), 6 + 2 * n)
-            try MorningCheckInFile.save(MorningCheckInLog(), to: file(.checkIns), was: MorningCheckInFile.read(file(.checkIns)))
-            try ExperimentFile.save(ExperimentLog(), to: file(.experiments), was: ExperimentFile.read(file(.experiments)))
-            XCTAssertEqual(SavedEntries.damage(in: folder), 6 + 2 * n)
+        let one = #"{"days":{"2026-12-01":3,"2026-12-02":["alcohol"]},"kind":"ring-diary-tags","schema":1}"#
+        // One bad day, then the whole file before anything was tapped, the same again, and a day that lost its only tag.
+        try damage(.tags, one, tap: false)
+        for broken in ["{broken", "{broken", one, #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#, "{broken", "{"] {
+            try damage(.tags, broken)
+        }
+        for _ in 0..<2 {
+            try damage(.checkIns, "{")
+            try damage(.experiments, "{")
         }
     }
 

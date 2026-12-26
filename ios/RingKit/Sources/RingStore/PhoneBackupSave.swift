@@ -185,11 +185,11 @@ public enum PhoneBackupSave {
     /// The folder is listed and checked again first. `newFolder` is a new random folder number, used
     /// only when the folder has no marker yet. When `skipIfUnchanged` is true and the folder already
     /// holds this install's newest backup with the exact same `contentSHA256` and verified file digest, no
-    /// duplicate copy is written. `damage` is how often the app's own files were found damaged so far. When that is more than
-    /// at today's earlier copy, that copy may be the only one with what was lost: it is set aside, not replaced.
+    /// duplicate copy is written. `damage` is the mark of what damage the app's own files have seen so far. When today's earlier
+    /// copy has another one, that copy may be the only one with what was lost: it is set aside, not replaced.
     public static func save(_ copy: PhoneBackupCopy, day: RingDay, into access: PhoneBackupFolderAccess,
                             owner: String, written: [WrittenCopy],
-                            newFolder: String, damage: Int = 0,
+                            newFolder: String, damage: String = "",
                             skipIfUnchanged: Bool = true) -> Result<PhoneBackupSaved, PhoneBackupProblem> {
         let listing: [ListedBackup]
         do { listing = try access.list() } catch { return .failure(.noAccess) }
@@ -232,7 +232,7 @@ public enum PhoneBackupSave {
             var proven = false
             if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
-                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage <= own.damage ?? damage {
+                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage == own.damage ?? damage {
                     proven = true
                     expected = inFolder
                 }

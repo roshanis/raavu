@@ -247,7 +247,7 @@ final class PhoneBackupModel: ObservableObject {
             await SummaryModel.runBlockingIO {
                 TempCopiesOnDisk.removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])
             }
-            let copy: PhoneBackupCopy, damage: Int
+            let copy: PhoneBackupCopy, damage: String
             do {
                 let folder = try RingFolder.url()
                 damage = SavedEntries.damage(in: folder)

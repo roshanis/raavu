@@ -86,23 +86,26 @@ public enum SavedEntries {
         return out
     }
 
-    /// How often one of the files was found damaged: the copies kept of such files, one for each time, and the files that
-    /// can't be read whole now. A backup copy from before the last time may be the only one with what was lost, so when this has gone up it is
-    /// not replaced (`PhoneBackupSave.save`).
-    public static func damage(in folder: URL) -> Int {
-        Kind.allCases.reduce(0) { sum, kind in
+    /// A mark of all the damage the files have seen: of the copies kept of damaged ones, in their order, and of a file that
+    /// can't be read whole now. "" without any. The first save after a damage moves the file's bytes into a copy, so the
+    /// mark stays; more damage, also with the same bytes as before, makes another one. A backup copy with another mark
+    /// may be the only one with what was lost since, so it is not replaced (`PhoneBackupSave.save`).
+    public static func damage(in folder: URL) -> String {
+        var mark: UInt64 = 0xcbf2_9ce4_8422_2325, none = true   // FNV-1a, 64 bits
+        for kind in Kind.allCases {
             let file = folder.appendingPathComponent(kind.fileName)
-            let copies = (1...DayTagFile.maxDamagedCopies).prefix {
-                FileManager.default.fileExists(atPath: DayTagFile.damagedCopyURL(for: file, number: $0).path)
-            }.count
-            let broken: Bool
+            let now: Data?
             switch kind {
-            case .tags: broken = DayTagFile.read(file).toKeep != nil
-            case .checkIns: broken = MorningCheckInFile.read(file).toKeep != nil
-            case .experiments: broken = ExperimentFile.read(file).toKeep != nil
+            case .tags: now = DayTagFile.read(file).toKeep
+            case .checkIns: now = MorningCheckInFile.read(file).toKeep
+            case .experiments: now = ExperimentFile.read(file).toKeep
             }
-            return sum + copies + (broken ? 1 : 0)
+            for bytes in DayTagFile.damagedCopies(of: file).map({ (try? Data(contentsOf: $0)) ?? Data() }) + [now].compactMap({ $0 }) {
+                none = false
+                for byte in Data("\(kind.rawValue) \(bytes.count) ".utf8) + bytes { mark = (mark ^ UInt64(byte)) &* 0x100_0000_01b3 }
+            }
         }
+        return none ? "" : String(mark, radix: 16)
     }
 
     /// Adds what `files`, from a backup, has and `folder` doesn't. A file with nothing new is not written, and one that

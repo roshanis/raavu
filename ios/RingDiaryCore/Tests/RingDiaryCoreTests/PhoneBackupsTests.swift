@@ -24,7 +24,7 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(state.written.first).fileSHA256)
         XCTAssertNil(state.written[0].damage)
         state.written[0].fileSHA256 = "sealed"
-        state.written[0].damage = 2
+        state.written[0].damage = "5f"
         XCTAssertEqual(PhoneBackupState.decode(state.encoded()), state)
     }
 

@@ -155,6 +155,13 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy(3)), broken)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy(4).path))
         XCTAssertEqual(DayTagFile.read(url), .log(log))
+        // When the damaged file is gone after a save that failed, its copy is all there is, and stays.
+        try broken.write(to: url)
+        XCTAssertThrowsError(try DayTagFile.keeping(broken, of: url) {
+            try newer.write(to: url)
+            throw ReadFailed()
+        })
+        XCTAssertEqual(try Data(contentsOf: copy(4)), broken)
     }
 
     /// A day that lost one of its ids is said, and so is one that lost its only one.
@@ -163,11 +170,14 @@ final class DailyTagsTests: XCTestCase {
         let read = try XCTUnwrap(DayTagFile.parse(Data(days.utf8)))
         XCTAssertEqual(read.log, DayTagLog(days: ["2026-11-18": ["alcohol"], "2026-11-20": ["travel"]]))
         XCTAssertEqual(read.skipped, 2)
+        // All your days in one file isn't made from it (`isDamaged`).
         XCTAssertEqual(DayTagFile.Contents.partly(read.log, Data(days.utf8)).notice, TagComparison.someDamagedNotice)
+        XCTAssertTrue(DayTagFile.Contents.partly(read.log, Data(days.utf8)).isDamaged)
         XCTAssertNil(DayTagFile.Contents.log(read.log).notice)
+        XCTAssertFalse(DayTagFile.Contents.log(read.log).isDamaged)
     }
 
-    /// With every copy name taken by other bytes, nothing is written: the damaged file stays as it was.
+    /// With every copy name taken, nothing is written: the damaged file stays as it was, also when one copy holds its bytes.
     func testNoRoomForADamagedCopy() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -175,19 +185,16 @@ final class DailyTagsTests: XCTestCase {
         for number in 1...DayTagFile.maxDamagedCopies {
             try Data("copy \(number)".utf8).write(to: DayTagFile.damagedCopyURL(for: url, number: number))
         }
-        let broken = Data("not json".utf8)
-        try broken.write(to: url)
         var log = DayTagLog()
         log.toggle(.travel, on: "2026-11-20")
-        XCTAssertThrowsError(try DayTagFile.save(log, to: url, was: DayTagFile.read(url))) { error in
-            XCTAssertEqual(error as? DayTagFile.SaveError, .noRoomForCopy)
+        for broken in ["not json", "copy 7"].map({ Data($0.utf8) }) {
+            try broken.write(to: url)
+            XCTAssertThrowsError(try DayTagFile.save(log, to: url, was: DayTagFile.read(url))) { error in
+                XCTAssertEqual(error as? DayTagFile.SaveError, .noRoomForCopy)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), broken)
         }
-        XCTAssertEqual(try Data(contentsOf: url), broken)
         XCTAssertEqual(try Data(contentsOf: DayTagFile.damagedCopyURL(for: url)), Data("copy 1".utf8))
-        // One of them holds the same bytes: nothing would be lost.
-        try Data("copy 7".utf8).write(to: url)
-        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
-        XCTAssertEqual(DayTagFile.read(url), .log(log))
     }
 
     // MARK: which day, which nights

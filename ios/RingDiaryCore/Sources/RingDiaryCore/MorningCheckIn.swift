@@ -101,10 +101,8 @@ public enum MorningCheckInFile {
             }
         }
 
-        public var isDamaged: Bool {
-            if case .damaged = self { return true }
-            return false
-        }
+        /// Whether the file, or an answer in it, could not be read.
+        public var isDamaged: Bool { toKeep != nil }
 
         /// The bytes to keep in a copy before the file is written again.
         var toKeep: Data? {

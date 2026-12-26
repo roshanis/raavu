@@ -107,7 +107,7 @@ def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
     model = (APP / "PhoneBackupModel.swift").read_text(encoding="utf-8")
     backup = _body(model, "func backUpNow(")
     assert backup.index("damage = SavedEntries.damage(in: folder)") < backup.index("entries: try SavedEntries.files(in: folder)")
-    # A copy from before they were damaged is not replaced, so the count goes to the save and stays with its record.
+    # A copy from before they were damaged is not replaced, so the mark of it goes to the save and stays with its record.
     assert "written: written, damage: damage)" in backup and "damage: s.written.damage)" in backup
     assert "damage: $0.damage)" in _body(model, "private var written: [WrittenCopy]")
     unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]

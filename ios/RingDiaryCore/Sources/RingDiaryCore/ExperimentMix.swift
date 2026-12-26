@@ -28,18 +28,17 @@ enum ExperimentMix {
         if let tag = habit.tag, taggedBefore > 0 || tag.daily?.goesWithout == true {
             out.append("\(tag.label) was tagged on \(taggedBefore == 0 ? "none" : "\(taggedBefore)") of the \(experiment.targetDays) days before.")
         }
-        // Travel that goes along has one line, the one with both periods.
-        let along = sameNights(habit, group, base: sorted.base), away = along?.tag == .travel
-        if !away, let line = along?.line ?? lateNights(habit, group, base: sorted.base, headline: headline) { out.append(line) }
         func counts(_ has: (ExperimentEvaluator.Night) -> Bool) -> (text: String, one: Bool)? {
             let n = [(sorted.base.nights.filter(has).count, "before"), (sorted.all.nights.filter(has).count, "during")].filter { $0.0 > 0 }
             guard let first = n.first else { return nil }
             let rest = n.dropFirst().map { " and \($0.0) \($0.1)" }.joined()
             return ("\(first.0) \(first.0 == 1 ? "night" : "nights") \(first.1)\(rest)", n.map(\.0).reduce(0, +) == 1)
         }
-        if let travel = counts({ $0.tags?.contains(.travel) == true }) {
-            out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel\(away ? ", so the two can't be told apart" : "").")
-        }
+        // Travel that goes along with the habit has the two periods in the same line.
+        let travel = counts { $0.tags?.contains(.travel) == true }
+        let along = sameNights(habit, group, base: sorted.base, travel: travel.map { " (\($0.text) in all)" } ?? "")
+        if let line = along?.line ?? lateNights(habit, group, base: sorted.base, headline: headline) { out.append(line) }
+        if let travel, along?.tag != .travel { out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel.") }
         if let warned = counts(\.warned) { out.append("On \(warned.text), \(harder).") }
         return out
     }
@@ -71,8 +70,9 @@ enum ExperimentMix {
         n >= minNights && 2 * n > with && without > 0 && 2 * m * with <= n * without
     }
 
-    private static func sameNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group,
-                                   base: ExperimentEvaluator.Group) -> (tag: TagKind, line: String)? {
+    /// `travel` goes into the line when Travel is the tag it names.
+    private static func sameNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group, base: ExperimentEvaluator.Group,
+                                   travel: String = "") -> (tag: TagKind, line: String)? {
         // Nights with nothing tapped say nothing about a tag; when most of the others are like that there is no line.
         let known = base.nights.compactMap(\.tags)
         guard 2 * known.count >= base.nights.count else { return nil }
@@ -85,7 +85,10 @@ enum ExperimentMix {
                   n > most?.nights ?? 0 else { continue }
             most = (tag, n)
         }
-        return most.map { ($0.tag, "\($0.tag.label) was also tagged on \($0.nights) of the \(group.nights.count) nights \(group.name.phrase), so the two can't be told apart.") }
+        return most.map { most in
+            (most.tag, "\(most.tag.label) was also tagged on \(most.nights) of the \(group.nights.count) nights \(group.name.phrase)"
+                + "\(most.tag == .travel ? travel : ""), so the two can't be told apart.")
+        }
     }
 
     /// Not where bedtime is what the experiment is about, or what the card's sentence is about.

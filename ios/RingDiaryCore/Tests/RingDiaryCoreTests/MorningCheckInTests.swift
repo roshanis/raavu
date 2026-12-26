@@ -62,6 +62,7 @@ final class MorningCheckInTests: XCTestCase {
         let log = MorningCheckInLog(days: ["2026-12-01": .great, "2026-12-03": .okay])
         XCTAssertEqual(MorningCheckInFile.read(file), .partly(log, bytes))
         XCTAssertEqual(MorningCheckInFile.read(file).notice, MorningCheckInFile.someDamagedNotice)
+        XCTAssertTrue(MorningCheckInFile.read(file).isDamaged, "All your days in one file isn't made without them")
         XCTAssertEqual(MorningCheckInFile.parse(bytes)?.skipped, 4)
         for whole in [#""schema":2"#, #""schema":"1""#] {
             XCTAssertNil(MorningCheckInFile.parse(Data(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: #""schema":1"#, with: whole).utf8)))

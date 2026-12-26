@@ -211,7 +211,7 @@ enum PhoneBackupFiles {
     /// Puts the snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
     /// first), then removes the snapshot's own temporary folder in any case.
     static func save(_ copy: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
-                     written: [WrittenCopy], damage: Int) -> Outcome<PhoneBackupSaved> {
+                     written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
         defer { removeSnapshot(copy) }
         return withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
