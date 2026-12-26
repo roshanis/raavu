@@ -277,7 +277,9 @@ public struct WeekReview: Equatable, Sendable {
             }
         }
         func gap(weekLowest: Bool) -> WeekFact { scored(atEnd(weekLowest), atEnd(!weekLowest)) }
-        if direction == .same { return [true, false].allSatisfy { gap(weekLowest: $0).direction == .same } }
+        // The limit moves with the scores, so "about the same" at both ends doesn't prove it in between. Under the lowest
+        // limit there is, it does.
+        if direction == .same { return [true, false].allSatisfy { (gap(weekLowest: $0).difference ?? scoreFloor) < scoreFloor } }
 
         // One way for all nights can shrink a real difference until it is too small to name. Half of it has to be left.
         let isHigher = direction == .higher

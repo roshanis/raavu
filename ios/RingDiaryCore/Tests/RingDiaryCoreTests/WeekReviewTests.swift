@@ -226,6 +226,27 @@ final class WeekReviewRuleTests: XCTestCase {
             let f = week { $0 < 7 ? (99, 95, true) : $0 < 35 - left ? (99, 99, true) : (99, 99, false) }.facts[.sleep]
             XCTAssertEqual(f?.direction, direction)
         }
+        // Codex, round 5: with both ends of what the fixed nights could have scored these are about the same, because the
+        // limit moves too. Yet they are 4 lower (84 against 88) and 7 higher (98 against 91) with fixed hours for all
+        // nights, and 3 lower and 5 higher with the person's own.
+        typealias Night = (score: Int, fixed: Int, could: ClosedRange<Int>?)
+        func times(_ n: Int, _ score: Int, _ fixed: Int, _ could: ClosedRange<Int>? = nil) -> [Night] {
+            Array(repeating: (score, fixed, could), count: n)
+        }
+        var drop = times(7, 88, 84) + times(2, 95, 93)
+        for score in [93, 92] + Array(85...95) + Array(85...95) { drop += times(1, score, score - 2) }
+        drop += times(1, 85, 83) + times(1, 90, 90, 90...100)
+        let gain = times(7, 99, 98) + times(14, 100, 97) + times(11, 85, 85, 78...88) + times(3, 86, 86, 83...93)
+        for (nights, now, before) in [(drop, 88, 90), (gain, 99, 93)] {
+            let f = try XCTUnwrap(review((0..<35).map { back in
+                day(back) {
+                    ($0.sleep, $0.sleepWithFixedHours, $0.sleepCouldBe) = (nights[back].score, nights[back].fixed, nights[back].could)
+                    $0.sleepOwnHours = nights[back].could == nil
+                }
+            }).facts[.sleep])
+            XCTAssertEqual([f.week, f.before], [now, before])
+            XCTAssertTrue(f.unlike)
+        }
         // The number is the one between the two averages shown. With one way for all nights it can be smaller, here 2 (99
         // against 97, or 97 against 95), but never less than half (Codex: 65, 58 and 68 minutes of deep sleep at 00:55).
         let shrunk = try XCTUnwrap(week(could: 88...99) { $0 < 7 ? (99, 97, true) : $0 < 21 ? (96, 94, true) : (96, 96, false) }.facts[.sleep])
