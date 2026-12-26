@@ -67,7 +67,9 @@ def test_whether_the_score_was_seen_first_goes_by_all_that_can_show_it():
     # There may be a widget until iOS has said that there is none.
     assert "@State private var widget = true" in card
     assert (".task(id: scenePhase) {\n            widget = true\n"
-            "            if waiting { widget = await PlacedWidget.exists() }\n") in card
+            "            guard waiting else { return }\n"
+            "            let placed = await PlacedWidget.exists()\n"
+            "            if !Task.isCancelled { widget = placed }\n") in card
     placed = _body(_code(APP / "WidgetPublisher.swift"), "func exists()")
     assert "getCurrentConfigurations" in placed and "(try? found.get())?.isEmpty != true" in placed
     # Today's page with its numbers open, another day's page, and Ask Raavu (`CheckInFirst.openDay`).

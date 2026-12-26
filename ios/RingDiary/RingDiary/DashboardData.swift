@@ -467,6 +467,15 @@ enum DashboardDates {
         WallMinute(instant: date, timeZone: .current)?.ringDay.iso
     }
 
+    /// The first whole day with 0.7.1 on this iPhone (`FirstFullDay`), kept from the first time it is asked for.
+    static func firstFullDay() -> String? {
+        guard let today = wallDay(Date()) else { return nil }
+        let settings = UserDefaults.standard, kept = settings.string(forKey: FirstFullDay.key)
+        let day = FirstFullDay.day(kept: kept, today: today)
+        if day != kept { settings.set(day, forKey: FirstFullDay.key) }
+        return day
+    }
+
     /// A gap longer than this between two readings breaks the line.
     static let gapSeconds: TimeInterval = 90 * 60
 

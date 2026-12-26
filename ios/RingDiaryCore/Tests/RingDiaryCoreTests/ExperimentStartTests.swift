@@ -10,11 +10,12 @@ final class ExperimentStartTests: XCTestCase {
 
     /// 28 days with `tag` on those `with` says and "Nothing to tag" on those `tapped` says, seen on the day after.
     private func start(_ tag: TagKind = .lateMeal, with: (Int) -> Bool, tapped: (Int) -> Bool = { _ in true },
-                       minutes: (Bool) -> Int = { _ in 450 }, earlier: Bool = true) -> ExperimentStart {
-        var log = DayTagLog()
+                       minutes: (Bool) -> Int = { _ in 450 }, earlier: Bool = true, since: Int? = nil, edit: Int? = nil) -> ExperimentStart {
+        var log = DayTagLog(newTagsSince: since.map(day))
         // Tags from before the 28 days don't count.
         if earlier { for d in -20..<0 { log.toggle(tag, on: day(d)) } }
         for d in 0..<28 { if with(d) { log.toggle(tag, on: day(d)) } else if tapped(d) { log.toggleNothing(on: day(d)) } }
+        if let edit { log.toggle(tag, on: day(edit)) }
         let days = (-20...28).map { ExperimentDay(day: day($0), inBedMinutes: minutes(with($0 - 1)), bedtimeMinute: 1_380, restingHR: nil) }
         return ExperimentStart(tag, log: log, checkIns: MorningCheckInLog(), days: days, today: day(28), lastNightIn: true)
     }
@@ -63,15 +64,21 @@ final class ExperimentStartTests: XCTestCase {
         XCTAssertNil(few.lengthHint)
     }
 
-    /// Walks after an update from 0.7.0, which had no such tag: the 21 days before the first one say nothing about it.
+    /// Walks since an update from 0.7.0, which had no such tag: the 21 days before it say nothing about them.
     func testANewTagHasNoDaysWithoutItFromBeforeItWasOffered() {
-        let new = start(.eveningWalk, with: { $0 >= 21 }, minutes: { $0 ? 480 : 420 }, earlier: false)
-        XCTAssertEqual(new.firstLook, "7 nights after an evening walk and 0 without one are too few to compare.")
-        XCTAssertNil(new.lengthHint)
+        for tag in ExperimentFile.newTags {
+            let new = start(tag, with: { $0 >= 21 }, minutes: { $0 ? 480 : 420 }, earlier: false, since: 21)
+            XCTAssertEqual(new.firstLook, "7 nights \(tag.experimentWords.after) and 0 \(tag.experimentWords.without) are too few to compare.")
+            XCTAssertNil(new.lengthHint)
+            // Put on one of the days before, it says nothing about the days after that one.
+            let edited = start(tag, with: { $0 >= 18 }, minutes: { $0 ? 480 : 420 }, earlier: false, since: 18, edit: 3)
+            XCTAssertEqual(edited.firstLook, "11 nights \(tag.experimentWords.after) and 0 \(tag.experimentWords.without) are too few to compare.")
+            XCTAssertEqual(edited.suggestedDays, 28)
+        }
         let old = start(.morningWalk, with: { $0 >= 21 }, minutes: { $0 ? 480 : 420 }, earlier: false)
         XCTAssertEqual(plain(old.firstLook), "After a morning walk, your nights run 1 h longer than without one.")
         // From its first day on it is like any other tag.
-        let later = start(.eveningWalk, with: { $0 > 6 && $0 % 2 == 1 }, minutes: { $0 ? 480 : 420 }, earlier: false)
+        let later = start(.eveningWalk, with: { $0 > 6 && $0 % 2 == 1 }, minutes: { $0 ? 480 : 420 }, earlier: false, since: 7)
         XCTAssertEqual(plain(later.firstLook), "After an evening walk, your nights run 1 h longer than without one.")
         XCTAssertEqual(later.lengthHint, "You tagged Evening walk on 11 of the last 28 days, so 14 days can be enough.")
     }

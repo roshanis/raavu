@@ -60,6 +60,28 @@ final class ExperimentMixTests: XCTestCase {
         XCTAssertEqual(out.detailNote, ExperimentEvaluator.caveat)
     }
 
+    /// Evening walk came with 0.7.1. Late meals on every other day, then the same with 14 days from before the update.
+    func testATagFromBeforeItWasOfferedIsNotCounted() {
+        func note(walks: (Int) -> Bool, since: Int, late: (Int) -> Bool = { $0 >= 14 && $0 % 2 == 0 }) -> String {
+            var log = DayTagLog(newTagsSince: day(since)), nights: [ExperimentDay] = []
+            for d in 0...28 {
+                nights.append(ExperimentDay(day: day(d), inBedMinutes: late(d - 1) ? 480 : 420, restingHR: nil))
+                guard d < 28 else { break }
+                if late(d) { log.toggle(.lateMeal, on: day(d)) }
+                if walks(d) { log.toggle(.eveningWalk, on: day(d)) }
+                if !log.hasEntry(day(d)) { log.toggleNothing(on: day(d)) }
+            }
+            return ExperimentStart(.lateMeal, log: log, checkIns: MorningCheckInLog(), days: nights, today: day(28), lastNightIn: true).firstLookNote ?? "no answer"
+        }
+        let other = ExperimentEvaluator.caveat + " An experiment tests it on new days."
+        let walked = "Evening walk was also tagged on 7 of the 7 nights after a late meal, so the two can't be told apart. An experiment tests it on new days."
+        XCTAssertEqual(note(walks: { $0 >= 14 }, since: 14), other, "on all 7 and on all 7 others since the update")
+        XCTAssertEqual(note(walks: { $0 >= 14 }, since: 0), walked, "on all 7 and on 7 of 21")
+        XCTAssertEqual(note(walks: { $0 >= 14 && $0 % 2 == 0 || [15, 17].contains($0) }, since: 14), walked, "on 2 of the 7 others")
+        // Most of all nights with the habit, not only of those since the update.
+        XCTAssertEqual(note(walks: { $0 >= 14 && $0 % 2 == 0 }, since: 14, late: { $0 % 2 == 0 }), other, "on 7 of 14")
+    }
+
     func testALateBedtimeIsNamed() {
         // The night after an alcohol day ends the day after it. Bedtimes on both sides of midnight.
         let late: (Int) -> Int = { ($0 - 1) % 3 == 0 && $0 < 25 ? 30 : 23 * 60 }

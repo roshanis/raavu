@@ -1544,7 +1544,9 @@ private struct MorningCheckInCard: View {
         .onAppear { load() }
         .task(id: scenePhase) {
             widget = true
-            if waiting { widget = await PlacedWidget.exists() }
+            guard waiting else { return }
+            let placed = await PlacedWidget.exists()
+            if !Task.isCancelled { widget = placed }
         }
         // A new day (midnight with the app open) reads again, so Today learns that day's answer; and so does a restored
         // backup that added answers.

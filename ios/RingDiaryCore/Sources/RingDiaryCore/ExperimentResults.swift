@@ -205,6 +205,8 @@ public enum ExperimentEvaluator {
         var values: [ExperimentMeasure: Double]
         /// The tags of the day before it, nil when nothing was tapped.
         var tags: Set<TagKind>? = nil
+        /// The tags that this day's entry can't say anything about (`DayTagLog.offers`).
+        var notOffered: Set<TagKind> = []
         /// Among the nights an early warning named.
         var warned = false
 
@@ -282,7 +284,9 @@ public enum ExperimentEvaluator {
             let day = IsoDay.iso(number - 1) ?? ""
             nights.append((number - 1, Night(weekend: StepPaceComparison.isWeekend(d.day),
                                              values: values(d, feeling: checkIns.feeling(on: d.day), center: center),
-                                             tags: log.hasEntry(day) ? Set(log.tags(on: day)) : nil, warned: warned.contains(number))))
+                                             tags: log.hasEntry(day) ? Set(log.tags(on: day)) : nil,
+                                             notOffered: ExperimentFile.newTags.filter { !log.offers($0, on: day) },
+                                             warned: warned.contains(number))))
         }
 
         let sorted: Sorted

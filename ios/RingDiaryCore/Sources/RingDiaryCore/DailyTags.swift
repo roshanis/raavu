@@ -81,9 +81,13 @@ public struct DayTagLog: Equatable, Sendable {
 
     /// Every day with an entry; a day with no entry is not in it.
     public private(set) var days: [String: [String]]
+    /// The first day whose entry was made with the four newest tags on the card, which 0.7.0 didn't offer (`offers`). Nil
+    /// when that is not known. Not in the file: the app sets it after each read (`FirstFullDay`).
+    public var newTagsSince: String?
 
-    public init(days: [String: [String]] = [:]) {
+    public init(days: [String: [String]] = [:], newTagsSince: String? = nil) {
         self.days = days.filter { !$0.value.isEmpty }
+        self.newTagsSince = newTagsSince
     }
 
     /// The known tags tapped for `day`.
@@ -187,6 +191,19 @@ public enum DayTagFile {
             case .none, .damaged: return DayTagLog()
             case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
+            }
+        }
+
+        /// The same tags, with `DayTagLog.newTagsSince`.
+        public func offeringNewTags(since day: String) -> Contents {
+            switch self {
+            case .log(var log):
+                log.newTagsSince = day
+                return .log(log)
+            case .partly(var log, let data):
+                log.newTagsSince = day
+                return .partly(log, data)
+            case .none, .unreadable, .damaged: return self
             }
         }
 
@@ -557,6 +574,9 @@ public enum TagComparison {
         return c.dayType?.basis.map { line + " " + $0 } ?? line
     }
 
+    /// Why there are fewer other days for a tag that 0.7.0 didn't offer.
+    static func laterNote(_ tag: TagKind) -> String { "For \(tag.label), days before you could tag it don't count." }
+
     /// "Comparisons use the nights of the last 30 days. Only days with a tap count (a tag, or Nothing to
     /// tag). They start once a tag has 7 such days with a night after them, and there are 14 other such days.
     /// There are 9 such days now: Late meal 2, Travel 3." A day with nothing tapped has no entry (`pairs`),
@@ -570,6 +590,6 @@ public enum TagComparison {
         let list = tags.map { "\($0.0.label) \($0.1)" }.joined(separator: ", ")
         let now = days == 1 ? "There is 1 such day now" : "There are \(days) such days now"
         return start + " " + now + (list.isEmpty ? "." : ": " + list + ".")
-            + later.map { " For \($0.label), only days from its first tap on count." }.joined()
+            + later.map { " " + laterNote($0) }.joined()
     }
 }

@@ -407,27 +407,59 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(progress.tags.map(\.1), [6])
     }
 
-    /// 0.7.0 had no Evening walk, so the days before its first tap can't be nights without one. Alcohol was there all along.
-    func testANewTagIsComparedFromItsFirstTapOn() throws {
+    /// 0.7.0 had no Evening walk, so the days before the update can't be nights without one. Alcohol was there all along.
+    func testANewTagIsComparedFromTheUpdateOn() throws {
         func days(_ ids: String, _ count: Int, _ minutes: Int) -> [(ids: [String], inBed: Int?, rhr: Double?)] {
             Array(repeating: (ids: [ids], inBed: minutes, rhr: 55), count: count)
         }
-        for (tag, compared) in [(TagKind.eveningWalk, false), (.alcohol, true)] {
-            let d = diary(days(DayTagLog.nothing, 21, 420) + days(tag.rawValue, 7, 480))
-            XCTAssertEqual(rows(d).map(\.tag), compared ? [tag] : [])
-            let progress = TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true)
-            XCTAssertEqual(progress.later, compared ? [] : [tag])
-            XCTAssertEqual(TagComparison.progressLine(days: 28, tags: progress.tags, later: progress.later).hasSuffix(
-                "There are 28 such days now: Evening walk 7. For Evening walk, only days from its first tap on count."), !compared)
+        for tag in Array(ExperimentFile.newTags) + [.alcohol] {
+            let compared = tag == .alcohol
+            var d = diary(days(DayTagLog.nothing, 21, 420) + days(tag.rawValue, 7, 480))
+            for since in [nil, IsoDay.iso(IsoDay.days("2026-10-01")! + 21)] {
+                d.0.newTagsSince = since
+                XCTAssertEqual(rows(d).map(\.tag), compared ? [tag] : [])
+                let progress = TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true)
+                XCTAssertEqual(progress.later, compared ? [] : [tag])
+                XCTAssertEqual(TagComparison.progressLine(days: 28, tags: progress.tags, later: progress.later).hasSuffix(
+                    "now: \(tag.label) 7. For \(tag.label), days before you could tag it don't count."), !compared)
+                // The tag put on one past day changes nothing for the days after it.
+                var edited = d
+                edited.0.toggle(tag, on: "2026-10-03")
+                XCTAssertEqual(rows(edited).map(\.tag), compared ? [tag] : [], "a past day")
+                // Ask Raavu counts the same days.
+                let asked = AskRaavu.facts(for: .tag(tag), nights: d.1.map { AskNight(day: $0.day, asleepMinutes: nil, inBedMinutes: $0.inBedMinutes, bedtimeMinute: nil,
+                                                                                           wakeMinute: nil, restingHR: $0.restingHR) },
+                                           tags: edited.0, today: d.2, lastNightIn: true).plain
+                XCTAssertEqual(asked.contains("8 days with a night after it") && asked.contains("there are 0 now. For \(tag.label), days before"),
+                               !compared, asked)
+            }
         }
-        // The days after the first tap are compared: 14 without, and not the 8 before it.
-        let d = diary(days(DayTagLog.nothing, 8, 300) + days("evening_walk", 1, 480) + days(DayTagLog.nothing, 14, 420) + days("evening_walk", 6, 480))
+        // The days since the update are compared: 14 without, and not the 8 before it.
+        var d = diary(days(DayTagLog.nothing, 8, 300) + days("evening_walk", 1, 480) + days(DayTagLog.nothing, 14, 420) + days("evening_walk", 6, 480))
+        d.0.newTagsSince = "2026-10-09"
         let row = try XCTUnwrap(rows(d).first?.comparisons.first)
         XCTAssertEqual([row.taggedNights, row.otherNights, row.tagged, row.other], [7, 14, 480, 420])
-        // "No" to an experiment's question says that it was offered too.
-        XCTAssertEqual(DayTagLog(days: ["2026-12-01": ["travel"], "2026-12-02": ["evening_walk:no"], "2026-12-03": ["nothing"]]).offering(.eveningWalk),
-                       DayTagLog(days: ["2026-12-02": ["evening_walk:no"], "2026-12-03": ["nothing"]]))
-        XCTAssertEqual(DayTagLog(days: ["2026-12-01": ["travel"]]).offering(.eveningWalk), DayTagLog())
+        XCTAssertTrue(TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true).later == [.eveningWalk])
+        // "No" to an experiment's question says that it was offered, for that day alone.
+        let some = DayTagLog(days: ["2026-12-01": ["travel"], "2026-12-02": ["evening_walk:no"], "2026-12-03": ["nothing"]])
+        XCTAssertEqual(some.offering(.eveningWalk), DayTagLog(days: ["2026-12-02": ["evening_walk:no"]]))
+        XCTAssertEqual(some.offering(.travel), some)
+        XCTAssertEqual(DayTagLog(days: some.days, newTagsSince: "2026-12-03").offering(.eveningWalk).days.keys.sorted(), ["2026-12-02", "2026-12-03"])
+    }
+
+    /// The day the app keeps for it: from the day after the update, and the same one from then on.
+    func testTheFirstFullDayIsKept() {
+        XCTAssertEqual(FirstFullDay.day(kept: nil, today: "2026-12-26"), "2026-12-27")
+        for today in ["2026-12-24", "2026-12-26", "2026-12-27", "2027-03-01"] {
+            XCTAssertEqual(FirstFullDay.day(kept: "2026-12-27", today: today), "2026-12-27", today)
+        }
+        XCTAssertEqual(FirstFullDay.day(kept: "2028-01-01", today: "2026-12-26"), "2026-12-27", "a wrongly set clock")
+        XCTAssertEqual(FirstFullDay.day(kept: "never", today: "2026-12-26"), "2026-12-27")
+        let log = DayTagLog(days: ["2026-12-01": ["travel"]]), with = DayTagLog(days: log.days, newTagsSince: "2026-12-27")
+        XCTAssertEqual(DayTagFile.Contents.log(log).offeringNewTags(since: "2026-12-27"), .log(with))
+        XCTAssertEqual(DayTagFile.Contents.partly(log, Data()).offeringNewTags(since: "2026-12-27"), .partly(with, Data()))
+        XCTAssertEqual(DayTagFile.Contents.unreadable.offeringNewTags(since: "2026-12-27"), .unreadable)
+        XCTAssertEqual(DayTagFile.encode(with), DayTagFile.encode(log), "never in the file")
     }
 
     /// Rows and the progress line keep the card's own order (TagKind), never the size of a gap or a count

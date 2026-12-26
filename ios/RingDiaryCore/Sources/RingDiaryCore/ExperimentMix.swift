@@ -76,14 +76,17 @@ enum ExperimentMix {
     private static func sameNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group, base: ExperimentEvaluator.Group,
                                    travel: String = "") -> (tag: TagKind, line: String)? {
         // Nights with nothing tapped say nothing about a tag; when most of the others are like that there is no line.
-        let known = base.nights.compactMap(\.tags)
+        let known = base.nights.filter { $0.tags != nil }
         guard 2 * known.count >= base.nights.count else { return nil }
         // These make the steps of a day themselves.
         let part: Set<TagKind> = habit == .steps ? [.workout, .morningWalk, .eveningWalk, .restDay] : []
         var most: (tag: TagKind, nights: Int)?
         for tag in TagKind.allCases where tag != habit.tag && !part.contains(tag) {
-            let n = group.nights.filter { $0.tags?.contains(tag) == true }.count
-            guard goesAlong(n, of: group.nights.count, known.filter { $0.contains(tag) }.count, of: known.count),
+            // On both sides only the nights that can say whether it happened, and still most of all with the habit.
+            func offered(_ nights: [ExperimentEvaluator.Night]) -> [ExperimentEvaluator.Night] { nights.filter { !$0.notOffered.contains(tag) } }
+            func tagged(_ nights: [ExperimentEvaluator.Night]) -> Int { nights.filter { $0.tags?.contains(tag) == true }.count }
+            let n = tagged(group.nights)
+            guard 2 * n > group.nights.count, goesAlong(n, of: offered(group.nights).count, tagged(known), of: offered(known).count),
                   n > most?.nights ?? 0 else { continue }
             most = (tag, n)
         }

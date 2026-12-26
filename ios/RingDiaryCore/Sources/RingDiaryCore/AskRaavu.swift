@@ -344,7 +344,8 @@ public enum AskRaavu {
                      : "You have tagged \(tag.label) on \(have) \(have == 1 ? "day" : "days") with a night after "
                         + "it in the last \(windowDays) days.")
         lines.append("A comparison starts once \(tag.label) has \(TagComparison.minTagged) such days and there are "
-                     + "\(TagComparison.minOther) other days with a tap; there \(other == 1 ? "is" : "are") \(other) now.")
+                     + "\(TagComparison.minOther) other days with a tap; there \(other == 1 ? "is" : "are") \(other) now."
+                     + (tags.offering(tag) == tags ? "" : " " + TagComparison.laterNote(tag)))
         lines.append("Tap Daily tags on Today each evening, including Nothing to tag, and this answer fills in.")
         return AskFacts(title: title, lines: lines)
     }
@@ -525,7 +526,7 @@ public enum AskRaavu {
     /// Made-up Daily tags for sample mode, so the tag questions have something to compare: Alcohol on
     /// every third day, Travel on every fourth from the second, Nothing to tag on the rest. Never saved.
     public static func sampleTags(days: [String]) -> DayTagLog {
-        var log = DayTagLog()
+        var log = DayTagLog(newTagsSince: "")
         for (i, day) in days.sorted().enumerated() {
             if i % 3 == 0 { log.toggle(.alcohol, on: day) }
             if i % 4 == 1 { log.toggle(.travel, on: day) }
