@@ -582,7 +582,8 @@ final class ExperimentResultsTests: XCTestCase {
 
     // MARK: sample mode
 
-    /// The pictures show one running experiment and a finished one, both with a step where the change begins.
+    /// The pictures show one running experiment and a finished one, both with a step where the change begins, and a habit
+    /// under "Past experiments".
     func testTheSampleShowsBothKinds() throws {
         for today in ["2026-12-26", "2026-12-28", "2027-01-01", "2026-03-01"] {
             let sample = ExperimentSample(today: today)
@@ -590,11 +591,12 @@ final class ExperimentResultsTests: XCTestCase {
             let found = sample.log.experiments.map {
                 ExperimentEvaluator.evaluate($0, log: sample.tags, checkIns: sample.checkIns, days: sample.days, today: today, lastNightIn: true)
             }
-            XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps])
-            XCTAssertEqual(found.map(\.isComplete), [false, true])
-            XCTAssertEqual(found.map { $0.headline?.steps.count }, [3, 3], today)
+            XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps, .tag(.alcohol)])
+            XCTAssertEqual(found.map(\.isComplete), [false, true, true])
+            XCTAssertEqual(found.map { $0.experiment.isPast(today: today) }, [false, false, true])
+            XCTAssertEqual(found.map { $0.headline?.steps.count }, [3, 3, 2], today)
             XCTAssertEqual(found[0].headline?.steps.map(\.name), ["Without", "Before 8", "8 or later"])
-            XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true], "\(found.map(\.summaryLine))")
+            XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true, true], "\(found.map(\.summaryLine))")
             XCTAssertNotNil(found[0].answer(.felt))
         }
         XCTAssertEqual(ExperimentSample(today: "nonsense").log.experiments, [])

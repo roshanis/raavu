@@ -33,6 +33,8 @@ struct PersonalExperimentsCard: View {
     let sample: Bool
     /// Sample mode only: "Show the numbers" open, for a screenshot.
     var demoNumbers = false
+    /// Sample mode only: "Past experiments" open, for a screenshot.
+    var demoPast = false
 
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.scenePhase) private var scenePhase
@@ -51,6 +53,7 @@ struct PersonalExperimentsCard: View {
     @State private var showPicker = false
     @State private var showPast = false
     @State private var chosenDays = PersonalExperiment.defaultDays
+    @State private var chosenMode = ExperimentMode.days
     @State private var openNumbers: Set<String> = []
     /// The experiment whose Remove was tapped, waiting for the confirmation.
     @State private var removing: PersonalExperiment? = nil
@@ -229,13 +232,23 @@ struct PersonalExperimentsCard: View {
             VStack(alignment: .leading, spacing: Space.s) {
                 caption("From your ring. Looks back over the last \(PersonalExperiment.defaultDays) days, with nothing to tag.")
                 ForEach(ExperimentHabit.all.filter { $0.tag == nil }, id: \.self) { startRow($0, log) }
-                caption("From your daily tags. Tag your days on Today for:").padding(.top, Space.s)
+                caption("From your daily tags.").padding(.top, Space.s)
+                Picker("How to compare", selection: $chosenMode) {
+                    Text("Compare days").tag(ExperimentMode.days)
+                    Text("Try a habit").tag(ExperimentMode.habit)
+                }
+                .pickerStyle(.segmented)
+                caption(chosenMode == .habit
+                        ? "Keep it every day, against as many days before you start. Today asks each evening."
+                        : "Some days with it and some without. Tag your days on Today for:")
                 Picker("Length", selection: $chosenDays) {
                     Text("14 days").tag(14)
                     Text("28 days").tag(28)
                 }
                 .pickerStyle(.segmented)
-                ForEach(ExperimentHabit.all.filter { $0.tag != nil }, id: \.self) { startRow($0, log) }
+                ForEach(ExperimentHabit.all.filter { chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil }, id: \.self) {
+                    startRow($0, log)
+                }
             }
             .padding(.top, Space.s)
         } label: {
@@ -248,7 +261,7 @@ struct PersonalExperimentsCard: View {
     private func startRow(_ habit: ExperimentHabit, _ log: ExperimentLog) -> some View {
         let running = log.experiments.contains { $0.habit == habit && $0.isRunning(today: today) }
         return Button {
-            mutate { $0.start(habit, today: today, targetDays: chosenDays) }
+            mutate { $0.start(habit, today: today, targetDays: chosenDays, mode: habit.tag == nil ? .days : chosenMode) }
             showPicker = false
         } label: {
             HStack(spacing: Space.s) {
@@ -256,7 +269,7 @@ struct PersonalExperimentsCard: View {
                     .foregroundStyle(Metric.sleepInk)
                     .frame(width: 26)
                     .accessibilityHidden(true)
-                Text(habit.title)
+                Text((chosenMode == .habit ? habit.tag?.daily?.title : nil) ?? habit.title)
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                 Spacer(minLength: Space.xs)
@@ -279,7 +292,8 @@ struct PersonalExperimentsCard: View {
             let made = ExperimentSample(today: today)
             if contents == nil { contents = .log(made.log) }
             (tagLog, checkIns) = (made.tags, made.checkIns)
-            if demoNumbers, let last = made.log.experiments.last { openNumbers = [last.id] }
+            if demoNumbers, let steps = made.log.experiments.first(where: { $0.habit == .steps }) { openNumbers = [steps.id] }
+            if demoPast { showPast = true }
             return
         }
         // Without its tags or check-ins an experiment would show another answer, so it waits for all three.

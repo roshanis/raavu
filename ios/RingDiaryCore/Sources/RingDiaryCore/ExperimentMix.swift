@@ -19,6 +19,33 @@ enum ExperimentMix {
             ?? unusualNights(habit, sorted.base.nights + sorted.all.nights)
     }
 
+    /// The lines under a habit kept every day. Before and during are different weeks, so that is always said, and what was
+    /// unusual is counted for each of the two, from one night on.
+    static func sentences(_ experiment: PersonalExperiment, _ sorted: ExperimentEvaluator.Sorted, headline: ExperimentAnswer,
+                          taggedBefore: Int) -> [String] {
+        let habit = experiment.habit, group = compared(habit, sorted, headline: headline)
+        var out = ["These are different weeks, so anything else that changed between them can be behind this too."]
+        if let tag = habit.tag, taggedBefore > 0 || tag.daily?.goesWithout == true {
+            out.append("\(tag.label) was tagged on \(taggedBefore == 0 ? "none" : "\(taggedBefore)") of the \(experiment.targetDays) days before.")
+        }
+        if let along = sameNights(habit, group, base: sorted.base) ?? lateNights(habit, group, base: sorted.base, headline: headline) {
+            out.append(along)
+        }
+        func counts(_ has: (ExperimentEvaluator.Night) -> Bool) -> (text: String, one: Bool)? {
+            let n = [(sorted.base.nights.filter(has).count, "before"), (sorted.all.nights.filter(has).count, "during")].filter { $0.0 > 0 }
+            guard let first = n.first else { return nil }
+            let rest = n.dropFirst().map { " and \($0.0) \($0.1)" }.joined()
+            return ("\(first.0) \(first.0 == 1 ? "night" : "nights") \(first.1)\(rest)", n.map(\.0).reduce(0, +) == 1)
+        }
+        if let travel = counts({ $0.tags?.contains(.travel) == true }) {
+            out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel.")
+        }
+        if let warned = counts(\.warned) { out.append("On \(warned.text), \(harder).") }
+        return out
+    }
+
+    private static let harder = "your body seemed to be working harder than usual"
+
     /// The nights the line is about: those with the habit, or the last step when the change begins there. Of the
     /// person's own days it is always the last step, the bigger days or later bedtimes.
     private static func compared(_ habit: ExperimentHabit, _ sorted: ExperimentEvaluator.Sorted,
@@ -65,7 +92,7 @@ enum ExperimentMix {
 
     private static func unusualNights(_ habit: ExperimentHabit, _ nights: [ExperimentEvaluator.Night]) -> String? {
         let travel = habit == .tag(.travel) ? 0 : nights.filter { $0.tags?.contains(.travel) == true }.count
-        let warned = nights.filter(\.warned).count, harder = "your body seemed to be working harder than usual"
+        let warned = nights.filter(\.warned).count
         switch (travel >= minNights, warned >= minNights) {
         case (true, true): return "\(travel) of these nights were tagged Travel, and on \(warned) \(harder). Both can change them too."
         case (true, false): return "\(travel) of these nights were tagged Travel, which can change them too."

@@ -160,7 +160,7 @@ extension DayTagLog {
 /// A running experiment on the Daily tags card: its day, and the question about the amount.
 public struct ExperimentAsk: Equatable, Identifiable, Sendable {
     public let tag: TagKind
-    /// "Alcohol experiment · day 6 of 14"
+    /// "Alcohol experiment · day 6 of 14", "No alcohol · day 6 of 14"
     public let line: String
 
     public var id: String { tag.rawValue }
@@ -171,7 +171,7 @@ public struct ExperimentAsk: Equatable, Identifiable, Sendable {
         var out: [ExperimentAsk] = []
         for e in log.experiments {
             guard let tag = e.habit.tag, let span = e.span, span.contains(number), !out.contains(where: { $0.tag == tag }) else { continue }
-            out.append(ExperimentAsk(tag: tag, line: "\(tag.label) experiment · day \(number - span.lowerBound + 1) of \(e.targetDays)"))
+            out.append(ExperimentAsk(tag: tag, line: "\(e.mode == .habit ? e.title : tag.label + " experiment") · day \(number - span.lowerBound + 1) of \(e.targetDays)"))
         }
         return out
     }

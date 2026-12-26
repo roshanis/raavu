@@ -60,7 +60,7 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
     # Never by colour alone (promise V2): the step where the change begins has a border and bold text.
     rows = _body(EXPERIMENTS, "struct ExperimentAnswerRows")
     assert "lineWidth: step.begins ? 1.5 : 1" in rows and "step.begins ? .semibold : .regular" in rows
-    for screen in ("trends-experiments", "trends-experiments-numbers"):
+    for screen in ("trends-experiments", "trends-experiments-numbers", "trends-experiments-past"):
         assert f'"{screen}"' in TODAY, screen
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
 
@@ -73,6 +73,17 @@ def test_a_short_run_can_be_extended_and_old_ones_fold_away():
     assert "past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)" in EXPERIMENTS
     data = _code(APP / "DashboardData.swift")
     assert "warningNights = d.drift?.nights ?? 0" in data and "warningNights: d.warningNights" in EXPERIMENTS
+
+
+def test_starting_one_on_a_tag_asks_how_to_compare():
+    picker = _body(EXPERIMENTS, "private func picker(")
+    assert 'Text("Compare days").tag(ExperimentMode.days)' in picker and 'Text("Try a habit").tag(ExperimentMode.habit)' in picker
+    assert "chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil" in picker
+    assert "mode: habit.tag == nil ? .days : chosenMode" in _body(EXPERIMENTS, "private func startRow(")
+    # Before and during are different weeks: said under every answer of a habit, and in the guide.
+    said = "These are different weeks, so anything else that changed between them can be behind this too."
+    assert f'"{said}"' in _code(CORE / "ExperimentMix.swift")
+    assert said in (APP.parents[2] / "docs/SCORES.md").read_text()
 
 
 def test_a_running_experiment_asks_on_the_daily_tags_card():

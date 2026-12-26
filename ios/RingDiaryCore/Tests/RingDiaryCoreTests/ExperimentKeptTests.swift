@@ -1,0 +1,171 @@
+import Foundation
+import XCTest
+@testable import RingDiaryCore
+
+/// A habit kept every day, against as many days before it. All nights are made up.
+final class ExperimentKeptTests: XCTestCase {
+    /// The first day of the habit, a Monday.
+    private let first = IsoDay.days("2026-11-30")!
+    private func day(_ offset: Int) -> String { IsoDay.iso(first + offset)! }
+    private func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{a0}", with: " ") }
+
+    /// Nights from two weeks before to the end; `bpm` by the day before the night, 0 is the first day of the habit.
+    private func run(_ tag: TagKind, days: Int = 14, today: Int? = nil, ended: Int? = nil, lastNightIn: Bool = true,
+                     worn: (Int) -> Bool = { _ in true }, warning: (Int) -> Int = { _ in 0 },
+                     bpm: (Int) -> Double = { $0 < 0 ? 60 : 55 }, _ tap: (inout DayTagLog) -> Void) -> ExperimentOutcome {
+        var log = DayTagLog()
+        tap(&log)
+        let nights = (-days - 3...days + 3).filter(worn).map { d in
+            ExperimentDay(day: day(d + 1), inBedMinutes: 450 + d % 3, restingHR: bpm(d) + Double((d + 20) % 2), warningNights: warning(d))
+        }
+        let e = PersonalExperiment(habit: .tag(tag), startDay: day(0), targetDays: days, endedDay: ended.map(day), mode: .habit)
+        return ExperimentEvaluator.evaluate(e, log: log, days: nights, today: day(today ?? days), lastNightIn: lastNightIn,
+                                            locale: Locale(identifier: "en_GB"))
+    }
+
+    private static let weeks = "These are different weeks, so anything else that changed between them can be behind this too."
+
+    func testAHabitTakenEveryDayIsPutNextToTheDaysBefore() throws {
+        let out = run(.magnesium) { log in for d in 0..<14 where d != 5 { log.toggle(.magnesium, on: self.day(d)) } }
+        XCTAssertEqual(out.experiment.title, "Magnesium every day")
+        XCTAssertEqual([out.otherNights, out.habitNights], [14, 13])
+        XCTAssertEqual(out.progressLine, "Finished 13 Dec · kept on 13 of 14 days")
+        let hr = try XCTUnwrap(out.answer(.restingHR))
+        XCTAssertEqual(plain(hr.sentence), "After magnesium, your resting heart rate runs 6 bpm lower than before.")
+        XCTAssertEqual(hr.steps.map(\.name), ["14 days before", "Magnesium"])
+        XCTAssertEqual(out.headline?.measure, .inBed)
+        XCTAssertEqual(out.summaryLine, "After magnesium, your nights are about as long as before.")
+        XCTAssertEqual(out.detailNote, Self.weeks)
+        XCTAssertEqual(out.confidence, .clear)
+    }
+
+    func testGoingWithoutIsKeptOnDaysWithATapThatIsNotTheTag() throws {
+        let out = run(.alcohol) { log in
+            for d in [-3, -7, -10, -14, -15] { log.toggle(.alcohol, on: self.day(d)) }   // the last one is before the 14 days
+            for d in 0..<14 {
+                switch d {
+                case 3: log.pick(.yes(1), for: .alcohol, on: self.day(d))
+                case 6: break   // nothing tapped: not known
+                case 0...7: log.pick(.no, for: .alcohol, on: self.day(d))
+                default: log.toggle(.workout, on: self.day(d))
+                }
+            }
+        }
+        XCTAssertEqual(out.experiment.title, "No alcohol")
+        XCTAssertEqual(out.progressLine, "Finished 13 Dec · kept on 12 of 14 days")
+        XCTAssertEqual(plain(out.summaryLine), "After a day without alcohol, your resting heart rate runs 5 bpm lower than before.")
+        XCTAssertEqual(try XCTUnwrap(out.headline).steps.map(\.name), ["14 days before", "No alcohol"])
+        XCTAssertEqual(out.detailNote, Self.weeks + " Alcohol was tagged on 4 of the 14 days before.")
+        let none = run(.alcohol) { log in for d in 0..<14 { log.toggleNothing(on: self.day(d)) } }
+        XCTAssertEqual(none.detailNote, Self.weeks + " Alcohol was tagged on none of the 14 days before.")
+    }
+
+    func testAnAmountMakesSteps() throws {
+        let out = run(.magnesium, days: 28, bpm: { $0 < 0 ? 60 : $0 % 2 == 0 ? 60 : 54 }) { log in
+            for d in 0..<28 { log.pick(.yes(d % 2 == 0 ? 0 : 2), for: .magnesium, on: self.day(d)) }
+        }
+        let hr = try XCTUnwrap(out.answer(.restingHR))
+        XCTAssertEqual(hr.steps.map(\.name), ["28 days before", "A little", "Some or a lot"])
+        XCTAssertEqual(plain(hr.sentence), "After a little, your resting heart rate is about the same as before. After some or a lot, it runs 5 bpm lower.")
+    }
+
+    func testItNeedsTenNightsBeforeAndMostDaysKept() {
+        let every: (inout DayTagLog) -> Void = { log in for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) } }
+        let few = run(.magnesium, worn: { $0 >= -9 }, every)
+        XCTAssertNil(few.headline)
+        XCTAssertEqual(few.summaryLine, "An answer needs 10 nights from the 14 days before. There are 9.")
+        XCTAssertNotNil(run(.magnesium, worn: { $0 >= -10 }, every).headline)
+        XCTAssertEqual(few.detailNote, "It ended without an answer.")
+        // Kept on 7 of 14 days: not most of them.
+        let half = run(.magnesium) { log in for d in 0..<14 where d % 2 == 0 { log.toggle(.magnesium, on: self.day(d)) } }
+        XCTAssertNil(half.headline)
+        XCTAssertEqual(half.summaryLine, "An answer needs most days, and it was kept on 7 of 14 days.")
+        XCTAssertNotNil(run(.magnesium) { log in for d in 0..<14 where d % 2 == 0 || d == 1 { log.toggle(.magnesium, on: self.day(d)) } }.headline)
+    }
+
+    func testTheLinesWhileItRuns() {
+        let start = run(.coldShower, today: 0) { _ in }
+        XCTAssertEqual(start.progressLine, "Day 1 of 14", "today isn't over")
+        XCTAssertEqual(start.summaryLine, "Needs at least 7 nights after a cold shower. There are 0.")
+        XCTAssertEqual(start.detailNote, "Today asks about it from the evening on. A day counts as kept once you tap Cold shower.")
+        let third = run(.lateMeal, today: 2) { log in for d in 0..<2 { log.pick(.no, for: .lateMeal, on: self.day(d)) } }
+        XCTAssertEqual(third.progressLine, "Day 3 of 14 · kept on 2 of 2 days")
+        XCTAssertEqual(third.summaryLine, "Needs at least 7 nights after a day without a late meal. There are 2.")
+        XCTAssertEqual(third.detailNote, "Today asks about it from the evening on. A day counts as kept once you say No, or tap any other tag or Nothing to tag.")
+        XCTAssertEqual(run(.lateMeal, today: 2) { log in for d in 0..<3 { log.pick(.no, for: .lateMeal, on: self.day(d)) } }.progressLine,
+                       "Day 3 of 14 · kept on 3 of 3 days", "today once it was tapped")
+        // An answer can come before the end.
+        XCTAssertNotNil(run(.lateMeal, today: 8) { log in for d in 0..<8 { log.pick(.no, for: .lateMeal, on: self.day(d)) } }.headline)
+    }
+
+    func testTheNightBetweenTheTwoBelongsToTheDaysBefore() {
+        // The night from the day before the start into its first morning: 90 bpm only there.
+        let out = run(.magnesium, bpm: { $0 == -1 ? 90 : 60 }) { log in for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) } }
+        let hr = out.answer(.restingHR)!
+        XCTAssertEqual(hr.steps.map(\.nights), [14, 14])
+        XCTAssertEqual(plain(hr.steps[0].value), "63 bpm")
+        XCTAssertEqual(plain(hr.steps[1].value), "61 bpm")
+    }
+
+    func testWhatWasUnusualIsCountedForEachPeriod() {
+        let out = run(.magnesium, warning: { $0 == -8 ? 3 : $0 == 10 ? 4 : 0 }) { log in
+            for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
+            for d in [-5, -4, 3] { log.toggle(.travel, on: self.day(d)) }
+            for d in [-1, -2, -3] { log.toggle(.magnesium, on: self.day(d)) }
+        }
+        XCTAssertEqual(out.detailNote, Self.weeks + " Magnesium was tagged on 3 of the 14 days before. 2 nights before and 1 during were tagged Travel. "
+                       + "On 3 nights before and 4 during, your body seemed to be working harder than usual.")
+        XCTAssertTrue(run(.magnesium) { log in
+            for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
+            log.toggle(.travel, on: self.day(4))
+        }.detailNote.hasSuffix(" 1 night during was tagged Travel."))
+    }
+
+    func testStartingOneAndItsDaysToRead() throws {
+        var log = ExperimentLog()
+        XCTAssertNil(log.start(.tag(.travel), today: day(0), mode: .habit), "nobody travels every day for a test")
+        XCTAssertNil(log.start(.steps, today: day(0), mode: .habit))
+        log.start(.tag(.alcohol), today: day(-20))
+        let e = try XCTUnwrap(log.start(.tag(.alcohol), today: day(0), targetDays: 14, mode: .habit))
+        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, day(-1)], "the one for the same tag ends the day before")
+        XCTAssertTrue(e.isRunning(today: day(13)))
+        XCTAssertFalse(e.isRunning(today: day(14)))
+        XCTAssertEqual(ExperimentAsk.all(log, on: day(5)).map(\.line), ["No alcohol · day 6 of 14"])
+        // Its days and as many before them are read from the ring's history once the trend days have left them.
+        let alone = ExperimentLog(experiments: [e])
+        XCTAssertEqual(alone.olderDays(today: day(60)), [.init(first: day(-14), last: day(14))])
+        XCTAssertTrue(alone.canExtend(e, today: day(13)))
+        XCTAssertEqual(TagKind.allCases.filter { $0.daily == nil }, [.travel, .highStress, .restDay])
+    }
+
+    func testTheFileKeepsTheMode() throws {
+        var log = ExperimentLog()
+        log.start(.tag(.magnesium), today: day(0), targetDays: 14, mode: .habit)
+        let data = ExperimentFile.encode(log)
+        XCTAssertEqual(ExperimentFile.decode(data), log)
+        // 0.7.0 would show it as days with against days without: it keeps a file of schema 2 aside.
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["schema"] as? Int, 2)
+        var plain = ExperimentLog()
+        plain.start(.tag(.magnesium), today: day(0), targetDays: 14)
+        XCTAssertFalse(String(decoding: ExperimentFile.encode(plain), as: UTF8.self).contains("mode"))
+        // A mode this version doesn't know, or on a tag it can't be for, is left out.
+        for (tag, mode) in [("magnesium", "swap"), ("travel", "habit"), ("ring_steps", "habit")] {
+            let text = #"{"experiments":[{"id":"a","mode":"\#(mode)","start_day":"2026-12-01","tag":"\#(tag)","target_days":14,"title":"t"}],"kind":"ring-diary-experiments","schema":2}"#
+            XCTAssertEqual(ExperimentFile.decode(Data(text.utf8)), ExperimentLog(), tag + mode)
+        }
+    }
+
+    func testEveryHabitReadsAsASentence() throws {
+        for tag in TagKind.allCases where tag.daily != nil {
+            let out = run(tag) { log in
+                for d in 0..<14 { if tag.daily!.goesWithout { log.toggleNothing(on: self.day(d)) } else { log.toggle(tag, on: self.day(d)) } }
+            }
+            let answers = [try XCTUnwrap(out.headline)] + out.others
+            XCTAssertTrue(answers.contains { plain($0.sentence).hasSuffix("your resting heart rate runs 5 bpm lower than before.") }, tag.label)
+            for text in answers.map(\.sentence) + [out.detailNote, out.experiment.title] {
+                XCTAssertFalse(text.contains("  ") || text.contains("\u{2014}") || text.contains(".."), text)
+            }
+        }
+    }
+}

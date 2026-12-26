@@ -254,6 +254,7 @@ for look in light dark; do
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
   shot "08h-trends-experiments-$look" trends-experiments   # a running experiment, and a finished one in three steps
   shot "08h2-trends-experiments-numbers-$look" trends-experiments-numbers   # the finished one with "Show the numbers" open
+  shot "08h4-trends-experiments-past-$look" trends-experiments-past   # a habit, two weeks against two weeks, under "Past experiments"
   shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
   shot "08g-dream-diary-$look" dream-diary   # the dream diary with two made-up dreams, opened from its card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30

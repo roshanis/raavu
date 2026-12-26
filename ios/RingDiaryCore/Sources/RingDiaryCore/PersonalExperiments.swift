@@ -53,6 +53,47 @@ public enum ExperimentHabit: Hashable, Sendable {
     }
 }
 
+/// How an experiment on a tag compares.
+public enum ExperimentMode: String, CaseIterable, Sendable {
+    /// Some days with the tag and some without, all within the experiment.
+    case days
+    /// Something kept every day, against as many days before it.
+    case habit
+}
+
+/// How a tag reads as something kept every day.
+public struct DailyHabit: Equatable, Sendable {
+    /// "No alcohol", "Magnesium every day".
+    public let title: String
+    /// Kept by going without the tag, not by tapping it.
+    public let goesWithout: Bool
+    /// The row of an answer, and its nights in a sentence.
+    let name: ExperimentStepName
+}
+
+extension TagKind {
+    /// Nil for what nobody does every day: travel, high stress and rest days.
+    public var daily: DailyHabit? {
+        func every(_ title: String) -> DailyHabit {
+            DailyHabit(title: title, goesWithout: false, name: .init(row: label, phrase: experimentWords.after))
+        }
+        func no(_ title: String, _ without: String) -> DailyHabit {
+            DailyHabit(title: title, goesWithout: true, name: .init(row: title, phrase: "after a day without \(without)"))
+        }
+        switch self {
+        case .alcohol: return no("No alcohol", "alcohol")
+        case .lateCaffeine: return no("No late caffeine", "late caffeine")
+        case .lateMeal: return no("No late meals", "a late meal")
+        case .lateScreen: return no("No late screens", "late screen time")
+        case .workout: return every("A workout every day")
+        case .morningWalk: return every("A morning walk every day")
+        case .magnesium: return every("Magnesium every day")
+        case .coldShower: return every("A cold shower every day")
+        case .travel, .highStress, .restDay: return nil
+        }
+    }
+}
+
 /// One user-started personal experiment.
 public struct PersonalExperiment: Equatable, Identifiable, Sendable {
     public static let minTargetDays = 7
@@ -66,12 +107,14 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
     public var startDay: String
     public var targetDays: Int
     public var endedDay: String?
+    public var mode: ExperimentMode
 
     public init(id: String? = nil, habit: ExperimentHabit, title: String? = nil, startDay: String,
-                targetDays: Int = defaultDays, endedDay: String? = nil) {
+                targetDays: Int = defaultDays, endedDay: String? = nil, mode: ExperimentMode = .days) {
         self.id = id ?? "\(habit.key)-\(startDay)"
         self.habit = habit
-        self.title = title ?? habit.title
+        self.mode = mode
+        self.title = title ?? (mode == .habit ? habit.tag?.daily?.title : nil) ?? habit.title
         self.startDay = startDay
         self.targetDays = max(Self.minTargetDays, min(Self.maxTargetDays, targetDays))
         self.endedDay = endedDay
@@ -83,6 +126,12 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         let planned = first + targetDays - 1
         let last = endedDay.flatMap(IsoDay.days).map { min($0, planned) } ?? planned
         return first...max(first, last)
+    }
+
+    /// The day numbers whose nights it needs: its own, and for a habit as many before them.
+    var readSpan: ClosedRange<Int>? {
+        guard let span else { return nil }
+        return mode == .habit ? span.lowerBound - targetDays...span.upperBound : span
     }
 
     /// Whether `today` is one of its days and it wasn't finished.
@@ -118,9 +167,9 @@ public struct ExperimentLog: Equatable, Sendable {
     /// no day counts twice; one that began today has no other day, so the new one takes its place. A habit the ring reads looks back over the `defaultDays` days before `today`, so its answer is there at once; asked again on
     /// the same day it stays the one in the list.
     @discardableResult
-    public mutating func start(_ habit: ExperimentHabit, today: String,
-                               targetDays: Int = PersonalExperiment.defaultDays) -> PersonalExperiment? {
-        guard let now = IsoDay.days(today) else { return nil }
+    public mutating func start(_ habit: ExperimentHabit, today: String, targetDays: Int = PersonalExperiment.defaultDays,
+                               mode: ExperimentMode = .days) -> PersonalExperiment? {
+        guard let now = IsoDay.days(today), mode == .days || habit.tag?.daily != nil else { return nil }
         let looksBack = habit.tag == nil
         let days = looksBack ? PersonalExperiment.defaultDays : targetDays
         guard let startDay = IsoDay.iso(looksBack ? now - days : now) else { return nil }
@@ -138,7 +187,7 @@ public struct ExperimentLog: Equatable, Sendable {
             id = "\(habit.key)-\(startDay)-\(suffix)"
             suffix += 1
         }
-        let started = PersonalExperiment(id: id, habit: habit, startDay: startDay, targetDays: days)
+        let started = PersonalExperiment(id: id, habit: habit, startDay: startDay, targetDays: days, mode: mode)
         experiments.insert(started, at: 0)
         return started
     }
@@ -217,7 +266,7 @@ public struct ExperimentLog: Equatable, Sendable {
         let limit = now - TagComparison.windowDays + 1
         // Days in a row are one stretch, whichever experiment they are for, so that few reads are needed.
         var stretches: [ClosedRange<Int>] = []
-        for span in experiments.compactMap(\.span).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        for span in experiments.compactMap(\.readSpan).sorted(by: { $0.lowerBound < $1.lowerBound }) {
             // The night of an experiment's last day ends the day after.
             let end = min(span.upperBound + 1, limit - 1)
             guard span.lowerBound <= end else { continue }
@@ -303,10 +352,16 @@ public enum ExperimentFile {
                   let targetDays = item["target_days"] as? Int,
                   (PersonalExperiment.minTargetDays...PersonalExperiment.maxTargetDays).contains(targetDays),
                   item["ended_day"] == nil || (item["ended_day"] as? String).flatMap(IsoDay.days) != nil else { continue }
+            var mode = ExperimentMode.days
+            if let raw = item["mode"] {
+                guard let known = (raw as? String).flatMap(ExperimentMode.init(rawValue:)),
+                      known == .days || habit.tag?.daily != nil else { continue }
+                mode = known
+            }
             let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             seen.insert(id)
             out.append(PersonalExperiment(id: id, habit: habit, title: title, startDay: startDay,
-                                          targetDays: targetDays, endedDay: item["ended_day"] as? String))
+                                          targetDays: targetDays, endedDay: item["ended_day"] as? String, mode: mode))
         }
         return (ExperimentLog(experiments: out), out.count == rawList.count)
     }
@@ -321,9 +376,10 @@ public enum ExperimentFile {
                 "target_days": e.targetDays,
             ]
             if let ended = e.endedDay { dict["ended_day"] = ended }
+            if e.mode != .days { dict["mode"] = e.mode.rawValue }
             return dict
         }
-        let old = log.experiments.allSatisfy { $0.habit.tag != nil }
+        let old = log.experiments.allSatisfy { $0.habit.tag != nil && $0.mode == .days }
         let object: [String: Any] = ["kind": kind, "schema": old ? 1 : 2, "experiments": items]
         return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
     }

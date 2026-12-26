@@ -176,6 +176,9 @@ public enum ExperimentEvaluator {
     public static let minNightsPerGroup = 4
     /// Nights each of two further steps needs. With fewer they are put together.
     public static let minNightsPerStep = 3
+    /// Nights a habit kept every day needs from before it, and from its own days: a week of them, so that weekdays and a
+    /// weekend are both there.
+    public static let minNightsBefore = 10, minNightsKept = 7
     /// Nights for `ExperimentConfidence.clear`.
     public static let clearNightsPerGroup = 7
     /// Single-experiment chance allowance (matches Weekly Summary's 2x spread factor).
@@ -228,6 +231,8 @@ public enum ExperimentEvaluator {
         var unsorted = 0
         /// Why there is no answer, when it isn't the number of nights on each side.
         var missing: String?
+        /// Nights a reading needs on the first side, and on the other when it isn't in steps.
+        var leastBase = minNightsPerGroup, leastAll = minNightsPerGroup
     }
 
     public static func evaluate(
@@ -239,7 +244,7 @@ public enum ExperimentEvaluator {
         lastNightIn: Bool,
         locale: Locale = .current
     ) -> ExperimentOutcome {
-        let span = experiment.span ?? 0...0
+        let span = experiment.span ?? 0...0, firstDay = experiment.readSpan?.lowerBound ?? 0
         let now = IsoDay.days(today) ?? span.lowerBound - 1
         let complete = experiment.isOver(today: today, lastNightIn: lastNightIn)
         let elapsed = max(0, min(now, span.upperBound) - span.lowerBound + 1)
@@ -247,21 +252,24 @@ public enum ExperimentEvaluator {
         // By the morning each night ended on; today's only once last night is in.
         var byDay: [Int: ExperimentDay] = [:]
         for d in days {
-            if let number = IsoDay.days(d.day), span.lowerBound...(span.upperBound + 1) ~= number { byDay[number] = d }
+            if let number = IsoDay.days(d.day), firstDay...(span.upperBound + 1) ~= number { byDay[number] = d }
         }
         let lastMorning = min(span.upperBound + 1, lastNightIn ? now : now - 1)
-        // Only a night whose day counts, so that no other one moves the average bedtime.
-        func dayCounts(_ number: Int) -> Bool {
+        var kept = experiment.mode == .habit ? experiment.habit.tag.map { Kept($0, log: log, span: span, now: now) } : nil
+        let keptDays = kept?.days
+        /// Whether the night after a day counts. Any other one would move the average bedtime.
+        func counts(_ day: Int) -> Bool {
+            if let keptDays { return day < span.lowerBound || keptDays.contains(day) }
             switch experiment.habit {
-            case .tag(let tag): return IsoDay.iso(number).map { log.counts(for: tag, on: $0) } == true
-            case .steps: return byDay[number]?.steps.map { $0 > 0 } == true
+            case .tag(let tag): return IsoDay.iso(day).map { log.counts(for: tag, on: $0) } == true
+            case .steps: return byDay[day]?.steps.map { $0 > 0 } == true
             case .bedtime: return true
             }
         }
         // In their order, so that the same nights always give the same average bedtime to the last digit.
         let mornings = byDay.filter { number, d in
-            number > span.lowerBound && number <= lastMorning
-                && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true && dayCounts(number - 1)
+            number > firstDay && number <= lastMorning && counts(number - 1)
+                && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true
         }.sorted { $0.key < $1.key }
         let bedtimes = mornings.compactMap(\.value.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
@@ -277,6 +285,10 @@ public enum ExperimentEvaluator {
         let sorted: Sorted
         switch experiment.habit {
         case .tag(let tag):
+            if let habit = kept?.sort(nights, before: experiment.targetDays) {
+                sorted = habit
+                break
+            }
             var with: [(amount: Int?, night: Night)] = [], without: [Night] = []
             for n in nights {
                 guard let day = IsoDay.iso(n.day) else { continue }
@@ -307,13 +319,14 @@ public enum ExperimentEvaluator {
             others: Array(answers.dropFirst()),
             confidence: confidence(headline),
             progressLine: progress(experiment, elapsed: elapsed, complete: complete, now: now, span: span,
-                                   sorted: sorted, locale: locale),
+                                   sorted: sorted, kept: kept, locale: locale),
             summaryLine: headline?.sentence ?? sorted.missing
                 ?? "Needs at least \(minNightsPerGroup) nights \(sorted.all.name.phrase) and \(minNightsPerGroup) \(sorted.base.name.phrase) to compare.",
             detailNote: headline.map { answer in
-                [answer.basis, answer.steps.count > 2 ? leftOut(sorted.unsorted) : nil,
-                 ExperimentMix.sentence(experiment.habit, sorted, headline: answer) ?? caveat].compactMap { $0 }.joined(separator: " ")
-            } ?? needed(experiment, sorted: sorted, complete: complete)
+                let mix = kept.map { ExperimentMix.sentences(experiment, sorted, headline: answer, taggedBefore: $0.taggedBefore) }
+                    ?? [ExperimentMix.sentence(experiment.habit, sorted, headline: answer) ?? caveat]
+                return ([answer.basis, answer.steps.count > 2 ? leftOut(sorted.unsorted) : nil].compactMap { $0 } + mix).joined(separator: " ")
+            } ?? kept?.needed(complete: complete) ?? needed(experiment, sorted: sorted, complete: complete)
         )
     }
 
@@ -431,7 +444,7 @@ public enum ExperimentEvaluator {
     /// nil. `center` is the minute of day that bedtimes are counted from.
     static func answer(_ measure: ExperimentMeasure, _ sorted: Sorted, center: Int) -> ExperimentAnswer? {
         let base = sorted.base.nights.compactMap { $0.reading(measure) }
-        guard base.count >= minNightsPerGroup else { return nil }
+        guard base.count >= sorted.leastBase else { return nil }
         func change(_ group: Group, least: Int) -> (readings: [DayTypeCheck.Reading], change: ExperimentChange)? {
             let readings = group.nights.compactMap { $0.reading(measure) }
             guard readings.count >= least else { return nil }
@@ -441,7 +454,7 @@ public enum ExperimentEvaluator {
         var names = sorted.steps.map(\.name), found = ladder, against = sorted.base.name
         if let phrase = sorted.stepsAgainst { against.phrase = phrase }
         if ladder.count < 2 || ladder.contains(where: { $0.change.dayType?.canCompare == false }) {
-            guard let both = change(sorted.all, least: minNightsPerGroup) else { return nil }
+            guard let both = change(sorted.all, least: sorted.leastAll) else { return nil }
             (names, found, against) = ([sorted.all.name], [both], sorted.base.name)
         }
         let every = (base + found.flatMap(\.readings)).map(\.value)
@@ -514,7 +527,7 @@ public enum ExperimentEvaluator {
     // MARK: the lines around it
 
     private static func progress(_ experiment: PersonalExperiment, elapsed: Int, complete: Bool, now: Int,
-                                 span: ClosedRange<Int>, sorted: Sorted, locale: Locale) -> String {
+                                 span: ClosedRange<Int>, sorted: Sorted, kept: Kept?, locale: Locale) -> String {
         let total = sorted.base.nights.count + sorted.all.nights.count
         let last = IsoDay.iso(span.upperBound).map { DashboardWording.shortDate($0, locale: locale) } ?? ""
         guard experiment.habit.tag != nil else {
@@ -522,7 +535,7 @@ public enum ExperimentEvaluator {
         }
         let day: String
         if complete {
-            day = "Finished \(last) · \(elapsed) \(elapsed == 1 ? "day" : "days")"
+            day = "Finished \(last)" + (kept == nil ? " · \(elapsed) \(elapsed == 1 ? "day" : "days")" : "")
         } else if now > span.upperBound {
             day = "Day \(elapsed) of \(experiment.targetDays) · waiting for last night"
         } else if now == span.upperBound {
@@ -530,6 +543,7 @@ public enum ExperimentEvaluator {
         } else {
             day = "Day \(elapsed) of \(experiment.targetDays)"
         }
+        if let kept { return kept.asked == 0 ? day : "\(day) · \(kept.line)" }
         let with = sorted.all.nights.count
         return "\(day) · \(with) \(with == 1 ? "night" : "nights") with, \(sorted.base.nights.count) without"
     }
