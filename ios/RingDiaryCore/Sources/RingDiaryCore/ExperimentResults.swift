@@ -495,7 +495,7 @@ public enum ExperimentEvaluator {
             return left.direction == out.direction && left.change.dayType?.verdict == .holds
         }
         /// `nights` with one of them left out, for each. Of over 100, only the lowest and highest of each kind of day: one of
-        /// the others can't move so many. Two nights alike need one try.
+        /// the others hardly moves so many. Two nights alike need one try.
         func oneLeftOut(_ nights: [DayTypeCheck.Reading]) -> [[DayTypeCheck.Reading]] {
             var tries: [DayTypeCheck.Reading] = []
             for kind in [nights.filter(\.weekend), nights.filter { !$0.weekend }] {
