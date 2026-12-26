@@ -1163,7 +1163,7 @@ def test_trends_says_why_a_sync_did_not_finish():
 def test_a_damaged_check_in_file_is_said_on_its_card():
     # As Daily tags and Personal experiments do: the old answers are kept aside, and the card says so.
     today = " ".join(_code(APP / "TodayView.swift").split())
-    assert ("if contents.isDamaged { ChartCaption(MorningCheckInFile.damagedNotice) } "
+    assert ("if let notice = contents.notice { ChartCaption(notice) } "
             'ChartCaption("How did you feel this morning?")') in today
 
 
@@ -1722,7 +1722,7 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
     backup = _function(model, "backUpNow")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
-            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: try RingFolder.url()))"))
+            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))"))
     mac = _code(APP / "MacBackupCopy.swift")
     assert 'static let folderPrefix = "mac-import-"' in mac
     assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")

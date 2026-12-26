@@ -1436,8 +1436,8 @@ private struct MorningCheckInCard: View {
                 }
             } else if let contents, let log = contents.shownLog {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    if contents.isDamaged {
-                        ChartCaption(MorningCheckInFile.damagedNotice)
+                    if let notice = contents.notice {
+                        ChartCaption(notice)
                     }
                     ChartCaption("How did you feel this morning?")
                     answers {

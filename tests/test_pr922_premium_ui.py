@@ -25,7 +25,7 @@ def test_today_trends_and_ring_polish_controls_are_wired():
     assert ".onTapGesture(count: 2)" not in cards
     assert "Return to today" in cards
     assert "UnitFormatting.activityDetails(" in cards
-    assert "undoLog" in cards
+    assert "DayTagUndo(" in cards
     assert 'Button("Undo")' in cards
     assert ".contentTransition(.numericText())" in cards
 

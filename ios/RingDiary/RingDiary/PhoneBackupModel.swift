@@ -74,7 +74,8 @@ final class PhoneBackupModel: ObservableObject {
 
     private var written: [WrittenCopy] {
         state.written.map {
-            WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256)
+            WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256,
+                        damage: $0.damage)
         }
     }
 
@@ -246,9 +247,11 @@ final class PhoneBackupModel: ObservableObject {
             await SummaryModel.runBlockingIO {
                 TempCopiesOnDisk.removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])
             }
-            let copy: PhoneBackupCopy
+            let copy: PhoneBackupCopy, damage: Int
             do {
-                copy = try await store.writeBackup(day: day, entries: try SavedEntries.files(in: try RingFolder.url()))
+                let folder = try RingFolder.url()
+                damage = SavedEntries.damage(in: folder)
+                copy = try await store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))
             } catch is SavedEntries.Unreadable {
                 problem = PhoneBackupWording.problem(.noEntries)
                 keep(state.recordingFailure(at: Date()))
@@ -280,13 +283,14 @@ final class PhoneBackupModel: ObservableObject {
             // 4. Into the folder; the snapshot's temporary folder is removed in any case.
             let bookmarkNow = defaults.data(forKey: Key.bookmark) ?? bookmark
             let saved = await SummaryModel.runBlockingIO {
-                PhoneBackupFiles.save(locked, day: day, bookmark: bookmarkNow, owner: owner, written: written)
+                PhoneBackupFiles.save(locked, day: day, bookmark: bookmarkNow, owner: owner, written: written, damage: damage)
             }
             refresh(saved.freshBookmark, replacing: bookmarkNow)
             switch saved.result {
             case .success(let s):
                 let entry = PhoneBackupState.Copy(folder: s.written.folder, day: s.written.day,
-                                                  bytes: s.written.bytes, contentSHA256: s.written.contentSHA256, fileSHA256: s.written.fileSHA256)
+                                                  bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
+                                                  fileSHA256: s.written.fileSHA256, damage: s.written.damage)
                 keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
                 isSaving = false
             case .failure(let p):

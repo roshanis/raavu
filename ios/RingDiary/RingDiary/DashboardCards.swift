@@ -1839,15 +1839,15 @@ struct DailyTagsCard: View {
     @State private var contents: DayTagFile.Contents? = nil
     @State private var experiments = ExperimentLog()
     @State private var saveFailed = false
-    /// The tag log immediately before the last edit on this day, for one-tap undo.
-    @State private var undoLog: DayTagLog? = nil
+    /// This day before the last tap on it, for one-tap undo.
+    @State private var undo: DayTagUndo? = nil
 
     var body: some View {
         DashCard(title: "Daily tags") {
             if let contents, let log = contents.shownLog {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    if contents.isDamaged {
-                        ChartCaption(TagComparison.damagedNotice)
+                    if let notice = contents.notice {
+                        ChartCaption(notice)
                     }
                     ChartCaption(TagComparison.prompt(day: day))
                     if let note {
@@ -1876,13 +1876,13 @@ struct DailyTagsCard: View {
                     if saveFailed {
                         ChartCaption(TagComparison.saveFailed)
                     }
-                    if let previous = undoLog {
+                    if let undo {
                         HStack(spacing: Space.s) {
                             Text("Tag updated")
                                 .font(DashFont.caption)
                                 .foregroundStyle(Ink.secondary)
                             Button("Undo") {
-                                change({ $0.restore(day, from: previous) }, recordUndo: false)
+                                change({ undo.apply(to: &$0) }, recordUndo: false)
                             }
                             .font(DashFont.caption.weight(.semibold))
                         }
@@ -1906,7 +1906,7 @@ struct DailyTagsCard: View {
         .onChange(of: version) { _, _ in load() }
         .onChange(of: day) { _, _ in
             saveFailed = false
-            undoLog = nil
+            undo = nil
         }
     }
 
@@ -1921,6 +1921,8 @@ struct DailyTagsCard: View {
         let read = DayTagStore.read()
         // Tags that are on the screen stay there when the file can't be read just now; a tap reads it again.
         if read != .unreadable || contents == nil { contents = read }
+        // A restored backup can have brought back the day that Undo would change.
+        if let log = read.shownLog, undo?.holds(in: log) == false { undo = nil }
         experiments = ExperimentStore.read().shownLog ?? ExperimentLog()
     }
 
@@ -1960,15 +1962,19 @@ struct DailyTagsCard: View {
         guard let was = saves ? DayTagStore.read() : contents, var log = was.shownLog else { return failed() }
         let previous = log
         edit(&log)
+        // "No" under "Nothing to tag" says what that says already.
+        guard log != previous else {
+            if !recordUndo { undo = nil }
+            return
+        }
+        let next = recordUndo ? DayTagUndo(day: day, before: previous, after: log) : nil
         guard saves else {
-            contents = .log(log)
-            undoLog = recordUndo ? previous : nil
+            (contents, undo) = (.log(log), next)
             return
         }
         do {
             try DayTagFile.save(log, to: try DayTagStore.url(), was: was)
-            contents = .log(log)
-            undoLog = recordUndo ? previous : nil
+            (contents, undo) = (.log(log), next)
             saveFailed = false
         } catch {
             failed()
@@ -2006,7 +2012,7 @@ private struct ExperimentAskRow: View {
                     }
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(ask.tag.amountQuestion)
+                .accessibilityLabel("\(ask.tag.label). \(ask.tag.amountQuestion)")
             }
         }
     }

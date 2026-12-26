@@ -59,6 +59,12 @@ public enum ExperimentMode: String, CaseIterable, Sendable {
     case days
     /// Something kept every day, against as many days before it.
     case habit
+
+    /// On the button that chooses it.
+    public var label: String { self == .days ? "Compare days" : "Try a habit" }
+
+    /// In the list while `chosen` is picked, for a tag that has one running in this mode: a tag has one at a time.
+    public func runningLabel(chosen: ExperimentMode) -> String { self == chosen ? "Running" : "\(label) is running" }
 }
 
 /// How a tag reads as something kept every day.
@@ -345,9 +351,9 @@ public enum ExperimentFile {
     /// The entries that can be read; nil when the file as a whole can't.
     public static func decode(_ data: Data) -> ExperimentLog? { parse(data)?.log }
 
-    /// `whole`: every entry was read as it was written. One that can't be, from its first day to the day it was stopped, is
-    /// left out: with another end it would give another answer.
-    private static func parse(_ data: Data) -> (log: ExperimentLog, whole: Bool)? {
+    /// `skipped`: the entries that could not be read as they were written. One that can't be, from its first day to the day
+    /// it was stopped, is left out: with another end it would give another answer.
+    static func parse(_ data: Data) -> (log: ExperimentLog, skipped: Int)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind,
               let version = object["schema"] as? Int, (1...schema).contains(version),
@@ -377,7 +383,7 @@ public enum ExperimentFile {
             out.append(PersonalExperiment(id: id, habit: habit, title: title, startDay: startDay,
                                           targetDays: targetDays, endedDay: item["ended_day"] as? String, mode: mode, goesOn: goesOn))
         }
-        return (ExperimentLog(experiments: out), out.count == rawList.count)
+        return (ExperimentLog(experiments: out), rawList.count - out.count)
     }
 
     public static func encode(_ log: ExperimentLog) -> Data {
@@ -407,8 +413,8 @@ public enum ExperimentFile {
     static func read(_ url: URL, reading: (URL) throws -> Data) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? reading(url) else { return .unreadable }
-        guard let (log, whole) = parse(data) else { return .damaged(data) }
-        return whole ? .log(log) : .partly(log, data)
+        guard let (log, skipped) = parse(data) else { return .damaged(data) }
+        return skipped == 0 ? .log(log) : .partly(log, data)
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
@@ -427,7 +433,7 @@ public enum ExperimentFile {
         let new = stagedURL(for: url), bytes = encode(log)
         do {
             try bytes.write(to: new, options: .atomic)
-            guard let back = try? reading(new), back == bytes, let read = parse(back), read.log == log, read.whole,
+            guard let back = try? reading(new), back == bytes, let read = parse(back), read.log == log, read.skipped == 0,
                   rename(new.path, url.path) == 0 else { throw SaveError.notReadBack }
         } catch {
             try? FileManager.default.removeItem(at: new)

@@ -13,7 +13,7 @@ All notable changes to this project are recorded in this file. The layout follow
 - **How much, and how late.** While an experiment on a tag runs, Daily tags on Today shows which day of it this is and asks one question: how many drinks, when you ate, how long the screen was on. "No" is an answer too. It asks from 18:00 on, or as soon as you tap the tag, only on the card and never with a notification. A tap on the tag alone still means yes. With amounts on most nights, the answer goes in steps, such as "1 drink" and "2 or more". The file with all your days has them in a new last column, `tag_amounts`.
 - **Try a habit** ([#248](https://github.com/roshanis/raavu/issues/248)). For what you do every day, such as magnesium or a month without alcohol, there are no days without it to compare. "Try a habit" puts its 14 or 28 days next to as many days before them, says how many days you kept it, and says that these are different weeks, with the nights of travel or an early warning in each.
 - **Mixed days are counted.** When most nights with the habit also had another tag or a late bedtime, the card says so with the numbers, such as "Late meal was also tagged on 5 of the 7 nights after alcohol, so the two can't be told apart." It also counts nights tagged Travel and nights with an early warning.
-- **Nothing expires.** The 14 or 28 days are a plan: an experiment counts on after them until you finish it, so its answer gets surer with every night. "Keep going" takes a finished one up again within a week. Older ones fold away under "Past experiments" and keep their answers.
+- **Nothing expires.** The 14 or 28 days are a plan: an experiment counts on after them until you finish it, and its answer is worked out again from all of its nights. "Keep going" takes a finished one up again within a week. Older ones fold away under "Past experiments" and keep their answers.
 - **Your backups hold your tags, morning check-ins and experiments too**, inside the same locked file. Restoring one adds what this phone doesn't have and changes nothing that is there. Copies from before 0.7.1 don't have them, so tap Back up now once after the update.
 
 ### Changed
@@ -28,6 +28,7 @@ All notable changes to this project are recorded in this file. The layout follow
 - An experiment was "Finished" on the morning of its last day, before that day and its night. It now waits for the last night.
 - Starting the same experiment again counted that day in both runs.
 - One damaged entry in the list of experiments was dropped for good at the next change. The file is now kept in a copy first, and a new list takes the old one's place only after it was read back.
+- One damaged day in the file of your tags or check-ins was dropped for good at the next tap. That file is now kept in a copy first too, and the card says that something is missing.
 - "Use Nothing to tag when it did not happen" was wrong advice, because that tap clears the day's other tags. Any other tag counts as a day without the habit, and the card now says so.
 
 ## 0.7.0 - 2026-12-25

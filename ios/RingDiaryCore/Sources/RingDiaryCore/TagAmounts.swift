@@ -67,9 +67,9 @@ extension TagKind {
             return TagDial(question: "How long?", labels: ["A little", "About an hour", "Longer"],
                            ids: ["little", "hour", "longer"],
                            afterFirst: (.init(row: "A little", phrase: "after a little late screen time"),
-                                        .init(row: "An hour or more", phrase: "after an hour or more")),
-                           afterSecond: (.init(row: "Up to an hour", phrase: "after up to an hour of late screen time"),
-                                         .init(row: "Longer", phrase: "after more than an hour")),
+                                        .init(row: "About an hour or more", phrase: "after about an hour or more")),
+                           afterSecond: (.init(row: "Up to about an hour", phrase: "after up to about an hour of late screen time"),
+                                         .init(row: "Longer", phrase: "after more than about an hour")),
                            without: "with none", more: "The longer, the bigger the change.")
         case .workout:
             return TagDial(question: "How hard?", labels: ["Easy", "Medium", "Hard"], ids: ["easy", "medium", "hard"],
@@ -109,7 +109,6 @@ extension DayTagLog {
 
     /// Every id that is an answer about a tag, not a tag itself.
     static let answerIDs: Set<String> = Set(TagKind.allCases.flatMap(answerIDs(for:)))
-    private static let noIDs: Set<String> = Set(TagKind.allCases.compactMap { answerID(.no, for: $0) })
 
     static func answerIDs(for tag: TagKind) -> [String] {
         ([.no] + tag.dial.ids.indices.map { .yes($0) }).compactMap { answerID($0, for: tag) }
@@ -179,13 +178,12 @@ public struct ExperimentAsk: Equatable, Identifiable, Sendable {
     /// Whether the evening of `day` (18:00, when Today turns to its evening) has come at `minuteOfDay` of `today`, or is
     /// past.
     public static func asks(day: String, today: String, minuteOfDay: Int) -> Bool {
-        day < today || minuteOfDay >= TodayMoment.eveningMinute
+        day < today || (day == today && minuteOfDay >= TodayMoment.eveningMinute)
     }
 
-    /// Whether the question is on the card: once the tag is on, and for every day from its evening on (`evening`), so that
-    /// a day without the habit is an answer too.
+    /// Whether the question is on the card: once it is answered or the tag is on, and for every day from its evening on
+    /// (`evening`), so that a day without the habit is an answer too.
     public func isOpen(_ log: DayTagLog, on day: String, evening: Bool) -> Bool {
-        if case .yes = log.answer(for: tag, on: day) { return true }
-        return evening
+        evening || (log.answer(for: tag, on: day) != nil && !log.isNothing(on: day))
     }
 }

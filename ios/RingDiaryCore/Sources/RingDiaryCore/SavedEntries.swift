@@ -4,11 +4,13 @@ import Foundation
 // and brings them back. They are in a backup because an experiment is nothing without the tags and answers it is worked
 // out from. A restore adds what this phone doesn't have and changes nothing that is here (promise D7).
 
-/// How many days (or experiments) of a backup were new here, the same here, and kept as they are here.
+/// How many days (or experiments) of a backup were new here, the same here, and kept as they are here, and how many of
+/// them this version of the app can't read.
 public struct AddedEntries: Equatable, Sendable {
     public var new = 0
     public var same = 0
     public var kept = 0
+    public var unread = 0
 }
 
 public enum SavedEntries {
@@ -57,6 +59,7 @@ public enum SavedEntries {
             case .added(let n):
                 return "\(kind.label): \(number(n.new)) new, \(number(n.same)) already here"
                     + (n.kept > 0 ? ", \(number(n.kept)) kept as they are on this phone" : "")
+                    + (n.unread > 0 ? ", \(number(n.unread)) that this version of the app can't read" : "")
             case .notReadable: return "\(kind.label): this version of the app can't read them, so none were added"
             case .notSaved: return "\(kind.label): could not be saved on this phone. Restore this backup again to add them"
             }
@@ -83,6 +86,25 @@ public enum SavedEntries {
         return out
     }
 
+    /// How often one of the files was found damaged: the copies kept of such files, and the files that can't be read whole
+    /// now. A backup copy from before the last time may be the only one with what was lost, so when this has gone up it is
+    /// not replaced (`PhoneBackupSave.save`).
+    public static func damage(in folder: URL) -> Int {
+        Kind.allCases.reduce(0) { sum, kind in
+            let file = folder.appendingPathComponent(kind.fileName)
+            let copies = (1...DayTagFile.maxDamagedCopies).prefix {
+                FileManager.default.fileExists(atPath: DayTagFile.damagedCopyURL(for: file, number: $0).path)
+            }.count
+            let broken: Bool
+            switch kind {
+            case .tags: broken = DayTagFile.read(file).toKeep != nil
+            case .checkIns: broken = MorningCheckInFile.read(file).toKeep != nil
+            case .experiments: broken = ExperimentFile.read(file).toKeep != nil
+            }
+            return sum + copies + (broken ? 1 : 0)
+        }
+    }
+
     /// Adds what `files`, from a backup, has and `folder` doesn't. A file with nothing new is not written, and one that
     /// can't be read here is left as it is. A backup from before 0.7.1 has no files, so there is nothing to say.
     public static func restore(_ files: [String: Data], to folder: URL) -> [Restored] {
@@ -93,23 +115,24 @@ public enum SavedEntries {
             switch kind {
             case .tags:
                 let was = DayTagFile.read(file)
-                outcome = add(DayTagFile.decode(data), to: was.shownLog, with: { $0.add($1) }) { try DayTagFile.save($0, to: file, was: was) }
+                outcome = add(DayTagFile.parse(data), to: was.shownLog, with: { $0.add($1) }) { try DayTagFile.save($0, to: file, was: was) }
             case .checkIns:
                 let was = MorningCheckInFile.read(file)
-                outcome = add(MorningCheckInFile.decode(data), to: was.shownLog, with: { $0.add($1) }) { try MorningCheckInFile.save($0, to: file, was: was) }
+                outcome = add(MorningCheckInFile.parse(data), to: was.shownLog, with: { $0.add($1) }) { try MorningCheckInFile.save($0, to: file, was: was) }
             case .experiments:
                 let was = ExperimentFile.read(file)
-                outcome = add(ExperimentFile.decode(data), to: was.shownLog, with: { $0.add($1) }) { try ExperimentFile.save($0, to: file, was: was) }
+                outcome = add(ExperimentFile.parse(data), to: was.shownLog, with: { $0.add($1) }) { try ExperimentFile.save($0, to: file, was: was) }
             }
             return Restored(kind: kind, outcome: outcome)
         }
     }
 
-    private static func add<Log>(_ backup: Log?, to here: Log?, with merge: (inout Log, Log) -> AddedEntries,
+    private static func add<Log>(_ backup: (log: Log, skipped: Int)?, to here: Log?, with merge: (inout Log, Log) -> AddedEntries,
                                  save: (Log) throws -> Void) -> Outcome {
         guard let backup else { return .notReadable }
         guard var log = here else { return .notSaved }
-        let counts = merge(&log, backup)
+        var counts = merge(&log, backup.log)
+        counts.unread = backup.skipped
         guard counts.new > 0 else { return .added(counts) }
         do { try save(log) } catch { return .notSaved }
         return .added(counts)

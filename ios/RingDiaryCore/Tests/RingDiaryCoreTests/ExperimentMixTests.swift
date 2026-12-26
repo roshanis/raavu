@@ -32,6 +32,11 @@ final class ExperimentMixTests: XCTestCase {
         XCTAssertEqual(along.detailNote, "Late meal was also tagged on 7 of the 10 nights after alcohol, so the two can't be told apart.")
         // As common on the other days: it is no reason for a difference.
         XCTAssertEqual(run(other: [.lateMeal: { $0 % 4 != 0 }]).detailNote, ExperimentEvaluator.caveat)
+        // On 6 of the 10, it goes along when it is on at most a third of the 18 others.
+        for (others, named) in [(6, false), (5, true)] {
+            let some = Set((0..<28).filter { $0 % 3 != 0 }.prefix(others))
+            XCTAssertEqual(run(other: [.lateMeal: { $0 % 3 == 0 ? $0 < 18 : some.contains($0) }]).detailNote.contains("Late meal"), named, "\(others)")
+        }
         // On half of the nights: not most of them.
         XCTAssertEqual(run(other: [.lateMeal: { $0 % 6 == 0 }]).detailNote, ExperimentEvaluator.caveat)
         // Of two, the one on more nights; of two as often, the first in the card's order.
@@ -66,6 +71,24 @@ final class ExperimentMixTests: XCTestCase {
         XCTAssertTrue(both.hasPrefix("Late meal") && !both.contains("went to bed"), both)
     }
 
+    /// Not said where it is what the card is about: the headline of late screens is the bedtime, and a trip is a trip.
+    func testWhatTheCardIsAboutIsNoOtherReason() {
+        func about(_ tag: TagKind) -> ExperimentOutcome {
+            var log = DayTagLog(), nights: [ExperimentDay] = []
+            for d in 0...28 {
+                nights.append(ExperimentDay(day: day(d), inBedMinutes: 450 + d % 3, bedtimeMinute: d > 0 && (d - 1) % 3 == 0 ? 60 : 23 * 60,
+                                            restingHR: 57 + Double(d % 2)))
+                if d < 28 { if d % 3 == 0 { log.toggle(tag, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+            }
+            return ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(tag), startDay: day(0)), log: log, days: nights,
+                                                today: day(28), lastNightIn: true)
+        }
+        XCTAssertEqual(about(.lateScreen).headline?.measure, .bedtime)
+        XCTAssertEqual(about(.lateScreen).detailNote, ExperimentEvaluator.caveat)
+        XCTAssertTrue(about(.travel).detailNote.hasPrefix("On 10 of the 10 nights after travel you also went to bed"), about(.travel).detailNote)
+        XCTAssertFalse(about(.travel).detailNote.contains("tagged Travel"))
+    }
+
     func testTravelAndAnEarlyWarningAreCounted() {
         XCTAssertEqual(run(other: [.travel: { 4...6 ~= $0 }]).detailNote, "3 of these nights were tagged Travel, which can change them too.")
         XCTAssertEqual(run(other: [.travel: { 4...5 ~= $0 }]).detailNote, ExperimentEvaluator.caveat)
@@ -91,6 +114,52 @@ final class ExperimentMixTests: XCTestCase {
                                                today: day(28), lastNightIn: true)
         XCTAssertEqual(try XCTUnwrap(out.headline).steps.map(\.begins), [false, false, true])
         XCTAssertTrue(out.detailNote.hasSuffix(" Late meal was also tagged on 4 of the 5 nights after two or more, so the two can't be told apart."), out.detailNote)
+    }
+
+    /// Nights that the card leaves out of its answer are in none of its counts: here 7 with a plain yes, all on trips.
+    func testOnlyTheNightsBehindTheAnswerAreCounted() throws {
+        var log = DayTagLog(), nights: [ExperimentDay] = []
+        for d in 0...23 {
+            // 8 days without, 4 with one drink, 4 with two and 7 with a plain yes.
+            let bpm: Double = 1...8 ~= d ? 55 : 60
+            nights.append(ExperimentDay(day: day(d), inBedMinutes: 450, restingHR: bpm + Double(d % 2)))
+            switch d {
+            case 0..<8: log.toggleNothing(on: day(d))
+            case 8..<16: log.pick(.yes(d % 2), for: .alcohol, on: day(d))
+            case 16..<23:
+                log.toggle(.alcohol, on: day(d))
+                log.toggle(.travel, on: day(d))
+            default: break
+            }
+        }
+        for d in 8..<12 { log.toggle(.travel, on: day(d)) }
+        let out = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.alcohol), startDay: day(0)), log: log, days: nights,
+                                               today: day(23), lastNightIn: true)
+        XCTAssertEqual(try XCTUnwrap(out.headline).steps.map(\.nights), [8, 4, 4])
+        XCTAssertTrue(out.detailNote.hasSuffix(" 7 nights without an amount are left out. 4 of these nights were tagged Travel, which can change them too."),
+                      out.detailNote)
+    }
+
+    /// Late meals only on nights whose heart rate the ring missed say nothing about the heart rate.
+    func testANightWithoutTheReadingIsNotCounted() {
+        let out = run(other: [.lateMeal: { $0 % 3 == 0 && $0 < 18 }], bpm: { ($0 - 1) % 3 == 0 && $0 < 19 ? 0 : 57 + Double($0 % 2) })
+        XCTAssertEqual(out.headline?.steps.map(\.nights), [18, 4])
+        XCTAssertEqual(out.detailNote, ExperimentEvaluator.caveat)
+    }
+
+    /// Today's early warning waits for last night, as its night does.
+    func testAWarningOfANightThatIsNotInIsNotCounted() {
+        var log = DayTagLog(), nights: [ExperimentDay] = []
+        for d in 0...16 {
+            nights.append(ExperimentDay(day: day(d), inBedMinutes: 450, restingHR: 57 + Double(d % 2), warningNights: d == 16 ? 4 : 0))
+            if d < 16 { if d % 2 == 0 { log.toggle(.alcohol, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+        }
+        func note(_ lastNightIn: Bool) -> String {
+            ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.alcohol), startDay: day(0)), log: log, days: nights,
+                                         today: day(16), lastNightIn: lastNightIn).detailNote
+        }
+        XCTAssertEqual(note(true), "On 4 of these nights your body seemed to be working harder than usual, which can change them too.")
+        XCTAssertEqual(note(false), ExperimentEvaluator.caveat)
     }
 
     func testTheRingsOwnExperimentsLookAtTheirTags() {

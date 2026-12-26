@@ -22,7 +22,9 @@ final class PhoneBackupsTests: XCTestCase {
         let old = Data(#"{"written":[{"folder":"f","day":"2026-11-19","bytes":42}]}"#.utf8)
         var state = PhoneBackupState.decode(old)
         XCTAssertNil(try XCTUnwrap(state.written.first).fileSHA256)
+        XCTAssertNil(state.written[0].damage)
         state.written[0].fileSHA256 = "sealed"
+        state.written[0].damage = 2
         XCTAssertEqual(PhoneBackupState.decode(state.encoded()), state)
     }
 

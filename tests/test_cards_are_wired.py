@@ -27,8 +27,7 @@ def test_personal_experiments_are_on_trends_and_kept():
     assert "let tagFile = DayTagStore.read(), checkInFile = MorningCheckInStore.read()" in load
     assert re.search(r"guard let tags = tagFile\.shownLog, let felt = checkInFile\.shownLog else \{\s*contents = \.unreadable", load)
     # From a damaged file an answer can be another one, so the card says that something is missing.
-    assert "if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }" in load
-    assert "if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }" in load
+    assert "lost = [tagFile.notice, checkInFile.notice].compactMap { $0 }" in load
     assert "ForEach([contents.notice].compactMap { $0 } + lost, id: \\.self) { ChartCaption($0) }" in EXPERIMENTS
     # A result ends with this when nothing else stands out (`ExperimentMix`), word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
@@ -73,7 +72,9 @@ def test_an_experiment_can_keep_going_and_old_ones_fold_away():
     assert "canKeepGoing: log.canKeepGoing(exp, today: today)" in row
     assert "mutate { $0.keepGoing(id: exp.id, today: today) }" in EXPERIMENTS
     # The nights of the folded ones are read once they are opened.
-    assert "filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)" in EXPERIMENTS
+    assert "filter { showPast || !$0.isPast(today: today) }" in _body(EXPERIMENTS, "private var needed:")
+    assert "ExperimentLog(experiments: needed).olderDays(today: index.today)" in EXPERIMENTS
+    assert "needed.contains { $0.habit == .steps }" in EXPERIMENTS
     assert "ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in" in EXPERIMENTS
     assert "past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)" in EXPERIMENTS
     data = _code(APP / "DashboardData.swift")
@@ -82,7 +83,8 @@ def test_an_experiment_can_keep_going_and_old_ones_fold_away():
 
 def test_starting_one_on_a_tag_asks_how_to_compare():
     picker = _body(EXPERIMENTS, "private func picker(")
-    assert 'Text("Compare days").tag(ExperimentMode.days)' in picker and 'Text("Try a habit").tag(ExperimentMode.habit)' in picker
+    assert "ForEach([ExperimentMode.days, .habit], id: \\.self) { Text($0.label).tag($0) }" in picker
+    assert "running?.mode.runningLabel(chosen: chosenMode)" in _body(EXPERIMENTS, "private func startRow(")
     assert "chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil" in picker
     assert "mode: habit.tag == nil ? .days : chosenMode" in _body(EXPERIMENTS, "private func startRow(")
     # Before and during are different weeks: said under every answer of a habit, and in the guide.
@@ -104,7 +106,10 @@ def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
     # Your backups takes the files as they are, or saves nothing when one of them can't be read.
     model = (APP / "PhoneBackupModel.swift").read_text(encoding="utf-8")
     backup = _body(model, "func backUpNow(")
-    assert "entries: try SavedEntries.files(in: try RingFolder.url())" in backup
+    assert backup.index("damage = SavedEntries.damage(in: folder)") < backup.index("entries: try SavedEntries.files(in: folder)")
+    # A copy from before they were damaged is not replaced, so the count goes to the save and stays with its record.
+    assert "written: written, damage: damage)" in backup and "damage: s.written.damage)" in backup
+    assert "damage: $0.damage)" in _body(model, "private var written: [WrittenCopy]")
     unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]
     unread = unread[:unread.index("\n            } catch")]
     assert ".noEntries" in unread and "isSaving = false" in unread and unread.rstrip().endswith("return")

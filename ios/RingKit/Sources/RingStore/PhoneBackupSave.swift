@@ -110,7 +110,8 @@ public struct PhoneBackupSaved: Hashable, Sendable {
     /// duplicate file was written.
     public var skippedUnchanged: Bool
     /// The name today's earlier file was kept under, when it was no longer the file this install wrote
-    /// (a different file of the same size, or the copy after damage); nil otherwise.
+    /// (a different file of the same size, or the copy after damage), or when the app's own files were damaged since; nil
+    /// otherwise.
     public var setAsideName: String?
 
     public init(written: WrittenCopy, wroteMarker: Bool, replacedOwnCopy: Bool, skippedUnchanged: Bool = false,
@@ -184,10 +185,11 @@ public enum PhoneBackupSave {
     /// The folder is listed and checked again first. `newFolder` is a new random folder number, used
     /// only when the folder has no marker yet. When `skipIfUnchanged` is true and the folder already
     /// holds this install's newest backup with the exact same `contentSHA256` and verified file digest, no
-    /// duplicate copy is written.
+    /// duplicate copy is written. `damage` is how often the app's own files were found damaged so far. When that is more than
+    /// at today's earlier copy, that copy may be the only one with what was lost: it is set aside, not replaced.
     public static func save(_ copy: PhoneBackupCopy, day: RingDay, into access: PhoneBackupFolderAccess,
                             owner: String, written: [WrittenCopy],
-                            newFolder: String,
+                            newFolder: String, damage: Int = 0,
                             skipIfUnchanged: Bool = true) -> Result<PhoneBackupSaved, PhoneBackupProblem> {
         let listing: [ListedBackup]
         do { listing = try access.list() } catch { return .failure(.noAccess) }
@@ -224,13 +226,13 @@ public enum PhoneBackupSave {
         var expected: String?
         if plan.replacesOwnCopy {
             let listedBytes = listing.first(where: { $0.name == plan.name.fileName })?.bytes
-            let digests = written.filter {
-                $0.folder == plan.folder && $0.day == day.iso && $0.bytes == listedBytes
-            }.compactMap(\.fileSHA256).filter { !$0.isEmpty }
+            let known = written.filter {
+                $0.folder == plan.folder && $0.day == day.iso && $0.bytes == listedBytes && $0.fileSHA256?.isEmpty == false
+            }
             var proven = false
-            if !digests.isEmpty {
+            if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
-                if digests.contains(inFolder) {
+                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage <= own.damage ?? damage {
                     proven = true
                     expected = inFolder
                 }
@@ -287,7 +289,7 @@ public enum PhoneBackupSave {
         }
         return .success(PhoneBackupSaved(
             written: WrittenCopy(folder: plan.folder, day: day.iso, bytes: copy.bytes,
-                                 contentSHA256: copy.contentSHA256, fileSHA256: copy.sha256),
+                                 contentSHA256: copy.contentSHA256, fileSHA256: copy.sha256, damage: damage),
             wroteMarker: plan.markerToWrite != nil,
             replacedOwnCopy: plan.replacesOwnCopy && setAside == nil,
             skippedUnchanged: false,

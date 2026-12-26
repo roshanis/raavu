@@ -76,13 +76,16 @@ struct PersonalExperimentsCard: View {
     }
 
     private var olderDays: [ExperimentLog.DayRange] {
-        guard !sample, let log = contents?.shownLog else { return [] }
-        // Those of the past ones once the person opens them.
-        return ExperimentLog(experiments: log.experiments.filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)
+        sample ? [] : ExperimentLog(experiments: needed).olderDays(today: index.today)
+    }
+
+    /// The experiments whose nights are needed: the past ones once the person opens them.
+    private var needed: [PersonalExperiment] {
+        (contents?.shownLog?.experiments ?? []).filter { showPast || !$0.isPast(today: today) }
     }
 
     /// Which days have all of their steps takes longer to read, so only for an experiment on them.
-    private var readsSteps: Bool { contents?.shownLog?.experiments.contains { $0.habit == .steps } == true }
+    private var readsSteps: Bool { needed.contains { $0.habit == .steps } }
 
     private var days: [ExperimentDay] {
         if sample { return ExperimentSample(today: today).days }
@@ -233,6 +236,8 @@ struct PersonalExperimentsCard: View {
                 .font(DashFont.caption)
         }
         .frame(minHeight: 44)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(exp.title)
     }
 
     // MARK: starting one
@@ -244,8 +249,7 @@ struct PersonalExperimentsCard: View {
                 ForEach(ExperimentHabit.all.filter { $0.tag == nil }, id: \.self) { startRow($0, log) }
                 caption("From your daily tags.").padding(.top, Space.s)
                 Picker("How to compare", selection: $chosenMode) {
-                    Text("Compare days").tag(ExperimentMode.days)
-                    Text("Try a habit").tag(ExperimentMode.habit)
+                    ForEach([ExperimentMode.days, .habit], id: \.self) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 caption(chosenMode == .habit
@@ -269,7 +273,7 @@ struct PersonalExperimentsCard: View {
     }
 
     private func startRow(_ habit: ExperimentHabit, _ log: ExperimentLog) -> some View {
-        let running = log.experiments.contains { $0.habit == habit && $0.isRunning(today: today) }
+        let running = log.experiments.first { $0.habit == habit && $0.isRunning(today: today) }
         return Button {
             mutate { $0.start(habit, today: today, targetDays: chosenDays, mode: habit.tag == nil ? .days : chosenMode) }
             showPicker = false
@@ -283,15 +287,15 @@ struct PersonalExperimentsCard: View {
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                 Spacer(minLength: Space.xs)
-                Text(running ? "Running" : habit.tag == nil ? "Look back" : "Start")
+                Text(running?.mode.runningLabel(chosen: chosenMode) ?? (habit.tag == nil ? "Look back" : "Start"))
                     .font(DashFont.caption.weight(.semibold))
-                    .foregroundStyle(running ? Ink.secondary : Metric.sleepInk)
+                    .foregroundStyle(running == nil ? Metric.sleepInk : Ink.secondary)
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(running)
+        .disabled(running != nil)
     }
 
     // MARK: reading and saving
@@ -312,9 +316,7 @@ struct PersonalExperimentsCard: View {
             contents = .unreadable
             return
         }
-        lost = []
-        if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }
-        if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }
+        lost = [tagFile.notice, checkInFile.notice].compactMap { $0 }
         (contents, tagLog, checkIns) = (ExperimentStore.read(), tags, felt)
     }
 

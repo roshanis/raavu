@@ -14,7 +14,7 @@ public enum HistoryImportWording {
     /// backup's tags, check-ins and experiments.
     public static func title(added: String, alreadyImported: Bool, from source: Source,
                              entries: [SavedEntries.Restored] = []) -> String {
-        let old = entries.allSatisfy { if case .added(let n) = $0.outcome { return n.new == 0 } else { return false } }
+        let old = entries.allSatisfy { if case .added(let n) = $0.outcome { return n.new == 0 && n.unread == 0 } else { return false } }
         switch (source, alreadyImported) {
         case (.macBackup, true):
             return "Your Mac's newest backup is already here. Nothing new to add."

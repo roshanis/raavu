@@ -141,13 +141,18 @@ public struct WrittenCopy: Codable, Hashable, Sendable {
     public var contentSHA256: String?
     /// Digest of the actual file, including any encryption. Absent on older records.
     public var fileSHA256: String?
+    /// How often the app's own files in it had been found damaged by then (`SavedEntries.damage`). Absent on records
+    /// from before 0.7.1, whose copies hold none of these files.
+    public var damage: Int?
 
-    public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil) {
+    public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
+                damage: Int? = nil) {
         self.folder = folder
         self.day = day
         self.bytes = bytes
         self.contentSHA256 = contentSHA256
         self.fileSHA256 = fileSHA256
+        self.damage = damage
     }
 }
 

@@ -172,9 +172,11 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     # screen changes only after a save that worked, and not at all from a file that could not be read.
     assert "guard let was = saves ? DayTagStore.read() : contents, var log = was.shownLog else { return failed() }" in change
     assert change.index("guard saves else") < change.index("DayTagFile.save(")
-    assert change.index("DayTagFile.save(") < change.rindex("contents = .log(log)")
-    # Undo puts back this day alone, not the whole list as it was.
-    assert "change({ $0.restore(day, from: previous) }, recordUndo: false)" in card
+    assert change.index("DayTagFile.save(") < change.rindex("(contents, undo) = (.log(log), next)")
+    # Undo puts back this day alone, and goes away once a restored backup has changed the day.
+    assert "change({ undo.apply(to: &$0) }, recordUndo: false)" in card
+    assert "if let log = read.shownLog, undo?.holds(in: log) == false { undo = nil }" in card
+    assert "if let notice = contents.notice { ChartCaption(notice) }" in " ".join(card.split())
     # In sample mode the file is not read either (and no folder is made): the card starts from no file.
     assert card.count("DayTagStore.read()") == 2
     load = card[card.index("private func load() {"):]

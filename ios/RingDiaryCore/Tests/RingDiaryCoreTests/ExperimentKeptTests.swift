@@ -98,6 +98,49 @@ final class ExperimentKeptTests: XCTestCase {
         XCTAssertNotNil(run(.lateMeal, today: 8) { log in for d in 0..<8 { log.pick(.no, for: .lateMeal, on: self.day(d)) } }.headline)
     }
 
+    /// A day that was missed counts from its own tap on, so that an answer doesn't come and go overnight.
+    func testAMissTodayCountsAsSoonAsItIsSaid() {
+        for tag in [TagKind.alcohol, .magnesium] {
+            let without = tag == .alcohol
+            func days(_ today: Int) -> ExperimentOutcome {
+                run(tag, today: today, lastNightIn: true) { log in
+                    for d in 0..<14 { log.pick((d < 7) == without ? .no : .yes(nil), for: tag, on: self.day(d)) }
+                }
+            }
+            for today in [13, 14] {
+                XCTAssertNil(days(today).headline, "\(tag), day \(today)")
+                XCTAssertEqual(days(today).summaryLine, "An answer needs most days, and it was kept on 7 of 14 days.", "\(tag), day \(today)")
+            }
+        }
+        // Nothing said yet today: today is still open.
+        XCTAssertEqual(run(.magnesium, today: 3) { log in for d in 0..<3 { log.toggle(.magnesium, on: self.day(d)) } }.progressLine,
+                       "Day 4 of 14 · kept on 3 of 3 days")
+    }
+
+    /// Past its planned days it counts on, and a stop in tapping doesn't take the answer away. A miss that is said does count.
+    func testTheAnswerStaysWhenNothingIsTappedAnyMore() {
+        func after(_ today: Int, _ more: (inout DayTagLog) -> Void = { _ in }) -> ExperimentOutcome {
+            var log = DayTagLog()
+            for d in 0..<14 { log.pick(.no, for: .alcohol, on: day(d)) }
+            more(&log)
+            let nights = (-14...50).map { ExperimentDay(day: day($0 + 1), inBedMinutes: 450 + $0 % 3, restingHR: ($0 < 0 ? 60 : 55) + Double(($0 + 20) % 2)) }
+            let e = PersonalExperiment(habit: .tag(.alcohol), startDay: day(0), targetDays: 14, mode: .habit, goesOn: true)
+            return ExperimentEvaluator.evaluate(e, log: log, days: nights, today: day(today), lastNightIn: true, locale: Locale(identifier: "en_GB"))
+        }
+        let end = after(14)
+        XCTAssertNotNil(end.headline)
+        for today in [28, 45] {
+            XCTAssertEqual(after(today).headline, end.headline)
+            XCTAssertEqual(after(today).progressLine, "Day \(today + 1) · counts on until you finish it · kept on 14 of 14 days")
+        }
+        let drinks = after(40) { log in for d in 20..<34 { log.toggle(.alcohol, on: self.day(d)) } }
+        XCTAssertNil(drinks.headline)
+        XCTAssertEqual(drinks.summaryLine, "An answer needs most days, and it was kept on 14 of 28 days.")
+        // Within the planned days a day with nothing tapped is a day it wasn't kept.
+        XCTAssertEqual(run(.alcohol, today: 14) { log in for d in 0..<7 { log.pick(.no, for: .alcohol, on: self.day(d)) } }.summaryLine,
+                       "An answer needs most days, and it was kept on 7 of 14 days.")
+    }
+
     func testTheNightBetweenTheTwoBelongsToTheDaysBefore() {
         // The night from the day before the start into its first morning: 90 bpm only there.
         let out = run(.magnesium, bpm: { $0 == -1 ? 90 : 60 }) { log in for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) } }
@@ -119,6 +162,12 @@ final class ExperimentKeptTests: XCTestCase {
             for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
             log.toggle(.travel, on: self.day(4))
         }.detailNote.hasSuffix(" 1 night during was tagged Travel."))
+        // Away for most of it: one line about that, not two.
+        XCTAssertEqual(run(.magnesium) { log in
+            for d in -14..<0 { log.toggle(.workout, on: self.day(d)) }
+            for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
+            for d in 0..<10 { log.toggle(.travel, on: self.day(d)) }
+        }.detailNote, Self.weeks + " Travel was also tagged on 10 of the 14 nights after magnesium, so the two can't be told apart.")
     }
 
     func testStartingOneAndItsDaysToRead() throws {

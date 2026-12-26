@@ -156,7 +156,7 @@ final class PhoneBackupSaveTests: XCTestCase {
         let saved = try save().get()
         XCTAssertEqual(saved, PhoneBackupSaved(
             written: WrittenCopy(folder: "folder-new", day: "2026-11-19", bytes: snapshot.bytes,
-                                 contentSHA256: snapshot.contentSHA256, fileSHA256: snapshot.sha256),
+                                 contentSHA256: snapshot.contentSHA256, fileSHA256: snapshot.sha256, damage: 0),
             wroteMarker: true, replacedOwnCopy: false, skippedUnchanged: false))
         XCTAssertEqual(folder.changes, [
             "create .roshi-ring-backups.json.tmp",
@@ -223,7 +223,7 @@ final class PhoneBackupSaveTests: XCTestCase {
         folder.cutOffCopyAfter = nil
         let saved = try save().get()
         XCTAssertEqual(saved.written, WrittenCopy(folder: "folder-1", day: "2026-11-19", bytes: snapshot.bytes,
-                                                  contentSHA256: snapshot.contentSHA256, fileSHA256: snapshot.sha256))
+                                                  contentSHA256: snapshot.contentSHA256, fileSHA256: snapshot.sha256, damage: 0))
         XCTAssertEqual(folder.changes, ["copy .ring-phone-2026-11-19.db.gz.tmp (cut off)",
                                         "copy .ring-phone-2026-11-19.1.db.gz.tmp",
                                         "rename .ring-phone-2026-11-19.1.db.gz.tmp ring-phone-2026-11-19.db.gz"])
@@ -395,6 +395,33 @@ final class PhoneBackupSaveTests: XCTestCase {
         XCTAssertEqual(try bytes("ring-phone-2026-11-19.db.gz"), try Data(contentsOf: URL(fileURLWithPath: snapshot.path)))
         XCTAssertEqual(folder.changes, ["copy .ring-phone-2026-11-19.db.gz.tmp",
                                         "replace ring-phone-2026-11-19.db.gz .ring-phone-2026-11-19.db.gz.tmp"])
+    }
+
+    /// The app's tags were in today's first copy and were damaged after it: that copy stays, once, and is restored whole.
+    func test_D3_todaysCopyFromBeforeTheAppsFilesWereDamagedIsKept() throws {
+        let db = try BackupSnapshotTests.makePhoneDatabase(at: root.appendingPathComponent("files.db").path)
+        var written: [WrittenCopy] = []
+        func backUp(_ tags: String, damage: Int) throws -> PhoneBackupSaved {
+            let path = root.appendingPathComponent("\(UUID().uuidString).db.gz").path
+            let copy = try db.writeBackup(toPath: path, files: ["day-tags.json": Data(tags.utf8)])
+            let saved = try PhoneBackupSave.save(copy, day: today, into: folder, owner: me, written: written, newFolder: "folder-1",
+                                                 damage: damage).get()
+            written.append(saved.written)
+            return saved
+        }
+        let file = PhoneBackupName(day: today).fileName
+        XCTAssertEqual(try backUp("good", damage: 0).written.damage, 0)
+        let good = try bytes(file)
+        XCTAssertEqual(try backUp("{broken", damage: 1).setAsideName, "ring-phone-2026-11-19.set-aside-1.db.gz")
+        XCTAssertEqual(try bytes("ring-phone-2026-11-19.set-aside-1.db.gz"), good)
+        // The next ones of the day take each other's place as before.
+        let next = try backUp("a new list", damage: 1)
+        XCTAssertTrue(next.replacedOwnCopy)
+        XCTAssertNil(next.setAsideName)
+        XCTAssertEqual(try bytes("ring-phone-2026-11-19.set-aside-1.db.gz"), good)
+        // A copy from before 0.7.1 holds none of these files.
+        written = written.map { WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256) }
+        XCTAssertTrue(try backUp("one more", damage: 2).replacedOwnCopy)
     }
 
     func test_D3_aDifferentFileOfTheSameNameAndSizeIsKeptNotReplaced() throws {

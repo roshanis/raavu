@@ -122,11 +122,6 @@ public struct DayTagLog: Equatable, Sendable {
         setIDs(isNothing(on: day) ? unknown : unknown + [Self.nothing], on: day)
     }
 
-    /// Puts `day` back as it is in `other`, for Undo. Every other day stays.
-    public mutating func restore(_ day: String, from other: DayTagLog) {
-        setIDs(other.days[day] ?? [], on: day)
-    }
-
     /// Adds the days of `other` that have nothing here, and changes no day that has.
     public mutating func add(_ other: DayTagLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
 
@@ -135,10 +130,30 @@ public struct DayTagLog: Equatable, Sendable {
     }
 }
 
+/// Undo on the Daily tags card: one day as it was before a tap. It holds only while that day is as the tap left it, so
+/// what a restored backup brought back since is never undone.
+public struct DayTagUndo: Equatable, Sendable {
+    let day: String
+    private let before: [String], after: [String]
+
+    public init(day: String, before: DayTagLog, after: DayTagLog) {
+        self.day = day
+        self.before = before.days[day] ?? []
+        self.after = after.days[day] ?? []
+    }
+
+    public func holds(in log: DayTagLog) -> Bool { log.days[day] ?? [] == after }
+
+    /// Every other day stays, and so does this one once it has changed again.
+    public func apply(to log: inout DayTagLog) {
+        if holds(in: log) { log.setIDs(before, on: day) }
+    }
+}
+
 /// day-tags.json: `{"days": {"2026-11-19": ["alcohol", "alcohol:2"]}, "kind": "ring-diary-tags", "schema": 1}`, in the
 /// folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
-/// written over. A damaged one, or one written by a newer build, is kept in a copy before the next save,
-/// and a copy is never written over.
+/// written over. One that is damaged, in whole or in one day, or written by a newer build, is kept in a copy before the
+/// next save, and a copy is never written over.
 public enum DayTagFile {
     public static let name = "day-tags.json"
     public static let kind = "ring-diary-tags"
@@ -150,6 +165,8 @@ public enum DayTagFile {
         /// No file yet: nothing was ever tapped.
         case none
         case log(DayTagLog)
+        /// The days that could be read, and the file as it is: the next save would lose the others.
+        case partly(DayTagLog, Data)
         /// The file is there but reading it failed. `save` throws and writes nothing; read again later.
         case unreadable
         /// The file was read but is not a day-tags file this build can read (damaged, or written by a
@@ -161,15 +178,32 @@ public enum DayTagFile {
         public var shownLog: DayTagLog? {
             switch self {
             case .none, .damaged: return DayTagLog()
-            case .log(let log): return log
+            case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
             }
         }
 
-        /// Whether the file was damaged or written by a newer build (the card's notice).
+        /// Whether the file was damaged or written by a newer build.
         public var isDamaged: Bool {
             if case .damaged = self { return true }
             return false
+        }
+
+        /// The bytes to keep in a copy before the file is written again.
+        var toKeep: Data? {
+            switch self {
+            case .damaged(let data), .partly(_, let data): return data
+            case .none, .log, .unreadable: return nil
+            }
+        }
+
+        /// What a card says about the file.
+        public var notice: String? {
+            switch self {
+            case .damaged: return TagComparison.damagedNotice
+            case .partly: return TagComparison.someDamagedNotice
+            case .none, .log, .unreadable: return nil
+            }
         }
     }
 
@@ -183,19 +217,26 @@ public enum DayTagFile {
 
     /// The log in `data`, or nil when it is not a day-tags file this build can read. Entries that are not
     /// a day with a list of ids are left out; repeated ids count once.
-    public static func decode(_ data: Data) -> DayTagLog? {
+    public static func decode(_ data: Data) -> DayTagLog? { parse(data)?.log }
+
+    /// `skipped`: the days that could not be read as they were written, in whole or in one id.
+    static func parse(_ data: Data) -> (log: DayTagLog, skipped: Int)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind,
               let version = object["schema"] as? Int, version == schema,
               let raw = object["days"] as? [String: Any] else { return nil }
-        var days: [String: [String]] = [:]
+        var days: [String: [String]] = [:], skipped = 0
         for (day, value) in raw {
-            guard IsoDay.days(day) != nil, let list = value as? [Any] else { continue }
+            guard IsoDay.days(day) != nil, let list = value as? [Any] else {
+                skipped += 1
+                continue
+            }
             var ids: [String] = []
             for case let id as String in list where !id.isEmpty && !ids.contains(id) { ids.append(id) }
             if !ids.isEmpty { days[day] = ids }
+            if !list.allSatisfy({ $0 is String }) { skipped += 1 }
         }
-        return DayTagLog(days: days)
+        return (DayTagLog(days: days), skipped)
     }
 
     public static func encode(_ log: DayTagLog) -> Data {
@@ -211,8 +252,8 @@ public enum DayTagFile {
     static func read(_ url: URL, reading: (URL) throws -> Data) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? reading(url) else { return .unreadable }
-        guard let log = decode(data) else { return .damaged(data) }
-        return .log(log)
+        guard let (log, skipped) = parse(data) else { return .damaged(data) }
+        return skipped == 0 ? .log(log) : .partly(log, data)
     }
 
     /// Copy `number` of a damaged file, next to it: the file's own name with ".damaged" added for the first,
@@ -223,12 +264,12 @@ public enum DayTagFile {
     }
 
     /// Writes `log` to `url` in one step. `was` is what `read` gave for that file. Throws
-    /// `SaveError.unreadableAtLoad`, before touching anything, when it was `.unreadable`. After `.damaged` it
+    /// `SaveError.unreadableAtLoad`, before touching anything, when it was `.unreadable`. After `.damaged` or `.partly` it
     /// first keeps the bytes read (`keepCopy`); when that fails it throws and writes nothing. Any other
     /// failure to write throws.
     public static func save(_ log: DayTagLog, to url: URL, was: Contents) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if case .damaged(let old) = was { try keepCopy(old, of: url) }
+        if let old = was.toKeep { try keepCopy(old, of: url) }
         try encode(log).write(to: url, options: .atomic)
     }
 
@@ -447,6 +488,8 @@ public enum TagComparison {
     /// Shown while the file is damaged or from a newer build, before a tap writes a new one.
     public static let damagedNotice = "Your earlier tags could not be read by this version of the app. They are "
         + "kept on this iPhone, and new taps start a new list."
+    public static let someDamagedNotice = "Some of your earlier tags could not be read by this version of the app. "
+        + "They are kept on this iPhone."
 
     public static let unreadable = "Your tags could not be read just now."
     public static let saveFailed = "That tap could not be saved. Try again."

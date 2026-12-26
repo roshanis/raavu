@@ -4,7 +4,7 @@ import Foundation
 // has no days with and days without to compare: magnesium every night, or a month without alcohol.
 
 extension ExperimentEvaluator {
-    /// The days a habit was kept on, of those that are over (today counts once it was tapped).
+    /// The days a habit was kept on, of those that are over (today counts once it was answered, either way).
     struct Kept {
         let tag: TagKind
         let habit: DailyHabit
@@ -12,12 +12,13 @@ extension ExperimentEvaluator {
         /// The first day of the habit; the days before it are the other side.
         let start: Int
         var days: Set<Int> = []
-        /// Days so far that were kept or could have been.
+        /// Days so far that were kept or could have been. Past the planned days only those with a tap: the habit counts on,
+        /// but its answer doesn't go away because nothing is tapped any more.
         var asked = 0
         /// Days before the habit that already had the tag.
         private(set) var taggedBefore = 0
 
-        init(_ tag: TagKind, log: DayTagLog, span: ClosedRange<Int>, now: Int) {
+        init(_ tag: TagKind, log: DayTagLog, span: ClosedRange<Int>, planned: Int, now: Int) {
             self.tag = tag
             self.log = log
             habit = tag.daily ?? DailyHabit(title: tag.label, goesWithout: false, name: .init(row: tag.label, phrase: tag.experimentWords.after))
@@ -26,7 +27,8 @@ extension ExperimentEvaluator {
             for day in start...min(now, span.upperBound) {
                 let kept = isKept(day)
                 if kept { days.insert(day) }
-                if kept || day < now { asked += 1 }
+                let over = day < now && (day < start + planned || IsoDay.iso(day).map { log.counts(for: tag, on: $0) } == true)
+                if kept || over || answer(day) != nil { asked += 1 }
             }
         }
 

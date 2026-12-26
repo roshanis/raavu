@@ -255,7 +255,7 @@ public enum ExperimentEvaluator {
             if let number = IsoDay.days(d.day), firstDay...(span.upperBound + 1) ~= number { byDay[number] = d }
         }
         let lastMorning = min(span.upperBound + 1, lastNightIn ? now : now - 1)
-        var kept = experiment.mode == .habit ? experiment.habit.tag.map { Kept($0, log: log, span: span, now: now) } : nil
+        var kept = experiment.mode == .habit ? experiment.habit.tag.map { Kept($0, log: log, span: span, planned: experiment.targetDays, now: now) } : nil
         let keptDays = kept?.days
         /// Whether the night after a day counts. Any other one would move the average bedtime.
         func counts(_ day: Int) -> Bool {
@@ -273,7 +273,8 @@ public enum ExperimentEvaluator {
         }.sorted { $0.key < $1.key }
         let bedtimes = mornings.compactMap(\.value.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
-        let warned = Set(byDay.flatMap { number, d in d.warningNights > 0 ? Array(number - d.warningNights + 1...number) : [] })
+        // Today's early warning counts once last night is in, as its night does.
+        let warned = Set(byDay.flatMap { number, d in d.warningNights > 0 && number <= lastMorning ? Array(number - d.warningNights + 1...number) : [] })
         var nights: [(day: Int, night: Night)] = []
         for (number, d) in mornings {
             let day = IsoDay.iso(number - 1) ?? ""

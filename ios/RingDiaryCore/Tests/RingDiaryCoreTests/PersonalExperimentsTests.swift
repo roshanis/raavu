@@ -253,4 +253,11 @@ final class PersonalExperimentsTests: XCTestCase {
         XCTAssertEqual(object["schema"] as? Int, 2, "0.7.0 keeps this file aside whole instead of dropping the steps")
         XCTAssertNil(ExperimentFile.decode(Data(#"{"experiments":[],"kind":"ring-diary-experiments","schema":3}"#.utf8)))
     }
+
+    /// A tag has one experiment at a time, so the list says which of the two kinds runs.
+    func testTheListSaysWhichKindRuns() {
+        XCTAssertEqual(ExperimentMode.habit.runningLabel(chosen: .habit), "Running")
+        XCTAssertEqual(ExperimentMode.days.runningLabel(chosen: .habit), "Compare days is running")
+        XCTAssertEqual(ExperimentMode.habit.runningLabel(chosen: .days), "Try a habit is running")
+    }
 }

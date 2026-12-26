@@ -199,14 +199,17 @@ final class TagAmountsTests: XCTestCase {
         XCTAssertFalse(alcohol.isOpen(log, on: day, evening: false))
         XCTAssertTrue(alcohol.isOpen(log, on: day, evening: true))
         log.pick(.no, for: .alcohol, on: day)
-        XCTAssertFalse(alcohol.isOpen(log, on: day, evening: false))
-        XCTAssertTrue(alcohol.isOpen(log, on: day, evening: true), "the answer can be changed")
+        XCTAssertTrue(alcohol.isOpen(log, on: day, evening: false), "an early No stays in sight and can be changed")
         log.toggle(.alcohol, on: day)
         XCTAssertTrue(alcohol.isOpen(log, on: day, evening: false))
+        log.toggleNothing(on: day)
+        XCTAssertFalse(alcohol.isOpen(log, on: day, evening: false))
+        XCTAssertTrue(alcohol.isOpen(log, on: day, evening: true))
         // From 18:00, and for a day that is past (an evening's tags tapped after midnight) at any time.
         XCTAssertFalse(ExperimentAsk.asks(day: day, today: day, minuteOfDay: 17 * 60 + 59))
         XCTAssertTrue(ExperimentAsk.asks(day: day, today: day, minuteOfDay: 18 * 60))
         XCTAssertTrue(ExperimentAsk.asks(day: day, today: "2027-01-01", minuteOfDay: 30))
+        XCTAssertFalse(ExperimentAsk.asks(day: "2027-01-01", today: "2026-12-31", minuteOfDay: 20 * 60), "not a day ahead, over the date line")
     }
 
     // MARK: the steps
@@ -291,8 +294,8 @@ final class TagAmountsTests: XCTestCase {
             (.lateCaffeine, "After a last cup in the afternoon", "without late caffeine", "After one in the evening or at night",
              "After a last cup in the afternoon or evening", "After one at night"),
             (.lateMeal, "After a late meal before 8", "without one", "After one at 8 or later", "After a late meal up to 10", "After one past 10"),
-            (.lateScreen, "After a little late screen time", "with none", "After an hour or more",
-             "After up to an hour of late screen time", "After more than an hour"),
+            (.lateScreen, "After a little late screen time", "with none", "After about an hour or more",
+             "After up to about an hour of late screen time", "After more than about an hour"),
             (.workout, "After an easy workout", "without one", "After a medium or hard one", "After an easy or medium workout", "After a hard one"),
             (.magnesium, "After a little", "without it", "After some or a lot", "After a little or some", "After a lot"),
         ] as [(TagKind, String, String, String, String, String)] {
@@ -305,13 +308,31 @@ final class TagAmountsTests: XCTestCase {
 
     func testUndoPutsBackOneDayAlone() {
         var log = DayTagLog(days: [day: ["alcohol"], "2026-12-02": ["travel"]])
-        let before = log
-        log.pick(.yes(2), for: .alcohol, on: day)
+        func tap(_ date: String, _ edit: (inout DayTagLog) -> Void) -> DayTagUndo {
+            let before = log
+            edit(&log)
+            return DayTagUndo(day: date, before: before, after: log)
+        }
+        let amount = tap(day) { $0.pick(.yes(2), for: .alcohol, on: day) }
         log.toggle(.workout, on: "2026-12-02")
-        log.restore(day, from: before)
+        XCTAssertTrue(amount.holds(in: log))
+        amount.apply(to: &log)
         XCTAssertEqual(log.days, [day: ["alcohol"], "2026-12-02": ["travel", "workout"]])
-        log.restore("2026-12-02", from: DayTagLog())
-        XCTAssertEqual(log.days, [day: ["alcohol"]])
+        tap("2026-12-03") { $0.toggle(.travel, on: "2026-12-03") }.apply(to: &log)
+        XCTAssertNil(log.days["2026-12-03"])
+    }
+
+    /// "No" was cleared, and then a backup brought the day back with two drinks: Undo leaves these.
+    func testUndoNeverChangesADayThatABackupBroughtBack() {
+        var log = DayTagLog(days: [day: ["alcohol:no"]])
+        let before = log
+        log.pick(.no, for: .alcohol, on: day)
+        let undo = DayTagUndo(day: day, before: before, after: log)
+        XCTAssertEqual(log.days, [:])
+        XCTAssertEqual(log.add(DayTagLog(days: [day: ["alcohol", "alcohol:2"]])).new, 1)
+        XCTAssertFalse(undo.holds(in: log))
+        undo.apply(to: &log)
+        XCTAssertEqual(log.answer(for: .alcohol, on: day), .yes(1))
     }
 
     func testAddingDaysChangesNoneThatIsThere() {

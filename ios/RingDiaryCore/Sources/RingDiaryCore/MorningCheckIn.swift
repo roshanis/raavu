@@ -77,6 +77,8 @@ public enum MorningCheckInFile {
     /// Shown above the question when the stored file can't be used.
     public static let damagedNotice = "Your earlier check-ins could not be read by this version of the app. They are "
         + "kept on this iPhone, and new check-ins start a new list."
+    public static let someDamagedNotice = "Some of your earlier check-ins could not be read by this version of the app. "
+        + "They are kept on this iPhone."
 
     private struct Envelope: Codable {
         let kind: String
@@ -87,13 +89,15 @@ public enum MorningCheckInFile {
     public enum Contents: Equatable, Sendable {
         case none
         case log(MorningCheckInLog)
+        /// The answers that could be read, and the file as it is: the next save would lose the others.
+        case partly(MorningCheckInLog, Data)
         case unreadable
         case damaged(Data)
 
         public var shownLog: MorningCheckInLog? {
             switch self {
             case .none, .damaged: return MorningCheckInLog()
-            case .log(let log): return log
+            case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
             }
         }
@@ -102,6 +106,23 @@ public enum MorningCheckInFile {
             if case .damaged = self { return true }
             return false
         }
+
+        /// The bytes to keep in a copy before the file is written again.
+        var toKeep: Data? {
+            switch self {
+            case .damaged(let data), .partly(_, let data): return data
+            case .none, .log, .unreadable: return nil
+            }
+        }
+
+        /// What a card says about the file.
+        public var notice: String? {
+            switch self {
+            case .damaged: return MorningCheckInFile.damagedNotice
+            case .partly: return MorningCheckInFile.someDamagedNotice
+            case .none, .log, .unreadable: return nil
+            }
+        }
     }
 
     public enum SaveError: Error, Equatable {
@@ -109,7 +130,10 @@ public enum MorningCheckInFile {
         case noRoomForCopy
     }
 
-    public static func decode(_ data: Data) -> MorningCheckInLog? {
+    public static func decode(_ data: Data) -> MorningCheckInLog? { parse(data)?.log }
+
+    /// `skipped`: the answers that could not be read, such as one a newer version added.
+    static func parse(_ data: Data) -> (log: MorningCheckInLog, skipped: Int)? {
         guard let env = try? JSONDecoder().decode(Envelope.self, from: data),
               env.kind == kind, env.schema == schema else { return nil }
         var out: [String: MorningFeeling] = [:]
@@ -118,7 +142,7 @@ public enum MorningCheckInFile {
                 out[day] = f
             }
         }
-        return MorningCheckInLog(days: out)
+        return (MorningCheckInLog(days: out), env.days.count - out.count)
     }
 
     public static func encode(_ log: MorningCheckInLog) -> Data {
@@ -132,8 +156,8 @@ public enum MorningCheckInFile {
     public static func read(_ url: URL) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? Data(contentsOf: url) else { return .unreadable }
-        guard let log = decode(data) else { return .damaged(data) }
-        return .log(log)
+        guard let (log, skipped) = parse(data) else { return .damaged(data) }
+        return skipped == 0 ? .log(log) : .partly(log, data)
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
@@ -143,7 +167,7 @@ public enum MorningCheckInFile {
 
     public static func save(_ log: MorningCheckInLog, to url: URL, was: Contents) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if case .damaged(let old) = was { try keepCopy(old, of: url) }
+        if let old = was.toKeep { try keepCopy(old, of: url) }
         try encode(log).write(to: url, options: .atomic)
     }
 
