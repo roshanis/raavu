@@ -302,6 +302,10 @@ final class TagAmountsTests: XCTestCase {
             XCTAssertEqual(try sentence(tag, low: true), "\(a)\(same)\(without). \(b)\(up)")
             XCTAssertEqual(try sentence(tag, low: false), "\(c)\(same)\(without). \(d)\(up)")
         }
+        // The rows' own names, where a cut runs through an answer that is itself a guess.
+        let screen = TagKind.lateScreen.dial
+        XCTAssertEqual([screen.afterFirst.0, screen.afterFirst.1, screen.afterSecond.0, screen.afterSecond.1].map(\.row),
+                       ["A little", "About an hour or more", "Up to about an hour", "Longer"])
     }
 
     // MARK: undo, and days from a backup

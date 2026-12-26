@@ -73,14 +73,13 @@ public enum MorningCheckInFile {
     public static let name = "morning-checkins.json"
     public static let kind = "ring-diary-morning-checkins"
     public static let schema = 1
-    public static let maxDamagedCopies = 99
     /// Shown above the question when the stored file can't be used.
     public static let damagedNotice = "Your earlier check-ins could not be read by this version of the app. They are "
         + "kept on this iPhone, and new check-ins start a new list."
     public static let someDamagedNotice = "Some of your earlier check-ins could not be read by this version of the app. "
         + "They are kept on this iPhone."
 
-    private struct Envelope: Codable {
+    private struct Envelope: Encodable {
         let kind: String
         let schema: Int
         let days: [String: String]
@@ -127,22 +126,20 @@ public enum MorningCheckInFile {
 
     public enum SaveError: Error, Equatable {
         case unreadableAtLoad
-        case noRoomForCopy
     }
 
     public static func decode(_ data: Data) -> MorningCheckInLog? { parse(data)?.log }
 
-    /// `skipped`: the answers that could not be read, such as one a newer version added.
+    /// `skipped`: the answers that could not be read, such as one a newer version added. The others stay.
     static func parse(_ data: Data) -> (log: MorningCheckInLog, skipped: Int)? {
-        guard let env = try? JSONDecoder().decode(Envelope.self, from: data),
-              env.kind == kind, env.schema == schema else { return nil }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["kind"] as? String == kind, object["schema"] as? Int == schema,
+              let raw = object["days"] as? [String: Any] else { return nil }
         var out: [String: MorningFeeling] = [:]
-        for (day, raw) in env.days {
-            if IsoDay.days(day) != nil, let f = MorningFeeling(rawValue: raw) {
-                out[day] = f
-            }
+        for (day, value) in raw where IsoDay.days(day) != nil {
+            out[day] = (value as? String).flatMap(MorningFeeling.init(rawValue:))
         }
-        return (MorningCheckInLog(days: out), env.days.count - out.count)
+        return (MorningCheckInLog(days: out), raw.count - out.count)
     }
 
     public static func encode(_ log: MorningCheckInLog) -> Data {
@@ -161,26 +158,12 @@ public enum MorningCheckInFile {
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
-        let suffix = number <= 1 ? ".damaged" : ".damaged-\(number)"
-        return url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + suffix)
+        DayTagFile.damagedCopyURL(for: url, number: number)
     }
 
     public static func save(_ log: MorningCheckInLog, to url: URL, was: Contents) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if let old = was.toKeep { try keepCopy(old, of: url) }
-        try encode(log).write(to: url, options: .atomic)
-    }
-
-    static func keepCopy(_ bytes: Data, of url: URL) throws {
-        for number in 1...maxDamagedCopies {
-            let copy = damagedCopyURL(for: url, number: number)
-            guard FileManager.default.fileExists(atPath: copy.path) else {
-                try bytes.write(to: copy, options: .atomic)
-                return
-            }
-            if (try? Data(contentsOf: copy)) == bytes { return }
-        }
-        throw SaveError.noRoomForCopy
+        try DayTagFile.keeping(was.toKeep, of: url) { try encode(log).write(to: url, options: .atomic) }
     }
 }
 

@@ -86,8 +86,8 @@ public enum SavedEntries {
         return out
     }
 
-    /// How often one of the files was found damaged: the copies kept of such files, and the files that can't be read whole
-    /// now. A backup copy from before the last time may be the only one with what was lost, so when this has gone up it is
+    /// How often one of the files was found damaged: the copies kept of such files, one for each time, and the files that
+    /// can't be read whole now. A backup copy from before the last time may be the only one with what was lost, so when this has gone up it is
     /// not replaced (`PhoneBackupSave.save`).
     public static func damage(in folder: URL) -> Int {
         Kind.allCases.reduce(0) { sum, kind in

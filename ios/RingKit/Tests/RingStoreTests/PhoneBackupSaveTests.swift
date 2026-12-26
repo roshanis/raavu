@@ -419,9 +419,14 @@ final class PhoneBackupSaveTests: XCTestCase {
         XCTAssertTrue(next.replacedOwnCopy)
         XCTAssertNil(next.setAsideName)
         XCTAssertEqual(try bytes("ring-phone-2026-11-19.set-aside-1.db.gz"), good)
+        // Damaged a second time: the new list is kept too, next to the first copy.
+        let list = try bytes(file)
+        XCTAssertEqual(try backUp("{broken", damage: 2).setAsideName, "ring-phone-2026-11-19.set-aside-2.db.gz")
+        XCTAssertEqual(try bytes("ring-phone-2026-11-19.set-aside-2.db.gz"), list)
+        XCTAssertEqual(try bytes("ring-phone-2026-11-19.set-aside-1.db.gz"), good)
         // A copy from before 0.7.1 holds none of these files.
         written = written.map { WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256) }
-        XCTAssertTrue(try backUp("one more", damage: 2).replacedOwnCopy)
+        XCTAssertTrue(try backUp("one more", damage: 3).replacedOwnCopy)
     }
 
     func test_D3_aDifferentFileOfTheSameNameAndSizeIsKeptNotReplaced() throws {

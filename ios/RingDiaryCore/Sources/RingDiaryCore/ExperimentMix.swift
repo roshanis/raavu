@@ -28,16 +28,17 @@ enum ExperimentMix {
         if let tag = habit.tag, taggedBefore > 0 || tag.daily?.goesWithout == true {
             out.append("\(tag.label) was tagged on \(taggedBefore == 0 ? "none" : "\(taggedBefore)") of the \(experiment.targetDays) days before.")
         }
-        let along = sameNights(habit, group, base: sorted.base)
-        if let line = along?.line ?? lateNights(habit, group, base: sorted.base, headline: headline) { out.append(line) }
+        // Travel that goes along has one line, the one with both periods.
+        let along = sameNights(habit, group, base: sorted.base), away = along?.tag == .travel
+        if !away, let line = along?.line ?? lateNights(habit, group, base: sorted.base, headline: headline) { out.append(line) }
         func counts(_ has: (ExperimentEvaluator.Night) -> Bool) -> (text: String, one: Bool)? {
             let n = [(sorted.base.nights.filter(has).count, "before"), (sorted.all.nights.filter(has).count, "during")].filter { $0.0 > 0 }
             guard let first = n.first else { return nil }
             let rest = n.dropFirst().map { " and \($0.0) \($0.1)" }.joined()
             return ("\(first.0) \(first.0 == 1 ? "night" : "nights") \(first.1)\(rest)", n.map(\.0).reduce(0, +) == 1)
         }
-        if along?.tag != .travel, let travel = counts({ $0.tags?.contains(.travel) == true }) {
-            out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel.")
+        if let travel = counts({ $0.tags?.contains(.travel) == true }) {
+            out.append("\(travel.text) \(travel.one ? "was" : "were") tagged Travel\(away ? ", so the two can't be told apart" : "").")
         }
         if let warned = counts(\.warned) { out.append("On \(warned.text), \(harder).") }
         return out

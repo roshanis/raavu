@@ -133,6 +133,9 @@ final class ExperimentKeptTests: XCTestCase {
             XCTAssertEqual(after(today).headline, end.headline)
             XCTAssertEqual(after(today).progressLine, "Day \(today + 1) · counts on until you finish it · kept on 14 of 14 days")
         }
+        // Of 28 planned days, all count: stopping after 14 is keeping it on half of them.
+        XCTAssertEqual(run(.alcohol, days: 28, today: 28) { log in for d in 0..<14 { log.pick(.no, for: .alcohol, on: self.day(d)) } }.summaryLine,
+                       "An answer needs most days, and it was kept on 14 of 28 days.")
         let drinks = after(40) { log in for d in 20..<34 { log.toggle(.alcohol, on: self.day(d)) } }
         XCTAssertNil(drinks.headline)
         XCTAssertEqual(drinks.summaryLine, "An answer needs most days, and it was kept on 14 of 28 days.")
@@ -167,7 +170,22 @@ final class ExperimentKeptTests: XCTestCase {
             for d in -14..<0 { log.toggle(.workout, on: self.day(d)) }
             for d in 0..<14 { log.toggle(.magnesium, on: self.day(d)) }
             for d in 0..<10 { log.toggle(.travel, on: self.day(d)) }
-        }.detailNote, Self.weeks + " Travel was also tagged on 10 of the 14 nights after magnesium, so the two can't be told apart.")
+            for d in [-9, -8, -7] { log.toggle(.travel, on: self.day(d)) }
+        }.detailNote, Self.weeks + " 3 nights before and 10 during were tagged Travel, so the two can't be told apart.")
+    }
+
+    /// Only nights with the reading the card is about, resting heart rate here, are in its counts: not 5 trips without one.
+    func testOnlyTheNightsBehindTheAnswerAreCounted() {
+        var log = DayTagLog()
+        for d in 0..<14 { log.pick(.no, for: .alcohol, on: day(d)) }
+        for d in [-6, -5, -4, 2, 3, 4, 5] { log.toggle(.travel, on: day(d)) }
+        let nights = (-14..<14).map { d in
+            ExperimentDay(day: day(d + 1), inBedMinutes: 450, restingHR: [-6, -5, -4, 2, 3].contains(d) ? nil : 57 + Double((d + 20) % 2))
+        }
+        let out = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.alcohol), startDay: day(0), targetDays: 14, mode: .habit),
+                                               log: log, days: nights, today: day(14), lastNightIn: true)
+        XCTAssertEqual(out.headline?.measure, .restingHR)
+        XCTAssertTrue(out.detailNote.hasSuffix(" 2 nights during were tagged Travel."), out.detailNote)
     }
 
     func testStartingOneAndItsDaysToRead() throws {

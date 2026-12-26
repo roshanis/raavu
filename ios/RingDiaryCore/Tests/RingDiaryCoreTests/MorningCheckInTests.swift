@@ -53,6 +53,21 @@ final class MorningCheckInTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file)), bad)
     }
 
+    /// One bad answer, of whatever kind, takes no other with it.
+    func testTheOtherAnswersStayWhenSomeCantBeRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = Data(#"{"days":{"2026-12-01":"great","2026-12-02":3,"2026-12-03":"okay","2026-12-04":"fine","2026-12-05":null,"soon":"good"},"kind":"ring-diary-morning-checkins","schema":1}"#.utf8)
+        try bytes.write(to: file)
+        let log = MorningCheckInLog(days: ["2026-12-01": .great, "2026-12-03": .okay])
+        XCTAssertEqual(MorningCheckInFile.read(file), .partly(log, bytes))
+        XCTAssertEqual(MorningCheckInFile.read(file).notice, MorningCheckInFile.someDamagedNotice)
+        XCTAssertEqual(MorningCheckInFile.parse(bytes)?.skipped, 4)
+        for whole in [#""schema":2"#, #""schema":"1""#] {
+            XCTAssertNil(MorningCheckInFile.parse(Data(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: #""schema":1"#, with: whole).utf8)))
+        }
+    }
+
     func testPoorIsTheLowestFace() {
         XCTAssertEqual(MorningFeeling.allCases.map(\.label), ["Poor", "Okay", "Good", "Great"])
     }

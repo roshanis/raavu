@@ -305,7 +305,6 @@ public enum ExperimentFile {
     public static let kind = "ring-diary-experiments"
     /// The newest this build reads.
     public static let schema = 2
-    public static let maxDamagedCopies = 99
 
     public enum Contents: Equatable, Sendable {
         case none
@@ -343,7 +342,6 @@ public enum ExperimentFile {
 
     public enum SaveError: Error, Equatable {
         case unreadableAtLoad
-        case noRoomForCopy
         /// What was written did not read back the same. The old file is still there.
         case notReadBack
     }
@@ -418,8 +416,7 @@ public enum ExperimentFile {
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
-        let suffix = number <= 1 ? ".damaged" : ".damaged-\(number)"
-        return url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + suffix)
+        DayTagFile.damagedCopyURL(for: url, number: number)
     }
 
     public static func save(_ log: ExperimentLog, to url: URL, was: Contents) throws {
@@ -429,15 +426,16 @@ public enum ExperimentFile {
     /// The new list goes into a file beside the old one, is read back from there, and only then takes its place.
     static func save(_ log: ExperimentLog, to url: URL, was: Contents, reading: (URL) throws -> Data) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if let old = was.toKeep { try keepCopy(old, of: url) }
         let new = stagedURL(for: url), bytes = encode(log)
-        do {
-            try bytes.write(to: new, options: .atomic)
-            guard let back = try? reading(new), back == bytes, let read = parse(back), read.log == log, read.skipped == 0,
-                  rename(new.path, url.path) == 0 else { throw SaveError.notReadBack }
-        } catch {
-            try? FileManager.default.removeItem(at: new)
-            throw error
+        try DayTagFile.keeping(was.toKeep, of: url) {
+            do {
+                try bytes.write(to: new, options: .atomic)
+                guard let back = try? reading(new), back == bytes, let read = parse(back), read.log == log, read.skipped == 0,
+                      rename(new.path, url.path) == 0 else { throw SaveError.notReadBack }
+            } catch {
+                try? FileManager.default.removeItem(at: new)
+                throw error
+            }
         }
     }
 
@@ -449,17 +447,5 @@ public enum ExperimentFile {
     /// saves happen, never during one.
     public static func removeStaged(beside url: URL) {
         try? FileManager.default.removeItem(at: stagedURL(for: url))
-    }
-
-    static func keepCopy(_ bytes: Data, of url: URL) throws {
-        for number in 1...maxDamagedCopies {
-            let copy = damagedCopyURL(for: url, number: number)
-            guard FileManager.default.fileExists(atPath: copy.path) else {
-                try bytes.write(to: copy, options: .atomic)
-                return
-            }
-            if (try? Data(contentsOf: copy)) == bytes { return }
-        }
-        throw SaveError.noRoomForCopy
     }
 }

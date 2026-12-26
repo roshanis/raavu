@@ -211,7 +211,7 @@ public enum DayTagFile {
         /// What was read was `.unreadable`: that file may still be good, so it is not written over.
         case unreadableAtLoad
         /// A damaged file's bytes had to be kept, and every copy name up to `maxDamagedCopies` holds other
-        /// bytes: nothing is written.
+        /// bytes: nothing is written. The check-ins' and experiments' files throw it too.
         case noRoomForCopy
     }
 
@@ -234,7 +234,7 @@ public enum DayTagFile {
             var ids: [String] = []
             for case let id as String in list where !id.isEmpty && !ids.contains(id) { ids.append(id) }
             if !ids.isEmpty { days[day] = ids }
-            if !list.allSatisfy({ $0 is String }) { skipped += 1 }
+            if !list.allSatisfy({ ($0 as? String)?.isEmpty == false }) { skipped += 1 }
         }
         return (DayTagLog(days: days), skipped)
     }
@@ -265,28 +265,41 @@ public enum DayTagFile {
 
     /// Writes `log` to `url` in one step. `was` is what `read` gave for that file. Throws
     /// `SaveError.unreadableAtLoad`, before touching anything, when it was `.unreadable`. After `.damaged` or `.partly` it
-    /// first keeps the bytes read (`keepCopy`); when that fails it throws and writes nothing. Any other
+    /// first keeps the bytes read (`keeping`); when that fails it throws and writes nothing. Any other
     /// failure to write throws.
     public static func save(_ log: DayTagLog, to url: URL, was: Contents) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if let old = was.toKeep { try keepCopy(old, of: url) }
-        try encode(log).write(to: url, options: .atomic)
+        try keeping(was.toKeep, of: url) { try encode(log).write(to: url, options: .atomic) }
     }
 
-    /// Keeps `bytes` in a copy of `url`: nothing to do when a copy already holds them, otherwise the first
-    /// copy name not yet used (`damagedCopyURL(for:number:)`), so an earlier copy is never written over. A
-    /// copy that cannot be read counts as holding other bytes. Throws `SaveError.noRoomForCopy` when no name
-    /// up to `maxDamagedCopies` is free, and any failure to write the copy.
-    static func keepCopy(_ bytes: Data, of url: URL) throws {
+    /// Runs `write`, which puts a new file at `url`, once `old`, the bytes of the damaged one there, are in a copy. When
+    /// `write` fails and the damaged file is still there, that copy goes again: the next try makes it anew.
+    static func keeping(_ old: Data?, of url: URL, write: () throws -> Void) throws {
+        let copy = try old.flatMap { try keepCopy($0, of: url) }
+        do { try write() } catch {
+            if let copy, (try? Data(contentsOf: url)) == old { try? FileManager.default.removeItem(at: copy) }
+            throw error
+        }
+    }
+
+    /// Keeps `bytes` in the first copy name of `url` not yet used (`damagedCopyURL(for:number:)`), so an earlier copy is
+    /// never written over, and returns it. Each time a file is damaged gets its own copy, also with bytes that an earlier
+    /// one holds, as `SavedEntries.damage` counts them. Nil when a copy holds them and no other is needed: the file has
+    /// been written since, or every name is taken. Throws `SaveError.noRoomForCopy` when every name up to
+    /// `maxDamagedCopies` holds other bytes (or can't be read), and any failure to write the copy.
+    private static func keepCopy(_ bytes: Data, of url: URL) throws -> URL? {
+        var held = false
         for number in 1...maxDamagedCopies {
             let copy = damagedCopyURL(for: url, number: number)
             guard FileManager.default.fileExists(atPath: copy.path) else {
+                if held, (try? Data(contentsOf: url)) != bytes { return nil }
                 try bytes.write(to: copy, options: .atomic)
-                return
+                return copy
             }
-            if (try? Data(contentsOf: copy)) == bytes { return }
+            if (try? Data(contentsOf: copy)) == bytes { held = true }
         }
-        throw SaveError.noRoomForCopy
+        guard held else { throw SaveError.noRoomForCopy }
+        return nil
     }
 }
 

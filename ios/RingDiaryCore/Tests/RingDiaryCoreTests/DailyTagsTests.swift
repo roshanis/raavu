@@ -141,12 +141,30 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy(2)), newer)
         XCTAssertEqual(DayTagFile.read(url), .log(log))
 
-        // Bytes a copy already holds are not copied again.
-        try broken.write(to: url)
-        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
+        // A file that was written since is not damaged any more: bytes a copy already holds are not copied again.
         try DayTagFile.save(log, to: url, was: fromNewer)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy(3).path))
+        // Damaged once more has a copy of its own, also with the same bytes. A save that fails leaves none behind.
+        try broken.write(to: url)
+        XCTAssertThrowsError(try DayTagFile.keeping(broken, of: url) {
+            XCTAssertEqual(try Data(contentsOf: copy(3)), broken)
+            throw ReadFailed()
+        })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy(3).path))
+        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
+        XCTAssertEqual(try Data(contentsOf: copy(3)), broken)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy(4).path))
         XCTAssertEqual(DayTagFile.read(url), .log(log))
+    }
+
+    /// A day that lost one of its ids is said, and so is one that lost its only one.
+    func testADayThatCantBeReadWholeIsSaid() throws {
+        let days = #"{"days":{"2026-11-18":["alcohol",2],"2026-11-19":[""],"2026-11-20":["travel","travel"]},"kind":"ring-diary-tags","schema":1}"#
+        let read = try XCTUnwrap(DayTagFile.parse(Data(days.utf8)))
+        XCTAssertEqual(read.log, DayTagLog(days: ["2026-11-18": ["alcohol"], "2026-11-20": ["travel"]]))
+        XCTAssertEqual(read.skipped, 2)
+        XCTAssertEqual(DayTagFile.Contents.partly(read.log, Data(days.utf8)).notice, TagComparison.someDamagedNotice)
+        XCTAssertNil(DayTagFile.Contents.log(read.log).notice)
     }
 
     /// With every copy name taken by other bytes, nothing is written: the damaged file stays as it was.
@@ -166,6 +184,10 @@ final class DailyTagsTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: url), broken)
         XCTAssertEqual(try Data(contentsOf: DayTagFile.damagedCopyURL(for: url)), Data("copy 1".utf8))
+        // One of them holds the same bytes: nothing would be lost.
+        try Data("copy 7".utf8).write(to: url)
+        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
+        XCTAssertEqual(DayTagFile.read(url), .log(log))
     }
 
     // MARK: which day, which nights

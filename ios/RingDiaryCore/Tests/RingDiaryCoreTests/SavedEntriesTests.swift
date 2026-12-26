@@ -156,20 +156,38 @@ final class SavedEntriesTests: XCTestCase {
                                          "Experiments: 1 new, 0 already here, 1 that this version of the app can't read"])
     }
 
+    /// The phone's own answers stay as they are, also next to one that can't be read (promise D7).
+    func test_D7_aBadAnswerHereLeavesTheOthersAsTheyAre() throws {
+        let mine = Data(#"{"days":{"2026-12-01":"great","2026-12-02":3,"2026-12-03":"okay"},"kind":"ring-diary-morning-checkins","schema":1}"#.utf8)
+        try mine.write(to: file(.checkIns))
+        let backup = ["morning-checkins.json": checkIns(["2026-12-01": .low, "2026-12-04": .good])]
+        XCTAssertEqual(SavedEntries.restore(backup, to: folder).map(\.outcome), [.added(AddedEntries(new: 1, kept: 1))])
+        XCTAssertEqual(MorningCheckInFile.read(file(.checkIns)),
+                       .log(MorningCheckInLog(days: ["2026-12-01": .great, "2026-12-03": .okay, "2026-12-04": .good])))
+        XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file(.checkIns))), mine)
+    }
+
     /// How often a file was found damaged only goes up when one is damaged again: not at the tap that follows.
     func testDamageIsCountedOnce() throws {
         XCTAssertEqual(SavedEntries.damage(in: folder), 0)
         try tags(["2026-12-01": ["alcohol"]]).write(to: file(.tags))
         XCTAssertEqual(SavedEntries.damage(in: folder), 0)
-        for (n, broken) in ["{broken", #"{"days":{"2026-12-01":3},"kind":"ring-diary-tags","schema":1}"#].enumerated() {
+        // The third is the first again, the fourth a day that has lost its only tag.
+        for (n, broken) in ["{broken", #"{"days":{"2026-12-01":3},"kind":"ring-diary-tags","schema":1}"#, "{broken",
+                            #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#].enumerated() {
             try Data(broken.utf8).write(to: file(.tags))
             XCTAssertEqual(SavedEntries.damage(in: folder), n + 1)
             try DayTagFile.save(DayTagLog(days: ["2026-12-05": ["travel"]]), to: file(.tags), was: DayTagFile.read(file(.tags)))
             XCTAssertEqual(SavedEntries.damage(in: folder), n + 1)
         }
-        try Data("{".utf8).write(to: file(.checkIns))
-        try Data("{".utf8).write(to: file(.experiments))
-        XCTAssertEqual(SavedEntries.damage(in: folder), 4)
+        for n in 0..<2 {
+            try Data("{".utf8).write(to: file(.checkIns))
+            try Data("{".utf8).write(to: file(.experiments))
+            XCTAssertEqual(SavedEntries.damage(in: folder), 6 + 2 * n)
+            try MorningCheckInFile.save(MorningCheckInLog(), to: file(.checkIns), was: MorningCheckInFile.read(file(.checkIns)))
+            try ExperimentFile.save(ExperimentLog(), to: file(.experiments), was: ExperimentFile.read(file(.experiments)))
+            XCTAssertEqual(SavedEntries.damage(in: folder), 6 + 2 * n)
+        }
     }
 
     func testASaveThatFailsIsSaid() throws {

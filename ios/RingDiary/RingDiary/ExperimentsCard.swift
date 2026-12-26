@@ -253,7 +253,7 @@ struct PersonalExperimentsCard: View {
                 }
                 .pickerStyle(.segmented)
                 caption(chosenMode == .habit
-                        ? "Keep it every day, against as many days before you start. Today asks each evening."
+                        ? "Keep it every day, against the \(chosenDays) days before you start. Today asks each evening."
                         : "Some days with it and some without. Tag your days on Today for:")
                 Picker("Length", selection: $chosenDays) {
                     Text("14 days").tag(14)
@@ -408,6 +408,7 @@ struct ExperimentAnswerRows: View {
     private func name(_ step: ExperimentStep) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(step.name)
+                .accessibilityLabel(step.begins ? "\(step.name), where the change begins" : step.name)
                 .font(DashFont.body.weight(step.begins ? .semibold : .regular))
                 .foregroundStyle(Ink.primary)
             if let detail = step.detail {
