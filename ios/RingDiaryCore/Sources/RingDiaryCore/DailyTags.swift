@@ -122,23 +122,24 @@ public struct DayTagLog: Equatable, Sendable {
         tapped(ids, on: day)
     }
 
-    /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list. Ids this
-    /// build does not know are kept either way.
+    /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list, and what was said about
+    /// them. Off, a "No" that was said beside it stays. Ids this build does not know are kept either way.
     public mutating func toggleNothing(on day: String) {
         let unknown = unknownIDs(on: day)
-        tapped(isNothing(on: day) ? unknown : unknown + [Self.nothing], on: day)
+        let said = TagKind.allCases.compactMap { Self.answerID(.no, for: $0) }.filter { days[day]?.contains($0) == true }
+        tapped(unknown + (isNothing(on: day) ? said : [Self.nothing]), on: day)
     }
 
     /// Adds the days of `other` that have nothing here, and changes no day that has.
     public mutating func add(_ other: DayTagLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
 
-    /// What a tap leaves of a day. The four tags new in 0.7.1 were on the card too, and the day says so (`offers`).
+    /// What a tap on the card's tags leaves of a day. The four new in 0.7.1 were there too, and the day says so (`offers`).
     mutating func tapped(_ ids: [String], on day: String) {
         let own = ids.filter { $0 != Self.newTagsShown }
         setIDs(own.isEmpty ? [] : own + [Self.newTagsShown], on: day)
     }
 
-    /// The day as given, without that mark: for Undo.
+    /// The day as given, without adding that mark: for Undo, and for an answer about one tag.
     mutating func setIDs(_ ids: [String], on day: String) {
         days[day] = ids.isEmpty ? nil : ids
     }

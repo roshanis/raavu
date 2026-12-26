@@ -122,7 +122,13 @@ extension DayTagLog {
         if ids.contains(tag.rawValue) {
             return .yes(tag.dial.ids.indices.last { Self.answerID(.yes($0), for: tag).map(ids.contains) == true })
         }
-        return Self.answerID(.no, for: tag).map(ids.contains) == true || (isNothing(on: day) && offers(tag, on: day)) ? .no : nil
+        return Self.answerID(.no, for: tag).map(ids.contains) == true || nothingCovers(tag, on: day) ? .no : nil
+    }
+
+    /// Whether "Nothing to tag" is on for `day` and says that `tag` did not happen: one that 0.7.0 saved doesn't for the
+    /// tags it didn't offer.
+    private func nothingCovers(_ tag: TagKind, on day: String) -> Bool {
+        isNothing(on: day) && (!ExperimentFile.newTags.contains(tag) || days[day]?.contains(Self.newTagsShown) == true)
     }
 
     /// Whether `day` counts in an experiment on `tag`: the question about it was answered, or the day has an entry that can
@@ -131,8 +137,8 @@ extension DayTagLog {
         answer(for: tag, on: day) != nil || (hasEntry(day) && offers(tag, on: day))
     }
 
-    /// The id that a tap adds to its day since 0.7.1, which has four more tags. It stays with the day in a backup, and 0.7.0
-    /// keeps it as one it doesn't know.
+    /// The id that a tap on the card's tags adds to its day since 0.7.1, which has four more. An answer about one tag adds it
+    /// only to a day with nothing in it. It stays with the day in a backup, and 0.7.0 keeps it as one it doesn't know.
     static let newTagsShown = "new_tags_shown"
 
     /// Whether the entry of `day` can say that `tag` did not happen. 0.7.0 didn't offer the four newest tags, so an entry it
@@ -146,26 +152,23 @@ extension DayTagLog {
     func offering(_ tag: TagKind) -> DayTagLog { DayTagLog(days: days.filter { offers(tag, on: $0.key) }) }
 
     /// Picks an answer for `tag`. An amount puts the tag on, and tapping it again leaves a plain yes. "No" takes the tag
-    /// off, and tapping it again leaves the question open.
+    /// off, and tapping it again leaves the question open. It is about this tag alone, so a day that 0.7.0 saved says no more
+    /// about the other new ones than before.
     public mutating func pick(_ answer: TagAnswer, for tag: TagKind, on day: String) {
-        let now = self.answer(for: tag, on: day)
-        if answer == .no, isNothing(on: day) {
-            // "Nothing to tag" says so already, or does once the day was tapped with this tag on the card.
-            if now == nil { tapped(days[day] ?? [], on: day) }
-            return
-        }
-        var ids = (days[day] ?? []).filter { $0 != Self.nothing && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
+        // "Nothing to tag" says so already.
+        if answer == .no, nothingCovers(tag, on: day) { return }
+        let was = days[day] ?? [], now = self.answer(for: tag, on: day)
+        var ids = was.filter { ($0 != Self.nothing || answer == .no) && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
         if case .yes = answer { ids.append(tag.rawValue) }
         if now != answer, let id = Self.answerID(answer, for: tag) { ids.append(id) }
-        tapped(ids, on: day)
+        if was.isEmpty || was.contains(Self.newTagsShown) { tapped(ids, on: day) } else { setIDs(ids, on: day) }
     }
 
     /// The amounts said for `day`, for the file of all days: "Alcohol: 3 or more", "Late meal: No".
     public func amounts(on day: String) -> [String] {
-        guard !isNothing(on: day) else { return [] }
-        return TagKind.allCases.compactMap { tag in
+        TagKind.allCases.compactMap { tag in
             switch answer(for: tag, on: day) {
-            case .no: return "\(tag.label): No"
+            case .no: return nothingCovers(tag, on: day) ? nil : "\(tag.label): No"
             case .yes(let step): return step.map { "\(tag.label): \(tag.dial.labels[$0])" }
             case nil: return nil
             }

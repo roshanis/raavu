@@ -340,7 +340,7 @@ final class ExperimentResultsTests: XCTestCase {
                 XCTAssertNil(log.answer(for: tag, on: day(0)))
                 log.pick(.no, for: tag, on: day(0))
                 XCTAssertEqual(DayTagFile.decode(DayTagFile.encode(log))?.answer(for: tag, on: day(0)), .no)
-                XCTAssertTrue(log.taps[day(0)]?.first == old, "the entry stays")
+                XCTAssertEqual(log.days[day(0)], [old, tag.rawValue + ":no"], "the entry stays, and says nothing about the other three")
                 XCTAssertEqual([out().habitNights, out().otherNights], [4, 4])
             }
         }

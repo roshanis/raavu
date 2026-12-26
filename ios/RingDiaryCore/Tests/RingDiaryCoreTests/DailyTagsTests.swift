@@ -440,6 +440,53 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual([row.taggedNights, row.otherNights, row.tagged, row.other], [7, 14, 480, 420])
     }
 
+    /// An answer in one experiment's row on a day that 0.7.0 saved says nothing about the new tags it doesn't name.
+    func testAnAnswerAboutOneTagSaysNothingAboutTheOthers() {
+        for tag in ExperimentFile.newTags {
+            for old in [["workout"], ["nothing"]] {
+                typealias Day = (ids: [String], inBed: Int?, rhr: Double?)
+                let first: Day = (ids: old, inBed: 420, rhr: 55)
+                let without: Day = (ids: [DayTagLog.nothing, DayTagLog.newTagsShown], inBed: 420, rhr: 55)
+                let with: Day = (ids: [tag.rawValue, DayTagLog.newTagsShown], inBed: 480, rhr: 55)
+                var d = diary([first] + Array(repeating: without, count: 13) + Array(repeating: with, count: 7))
+                let saved = d.0, day = saved.days.keys.min()!
+                func others() -> [Int] { [rows(d).count, TagComparison.progress(log: d.0.offering(tag), nights: d.1, today: d.2, lastNightIn: true).days] }
+                XCTAssertEqual(others(), [0, 20])
+                for (answer, ids) in [(TagAnswer.no, ["alcohol:no"]), (.yes(1), ["alcohol", "alcohol:2"])] where old == ["workout"] {
+                    d.0.pick(answer, for: .alcohol, on: day)
+                    XCTAssertEqual(d.0.days[day], old + ids)
+                    XCTAssertEqual(others(), [0, 20])
+                    XCTAssertNil(d.0.answer(for: tag, on: day))
+                }
+                d.0.pick(.no, for: .alcohol, on: day)
+                d.0.pick(.no, for: .alcohol, on: day)
+                XCTAssertEqual(d.0, saved, "taken back")
+                // "No" for one of the new ones is about that one, through a save, and stays when another tag is tapped on and off.
+                for other in ExperimentFile.newTags where other != tag {
+                    var log = saved
+                    log.pick(.no, for: other, on: day)
+                    XCTAssertEqual(log.days[day], old + [other.rawValue + ":no"])
+                    log = DayTagFile.decode(DayTagFile.encode(log)) ?? DayTagLog()
+                    XCTAssertEqual(ExperimentFile.newTags.filter { log.counts(for: $0, on: day) }, [other])
+                    XCTAssertEqual(log.amounts(on: day), ["\(other.label): No"])
+                    var tapped = log
+                    tapped.toggle(tag, on: day)
+                    tapped.toggle(tag, on: day)
+                    XCTAssertEqual(tapped.answer(for: other, on: day), .no)
+                    XCTAssertNil(tapped.answer(for: tag, on: day))
+                    if old == ["nothing"] {
+                        tapped = log
+                        tapped.toggleNothing(on: day)
+                        XCTAssertEqual(tapped.answer(for: other, on: day), .no)
+                        XCTAssertNil(tapped.answer(for: tag, on: day))
+                    }
+                    log.pick(.no, for: other, on: day)
+                    XCTAssertEqual(log, saved, "taken back")
+                }
+            }
+        }
+    }
+
     /// Every tap leaves with its day that the four tags new in 0.7.1 were there to tap. It is no tag, and no entry.
     func testATapSaysWhichTagsWereOnTheCard() {
         let old = DayTagLog(days: ["2026-12-01": ["travel"], "2026-12-02": ["nothing"], "2026-12-03": ["alcohol:no"]])
@@ -455,17 +502,19 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(log.offering(.eveningWalk).days.keys.sorted(), ["2026-12-01"])
         XCTAssertEqual(log.names(on: "2026-12-01"), ["Workout", "Travel"])
         XCTAssertEqual(log.unknownIDs(on: "2026-12-01"), [])
-        // "No" under an old "Nothing to tag" leaves that and answers. A second one changes nothing.
-        log.pick(.no, for: .eveningWalk, on: "2026-12-02")
-        XCTAssertEqual(log.days["2026-12-02"], ["nothing", "new_tags_shown"])
-        XCTAssertEqual(log.answer(for: .eveningWalk, on: "2026-12-02"), .no)
+        // Once "Nothing to tag" was tapped with them on the card, it answers for all.
+        log.toggleNothing(on: "2026-12-01")
+        XCTAssertEqual(log.days["2026-12-01"], ["nothing", "new_tags_shown"])
         let answered = log
-        log.pick(.no, for: .eveningWalk, on: "2026-12-02")
+        log.pick(.no, for: .eveningWalk, on: "2026-12-01")
         XCTAssertEqual(log, answered)
         // An answer alone is no entry, with or without it.
         log.pick(.no, for: .eveningWalk, on: "2026-12-03")
-        XCTAssertEqual(log.days["2026-12-03"], ["alcohol:no", "evening_walk:no", "new_tags_shown"])
+        XCTAssertEqual(log.days["2026-12-03"], ["alcohol:no", "evening_walk:no"])
         XCTAssertFalse(log.hasEntry("2026-12-03"))
+        log.pick(.no, for: .eveningWalk, on: "2026-12-04")
+        XCTAssertEqual(log.days["2026-12-04"], ["evening_walk:no", "new_tags_shown"])
+        XCTAssertFalse(log.hasEntry("2026-12-04"))
         XCTAssertEqual(DayTagFile.decode(DayTagFile.encode(log)), log)
     }
 

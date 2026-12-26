@@ -151,31 +151,48 @@ final class TagAmountsTests: XCTestCase {
             """)
     }
 
-    /// Any order of taps: a day never says two things about a tag, ids of another version stay, and the file gives back
-    /// what was saved.
+    /// Any order of taps on a day, also one that 0.7.0 saved: it never says two things about a tag, ids of another version
+    /// stay, an answer about one tag changes nothing for another, and the file gives back what was saved.
     func testRandomTapsKeepTheDayInOrder() throws {
         var state: UInt64 = 20_261_225
         func next(_ n: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((state >> 33) % UInt64(n))
         }
-        var log = DayTagLog(days: [day: ["gym"]])
-        for step in 0..<3_000 {
-            let tag = TagKind.allCases[next(3)]
+        let tags: [TagKind] = [.lateMeal, .alcohol, .eveningWalk, .readingBeforeBed]
+        let starts = [["gym"], ["nothing"], ["late_meal"], ["gym", "nothing"], []]
+        var log = DayTagLog(), start: [String] = []
+        for step in 0..<6_000 {
+            if step % 12 == 0 {
+                start = starts[next(starts.count)]
+                log = DayTagLog(days: [day: start])
+            }
+            let tag = tags[next(tags.count)], was = log, before = log.days[day] ?? []
+            let others = TagKind.allCases.filter { $0 != tag }
             switch next(5) {
             case 0: log.toggle(tag, on: day)
             case 1: log.toggleNothing(on: day)
-            case 2: log.pick(.no, for: tag, on: day)
-            default: log.pick(.yes(next(3)), for: tag, on: day)
+            case 2:
+                log.pick(.no, for: tag, on: day)
+                XCTAssertEqual(others.map { log.answer(for: $0, on: day) }, others.map { was.answer(for: $0, on: day) }, "step \(step)")
+            default:
+                log.pick(.yes(next(3)), for: tag, on: day)
+                XCTAssertTrue(before.isEmpty || others.allSatisfy { log.offers($0, on: day) == was.offers($0, on: day) }, "step \(step)")
             }
             let ids = log.days[day] ?? []
             XCTAssertEqual(Set(ids).count, ids.count, "step \(step)")
-            XCTAssertTrue(ids.contains("gym"), "step \(step)")
+            XCTAssertEqual(ids.contains("gym"), start.contains("gym"), "step \(step)")
             for t in TagKind.allCases {
                 let said = ids.filter { DayTagLog.answerIDs(for: t).contains($0) }
                 XCTAssertLessThanOrEqual(said.count, 1, "step \(step)")
                 if let one = said.first { XCTAssertEqual(one.hasSuffix(":no"), !ids.contains(t.rawValue), "step \(step)") }
-                if ids.contains("nothing") { XCTAssertTrue(said.isEmpty && !ids.contains(t.rawValue), "step \(step)") }
+                if ids.contains("nothing") {
+                    // Beside one that 0.7.0 saved, a "No" for a tag that 0.7.0 didn't offer.
+                    let own = ExperimentFile.newTags.contains(t) && !ids.contains(DayTagLog.newTagsShown)
+                    XCTAssertTrue((said.isEmpty || own) && !ids.contains(t.rawValue), "step \(step)")
+                }
+                // Only the row's own two answers take a "No" back, and "Nothing to tag", which then says it.
+                if t != tag, before.contains(t.rawValue + ":no") { XCTAssertEqual(log.answer(for: t, on: day), .no, "step \(step)") }
             }
             XCTAssertEqual(try saved(log), log)
         }
