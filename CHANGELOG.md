@@ -4,6 +4,19 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+The first part of 0.7.5, the fitness release.
+
+### Added
+
+- **A small sparkle on a day with many steps.** From 120% of the day's step target up, the Activity card shows a sparkle and "Well past the day's target" under the bar, today and on earlier days. Nothing counts these days, nothing is sent, and it appears without any movement when a sync brings the steps for it. It stays away on a day when Raavu suggests taking it easy, and promise S12's test now checks that too ([#168](https://github.com/roshanis/raavu/issues/168)).
+
+### Fixed
+
+- **Sleep's "above usual".** In the third week Raavu starts to score a night's timing against your own usual hours in place of fixed ones. For someone who sleeps far outside the fixed hours, the same night then scored about 10 points more, and Today said "10 above usual" although nothing had changed. Sleep is now compared only with nights that were scored alike, as Readiness has been since 0.7.0, and the line is left out until there are 7 of them. A difference that doesn't also show with one way of scoring for all of those nights reads "about usual", so for a few weeks a real difference of a few points can read that way too. Last week no longer calls Sleep higher or lower when that comes only from the change. Promise S13 names Sleep now. No score changes ([#234](https://github.com/roshanis/raavu/issues/234)).
+- **The same the other way round, for Sleep and Readiness.** When your own hours or your own temperature swing stop being used, because readings are missing or your sleep times vary too much, a score can drop by itself. That is no longer called "below your usual", and "Why this score?" counts every day that used your own. Readiness too now says "about your usual" when a difference of a point or two comes only from such a change, and such a change alone is never "Your highest Readiness in 4 weeks".
+- **"Before you go to bed" with "Same order all day" on.** That order has no Tonight card, so nothing opened the page. The Last night card opens it there, under "Tonight's bedtime".
+- **`tools/unpair_ring.py` and a new R09.** The tool didn't know the name "COLMI Ring 2" and said that the Mac held no ring. As every new R09 has that name, it never tells the pinned ring from another one: only the Mac's own number for the ring does. Without that number it refuses to choose between two rings whose names end the same ([#213](https://github.com/roshanis/raavu/issues/213)).
+
 ## 0.7.0 - 2026-12-25
 
 The eleventh tagged release: fixes, less code, guides that match the code, and new parts for sleep, Ask Raavu and your own data. New: your nights as a tree ring, corrected sleep times, "Before you go to bed", App lock, a dream diary, four more questions in Ask Raavu, and one file with all your days. Raavu now checks whether a difference in tags or Readiness still holds between days that are alike, so some lines that claimed a difference no longer do. With a passcode set on the iPhone, Raavu now checks that it's you before sharing or restoring ring data, also with App lock off. The code for AI-worded notes, the ring gesture test page and the Ring tab's battery chart are gone. No new request is sent to the ring. What changed around the ring's sync was tested in simulated syncs only.

@@ -35,9 +35,9 @@ public struct UsualComparison: Equatable, Sendable {
         couldBeTheYardstick ? .atUsual : Self.standing(delta: delta)
     }
 
-    private static func standing(delta: Int) -> Standing {
-        if delta > nearPoints { return .above }
-        if delta < -nearPoints { return .below }
+    private static func standing(delta: Int, within points: Int = nearPoints) -> Standing {
+        if delta > points { return .above }
+        if delta < -points { return .below }
         return .atUsual
     }
 
@@ -76,7 +76,7 @@ public struct UsualComparison: Equatable, Sendable {
 
     /// The comparison for `day`, from days strictly before it and no older than `windowDays` days. Nil when
     /// the day has no score, the date can't be read, or fewer than `minimumDays` earlier days have a score. With
-    /// `basis` (Readiness) only the days that were scored alike make the usual (`ScoreBasis.fits`, `Unlike`).
+    /// `basis` (Readiness, Sleep) only the days that were scored alike make the usual (`ScoreBasis.isLike`, `Unlike`).
     public static func compute(day: String, score: Int?, basis: ScoreBasis? = nil,
                                points: [TrendScorePoint]) -> UsualComparison? {
         guard let score, let earlier = scoredDays(before: day, points: points) else { return nil }
@@ -89,7 +89,7 @@ public struct UsualComparison: Equatable, Sendable {
         guard same.count >= minimumDays else { return nil }
         let usual = median(same.compactMap(\.score))
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
-        if let basis, out.standing != .atUsual {
+        if let basis, out.delta != 0 {
             out.couldBeTheYardstick = out.uncertain(basis, same)
         }
         if let basis, same.count < earlier.count {
@@ -99,34 +99,33 @@ public struct UsualComparison: Equatable, Sendable {
         return out
     }
 
-    /// Check both sides under each earlier method. Changing only today's score can hide a real
-    /// difference or create one when the middle of the earlier scores moves. Never drop a day
-    /// to make this check. If a method isn't available for every day, keep the displayed middle.
+    /// Whether the difference can come from the yardsticks alone. It can't when it also shows with one way of scoring for
+    /// today and all these days: with a tint it has to keep the tint, and at 1 or 2 points to stay above or below.
     private func uncertain(_ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
-        let groups = Dictionary(grouping: same) { day in
-            day.basis.map { basis.own.intersection($0.own) } ?? basis.own
+        let near = abs(delta) > Self.nearPoints ? Self.nearPoints : 0
+        return !Self.holdsWithOneWay(score: usual + delta, basis, same, above: delta > 0) { score, earlier in
+            Self.standing(delta: score - Self.median(earlier), within: near) == Self.standing(delta: delta, within: near)
         }
-        let changed = groups.keys.contains { method in
-            guard method != basis.own, let score = basis.scoreWithOnly[method] else { return false }
-            let scores = same.compactMap { day in
-                day.basis?.own == method ? day.score : day.basis?.scoreWithOnly[method]
-            }
-            let middle = scores.count == same.count ? Self.median(scores) : usual
-            return Self.standing(delta: score - middle) != standing
-        }
-        guard changed else { return false }
+    }
 
-        // Keep the number if every group independently shows the same direction.
-        return !groups.allSatisfy { method, days in
-            guard days.count >= Self.minimumDays, let score = basis.scoreWithOnly[method] else { return false }
-            return Self.standing(delta: score - Self.median(days.compactMap(\.score))) == standing
+    /// Whether `test` holds for the day's score and the earlier ones when one way of scoring is used for all of them. A day
+    /// from before that way was known counts with the score that speaks most against it, of all it could have had: the
+    /// highest when the day shown is to be `above`, else the lowest. So what holds would hold whatever that day had scored.
+    static func holdsWithOneWay(score: Int, _ basis: ScoreBasis, _ earlier: [TrendScorePoint], above: Bool,
+                                _ test: (Int, [Int]) -> Bool) -> Bool {
+        basis.scoreWithOnly.merging([basis.own: score]) { $1 }.contains { way, score in
+            test(score, earlier.map { day in
+                if let known = day.basis?.own == way ? day.score : day.basis?.scoreWithOnly[way] { return known }
+                let could = day.basis?.couldBe[way] ?? 0...100
+                return above ? could.upperBound : could.lowerBound
+            })
         }
     }
 
     /// The days of `earlier` that were scored alike; all of them when the basis is not known.
     static func like(_ basis: ScoreBasis?, _ earlier: [TrendScorePoint], within points: Int = nearPoints) -> [TrendScorePoint] {
         guard let basis else { return earlier }
-        return earlier.filter { $0.basis.map { basis.fits($0, within: points) } ?? false }
+        return earlier.filter { $0.basis.map { basis.isLike($0, within: points) } ?? false }
     }
 
     /// The scored days of `day`'s window, nil when the date can't be read.
@@ -160,7 +159,7 @@ public struct UsualComparison: Equatable, Sendable {
 
         // Which days are like this one depends on this score, so the count can go down too: it isn't called learning.
         let line: String
-        if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.fits(last) {
+        if let last = earlier.max(by: { $0.iso < $1.iso })?.basis, !basis.isLike(last) {
             line = last.names == basis.names
                 ? "Scored in another way than before, so not compared" : "Different readings counted this time, so not compared"
         } else {
@@ -183,12 +182,22 @@ public struct UsualComparison: Equatable, Sendable {
             let against = ScoreBasis.isRange(now) ? "usual range" : "last 14 days"
             found.append((otherWay, "\(label) is scored against your \(against) now. It was scored another way"))
         }
-        for own in basis.ownThatMatter.sorted() {
+        // Named only when it can have set a day apart, here and below.
+        for own in basis.ownThatMatter.sorted() where others.contains(where: { !$0.own.contains(own) && !basis.ownFits($0) }) {
             let (part, text) = own == "sleep_hours"
                 ? ("sleep", "Previous night's times are scored against your own usual hours now. They were scored against fixed hours")
                 : ("temperature", "Skin temperature is scored against your own usual swing now. It was scored against a fixed one")
             // Only days on which the reading counted were scored against anything.
             found.append((others.filter { $0.part(part) != nil && !$0.own.contains(own) }.count, text))
+        }
+        // The other way round: a yardstick this day lacks, because readings are missing or the sleep times vary too much.
+        for (own, part, text) in [
+            ("sleep_hours", "sleep", "Previous night's times are scored against fixed hours now. They were scored against your own usual hours"),
+            ("temperature", "temperature", "Skin temperature is scored against a fixed swing now. It was scored against your own usual one"),
+        ] where !basis.own.contains(own) && basis.part(part) != nil
+            && others.contains(where: { $0.ownThatMatter.contains(own) && !$0.ownFits(basis) }) {
+            // It counts every day that used it, also those it moved by a point or two.
+            found.append((others.filter { $0.part(part) != nil && $0.own.contains(own) }.count, text))
         }
         return found.filter { $0.days > 0 }.sorted { $0.days > $1.days }
             .map { "\($0.text) on \($0.days) of your last \(earlier.count) scored days." }

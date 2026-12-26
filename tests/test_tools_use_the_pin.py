@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import ring_pin
-from ring_pin import RingNotPinned, pick_unpair_target, tool_target
+from ring_pin import RingNotPinned, looks_like_ring, pick_unpair_target, tool_target
 
 HERE = Path(__file__).resolve().parent.parent
 # Made up, and built in pieces so the privacy check never mistakes them for a real ring's.
@@ -112,6 +112,16 @@ PEERS = [(A, NAME_A, "11111111-2222-3333-4444-555555555555"),
          (B, NAME_B, "66666666-7777-8888-9999-000000000000")]
 
 
+def test_unpair_knows_a_rings_name():
+    """A new R09 calls itself "COLMI Ring 2" and was "No ring is held by this Mac" (issue 213)."""
+    for name in (NAME_A, "R10" + "_EE01", "COLMI Ring 2", "COLMI RING 2", "Colmi Ring", "COLMI " + NAME_A):
+        assert looks_like_ring(name), name
+    for name in (None, "", "Magic Mouse", "Ring Doorbell", "COLMI P28", "COLMI Ringtone", "MX Keys R09"):
+        assert not looks_like_ring(name), name
+    tool = (HERE / "tools" / "unpair_ring.py").read_text()
+    assert tool.count("looks_like_ring(") == 2 and 'startswith(("R0"' not in tool
+
+
 def test_unpair_takes_the_pinned_ring_by_this_macs_identifier():
     pin = {**PIN, "mac_peripheral_id": "66666666-7777-8888-9999-000000000000"}
     assert pick_unpair_target(PEERS, pin)[0] is B
@@ -119,6 +129,29 @@ def test_unpair_takes_the_pinned_ring_by_this_macs_identifier():
 
 def test_unpair_takes_the_pinned_ring_by_its_name_end():
     assert pick_unpair_target(PEERS, PIN)[0] is A
+
+
+def test_unpair_never_takes_a_ring_by_the_name_every_new_one_has():
+    """Codex on PR 245: with "ng 2" typed for "COLMI Ring 2" and only another person's R09 held, that one was taken."""
+    other = [(B, "COLMI Ring 2", "66666666-7777-8888-9999-000000000000")]
+    both = [(A, "COLMI Ring 2", "11111111-2222-3333-4444-555555555555"), *other]
+    for name_end in ("ng 2", "NG 2", ""):
+        for held in (other, both):
+            ring, why = pick_unpair_target(held, {**PIN, "name_end": name_end})
+            assert ring is None and "can't tell" in why
+    known = {**PIN, "name_end": "ng 2", "mac_peripheral_id": both[0][2]}
+    assert pick_unpair_target(both, known)[0] is A
+    assert pick_unpair_target(other, known)[0] is None
+    assert pick_unpair_target(other, None)[0] is B  # no pin: the one ring this Mac holds
+    # A second ring whose name ends the same, with the brand in front: only the Mac's number can tell them apart.
+    branded = [(B, "COLMI " + NAME_A, PEERS[1][2])]
+    assert pick_unpair_target(branded, PIN)[0] is None
+    assert pick_unpair_target(branded, {**PIN, "mac_peripheral_id": PEERS[1][2]})[0] is B
+    # Held together with one named "R09_XXXX", either could be the pinned one, so neither is taken.
+    twice = [(A, NAME_A, PEERS[0][2]), *branded]
+    for held in (twice, twice[::-1]):
+        ring, why = pick_unpair_target(held, PIN)
+        assert ring is None and "refusing to guess" in why
 
 
 def test_unpair_leaves_everything_when_the_pinned_ring_is_not_held():

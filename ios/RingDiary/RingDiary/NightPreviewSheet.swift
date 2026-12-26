@@ -1,6 +1,23 @@
 import RingDiaryCore
 import SwiftUI
 
+/// Opens "Before you go to bed": on the evening's Tonight card and, with "Same order all day" on, which has no such card,
+/// under "Tonight's bedtime" on the Last night card.
+struct NightPreviewButton: View {
+    /// The day the evening belongs to, also after midnight.
+    let evening: String
+    let bedMinute: Int
+    @State private var isOpen = false
+
+    var body: some View {
+        Button(NightPreviewWording.open) { isOpen = true }
+            .font(DashFont.caption.weight(.semibold))
+            .multilineTextAlignment(.leading)
+            .frame(minHeight: 44, alignment: .leading)
+            .sheet(isPresented: $isOpen) { NightPreviewSheet(evening: evening, bedMinute: bedMinute) }
+    }
+}
+
 /// "Before you go to bed": pick a bedtime and see what the person's own Readiness was after nights that began around it
 /// (`NightPreview`). It looks back only.
 struct NightPreviewSheet: View {

@@ -147,6 +147,12 @@ final class PromiseDisplayTests: XCTestCase {
             XCTAssertNotEqual(DynamicDailyTarget.forDay(readiness: r, earlyWarning: true).tier, .push, "nudge, readiness \(r)")
         }
         XCTAssertEqual(DynamicDailyTarget.forDay(readiness: 95).tier, .push)
+        // Nor a sparkle for walking far past the target on such a day (issue 168).
+        for r in [40, 69, 70, 84, 85, 100] {
+            XCTAssertFalse(DynamicDailyTarget.forDay(readiness: r, flagged: true).isWellPast(steps: 30_000), "flagged \(r)")
+            XCTAssertFalse(DynamicDailyTarget.forDay(readiness: r, earlyWarning: true).isWellPast(steps: 30_000), "nudge \(r)")
+            XCTAssertEqual(DynamicDailyTarget.forDay(readiness: r).isWellPast(steps: 30_000), r >= 70, "\(r)")
+        }
     }
 
     func test_S13_comparedWithYouUsesOnlyYourOwn28DaysBefore() throws {
@@ -171,6 +177,49 @@ final class PromiseDisplayTests: XCTestCase {
         for (fixed, compared) in [(83, true), (82, false)] {
             let own = ScoreBasis(parts: all.parts, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 85, []: fixed])
             XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: own, points: readiness) != nil, compared)
+        }
+        // Sleep: a change from fixed hours to the person's own can give the same night 10 points more (issue 234).
+        func sleep(_ score: Int, fixed: Int? = nil) -> ScoreBasis {
+            fixed.map { ScoreBasis(parts: ["timing"], own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: score, []: $0]) }
+                ?? ScoreBasis(parts: ["timing"], scoreWithOnly: [[]: score])
+        }
+        let nights = week.map { TrendScorePoint(iso: $0.0, score: $0.1, basis: sleep($0.1 ?? 0)) }
+        for (fixed, line) in [(84, "Compared with you: 9 above your usual"), (75, nil)] {
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, basis: sleep(85, fixed: fixed), points: nights)?.line, line)
+        }
+        // The same night again and again, some with fixed hours and some with the person's own, is never above or below.
+        // Up to 2 points apart all 14 count; from 3 on only those scored like the day shown, and 6 of them are too few.
+        for change in -12...12 {
+            let kinds = [(90, sleep(90)), (90 + change, sleep(90 + change, fixed: 90))]
+            for first in 0...14 {
+                for firstKind in 0...1 {
+                    let points = (0..<14).map { i -> TrendScorePoint in
+                        let kind = kinds[i < first ? firstKind : 1 - firstKind]
+                        return TrendScorePoint(iso: "2026-11-\(16 + i)", score: kind.0, basis: kind.1)
+                    }
+                    for (score, basis) in kinds {
+                        let c = UsualComparison.compute(day: "2026-11-30", score: score, basis: basis, points: points)
+                        let count = abs(change) <= 2 ? 14 : points.filter { $0.basis?.own == basis.own }.count
+                        XCTAssertEqual(c?.days, count < 7 ? nil : count, "\(change), \(first)")
+                        guard let c else { continue }
+                        XCTAssertTrue(["about usual", "right at usual"].contains(c.shortLine), "\(change), \(first): \(c.shortLine)")
+                    }
+                }
+            }
+        }
+        // Codex, PR 245: 6 nights with fixed hours and 22 with the person's own. With either way for all 28 nights the day is
+        // right at the usual, though the scores as shown are 1 apart.
+        for (score, fixed, first, then) in [
+            (100, 99, [97, 99], [(98, 100), (100, 99)]), (99, 98, [100, 98], [(100, 97), (99, 98)]),
+        ] {
+            let nights = first.flatMap { Array(repeating: ($0, sleep($0)), count: 3) }
+                + then.flatMap { Array(repeating: ($0.0, sleep($0.0, fixed: $0.1)), count: 11) }
+            let points = nights.enumerated().map {
+                TrendScorePoint(iso: "2026-11-\(String(format: "%02d", 2 + $0.offset))", score: $0.element.0, basis: $0.element.1)
+            }
+            let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-30", score: score, basis: sleep(score, fixed: fixed), points: points))
+            XCTAssertEqual([c.days, abs(c.delta)], [28, 1])
+            XCTAssertEqual(c.shortLine, "about usual")
         }
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])

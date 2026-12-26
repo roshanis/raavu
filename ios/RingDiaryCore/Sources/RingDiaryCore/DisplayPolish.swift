@@ -156,25 +156,41 @@ public enum UnitFormatting {
     }
 }
 
-/// What a day's Readiness rests on, so that days are only compared when they were scored alike.
+/// What a day's Readiness or Sleep score rests on, so that days are only compared when they were scored alike.
 public struct ScoreBasis: Equatable, Sendable {
     /// The parts that counted, by name; `rangePart` for one scored against the normal range.
     public var parts: Set<String>
     /// The person's own yardsticks in use that day ("sleep_hours", "temperature"), in place of fixed ones.
     public var own: Set<String>
-    /// The day's score with only some of `own` in use, for each such set (`DailyScores.readinessWithOnly`).
+    /// The day's score with only some of `own` in use, for each such set (`DailyScores.readinessWithOnly`,
+    /// `sleepWithOnly`).
     public var scoreWithOnly: [Set<String>: Int]
+    /// The lowest and the highest score it could have with own yardsticks that weren't known that day
+    /// (`DailyScores.readinessCouldBe`, `sleepCouldBe`).
+    public var couldBe: [Set<String>: ClosedRange<Int>]
 
-    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:]) {
+    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:],
+                couldBe: [Set<String>: ClosedRange<Int>] = [:]) {
         self.parts = parts
         self.own = own
         self.scoreWithOnly = scoreWithOnly
+        self.couldBe = couldBe
     }
 
-    /// Whether an earlier day can stand next to this one: the same parts, and scored in that day's way this score would
-    /// be the same, give or take `points`. So nobody waits for a change of yardstick that did next to nothing.
-    public func fits(_ earlier: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
-        parts == earlier.parts && moved(from: own, to: own.intersection(earlier.own)) <= points
+    /// Whether this day can stand next to another: the same parts, and with only the yardsticks both days had this score
+    /// would be the same, give or take `points`. So nobody waits for a change of yardstick that did next to nothing.
+    func fits(_ other: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        parts == other.parts && ownFits(other, within: points)
+    }
+
+    /// Whether the yardsticks alone let this day stand next to another, whatever else counted.
+    func ownFits(_ other: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        moved(from: own, to: own.intersection(other.own)) <= points
+    }
+
+    /// Whether two days were scored alike: each of them can stand next to the other.
+    public func isLike(_ other: ScoreBasis, within points: Int = UsualComparison.nearPoints) -> Bool {
+        fits(other, within: points) && other.fits(self, within: points)
     }
 
     /// How many points this score moves from one set of own yardsticks to another.
@@ -213,7 +229,7 @@ public struct ScoreBasis: Equatable, Sendable {
 public struct TrendScorePoint: Equatable, Sendable {
     public let iso: String
     public let score: Int?
-    /// What the score rests on. Only Readiness gives it (`UsualComparison.unlike`).
+    /// What the score rests on. Readiness and Sleep give it (`UsualComparison.like`).
     public let basis: ScoreBasis?
 
     public init(iso: String, score: Int?, basis: ScoreBasis? = nil) {

@@ -5,7 +5,7 @@ Terminal.app; it changes your Mac's Bluetooth pairings:
     .venv/bin/python tools/unpair_ring.py            # dry run: shows what it would do
     .venv/bin/python tools/unpair_ring.py --unpair   # actually remove the ring's bond
 
-Only a peripheral that (a) is named R0x_/R1x_ AND (b) offers the Colmi UART
+Only a peripheral that (a) is named R0x_/R1x_ or COLMI Ring AND (b) offers the Colmi UART
 service is touched, and, when a ring is pinned on this Mac, only the pinned one
 (ring_pin.pick_unpair_target). Keyboards, mice, headphones and watches can't match both.
 Method: CoreBluetooth's pairing agent (private, undocumented API). Every call
@@ -14,6 +14,7 @@ the fallback is printed (Homebrew's blueutil, which you install yourself).
 """
 import argparse
 import asyncio
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "reference"))
 from bleak import BleakScanner  # noqa: E402
 from CoreBluetooth import CBUUID  # noqa: E402
-from ring_pin import RingNotPinned, load_pin, pick_unpair_target  # noqa: E402
+from ring_pin import RingNotPinned, load_pin, looks_like_ring, pick_unpair_target  # noqa: E402
 
 UART = "6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E"
 BLUEUTIL_FALLBACK = (
@@ -33,7 +34,7 @@ BLUEUTIL_FALLBACK = (
 
 def hid_entries() -> int:
     out = subprocess.run(["/usr/sbin/ioreg", "-r", "-c", "IOHIDDevice", "-l"], capture_output=True, text=True).stdout
-    return sum(1 for line in out.splitlines() if '"Product" = "R0' in line or '"Product" = "R1' in line)
+    return sum(looks_like_ring(name) for name in re.findall(r'"Product" = "([^"\n]*)"', out))
 
 
 async def main(do_unpair: bool) -> None:
@@ -42,7 +43,7 @@ async def main(do_unpair: bool) -> None:
     await asyncio.sleep(1)
     connected = mgr.retrieveConnectedPeripheralsWithServices_([CBUUID.UUIDWithString_(UART)]) or []
     peers = [(p, p.name(), p.identifier().UUIDString()) for p in connected
-             if (p.name() or "").startswith(("R0", "R1"))]
+             if looks_like_ring(p.name())]
     print(f"HID entries for the ring before: {hid_entries()}")
     try:
         pin = load_pin()

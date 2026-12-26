@@ -55,8 +55,28 @@ def test_a_listed_night_shows_the_evening_it_began():
 def test_after_midnight_the_page_looks_at_the_night_that_is_starting():
     """Opened at 00:30 it took the night after the coming one, so a Sunday's night counted as one before a weekday."""
     today = (ROOT / "ios/RingDiary/RingDiary/TodayView.swift").read_text()
-    card = today[today.index("case .lightsOut:"):]
-    card = " ".join(card[:card.index("case .battery:")].split())
+    evening = today[today.index("private func evening("):]
+    evening = " ".join(evening[:evening.index("\n    }\n")].split())
     assert "TagComparison.tagDay(page: page.iso, today: DashboardDates.wallDay(now) ?? today, minuteOfDay: minute, " \
-           "wakeMinute: ring.wakeMinute).day" in card
-    assert "TonightCard(line: line, wakeMinute: ring.wakeMinute, evening: evening)" in card
+           "wakeMinute: ring.wakeMinute).day" in evening
+    code = " ".join(today.split())
+    assert "TonightCard(line: line, wakeMinute: ring.wakeMinute, evening: evening(page, today: today, minute: minute, now: now))" in code
+
+
+def test_the_page_can_be_opened_with_the_same_order_all_day():
+    """The fixed order has no Tonight card, so with that switch on nothing opened the page."""
+    today = " ".join((ROOT / "ios/RingDiary/RingDiary/TodayView.swift").read_text().split())
+    assert "evening: isToday && sameOrderAllDay ? evening(page, today: today, minute: minute, now: now) : nil)" in today
+    cards = (ROOT / "ios/RingDiary/RingDiary/DashboardCards.swift").read_text()
+    assert "if let evening { NightPreviewButton(evening: evening, bedMinute: bedtime.minute) }" in cards
+    assert "NightPreviewButton(evening: evening, bedMinute: line.minute)" in \
+        (ROOT / "ios/RingDiary/RingDiary/MomentCards.swift").read_text()
+    # Its picture turns the switch on for that launch only, by the key the app reads.
+    assert 'public static let sameOrderKey = "display.same-order-all-day"' in \
+        (ROOT / "ios/RingDiaryCore/Sources/RingDiaryCore/TodayMoment.swift").read_text()
+    shots = (ROOT / "tools/ios_screenshots.sh").read_text()
+    assert 'DEMO_DB="$DATA/sample-late-night.db" shot "04d-same-order-night-$look" sleep-need ' \
+           '-display.same-order-all-day YES' in shots
+    # The line hides on an evening whose note says "earlier" unless last night began later, so that sample's night is late.
+    assert '--db "$DATA/sample-late-night.db" --night-end 07:42' in shots
+    assert '"$UDID" "$BUNDLE" "${@:3}" >/dev/null' in shots

@@ -25,6 +25,17 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert "if let target {\n                        PercentBar(" in card
 
 
+def test_the_sparkle_is_a_quiet_line_that_never_moves_in():
+    src = CARDS.read_text(encoding="utf-8")
+    card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
+    # Issue 168: under the bar, so only with a target, and never while the check-in covers the numbers.
+    assert "if target.isWellPast(steps: steps), !redactionReasons.contains(.placeholder) { wellPastLine }" in card
+    line = card[card.index("private var wellPastLine"):]
+    assert 'Image(systemName: "sparkles").accessibilityHidden(true)' in line
+    assert "Text(CardioStrainWording.wellPastLine)" in line
+    assert ".transition(.identity)" in line and "symbolEffect" not in line
+
+
 def test_trends_calls_10000_the_activity_reference_not_a_goal():
     dash = (REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Dashboard.swift").read_text()
     caption = dash[dash.index("public static let stepsTrend"):].split("\n")[0]

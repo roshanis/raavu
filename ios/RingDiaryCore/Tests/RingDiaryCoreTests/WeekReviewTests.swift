@@ -156,6 +156,110 @@ final class WeekReviewRuleTests: XCTestCase {
         }
     }
 
+    /// Issue 234: for someone who sleeps far outside the fixed hours, the same nights score 10 points more once their own
+    /// usual hours count.
+    func testOwnSleepHoursAreNoGainOfTheWeek() throws {
+        func week(could: ClosedRange<Int>? = nil, _ value: @escaping (Int) -> (score: Int, fixed: Int, own: Bool)) -> WeekReview {
+            review((0..<35).map { back in
+                day(back) {
+                    let v = value(back)
+                    ($0.sleep, $0.sleepWithFixedHours, $0.sleepOwnHours) = (v.score, v.fixed, v.own)
+                    $0.sleepCouldBe = v.own ? nil : could ?? max(0, v.fixed - 10)...min(100, v.fixed + 10)
+                }
+            })
+        }
+        let jump = week { $0 < 10 ? (92, 82, true) : (82, 82, false) }
+        let f = try XCTUnwrap(jump.facts[.sleep])
+        XCTAssertTrue(f.unlike)
+        XCTAssertNil(f.direction)
+        XCTAssertNil(f.difference)
+        let row = try XCTUnwrap(WeekReviewWording.mainRows(jump).first { $0.id == "sleep" })
+        XCTAssertEqual(row.caption, "Not compared with the 4 weeks before (83): some nights were scored against your own usual hours "
+                       + "and some against fixed ones, and that alone can move the score.")
+        XCTAssertEqual(WeekReviewWording.headline(jump), "Sleep can't be compared this week, because Raavu scored some nights against "
+                       + "your own usual hours and some against fixed ones. Each number is last week's average.")
+        // The same when the own hours are lost again.
+        XCTAssertEqual(week { $0 < 7 ? (82, 82, false) : (92, 82, true) }.facts[.sleep]?.unlike, true)
+        // "About the same" can hide a worse week behind the gain.
+        XCTAssertEqual(week { $0 < 7 ? (82, 72, true) : (82, 82, false) }.facts[.sleep]?.unlike, true)
+        // A change that the fixed hours show too is named, and so is any once every night was scored alike.
+        XCTAssertEqual(week { $0 < 7 ? (92, 90, true) : (82, 82, false) }.facts[.sleep]?.direction, .higher)
+        XCTAssertEqual(week { $0 < 7 ? (92, 82, true) : (82, 82, true) }.facts[.sleep]?.direction, .higher)
+        // So is one between nights that all used the own hours, when fixed hours shrink it (97 against 100) or hide it.
+        for (now, fixed, earlier) in [(97, 97, 14), (97, 97, 21), (97, 97, 27), (96, 100, 27)] {
+            let f = try XCTUnwrap(week { $0 < 7 ? (now, fixed, true) : $0 < 7 + earlier ? (100, 98, true) : (100, 100, false) }.facts[.sleep])
+            XCTAssertEqual(f.direction, .lower)
+            XCTAssertEqual(f.difference, 100 - now)
+        }
+        // Codex: 14 good nights by fixed hours (94), then 2 good (100) and 12 worse ones (93) by the own hours. The usual
+        // reads 94, and with one way for all nights 97 or 91. So a week of 4 good and 3 worse nights is no gain, 5 and 2
+        // are 1 point more and not 4, and 1 and 6 are 3 points less and not "about the same".
+        for good in 1...6 {
+            let f = try XCTUnwrap(week { back in
+                let isGood = back < 7 ? back < good : back >= 19, own = back < 21
+                return (isGood ? (own ? 100 : 94) : 93, isGood ? 94 : 87, own)
+            }.facts[.sleep])
+            XCTAssertEqual([f.week, f.before], [93 + good, 94])
+            XCTAssertEqual(f.direction, [2, 3].contains(good) ? .same : nil, "\(good)")
+        }
+        // The same 4 to 3 week once the own hours are lost isn't 3 points lower.
+        let lost = week { back in
+            let isGood = back < 7 ? back < 4 : back >= 19, own = 7..<21 ~= back
+            return (isGood ? (own ? 100 : 94) : own ? 93 : 87, isGood ? 94 : 87, own)
+        }
+        XCTAssertEqual([lost.facts[.sleep]?.week, lost.facts[.sleep]?.before], [91, 94])
+        XCTAssertEqual(lost.facts[.sleep]?.unlike, true)
+        // Codex, round 4: one night with fixed hours left, scored 86 with full points for its timing, so it can't have been
+        // more. The other 27 alone are half a point short of the 3. The same downwards, where that night can lose 10.
+        for (now, few, many, last, could, direction) in [(90, 87, 88, 86, 76...86, WeekFact.Direction.higher),
+                                                         (91, 94, 93, 94, 84...94, .lower)] {
+            let f = try XCTUnwrap(week(could: could) { back in
+                let score = back < 7 ? now : back < 20 ? few : back < 34 ? many : last
+                return (score, back < 34 ? score - 2 : last, back < 34)
+            }.facts[.sleep])
+            XCTAssertEqual([f.week, f.before, f.difference], [now, direction == .higher ? 87 : 94, 3])
+            XCTAssertEqual(f.direction, direction)
+        }
+        // About the same is said too when one such night can't change it, though fixed hours would make the week 4 lower.
+        // With 14 of them it isn't known.
+        for (left, direction) in [(1, WeekFact.Direction.same), (14, nil)] {
+            let f = week { $0 < 7 ? (99, 95, true) : $0 < 35 - left ? (99, 99, true) : (99, 99, false) }.facts[.sleep]
+            XCTAssertEqual(f?.direction, direction)
+        }
+        // Codex, round 5: with both ends of what the fixed nights could have scored these are about the same, because the
+        // limit moves too. Yet they are 4 lower (84 against 88) and 7 higher (98 against 91) with fixed hours for all
+        // nights, and 3 lower and 5 higher with the person's own.
+        typealias Night = (score: Int, fixed: Int, could: ClosedRange<Int>?)
+        func times(_ n: Int, _ score: Int, _ fixed: Int, _ could: ClosedRange<Int>? = nil) -> [Night] {
+            Array(repeating: (score, fixed, could), count: n)
+        }
+        var drop = times(7, 88, 84) + times(2, 95, 93)
+        for score in [93, 92] + Array(85...95) + Array(85...95) { drop += times(1, score, score - 2) }
+        drop += times(1, 85, 83) + times(1, 90, 90, 90...100)
+        let gain = times(7, 99, 98) + times(14, 100, 97) + times(11, 85, 85, 78...88) + times(3, 86, 86, 83...93)
+        for (nights, now, before) in [(drop, 88, 90), (gain, 99, 93)] {
+            let f = try XCTUnwrap(review((0..<35).map { back in
+                day(back) {
+                    ($0.sleep, $0.sleepWithFixedHours, $0.sleepCouldBe) = (nights[back].score, nights[back].fixed, nights[back].could)
+                    $0.sleepOwnHours = nights[back].could == nil
+                }
+            }).facts[.sleep])
+            XCTAssertEqual([f.week, f.before], [now, before])
+            XCTAssertTrue(f.unlike)
+        }
+        // The number is the one between the two averages shown. With one way for all nights it can be smaller, here 2 (99
+        // against 97, or 97 against 95), but never less than half (Codex: 65, 58 and 68 minutes of deep sleep at 00:55).
+        let shrunk = try XCTUnwrap(week(could: 88...99) { $0 < 7 ? (99, 97, true) : $0 < 21 ? (96, 94, true) : (96, 96, false) }.facts[.sleep])
+        XCTAssertEqual([shrunk.week, shrunk.before, shrunk.difference], [99, 96, 3])
+        XCTAssertEqual(shrunk.direction, .higher)
+        // Rounding can make the change of hours 11 points: 84 against 74 is 4 with either way, so it isn't "10 higher".
+        XCTAssertEqual(week(could: 73...84) { $0 < 7 ? (84, 73, true) : $0 < 21 ? (75, 65, true) : (73, 73, false) }.facts[.sleep]?.unlike, true)
+        // With 13 such nights before, too few for an average, only the fixed hours count.
+        XCTAssertEqual(week { $0 < 7 ? (97, 97, true) : $0 < 20 ? (100, 96, true) : (100, 100, false) }.facts[.sleep]?.unlike, true)
+        // Most people sleep inside the fixed hours: nothing changes for them.
+        XCTAssertEqual(week { (82, 82, $0 < 10) }.facts[.sleep]?.direction, .same)
+    }
+
     /// What "Sleep times" says of a night cut to under 3 hours (`SleepTimesWording.shortNight`): its length is left out, its
     /// scores and overnight readings count, and Ask skips it. The report's side: `testDayFromMetricsKeepsOnlyValidNights`.
     func testAShortNightLosesOnlyItsLength() throws {

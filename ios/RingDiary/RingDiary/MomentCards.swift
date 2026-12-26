@@ -293,7 +293,6 @@ struct TonightCard: View {
     let wakeMinute: Int
     /// The day this evening belongs to, also after midnight; the night ends on the next one.
     let evening: String
-    @State private var previewOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
@@ -306,15 +305,11 @@ struct TonightCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
-            Button(NightPreviewWording.open) { previewOpen = true }
-                .font(DashFont.caption.weight(.semibold))
-                .multilineTextAlignment(.leading)
-                .frame(minHeight: 44, alignment: .leading)
+            NightPreviewButton(evening: evening, bedMinute: line.minute)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashCard()
         .id("lightsOut")
-        .sheet(isPresented: $previewOpen) { NightPreviewSheet(evening: evening, bedMinute: line.minute) }
     }
 }
 

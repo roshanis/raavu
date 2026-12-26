@@ -28,7 +28,18 @@ extension DailyScores {
                 (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name
             }),
             own: Set(ownYardsticks.map(\.rawValue)),
-            scoreWithOnly: Dictionary(uniqueKeysWithValues: readinessWithOnly.map { (Set($0.key.map(\.rawValue)), $0.value) }))
+            scoreWithOnly: Self.byName(readinessWithOnly), couldBe: Self.byName(readinessCouldBe))
+    }
+
+    /// The same for Sleep: its parts always count together, so only the person's own sleep hours set nights apart.
+    var sleepBasis: ScoreBasis {
+        ScoreBasis(parts: Set(sleep.parts.map(\.name)),
+                   own: Set(ownYardsticks.intersection([.sleepHours]).map(\.rawValue)),
+                   scoreWithOnly: Self.byName(sleepWithOnly), couldBe: Self.byName(sleepCouldBe))
+    }
+
+    private static func byName<Value>(_ scores: [Set<OwnYardstick>: Value]) -> [Set<String>: Value] {
+        Dictionary(uniqueKeysWithValues: scores.map { (Set($0.key.map(\.rawValue)), $0.value) })
     }
 }
 
@@ -55,7 +66,7 @@ struct ScoreBlock: Sendable, Equatable {
     /// Readiness only: how much of the score rests on readings, when part of its weight had none
     /// (`ScoreConfidence.readiness`).
     let confidence: ScoreConfidence?
-    /// Readiness only: what it rests on (`DailyScores.readinessBasis`).
+    /// Readiness and Sleep: what the score rests on (`DailyScores.readinessBasis`, `sleepBasis`).
     let basis: ScoreBasis?
 
     init(score: Int?, parts: [ScorePart], insight: String, notes: [String: String] = [:],
@@ -187,7 +198,8 @@ struct DayPage: Sendable, Equatable {
         let s = d.scores
         let m = s.metrics
         iso = d.date.iso
-        sleep = ScoreBlock(score: s.sleep.score, parts: s.sleep.parts, insight: d.insights.sleep)
+        sleep = ScoreBlock(score: s.sleep.score, parts: s.sleep.parts, insight: d.insights.sleep,
+                           basis: s.sleepBasis)
         readiness = ScoreBlock(score: s.readiness.score, parts: s.readiness.parts, insight: d.insights.readiness,
                                notes: d.rangeText, methodTitle: DashboardWording.readinessMethodTitle,
                                method: DashboardWording.readinessMethod,
@@ -256,7 +268,8 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let label: String
     let sleep: Int?
     let readiness: Int?
-    /// What Readiness rests on (`DailyScores.readinessBasis`).
+    /// What Sleep and Readiness rest on (`DailyScores.sleepBasis`, `readinessBasis`).
+    let sleepBasis: ScoreBasis
     let readinessBasis: ScoreBasis
     /// Readiness by its parts, for Ask Raavu.
     let askReadiness: AskReadiness?
@@ -284,6 +297,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         label = DashboardWording.shortDate(d.date.iso)
         sleep = d.scores.sleep.score
         readiness = d.scores.readiness.score
+        sleepBasis = d.scores.sleepBasis
         readinessBasis = d.scores.readinessBasis
         askReadiness = ScorePoints.compute(score: d.scores.readiness.score,
                                            parts: d.scores.readiness.parts.map { (name: $0.name, value: $0.value) })
@@ -325,6 +339,9 @@ extension WeekDay {
             iso: d.date.iso,
             hasData: d.hasData,
             sleep: d.scores.sleep.score,
+            sleepOwnHours: d.scores.ownYardsticks.contains(.sleepHours),
+            sleepWithFixedHours: d.scores.sleepWithOnly[[]],
+            sleepCouldBe: d.scores.sleepCouldBe[[.sleepHours]],
             readiness: d.scores.readiness.score,
             readinessCalibrating: d.scores.readiness.calibrating,
             readinessLearning: d.scores.readiness.ranges.map { $0.hrv.state == .learning || $0.restingHR.state == .learning } ?? true,

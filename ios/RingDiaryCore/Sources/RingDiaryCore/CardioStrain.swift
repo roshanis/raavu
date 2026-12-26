@@ -246,6 +246,19 @@ public struct DynamicDailyTarget: Equatable, Sendable {
     public var strainLow: Double
     public var strainHigh: Double
     public var title: String
+    /// The app tells the person to go easy that day: a recovery day ("Take it a bit easier today."), a flag on
+    /// Readiness or the early-warning nudge (S12).
+    public private(set) var takeItEasy = false
+
+    /// Steps from this share of `stepGoal` up, in percent, are well past it (issue 168).
+    public static let wellPastPercent = 120
+
+    /// Whether the Activity card shows its small sparkle: `steps` well past this day's target. Never on a day the
+    /// app says to take it easy: it must not cheer for walking more then (promise S12).
+    public func isWellPast(steps: Int?) -> Bool {
+        guard let steps, stepGoal > 0, !takeItEasy else { return false }
+        return Double(steps) * 100 >= Double(stepGoal) * Double(Self.wellPastPercent)
+    }
 
     /// How full the Activity card's steps bar is, 0 to 100: `steps` against this day's `stepGoal`, capped at
     /// 100 so a day past its target shows a full bar while the count keeps the real number (issue 23).
@@ -260,6 +273,7 @@ public struct DynamicDailyTarget: Equatable, Sendable {
         self.strainLow = strainLow
         self.strainHigh = strainHigh
         self.title = title
+        takeItEasy = tier == .recovery
     }
 
     /// The day's target, or nil when the day has no Readiness score: the Activity card then shows the count
@@ -284,7 +298,12 @@ public struct DynamicDailyTarget: Equatable, Sendable {
         earlyWarning: Bool = false,
         baselineSteps: Int? = nil
     ) -> DynamicDailyTarget {
-        let flagged = flagged || earlyWarning
+        var target = tiered(readiness: readiness, flagged: flagged || earlyWarning, baselineSteps: baselineSteps)
+        target.takeItEasy = target.takeItEasy || flagged || earlyWarning
+        return target
+    }
+
+    private static func tiered(readiness: Int?, flagged: Bool, baselineSteps: Int?) -> DynamicDailyTarget {
         let baseSteps = max(6_000, min(12_000, baselineSteps ?? 9_000))
         func round500(_ n: Double) -> Int {
             Int((n / 500.0).rounded()) * 500
@@ -342,6 +361,9 @@ public enum CardioStrainWording {
 
     /// The line for a day with no Readiness score: no target is made up (issue 23).
     public static let noTargetLine = "No step target yet for this day: the target follows the morning's Readiness score."
+
+    /// Beside the sparkle on a day well past its step target (`DynamicDailyTarget.isWellPast`).
+    public static let wellPastLine = "Well past the day's target"
 
     /// The load line; `target` nil (no Readiness score) leaves the target out.
     public static func summaryLine(strain: CardioStrainSummary, target: DynamicDailyTarget?) -> String {

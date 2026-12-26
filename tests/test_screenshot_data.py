@@ -41,6 +41,8 @@ def test_the_phone_sample_fills_every_card(tmp_path):
     # Yesterday is a whole day, for the Activity and Through the day screenshots.
     yesterday = days[-2]
     assert yesterday["intraday"]["steps_hourly"] and yesterday["intraday"]["kcal"]
+    # Well past even a Push day's target (120% of 11,000), so its picture shows the sparkle (issue 168).
+    assert yesterday["metrics"]["steps"] >= 13_200 and yesterday["readiness"]["score"] >= 70
     for k in ("stress", "hrv", "temp", "spo2"):
         assert [p for p in yesterday["intraday"][k] if p[0].startswith(str(yesterday["date"]))], k
     # Today ends at the sample sync (07:42): the screenshots are taken at 08:15.
