@@ -46,14 +46,14 @@ update to this page and its tests in the same pull request (see AGENTS.md).
   early-warning nudge shows, or your body signals or Readiness say take it easy, the daily activity
   target never says "Push day" and Readiness never says "Good to go."
 - **S13** "Compared with you" uses the median of your own scores on the 28 days before the day
-  shown. For Readiness and Sleep, a day counts only if it has the same readings, scored in the same
-  way as on the day shown, because a missing reading alone can move the score. Either day may use
-  your own sleep hours, your own temperature swing or both where the other uses fixed ones. Then the
-  day counts only if neither score moves by more than 2 points when just the settings both days share
-  are used. Such a change alone is never called a gain or a loss. The day itself never counts, and it
-  needs 7 such days first. A day with no step readings at all has no Activity score and is left out:
-  the ring stores nothing for such a day, so the app cannot tell 0 steps from a day the ring was not
-  worn.
+  shown. For Readiness and Sleep, a day counts only if the same parts counted in both scores, because
+  a missing part alone can move the score. Where HRV and resting heart rate counted, both days must
+  also have scored them in the same way. Either day may use your own sleep hours, your own
+  temperature swing or both where the other uses fixed ones. Then the day counts only if neither
+  score moves by more than 2 points when just the settings both days share are used. Such a change
+  alone is never called a gain or a loss. The day itself never counts, and it needs 7 such days
+  first. A day with no step readings at all has no Activity score and is left out: the ring stores
+  nothing for such a day, so the app cannot tell 0 steps from a day the ring was not worn.
 
 (There is no S9. It said a 1-unit change never moved a score much, but a score can jump in rare cases;
 the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Where a score can jump".)

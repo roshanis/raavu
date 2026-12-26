@@ -147,6 +147,11 @@ def test_unpair_never_takes_a_ring_by_the_name_every_new_one_has():
     branded = [(B, "COLMI " + NAME_A, PEERS[1][2])]
     assert pick_unpair_target(branded, PIN)[0] is None
     assert pick_unpair_target(branded, {**PIN, "mac_peripheral_id": PEERS[1][2]})[0] is B
+    # Held together with one named "R09_XXXX", either could be the pinned one, so neither is taken.
+    twice = [(A, NAME_A, PEERS[0][2]), *branded]
+    for held in (twice, twice[::-1]):
+        ring, why = pick_unpair_target(held, PIN)
+        assert ring is None and "refusing to guess" in why
 
 
 def test_unpair_leaves_everything_when_the_pinned_ring_is_not_held():

@@ -11,6 +11,7 @@ public struct WeekDay: Equatable, Sendable {
     public var sleep: Int?
     public var sleepOwnHours: Bool         // Sleep's timing was scored against the person's own usual hours
     public var sleepWithFixedHours: Int?   // the same night's Sleep score with fixed hours
+    public var sleepCouldBe: ClosedRange<Int>? // and all it could be with the person's own, until those are known
     public var readiness: Int?
     public var readinessCalibrating: Bool
     public var readinessLearning: Bool     // either normal range was .learning that day
@@ -25,7 +26,7 @@ public struct WeekDay: Equatable, Sendable {
     public var stageMinutes: [String: Int] // per stage name
 
     public init(iso: String, hasData: Bool, sleep: Int? = nil, sleepOwnHours: Bool = false,
-                sleepWithFixedHours: Int? = nil, readiness: Int? = nil,
+                sleepWithFixedHours: Int? = nil, sleepCouldBe: ClosedRange<Int>? = nil, readiness: Int? = nil,
                 readinessCalibrating: Bool = false, readinessLearning: Bool = false,
                 readinessParts: Set<String> = [], activity: Int? = nil,
                 steps: Int? = nil, restingHR: Double? = nil, hrvNight: Double? = nil, nightMinutes: Int? = nil,
@@ -35,6 +36,7 @@ public struct WeekDay: Equatable, Sendable {
         self.sleep = sleep
         self.sleepOwnHours = sleepOwnHours
         self.sleepWithFixedHours = sleepWithFixedHours
+        self.sleepCouldBe = sleepCouldBe
         self.readiness = readiness
         self.readinessCalibrating = readinessCalibrating
         self.readinessLearning = readinessLearning
@@ -251,9 +253,6 @@ public struct WeekReview: Equatable, Sendable {
         return shows(direction, shown.difference ?? 0, in: fact(.readiness, week: values(week), before: values(before)))
     }
 
-    /// The most points a change between fixed hours and the person's own can move a Sleep score: the weight of its timing.
-    static let sleepHoursPoints = 10
-
     /// The same for Sleep, where fixed hours and the person's own can score the same night differently (issue 234). When
     /// some of these nights had one and some the other, the difference has to show with one way of scoring for all of them.
     static func holdsWithOneWayOfScoring(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
@@ -268,18 +267,27 @@ public struct WeekReview: Equatable, Sendable {
         let allFixed = scored(fixed, fixed)
         if shows(direction, difference, in: allFixed) { return true }
 
-        // Fixed hours can shrink a real difference until it is too small to name. Then the nights with the own hours have to
-        // show it by themselves, and half of it has to be left with one way for all nights. For the own hours the nights
-        // that had fixed ones count as what speaks most against it.
-        guard direction != .same, shows(direction, difference, in: scored(own, own)) else { return false }
-        let sign = direction == .higher ? 1 : -1
-        func least(_ sign: Int) -> (WeekDay) -> Double? {
-            { day in own(day) ?? value(.sleep, day).map { min(100, max(0, $0 - Double(sign * sleepHoursPoints))) } }
+        // Or with the own hours for all nights, whatever those that had fixed ones could have scored: `gap` puts the week
+        // at its lowest and the 4 weeks before at their highest, or the other way round.
+        func atEnd(_ lowest: Bool) -> (WeekDay) -> Double? {
+            { day in
+                guard value(.sleep, day) != nil else { return nil }
+                let could = day.sleepCouldBe ?? 0...100
+                return own(day) ?? Double(lowest ? could.lowerBound : could.upperBound)
+            }
         }
-        return [allFixed, scored(least(sign), least(-sign))].contains { fair in
+        func gap(weekLowest: Bool) -> WeekFact { scored(atEnd(weekLowest), atEnd(!weekLowest)) }
+        if direction == .same { return [true, false].allSatisfy { gap(weekLowest: $0).direction == .same } }
+
+        // One way for all nights can shrink a real difference until it is too small to name. Half of it has to be left.
+        let isHigher = direction == .higher
+        func halfIsLeft(_ fair: WeekFact) -> Bool {
             guard let now = fair.week, let then = fair.before else { return false }
-            return 2 * sign * (now - then) >= difference
+            return 2 * (isHigher ? now - then : then - now) >= difference
         }
+        if halfIsLeft(gap(weekLowest: isHigher)) { return true }
+        // With fixed hours the nights with the own hours have to show it by themselves too.
+        return halfIsLeft(allFixed) && shows(direction, difference, in: scored(own, own))
     }
 
     /// Whether `fair`, made from days scored alike, moved the same way and at least half as much.

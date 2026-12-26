@@ -165,11 +165,16 @@ public struct ScoreBasis: Equatable, Sendable {
     /// The day's score with only some of `own` in use, for each such set (`DailyScores.readinessWithOnly`,
     /// `sleepWithOnly`).
     public var scoreWithOnly: [Set<String>: Int]
+    /// The lowest and the highest score it could have with own yardsticks that weren't known that day
+    /// (`DailyScores.readinessCouldBe`, `sleepCouldBe`).
+    public var couldBe: [Set<String>: ClosedRange<Int>]
 
-    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:]) {
+    public init(parts: Set<String>, own: Set<String> = [], scoreWithOnly: [Set<String>: Int] = [:],
+                couldBe: [Set<String>: ClosedRange<Int>] = [:]) {
         self.parts = parts
         self.own = own
         self.scoreWithOnly = scoreWithOnly
+        self.couldBe = couldBe
     }
 
     /// Whether this day can stand next to another: the same parts, and with only the yardsticks both days had this score

@@ -103,18 +103,22 @@ public struct UsualComparison: Equatable, Sendable {
     /// today and all these days: with a tint it has to keep the tint, and at 1 or 2 points to stay above or below.
     private func uncertain(_ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
         let near = abs(delta) > Self.nearPoints ? Self.nearPoints : 0
-        return !Self.holdsWithOneWay(score: usual + delta, basis, same, unknown: delta > 0 ? 100 : 0) { score, earlier in
+        return !Self.holdsWithOneWay(score: usual + delta, basis, same, above: delta > 0) { score, earlier in
             Self.standing(delta: score - Self.median(earlier), within: near) == Self.standing(delta: delta, within: near)
         }
     }
 
     /// Whether `test` holds for the day's score and the earlier ones when one way of scoring is used for all of them. A day
-    /// without a score of that kind counts as `unknown`, the score that speaks most against it. So what holds would hold
-    /// whatever that day had scored.
-    static func holdsWithOneWay(score: Int, _ basis: ScoreBasis, _ earlier: [TrendScorePoint], unknown: Int,
+    /// from before that way was known counts with the score that speaks most against it, of all it could have had: the
+    /// highest when the day shown is to be `above`, else the lowest. So what holds would hold whatever that day had scored.
+    static func holdsWithOneWay(score: Int, _ basis: ScoreBasis, _ earlier: [TrendScorePoint], above: Bool,
                                 _ test: (Int, [Int]) -> Bool) -> Bool {
         basis.scoreWithOnly.merging([basis.own: score]) { $1 }.contains { way, score in
-            test(score, earlier.map { ($0.basis?.own == way ? $0.score : $0.basis?.scoreWithOnly[way]) ?? unknown })
+            test(score, earlier.map { day in
+                if let known = day.basis?.own == way ? day.score : day.basis?.scoreWithOnly[way] { return known }
+                let could = day.basis?.couldBe[way] ?? 0...100
+                return above ? could.upperBound : could.lowerBound
+            })
         }
     }
 

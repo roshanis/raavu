@@ -28,17 +28,17 @@ extension DailyScores {
                 (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name
             }),
             own: Set(ownYardsticks.map(\.rawValue)),
-            scoreWithOnly: Self.byName(readinessWithOnly))
+            scoreWithOnly: Self.byName(readinessWithOnly), couldBe: Self.byName(readinessCouldBe))
     }
 
     /// The same for Sleep: its parts always count together, so only the person's own sleep hours set nights apart.
     var sleepBasis: ScoreBasis {
         ScoreBasis(parts: Set(sleep.parts.map(\.name)),
                    own: Set(ownYardsticks.intersection([.sleepHours]).map(\.rawValue)),
-                   scoreWithOnly: Self.byName(sleepWithOnly))
+                   scoreWithOnly: Self.byName(sleepWithOnly), couldBe: Self.byName(sleepCouldBe))
     }
 
-    private static func byName(_ scores: [Set<OwnYardstick>: Int]) -> [Set<String>: Int] {
+    private static func byName<Value>(_ scores: [Set<OwnYardstick>: Value]) -> [Set<String>: Value] {
         Dictionary(uniqueKeysWithValues: scores.map { (Set($0.key.map(\.rawValue)), $0.value) })
     }
 }
@@ -341,6 +341,7 @@ extension WeekDay {
             sleep: d.scores.sleep.score,
             sleepOwnHours: d.scores.ownYardsticks.contains(.sleepHours),
             sleepWithFixedHours: d.scores.sleepWithOnly[[]],
+            sleepCouldBe: d.scores.sleepCouldBe[[.sleepHours]],
             readiness: d.scores.readiness.score,
             readinessCalibrating: d.scores.readiness.calibrating,
             readinessLearning: d.scores.readiness.ranges.map { $0.hrv.state == .learning || $0.restingHR.state == .learning } ?? true,

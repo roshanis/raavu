@@ -181,6 +181,10 @@ public struct DailyScores: Equatable, Sendable {
     /// The same for the Sleep score, which only `sleepHours` can change: with fixed hours and, once they are known, with
     /// the person's own.
     public var sleepWithOnly: [Set<OwnYardstick>: Int] = [:]
+    /// The same with yardsticks that aren't known yet: the lowest and the highest score this day could have with them,
+    /// wherever the person's own will be.
+    public var readinessCouldBe: [Set<OwnYardstick>: ClosedRange<Int>] = [:]
+    public var sleepCouldBe: [Set<OwnYardstick>: ClosedRange<Int>] = [:]
 
     public init(date: RingDay, metrics: DayMetrics, sleep: Score, activity: Score,
                 readiness: ReadinessScore, hypnogram: [SleepStage]) {
@@ -592,11 +596,25 @@ public enum Scores {
         let fixedHours = usualMid == nil ? sl.score : sleepScore(m.sleep).score
         out.sleepWithOnly[[]] = fixedHours
         if usualMid != nil { out.sleepWithOnly[[.sleepHours]] = sl.score }
-        for only in [[], [.sleepHours], [.temperature], [.sleepHours, .temperature]] as [Set<OwnYardstick>]
-        where only.isSubset(of: out.ownYardsticks) {
-            out.readinessWithOnly[only] = readiness(
-                sleep: only.contains(.sleepHours) ? sl.score : fixedHours,
-                tolerance: only.contains(.temperature) ? tTol : tempTolDefault).score
+        // Own hours that aren't known yet can lie as far from this night as can be, or right at it.
+        let middle = m.sleep.map(sleepMidpointMinute)
+        let farthest = usualMid == nil ? sleepScore(m.sleep, usualMidpoint: middle.map { ($0 + 720) % 1440 }).score : sl.score
+        let nearest = usualMid == nil ? sleepScore(m.sleep, usualMidpoint: middle).score : sl.score
+        if usualMid == nil, let farthest, let nearest, farthest <= nearest { out.sleepCouldBe[[.sleepHours]] = farthest...nearest }
+        for only in [[], [.sleepHours], [.temperature], [.sleepHours, .temperature]] as [Set<OwnYardstick>] {
+            let ownHours = only.contains(.sleepHours), ownSwing = only.contains(.temperature)
+            if only.isSubset(of: out.ownYardsticks) {
+                out.readinessWithOnly[only] = readiness(sleep: ownHours ? sl.score : fixedHours,
+                                                        tolerance: ownSwing ? tTol : tempTolDefault).score
+                continue
+            }
+            func atSwing(_ unknown: Double) -> Double {
+                !ownSwing ? tempTolDefault : out.ownYardsticks.contains(.temperature) ? tTol : unknown
+            }
+            if let least = readiness(sleep: ownHours ? farthest : fixedHours, tolerance: atSwing(tempTolMin)).score,
+               let most = readiness(sleep: ownHours ? nearest : fixedHours, tolerance: atSwing(tempTolMax)).score, least <= most {
+                out.readinessCouldBe[only] = least...most
+            }
         }
         return out
     }

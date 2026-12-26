@@ -81,6 +81,11 @@ final class PersonalTimingTempTests: XCTestCase {
         let before = scores(nights: 13, bed: (16, 40), stages: (70, 90)), after = scores(bed: (16, 40), stages: (70, 90))
         XCTAssertEqual([before.sleep.score, after.sleep.score], [90, 100])
         XCTAssertEqual(after.sleepWithOnly, [[]: 90, [.sleepHours]: 100])
+        // Until the own hours are known, the lowest and highest score they could give: no points or all 10 for the timing.
+        XCTAssertEqual(before.sleepCouldBe, [[.sleepHours]: 90...100])
+        XCTAssertEqual(after.sleepCouldBe, [:])
+        XCTAssertEqual(Set(early.readinessCouldBe.keys), [[.sleepHours], [.temperature], [.sleepHours, .temperature]])
+        XCTAssertEqual(late.readinessCouldBe, [:])
         // Codex, round 5: here the own temperature swing alone gives 2 points. `UsualComparisonTests` has what follows.
         let two = scores(bed: (23, 30), temps: [34.5, 34.8, 34.4, 34.2, 34.4, 34.6, 33.9, 34.8, 34.4, 34.1, 35.0, 34.9, 34.6,
                                                  34.5, 34.8], stages: (60, 80))
@@ -96,6 +101,47 @@ final class PersonalTimingTempTests: XCTestCase {
         // Both together can cancel out.
         let warm = (0..<14).map { Optional($0 % 2 == 0 ? 34.6 : 34.4) } + [35.0]
         XCTAssertEqual(under(scores(bed: (1, 0), today: (1, 25, 420), temps: warm, stages: (60, 80))), [85, 86, 84, 85])
+    }
+
+    /// Whatever the person's own hours and swing turn out to be, the scores they give lie in the range the day named before.
+    func testTheRangesHoldForEveryOwnHoursAndSwing() throws {
+        let day = RingDay(year: 2026, month: 3, day: 1)!
+        for (hour, minute, asleep, awake) in [(16, 40, 450, 0), (23, 30, 430, 20), (2, 15, 380, 45), (4, 0, 360, 45)] {
+            for temp in [34.5, 34.7, 35.0, 35.3, 35.6] {
+                func metrics(_ d: RingDay) -> DayMetrics {
+                    guard d >= day.adding(days: -13)! else { return DayMetrics(date: d) }
+                    return DayMetrics(date: d, steps: 6000, restingHR: 60, hrvNight: 46, tempNight: d == day ? temp : 34.5,
+                                      sleep: makeNight(day: d, bedHour: hour, bedMinute: minute, asleep: asleep, awake: awake))
+                }
+                let s = Scores.daily(day: day, metricsFor: metrics)
+                XCTAssertEqual(s.ownYardsticks, [])
+                let base = Scores.baseline((1...Scores.lookbackDays).map { metrics(day.adding(days: -$0)!) })
+                let sleepRange = try XCTUnwrap(s.sleepCouldBe[[.sleepHours]])
+                var seen: Set<Int> = []
+                for middle in stride(from: 0, to: 1440, by: 15) {
+                    let sleep = try XCTUnwrap(Scores.sleepScore(s.metrics.sleep, usualMidpoint: middle).score)
+                    seen.insert(sleep)
+                    XCTAssertTrue(sleepRange.contains(sleep))
+                    for swing in [0.15, 0.2, 0.33, 0.5] {
+                        let ways: [(Set<OwnYardstick>, Int, Double)] = [([.sleepHours], sleep, Scores.tempTolDefault), ([.temperature], s.sleep.score!, swing),
+                                                                        ([.sleepHours, .temperature], sleep, swing)]
+                        for (way, score, tolerance) in ways {
+                            let ready = try XCTUnwrap(Scores.readinessScore(today: s.metrics, baseline: base, sleep: score, previousSteps: 6000,
+                                                                            ranges: s.readiness.ranges, tempTolerance: tolerance).score)
+                            XCTAssertTrue(try XCTUnwrap(s.readinessCouldBe[way]).contains(ready), "\(way) \(ready)")
+                        }
+                    }
+                }
+                XCTAssertEqual([seen.min(), seen.max()], [sleepRange.lowerBound, sleepRange.upperBound])
+            }
+        }
+        // Timing gives 10 of the 100 points, and rounding can make that 11 (Codex and Antigravity, PR 245).
+        let start = WallMinute(day: day, minuteOfDay: 240)!
+        let stages = [("light", 230), ("deep", 58), ("rem", 72), ("awake", 45)].map { SleepStage(start: start, stage: $0.0, minutes: $0.1) }
+        let night = SleepRecord(start: start, end: start.adding(minutes: 405)!, stages: stages)
+        let alone = Scores.daily(day: day) { DayMetrics(date: $0, sleep: $0 == day ? night : nil) }
+        XCTAssertEqual(alone.sleep.score, 73)
+        XCTAssertEqual(alone.sleepCouldBe[[.sleepHours]], 73...84)
     }
 
     func testCircularMidpointWrapsAcrossMidnight() {

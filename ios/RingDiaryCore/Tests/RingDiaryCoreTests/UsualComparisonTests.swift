@@ -456,6 +456,23 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
+    /// Codex, PR 245, round 4: one odd night with fixed hours (87) and 27 with the person's own. Today is 100, or 98 with
+    /// fixed hours like the others. The odd night could have been 98 at most, so "1 above" is sure. If it could have been
+    /// 100, the middle could be too. The reverse the same way.
+    func testANightCountsWithTheScoresItCouldHaveHad() throws {
+        for (above, could, line) in [(true, 87...98, "1 above usual"), (true, 87...100, "about usual"),
+                                     (false, 76...87, "1 below usual"), (false, 74...87, "about usual")] {
+            func turned(_ n: Int) -> Int { above ? n : 174 - n }
+            let odd = ScoreBasis(parts: ["total", "timing"], scoreWithOnly: [[]: 87], couldBe: [["sleep_hours"]: could])
+            let rows = [(87, odd)] + Array(repeating: (turned(99), sleep(turned(99), fixed: turned(98))), count: above ? 14 : 13)
+                + Array(repeating: (turned(100), sleep(turned(100), fixed: turned(98))), count: above ? 13 : 14)
+            let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: turned(100), basis: sleep(turned(100), fixed: turned(98)),
+                                                          points: days(rows)))
+            XCTAssertEqual([c.usual, c.days], [turned(99), 28])
+            XCTAssertEqual(c.shortLine, line)
+        }
+    }
+
     /// Day 18 of a made-up history. Changing the way the earlier days were scored moves the
     /// middle from 86 to 85, even though today's 83 doesn't move at all. Check the reverse too.
     func testTheUsualCanMoveEvenWhenTodayDoesNot() throws {
@@ -544,6 +561,21 @@ final class UsualComparisonTests: XCTestCase {
         let most = days([(89, fixed)] + Array(repeating: (89, recent), count: 12)), now = own(90, hours: 90, temperature: 89, neither: 89)
         XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 90, basis: now, points: most)?.line, "Compared with you: 1 above your usual")
         XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 90, basis: now, points: most))
+
+        // Codex, round 4: a day that the change moved by more than 2 points isn't one of the matching days, but it can have
+        // been as high. Here the fixed hours are back: day 51 showed 97 and scores 100 with them, a tie.
+        for (withFixed, high) in [(100, false), (99, true)] {
+            let points = days([(97, sleep(97, fixed: withFixed))] + Array(repeating: (99, sleep(99)), count: 22)
+                              + Array(repeating: (96, sleep(96)), count: 5))
+            XCTAssertEqual(AmbientLook.isPersonalBest(day: "2026-11-29", score: 100, basis: sleep(100), points: points), high)
+        }
+        // And here the own hours have just come in: the 14 nights before them scored 97, as today does with fixed hours.
+        for (withFixed, could, high) in [(97, 97...100, false), (97, 97...99, true), (99, 97...100, true)] {
+            let before = ScoreBasis(parts: ["total", "timing"], scoreWithOnly: [[]: 97], couldBe: [["sleep_hours"]: could])
+            let points = days(Array(repeating: (97, before), count: 14) + Array(repeating: (95, sleep(95, fixed: 95)), count: 14))
+            XCTAssertEqual(AmbientLook.isPersonalBest(day: "2026-11-29", score: 100, basis: sleep(100, fixed: withFixed), points: points),
+                           high, "\(withFixed), \(could)")
+        }
     }
 
     /// A point of rounding on one morning must not change which days make the usual (Codex, day 22 to 24).
