@@ -614,16 +614,6 @@ actor PhoneRingStore {
         return try history.dashboardDays(through: end, count: count, keepEmpty: true).map(AllDaysRow.init)
     }
 
-    /// The nights of the `count` calendar days up to `end`, for the Tree Ring picture (`TreeRing`), without its travel
-    /// tags. Read-only; nothing is kept. Refused (`busy`) while a sync runs. The page asks for a month at a time.
-    func treeNights(through end: RingDay, count: Int) throws -> [TreeNight] {
-        guard !syncing else { throw StoreError.busy }
-        return try history.dashboardDays(through: end, count: count).map {
-            let day = TrendDay($0)
-            return TreeNight(iso: day.iso, asleep: day.asleepMinutes, readiness: day.readiness)
-        }
-    }
-
     /// The days from `first` to `last` for Personal experiments that began before the trend days, those with data.
     /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The card asks for a month at a time, and for `steps`
     /// only when an experiment is on them.

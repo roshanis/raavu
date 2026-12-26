@@ -260,14 +260,12 @@ for look in light dark; do
   shot "08h2-experiments-numbers-$look" experiments-numbers   # the finished one with "Show the numbers" open
   shot "08h4-experiments-past-$look" experiments-past   # a habit, two weeks against two weeks, under "Past experiments"
   shot "08h5-experiments-start-$look" experiments-start   # none started: the list, with one tag's first look open
-  shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
   shot "08g-dream-diary-$look" dream-diary   # the dream diary with two made-up dreams, opened from its card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
   shot "08e2-trends-scores-largest-$look" trends-scores
-  shot "08e4-tree-ring-largest-$look" tree-ring
   shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question

@@ -65,7 +65,7 @@ Nothing of this leaves the app by itself: the app has no network code (a test ch
 
 ### App lock and Face ID
 
-App lock (Ring tab > Settings > Display, off until you turn it on) opens Raavu only after Face ID, Touch ID or your passcode. Raavu asks the same before it shares a report, plain data, the file with all your days or your tree ring picture, restores a backup, imports history from your Mac or deletes everything. On an iPhone without a passcode iOS has nothing to ask, and these go on. Saving a copy with Your backups doesn't ask: only Raavu with your key can open it. iOS does the check. Raavu only learns yes or no, never your face, finger or code. App lock keeps someone who holds your unlocked iPhone out of the app. It doesn't change how the files are stored, and someone who knows your passcode can open it.
+App lock (Ring tab > Settings > Display, off until you turn it on) opens Raavu only after Face ID, Touch ID or your passcode. Raavu asks the same before it shares a report, plain data or the file with all your days, restores a backup, imports history from your Mac or deletes everything. On an iPhone without a passcode iOS has nothing to ask, and these go on. Saving a copy with Your backups doesn't ask: only Raavu with your key can open it. iOS does the check. Raavu only learns yes or no, never your face, finger or code. App lock keeps someone who holds your unlocked iPhone out of the app. It doesn't change how the files are stored, and someone who knows your passcode can open it.
 
 ### Apple Health (off unless you switch it on)
 
@@ -108,10 +108,6 @@ of plausible numbers was made up. Review the source of every fixture.
 The one PNG, the app icon, is pinned by path and SHA-256 in `tests/test_repo_privacy.py`.
 New or changed binary files fail the check. Review the visible content and metadata for personal
 information, remove unnecessary metadata, and record the new digest alongside the asset if needed.
-
-### Your tree ring (only when you share it)
-
-Trends > Your tree ring draws a picture of your nights on the phone. It has no numbers, dates or names in it, but someone who knows how it is made can see roughly which nights were longer or shorter than usual, how Readiness compared and where you tagged travel. The app sends it nowhere: the share buttons ask for Face ID, Touch ID or the passcode, then open the iOS share sheet. iOS asks for permission to add to your photos only if you choose Save Image there; Raavu can't see your photos.
 
 ## Before you share files or open an issue
 

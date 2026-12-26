@@ -88,10 +88,9 @@ struct TrendsScreen: View {
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
                         }
-                        // Whatever the last days hold: both are about older nights too. Neither shows a reading.
+                        // Whatever the last days hold: the diary is about older nights too. Its card shows no reading.
                         if ring.syncProblem != .dataFromNewerVersion {
                             DreamDiaryCard(forced: showsSampleDreams) { showDreams = true }
-                            if ring.phoneHasData && ring.syncProblem != .cannotOpenData || model.isDemo { TreeRingCard() }
                         }
                     }
                     .padding(.top, Space.xs)

@@ -25,6 +25,10 @@ All notable changes to this project are recorded in this file. The layout follow
 - A difference must also stand out from how much the nights with the habit vary, not only the nights without it, so some differences 0.7.0 named are "no clear change" now. Averages are compared before rounding.
 - "Gathering nights", "Moderate" and "Clear sample" are now "Collecting nights", "Early answer" and "Enough nights".
 
+### Removed
+
+- **Your tree ring.** The picture at the bottom of Trends, its share buttons and all its code are gone. Your nights, scores and Travel tags are untouched: the picture was drawn from them and never saved. Raavu no longer has a text for adding pictures to your photos, because nothing in it does that now.
+
 ### Fixed
 
 - **An experiment keeps its answer.** It was worked out from the last 30 days only, so a finished one faded back to "Gathering nights". It now reads its own days from the ring's history, old experiments get their answers back, also when the last weeks have no readings.
