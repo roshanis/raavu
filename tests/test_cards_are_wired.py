@@ -23,8 +23,14 @@ def test_personal_experiments_are_on_trends_and_kept():
     load = _body(EXPERIMENTS, "private func load()")
     assert load.index("guard !sample else {") < load.index("ExperimentStore.read()")
     # Tags or check-ins that can't be read are not taken for none.
-    assert re.search(r"guard let tags = DayTagStore\.read\(\)\.shownLog, let felt = MorningCheckInStore\.read\(\)\.shownLog else \{\s*contents = \.unreadable", load)
-    assert "if let notice = contents.notice { ChartCaption(notice) }" in EXPERIMENTS
+    assert "let tagFile = DayTagStore.read(), checkInFile = MorningCheckInStore.read()" in load
+    assert re.search(r"guard let tags = tagFile\.shownLog, let felt = checkInFile\.shownLog else \{\s*contents = \.unreadable", load)
+    # From a damaged file an answer can be another one, so the card says that something is missing.
+    assert "if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }" in load
+    assert "if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }" in load
+    assert "ForEach([contents.notice].compactMap { $0 } + lost, id: \\.self) { ChartCaption($0) }" in EXPERIMENTS
+    # What an interrupted save left goes before the file is read, on the main thread like every save.
+    assert store.index("ExperimentFile.removeStaged(beside: file)") < store.index("ExperimentFile.read(file)")
     # Every result ends with this, word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
     assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")

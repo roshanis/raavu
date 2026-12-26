@@ -62,7 +62,10 @@ final class PromiseDataTests: XCTestCase {
         let old = try Data(contentsOf: file)
         log.start(.steps, today: "2026-12-20")
         let new = ExperimentFile.encode(log), was = ExperimentFile.read(file)
-        for back in [nil, Data(), new.prefix(new.count - 1), old] as [Data?] {
+        // The same list, marked as one that 0.7.0 would read and save without its steps.
+        let asOld = Data(String(decoding: new, as: UTF8.self).replacingOccurrences(of: "\"schema\":2", with: "\"schema\":1").utf8)
+        XCTAssertEqual(ExperimentFile.decode(asOld), log)
+        for back in [nil, Data(), new.prefix(new.count - 1), old, asOld] as [Data?] {
             XCTAssertThrowsError(try ExperimentFile.save(log, to: file, was: was, reading: { _ in
                 guard let back else { throw CocoaError(.fileReadNoSuchFile) }
                 return back
@@ -75,6 +78,17 @@ final class PromiseDataTests: XCTestCase {
         try ExperimentFile.save(log, to: file, was: was)
         XCTAssertEqual(ExperimentFile.read(file), .log(log))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [ExperimentFile.name])
+    }
+
+    /// A list that was written beside the old one when the app was stopped goes, and only that.
+    func test_D5_aListThatNeverTookTheOldOnesPlaceIsRemoved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("d5-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let names = ["experiments.json", "experiments.json.damaged", "experiments.json.new", "day-tags.json"]
+        for name in names { try Data(name.utf8).write(to: dir.appendingPathComponent(name)) }
+        ExperimentFile.removeStaged(beside: dir.appendingPathComponent(ExperimentFile.name))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)), Set(names).subtracting(["experiments.json.new"]))
     }
 
     func test_D5_onlyTheAppsOwnLeftoverCopiesAreEverRemoved() {

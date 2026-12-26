@@ -8,8 +8,10 @@ enum ExperimentStore {
         try RingFolder.file(ExperimentFile.name)
     }
 
+    /// Read and saved on the main thread only, so what is left of an interrupted save can go first.
     static func read() -> ExperimentFile.Contents {
         guard let file = try? url() else { return .unreadable }
+        ExperimentFile.removeStaged(beside: file)
         return ExperimentFile.read(file)
     }
 }
@@ -37,6 +39,8 @@ struct PersonalExperimentsCard: View {
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var contents: ExperimentFile.Contents? = nil
+    /// Tags or check-ins that a damaged file no longer gives: without them an answer can be another one.
+    @State private var lost: [String] = []
     @State private var tagLog = DayTagLog()
     @State private var checkIns = MorningCheckInLog()
     /// The days before the trend days, and which ones were read (a day without data is not among them).
@@ -75,7 +79,7 @@ struct PersonalExperimentsCard: View {
             if let contents, let log = contents.shownLog {
                 let nights = days
                 VStack(alignment: .leading, spacing: Space.m) {
-                    if let notice = contents.notice { ChartCaption(notice) }
+                    ForEach([contents.notice].compactMap { $0 } + lost, id: \.self) { ChartCaption($0) }
                     if log.experiments.isEmpty {
                         ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
                     }
@@ -257,10 +261,14 @@ struct PersonalExperimentsCard: View {
             return
         }
         // Without its tags or check-ins an experiment would show another answer, so it waits for all three.
-        guard let tags = DayTagStore.read().shownLog, let felt = MorningCheckInStore.read().shownLog else {
+        let tagFile = DayTagStore.read(), checkInFile = MorningCheckInStore.read()
+        guard let tags = tagFile.shownLog, let felt = checkInFile.shownLog else {
             contents = .unreadable
             return
         }
+        lost = []
+        if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }
+        if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }
         (contents, tagLog, checkIns) = (ExperimentStore.read(), tags, felt)
     }
 

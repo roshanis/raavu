@@ -91,13 +91,58 @@ final class ExperimentResultsTests: XCTestCase {
         let many = side([400, 400, 400, 520, 520, 520, 520, 520], 5)
         let a = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(few, some, many), center: 0))
         XCTAssertEqual(plain(a.sentence), "After 1 drink, your nights run 40 min longer than after no drinks, and after 2 or more 1 h 15 m longer.")
-        XCTAssertEqual(a.basis, "After 1 drink, it also holds between like days: 8 weekday nights after and 6 others.")
+        XCTAssertEqual(a.basis, "After 1 drink, it also holds between like days: 8 weekday nights after and 6 others. "
+                       + "Between the last two rows: among weekday nights alone, it looks different, so the day of the week may play a part.")
         XCTAssertEqual(a.steps.map(\.begins), [false, true, false])
         // 440.4 and 459.6 minutes show as 440 and 460, and are 19.2 apart.
         let near = try answer([400, 400, 400, 400, 400], [440, 440, 440, 441, 441], [460, 460, 460, 459, 459], .inBed)
         XCTAssertEqual(plain(near.sentence), "After 1 drink, your nights run 40 min longer than after no drinks. After 2 or more, the change is about as big.")
         let felt = try answer([Double](repeating: 0, count: 8), [100, 100, 100, 100, 0, 0], [Double](repeating: 100, count: 6), .felt)
         XCTAssertEqual(felt.sentence, "After 1 drink and after 2 or more, you feel Good or Great more often than after no drinks.")
+    }
+
+    /// The border marks a change only where the step before it is different too.
+    func testNoChangeBeginsWhereTheStepBeforeIsAboutTheSame() throws {
+        // 58 and 58 bpm on the card, and 7 h 18 m and 7 h 22 m.
+        let slope = try answer(around(56, 6), around(57.9, 6), around(58.1, 6))
+        XCTAssertEqual(plain(slope.sentence), "After 1 drink, your resting heart rate is about the same as after no drinks. "
+                       + "After 2 or more, it runs 2 bpm higher than after no drinks.")
+        XCTAssertFalse(slope.steps.contains(where: \.begins))
+        let night = try answer(around(420, 6), around(438, 6), around(442, 6), .inBed)
+        XCTAssertEqual(plain(night.sentence), "After 1 drink, your nights are about as long as after no drinks. "
+                       + "After 2 or more, they run 22 min longer than after no drinks.")
+        XCTAssertFalse(night.steps.contains(where: \.begins))
+        // On weekdays, the only mornings the last two steps share, the nights get shorter.
+        func side(_ weekdays: Int, _ weekday: Double, _ weekends: Int = 0, _ weekend: Double = 0) -> [Night] {
+            nights([Double](repeating: weekday, count: weekdays) + [Double](repeating: weekend, count: weekends), .inBed, weekend: { $0 >= weekdays })
+        }
+        let turned = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(7, 400, 2, 400), side(10, 400), side(3, 380, 6, 500)), center: 0))
+        XCTAssertEqual(plain(turned.sentence), "After 1 drink, your nights are about as long as after no drinks. "
+                       + "After 2 or more, they run 1 h longer than after no drinks.")
+        XCTAssertFalse(turned.steps.contains(where: \.begins))
+        XCTAssertEqual(turned.basis, "Between the last two rows: among weekday nights alone, it looks different, so the day of the week may play a part.")
+    }
+
+    /// One step without a change and one that isn't clear are not the same thing.
+    func testTwoStepsWithoutAChangeEachHaveTheirWords() throws {
+        let a = try answer(around(56, 8), around(56, 6), [50, 68, 52, 66])
+        XCTAssertEqual(plain(a.sentence), "After 1 drink, your resting heart rate is about the same as after no drinks. "
+                       + "After 2 or more, there is no clear change in your resting heart rate against nights after no drinks.")
+        XCTAssertEqual(a.steps.map { plain($0.note) }, ["", "about the same", "no clear change"])
+    }
+
+    /// "The more, the bigger the change" rests on the last two steps, which share 5 pairs of like nights here.
+    func testEnoughNightsCountsTheLastTwoStepsToo() throws {
+        func side(_ minutes: Double, _ weekdays: Int, _ weekends: Int) -> [Night] {
+            nights([Double](repeating: minutes, count: weekdays + weekends), .inBed, weekend: { $0 >= weekdays })
+        }
+        func sure(_ last: (Int, Int)) throws -> ExperimentConfidence {
+            let a = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(400, 7, 2), side(430, 5, 5), side(460, last.0, last.1)), center: 0))
+            XCTAssertTrue(a.sentence.hasSuffix("The more, the bigger the change."))
+            return ExperimentEvaluator.confidence(a)
+        }
+        XCTAssertEqual(try sure((8, 1)), .moderate)
+        XCTAssertEqual(try sure((7, 2)), .clear)
     }
 
     /// A step that the weekday check turns down says so under its own name.
@@ -126,7 +171,8 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(a.steps[1].note, "no clear change")
         XCTAssertEqual(a.steps.map(\.begins), [false, false, false], "it can as well begin after the first drink")
         let none = try answer(around(56, 8), [50, 68, 52, 66], around(56, 6))
-        XCTAssertEqual(none.sentence, "After 1 drink and after 2 or more, there is no clear change in your resting heart rate against nights after no drinks.")
+        XCTAssertEqual(none.sentence, "After 1 drink, there is no clear change in your resting heart rate against nights after no drinks. "
+                       + "After 2 or more, your resting heart rate is about the same as after no drinks.")
     }
 
     func testEveryReadingHasItsOwnWords() throws {
@@ -291,6 +337,14 @@ final class ExperimentResultsTests: XCTestCase {
                                                today: day(28), lastNightIn: true)
         XCTAssertEqual(out.headline?.measure, .bedtime)
         XCTAssertEqual(out.headline?.steps.last.map { plain($0.note) }, "1 h later")
+        // The same for days whose steps the ring hasn't sent whole, or that it wasn't worn on.
+        func walked(_ others: Int?) -> ExperimentAnswer? {
+            run(.steps) { d in
+                night(d, bed: d > 18 ? 11 * 60 + 20 : 23 * 60 + [40, 0, 20][d % 3], steps: d < 18 ? [4_000, 7_000, 10_000][d % 3] : others)
+            }.answer(.bedtime)
+        }
+        XCTAssertEqual(walked(nil)?.steps.map(\.value).map(plain), ["23:00", "23:20", "23:40"])
+        XCTAssertEqual(walked(0), walked(nil))
     }
 
     func testHowYouFeltComesFromTheMorningCheckIn() throws {
@@ -372,6 +426,9 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertNil(close.missing)
         XCTAssertEqual(([close.base] + close.steps).map(\.nights.count), [4, 4, 4])
         XCTAssertEqual(plain(close.steps[1].name.detail ?? ""), "from 6,090 steps")
+        // Rounded to 5,100 and 5,200 they would leave no day between them.
+        let between = sorted([3000, 3000, 3000, 5010, 5050, 5050, 5050, 5050, 5290, 9000, 9000, 9000])
+        XCTAssertEqual(([between.base] + between.steps).map(\.nights.count), [4, 4, 4])
         // One long walk doesn't set days apart that are alike.
         XCTAssertEqual(sorted([Int](repeating: 7000, count: 9) + [7100, 7200, 7300, 7400, 7400, 7400, 7400, 7400, 40000]).missing,
                        "Most of your days were too much alike to compare lighter with bigger ones.")
@@ -390,6 +447,9 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(same.summaryLine, "Most of your bedtimes were too much alike to compare earlier with later ones.")
         let shifts = run(.bedtime) { night($0, bed: $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
         XCTAssertEqual(shifts.summaryLine, "Your bedtimes are too far apart to compare earlier with later ones.")
+        XCTAssertTrue(shifts.progressLine.hasSuffix("28 nights"), shifts.progressLine)
+        let few = run(.bedtime) { night($0, bed: $0 > 10 ? nil : $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
+        XCTAssertEqual(few.summaryLine, "Needs at least 12 nights with a bedtime in the 28 days. There are 10.")
     }
 
     // MARK: every sentence

@@ -312,15 +312,25 @@ public enum ExperimentFile {
     static func save(_ log: ExperimentLog, to url: URL, was: Contents, reading: (URL) throws -> Data) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
         if let old = was.toKeep { try keepCopy(old, of: url) }
-        let new = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".new")
+        let new = stagedURL(for: url), bytes = encode(log)
         do {
-            try encode(log).write(to: new, options: .atomic)
-            guard let back = try? reading(new), let read = parse(back), read.log == log, read.whole,
+            try bytes.write(to: new, options: .atomic)
+            guard let back = try? reading(new), back == bytes, let read = parse(back), read.log == log, read.whole,
                   rename(new.path, url.path) == 0 else { throw SaveError.notReadBack }
         } catch {
             try? FileManager.default.removeItem(at: new)
             throw error
         }
+    }
+
+    private static func stagedURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".new")
+    }
+
+    /// A new list that never took the old one's place, because the app was stopped in the middle of a save. Called where
+    /// saves happen, never during one.
+    public static func removeStaged(beside url: URL) {
+        try? FileManager.default.removeItem(at: stagedURL(for: url))
     }
 
     static func keepCopy(_ bytes: Data, of url: URL) throws {

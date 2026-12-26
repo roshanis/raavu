@@ -133,6 +133,8 @@ public struct ExperimentAnswer: Equatable, Sendable {
     /// What the weekday check adds to a step's difference: the nights it rests on, when nights of one kind of day are on
     /// one side alone, or, of three steps, why a step has no clear change. It names its step.
     public let basis: String?
+    /// The last of three steps against the one before it.
+    let rise: ExperimentChange?
 }
 
 /// Evaluated progress and results for one `PersonalExperiment`.
@@ -186,7 +188,7 @@ public enum ExperimentEvaluator {
         + "They are kept on this iPhone, and new experiments start a new list."
     public static let someDamagedNotice = "Some of your experiments could not be read by this version of the app. "
         + "They are kept on this iPhone."
-    public static let unreadableNotice = "Your experiments could not be read just now."
+    public static let unreadableNotice = "Your experiments, tags or check-ins could not be read just now. They are still on this iPhone."
     public static let saveFailedNotice = "That change could not be saved. Try again."
 
     /// A night that counts: its length is within 3 to 16 hours, and it ended by `today`.
@@ -237,11 +239,17 @@ public enum ExperimentEvaluator {
             if let number = IsoDay.days(d.day), span.lowerBound...(span.upperBound + 1) ~= number { byDay[number] = d }
         }
         let lastMorning = min(span.upperBound + 1, lastNightIn ? now : now - 1)
+        // Only a night whose day counts, so that no other one moves the average bedtime.
+        func dayCounts(_ number: Int) -> Bool {
+            switch experiment.habit {
+            case .tag: return IsoDay.iso(number).map(log.hasEntry) == true
+            case .steps: return byDay[number]?.steps.map { $0 > 0 } == true
+            case .bedtime: return true
+            }
+        }
         let mornings = byDay.filter { number, d in
             number > span.lowerBound && number <= lastMorning
-                && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true
-                // Only a night whose day counts, so that no other one moves the average bedtime.
-                && (experiment.habit.tag == nil || IsoDay.iso(number - 1).map(log.hasEntry) == true)
+                && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true && dayCounts(number - 1)
         }
         let bedtimes = mornings.values.compactMap(\.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
@@ -258,13 +266,13 @@ public enum ExperimentEvaluator {
             sorted = sort(tag, with: nights.filter { with.contains($0.day) }.map(\.night),
                           without: nights.filter { !with.contains($0.day) }.map(\.night))
         case .steps:
-            sorted = sortBySteps(nights.compactMap { n in
-                byDay[n.day]?.steps.flatMap { $0 > 0 ? ($0, n.night) : nil }
-            })
+            sorted = sortBySteps(nights.compactMap { n in byDay[n.day]?.steps.map { ($0, n.night) } })
         case .bedtime:
-            sorted = sortByBedtime(nights.compactMap { n in
+            // Without an average bedtime they can't be put in order, but they are still counted.
+            sorted = sortByBedtime(center == nil ? nights.filter { byDay[$0.day + 1]?.bedtimeMinute != nil }.map { (0, $0.night) }
+                                   : nights.compactMap { n in
                 n.night.values[.bedtime].map { (WeekReview.wholeNumber($0) + (center ?? 0), n.night) }
-            }, allOver: center == nil && bedtimes.count >= minNightsToSort)
+            }, allOver: center == nil)
         }
 
         let answers = sorted.missing != nil ? [] : ExperimentMeasure.order(for: experiment.habit).compactMap {
@@ -340,7 +348,7 @@ public enum ExperimentEvaluator {
         }
         out.more = "The later, the bigger the change."
         out.side = "with them"
-        if allOver { out.missing = "Your bedtimes are too far apart to compare earlier with later ones." }
+        if allOver, nights.count >= minNightsToSort { out.missing = "Your bedtimes are too far apart to compare earlier with later ones." }
         return out
     }
 
@@ -358,8 +366,8 @@ public enum ExperimentEvaluator {
         }
         func down(_ x: Int) -> Int { Int((Double(x) / Double(cut)).rounded(.down)) * cut }
         var low = -down(-ordered[third - 1]), high = down(ordered[ordered.count - third])
-        // Rounded, two cuts close together can pass each other.
-        if low >= high { (low, high) = (ordered[third - 1], ordered[ordered.count - third]) }
+        // Rounded, two cuts close together can pass each other, or leave the days between them on their outer sides.
+        if ordered.filter({ $0 > low && $0 < high }).count < minNightsPerStep { (low, high) = (ordered[third - 1], ordered[ordered.count - third]) }
         let n = names(cutText(low), cutText(high))
         func part(_ keep: (Int) -> Bool) -> [Night] { nights.filter { keep($0.value) }.map(\.night) }
         let base = nights.filter { $0.value <= low }, top = nights.filter { $0.value >= high }
@@ -415,7 +423,8 @@ public enum ExperimentEvaluator {
                                             rise: rise, values: steps.map(\.value), more: sorted.more)
         if let begins = story.begins { steps[begins + 1].begins = true }
         return ExperimentAnswer(measure: measure, steps: steps, sentence: story.sentence,
-                                basis: ExperimentWording.basis(zip(names, found).map { ($0, $1.change) }, begins: story.begins))
+                                basis: ExperimentWording.basis(zip(names, found).map { ($0, $1.change) }, begins: story.begins, rise: rise),
+                                rise: rise)
     }
 
     /// One step against the first. The averages are compared as they are and rounded only to be shown. The allowance for
@@ -455,11 +464,11 @@ public enum ExperimentEvaluator {
 
     /// By the nights of the headline alone; a check that failed keeps it at `moderate`.
     static func confidence(_ headline: ExperimentAnswer?) -> ExperimentConfidence {
-        guard let steps = headline?.steps else { return .early }
-        let enough = steps.allSatisfy { step in
-            step.nights >= clearNightsPerGroup
-                && step.change.map { $0.likePairs >= clearNightsPerGroup && $0.dayType?.note == nil } ?? true
+        guard let headline else { return .early }
+        func enoughAlike(_ change: ExperimentChange?) -> Bool {
+            change.map { $0.likePairs >= clearNightsPerGroup && $0.dayType?.note == nil } ?? true
         }
+        let enough = headline.steps.allSatisfy { $0.nights >= clearNightsPerGroup && enoughAlike($0.change) } && enoughAlike(headline.rise)
         return enough ? .clear : .moderate
     }
 
@@ -589,22 +598,27 @@ enum ExperimentWording {
     private static func start(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
     /// What the weekday check adds, with its step when there are two of them; the sentence of a single one has its note.
-    static func basis(_ steps: [(name: ExperimentStepName, change: ExperimentChange)], begins: Int?) -> String? {
+    /// The last step against the one before it is named when like days turn that round, because the rows then show a change
+    /// that the days alike do not.
+    static func basis(_ steps: [(name: ExperimentStepName, change: ExperimentChange)], begins: Int?, rise: ExperimentChange?) -> String? {
         guard steps.count > 1 else { return steps.first?.change.dayType?.basis }
         // Where the steps don't line up nothing is claimed, so nothing holds.
         let zigzag = steps[0].change.named && begins == nil
         func small(_ text: String) -> String { text.prefix(1).lowercased() + text.dropFirst() }
-        let lines = steps.compactMap { step -> String? in
+        var lines = steps.compactMap { step -> String? in
             guard let check = step.change.dayType else { return nil }
             return check.note.map { "\(start(step.name.phrase)): \(small($0))" }
                 ?? (zigzag ? nil : check.basis).map { "\(start(step.name.phrase)), \(small($0))" }
+        }
+        if steps[1].change.named, let check = rise?.dayType, check.verdict == .reversed, let note = check.note {
+            lines.append("Between the last two rows: \(small(note))")
         }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 
     /// The headline's words, one or two sentences, and the step where the change begins (0 is the first after the base),
     /// nil when nothing is named, the steps don't line up, or the nights don't show at which step it begins. `rise` is the
-    /// second step against the first.
+    /// last step against the one before it: without a change there too, none begins at the last one.
     static func story(_ measure: ExperimentMeasure, base: ExperimentStepName, steps: [(name: ExperimentStepName, change: ExperimentChange)],
                       rise: ExperimentChange?, values: [String], more: String) -> (sentence: String, begins: Int?) {
         guard let last = steps.last else { return ("", nil) }
@@ -613,19 +627,18 @@ enum ExperimentWording {
         let zigzag = "The steps don't line up, so this is no clear answer."
         let unclear = "there is no clear change in \(thing(measure))"
         if !a.change.named, !b.change.named {
-            if a.change.direction == .aboutTheSame, b.change.direction == .aboutTheSame {
-                return ("\(start(a.name.phrase)) and \(b.name.phrase), \(same(measure)) as \(base.phrase).", nil)
+            let alike = "\(same(measure)) as \(base.phrase)", against = "\(unclear) against nights \(base.phrase)"
+            if a.change.direction == b.change.direction {
+                return ("\(start(a.name.phrase)) and \(b.name.phrase), \(a.change.direction == .aboutTheSame ? alike : against).", nil)
             }
-            return ("\(start(a.name.phrase)) and \(b.name.phrase), \(unclear) against nights \(base.phrase).", nil)
+            return ("\(start(a.name.phrase)), \(a.change.direction == .aboutTheSame ? alike : against). "
+                    + "\(start(b.name.phrase)), \(b.change.direction == .aboutTheSame ? alike : against).", nil)
         }
         guard a.change.named else {
-            if a.change.direction == .aboutTheSame {
-                return ("\(start(a.name.phrase)), \(same(measure)) as \(base.phrase). "
-                        + "\(start(b.name.phrase)), \(does(measure, b.change.difference, again: true)).", 1)
-            }
-            return ("\(start(a.name.phrase)), \(unclear). \(start(b.name.phrase)), "
-                    + "\(does(measure, b.change.difference, again: measure == .restingHR || measure == .hrv)) than \(base.phrase).",
-                    rise?.direction == b.change.direction ? 1 : nil)
+            let begins = rise?.direction == b.change.direction ? 1 : nil, alike = a.change.direction == .aboutTheSame
+            let later = "\(start(b.name.phrase)), \(does(measure, b.change.difference, again: alike || measure == .restingHR || measure == .hrv))"
+            if alike, begins != nil { return ("\(start(a.name.phrase)), \(same(measure)) as \(base.phrase). \(later).", begins) }
+            return ("\(start(a.name.phrase)), \(alike ? "\(same(measure)) as \(base.phrase)" : unclear). \(later) than \(base.phrase).", begins)
         }
         let first = "\(start(a.name.phrase)), \(does(measure, a.change.difference)) than \(base.phrase)"
         guard b.change.named else {

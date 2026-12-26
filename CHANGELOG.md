@@ -8,7 +8,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - **Experiments with more than yes or no** (Trends > Personal experiments). An answer now goes in up to three steps and says where the change begins, such as "After your usual days, your nights are about as long as after lighter ones. After your bigger days, they run 30 min longer." With too few nights in one of the steps it puts two of them together ([#246](https://github.com/roshanis/raavu/issues/246)).
 - **Steps and bedtime as experiments.** The ring reads both, so there is nothing to tag: Raavu sorts your last 28 days into lighter, usual and bigger days, or earlier, usual and later bedtimes, and answers at once.
-- **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about a reading that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
+- **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about the first reading with enough nights in an order that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
 - **Every daily tag can be tested**, not only six of them.
 
 ### Changed
