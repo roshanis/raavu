@@ -45,9 +45,12 @@ final class PersonalExperimentsTests: XCTestCase {
         log.finish(id: log.experiments[0].id, on: day(8))
         log.start(.tag(.alcohol), today: day(8), targetDays: 14)
         XCTAssertEqual(log.experiments.map(\.endedDay).prefix(2), [nil, day(7)])
-        // One that ran to its end keeps its days.
+        // One that counted on ends too; one from 0.7.0 that was over keeps its days.
         log.start(.tag(.lateMeal), today: day(40), targetDays: 14)
-        XCTAssertNil(log.experiments.first { $0.id == "late_meal-2026-10-01" }?.endedDay)
+        XCTAssertEqual(log.experiments.first { $0.id == "late_meal-2026-10-01" }?.endedDay, day(39))
+        var old = ExperimentLog(experiments: [PersonalExperiment(habit: .tag(.lateMeal), startDay: day(0), targetDays: 14)])
+        old.start(.tag(.lateMeal), today: day(40), targetDays: 14)
+        XCTAssertNil(old.experiments[1].endedDay)
     }
 
     /// Steps and bedtime are read by the ring, so the answer is there at once.
@@ -77,33 +80,61 @@ final class PersonalExperimentsTests: XCTestCase {
         }
     }
 
-    func testAShortRunCanGoOnToFourWeeks() throws {
+    func testAnExperimentCountsOnUntilItIsFinished() throws {
         var log = ExperimentLog()
         let id = try XCTUnwrap(log.start(.tag(.alcohol), today: "2026-12-01", targetDays: 14)).id
-        func can(_ today: String) -> Bool { log.canExtend(log.experiments.first { $0.id == id }!, today: today) }
+        for today in ["2026-12-14", "2026-12-15", "2027-03-01", "2029-12-01"] {
+            XCTAssertTrue(log.experiments[0].isRunning(today: today), today)
+            XCTAssertFalse(log.experiments[0].isOver(today: today, lastNightIn: true) || log.experiments[0].isPast(today: today), today)
+            XCTAssertFalse(log.canKeepGoing(log.experiments[0], today: today), "it does")
+        }
+        XCTAssertEqual(ExperimentAsk.all(log, on: "2026-12-14").map(\.line), ["Alcohol experiment · day 14 of 14"])
+        XCTAssertEqual(ExperimentAsk.all(log, on: "2026-12-15").map(\.line), ["Alcohol experiment · day 15"])
+        log.finish(id: id, on: "2027-01-05")
+        XCTAssertEqual(log.experiments[0].span?.count, 36, "all its days, not only the planned ones")
+        XCTAssertTrue(log.experiments[0].isOver(today: "2027-01-06", lastNightIn: true))
+        XCTAssertTrue(log.experiments[0].isPast(today: "2027-01-13"))
+        // The ones the ring reads look back, so they end with their days.
+        log.start(.steps, today: "2026-12-14")
+        XCTAssertFalse(log.experiments[0].goesOn || log.canKeepGoing(log.experiments[0], today: "2026-12-14"))
+    }
+
+    func testAnExperimentThatIsOverCanKeepGoingForAWeek() throws {
+        // One from 0.7.0 ended with its planned days.
+        var log = ExperimentLog(experiments: [PersonalExperiment(habit: .tag(.alcohol), startDay: "2026-12-01", targetDays: 14)])
+        let id = log.experiments[0].id
+        func can(_ today: String) -> Bool { log.canKeepGoing(log.experiments.first { $0.id == id }!, today: today) }
         XCTAssertFalse(can("2026-12-13"))
         XCTAssertTrue(can("2026-12-14"), "its last day")
-        XCTAssertTrue(can("2026-12-28"), "the last day of the four weeks")
-        XCTAssertFalse(can("2026-12-29"))
-        log.extend(id: id, today: "2026-12-29")
-        XCTAssertEqual(log.experiments[0].targetDays, 14)
-        log.extend(id: id, today: "2026-12-16")
-        XCTAssertEqual(log.experiments[0].targetDays, 28)
-        XCTAssertTrue(log.experiments[0].isRunning(today: "2026-12-16"))
-        XCTAssertFalse(can("2026-12-28"), "four weeks is the longest")
-        // Not one that was finished by hand, one the ring reads, or one that was started again.
-        log = ExperimentLog()
-        log.start(.steps, today: "2026-12-14")
-        XCTAssertFalse(log.canExtend(log.experiments[0], today: "2026-12-14"))
-        log.start(.tag(.travel), today: "2026-12-01", targetDays: 14)
-        log.finish(id: log.experiments[0].id, on: "2026-12-14")
-        XCTAssertFalse(log.canExtend(log.experiments[0], today: "2026-12-14"))
-        log = ExperimentLog()
-        log.start(.tag(.alcohol), today: "2026-12-01", targetDays: 14)
-        log.start(.tag(.alcohol), today: "2026-12-16", targetDays: 14)
-        XCTAssertFalse(log.canExtend(log.experiments[1], today: "2026-12-17"))
-        log.start(.tag(.lateMeal), today: "2026-12-16", targetDays: 14)
-        XCTAssertTrue(log.canExtend(log.experiments[1], today: "2026-12-29"), "another tag's experiment is not in the way")
+        XCTAssertTrue(can("2026-12-21"))
+        XCTAssertFalse(can("2026-12-22"), "it is among the past ones by then")
+        log.keepGoing(id: id, today: "2026-12-22")
+        XCTAssertFalse(log.experiments[0].goesOn)
+        log.keepGoing(id: id, today: "2026-12-20")
+        XCTAssertTrue(log.experiments[0].isRunning(today: "2027-02-01"))
+        XCTAssertEqual(log.experiments[0].targetDays, 14, "the plan stays")
+        // Finished by hand, and taken up again.
+        log.finish(id: id, on: "2027-02-02")
+        XCTAssertFalse(log.experiments[0].isRunning(today: "2027-02-02"))
+        XCTAssertTrue(can("2027-02-02"))
+        log.keepGoing(id: id, today: "2027-02-04")
+        XCTAssertTrue(log.experiments[0].isRunning(today: "2027-02-04"))
+        // Started again: the first one ended the day before, and stays ended.
+        log.start(.tag(.alcohol), today: "2027-02-06")
+        XCTAssertFalse(can("2027-02-06"))
+        log.start(.tag(.lateMeal), today: "2027-02-06")
+        log.finish(id: log.experiments[0].id, on: "2027-02-07")
+        XCTAssertTrue(log.canKeepGoing(log.experiments[0], today: "2027-02-08"), "another tag's experiment is not in the way")
+    }
+
+    func testTheFileKeepsWhetherItGoesOn() throws {
+        var log = ExperimentLog()
+        log.start(.tag(.alcohol), today: day(0), targetDays: 14)
+        let data = ExperimentFile.encode(log), text = String(decoding: data, as: UTF8.self)
+        XCTAssertEqual(ExperimentFile.decode(data), log)
+        // 0.7.0 reads schema 1 and passes over what it doesn't know: there the experiment ends with its 14 days.
+        XCTAssertTrue(text.contains("\"goes_on\":true") && text.contains("\"schema\":1"), text)
+        XCTAssertEqual(ExperimentFile.decode(Data(text.replacingOccurrences(of: "true", with: "\"yes\"").utf8))?.experiments, [])
     }
 
     func testAnExperimentIsPastAWeekAfterItsLastDay() {

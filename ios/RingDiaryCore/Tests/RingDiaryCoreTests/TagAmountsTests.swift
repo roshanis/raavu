@@ -186,7 +186,7 @@ final class TagAmountsTests: XCTestCase {
         let asks = ExperimentAsk.all(experiments, on: "2026-12-06")
         XCTAssertEqual(asks.map(\.line), ["Late meal experiment · day 3 of 28", "Alcohol experiment · day 6 of 14"])
         XCTAssertEqual(ExperimentAsk.all(experiments, on: "2026-12-14").map(\.tag), [.lateMeal, .alcohol])
-        XCTAssertEqual(ExperimentAsk.all(experiments, on: "2026-12-15").map(\.tag), [.lateMeal])
+        XCTAssertEqual(ExperimentAsk.all(experiments, on: "2026-12-15").map(\.line), ["Late meal experiment · day 12 of 28", "Alcohol experiment · day 15"])
         XCTAssertEqual(ExperimentAsk.all(experiments, on: "2026-11-30"), [])
         experiments.finish(id: "alcohol-2026-12-01", on: "2026-12-06")
         XCTAssertEqual(ExperimentAsk.all(experiments, on: "2026-12-07").map(\.tag), [.lateMeal])

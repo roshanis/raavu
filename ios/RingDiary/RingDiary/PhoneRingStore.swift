@@ -625,10 +625,11 @@ actor PhoneRingStore {
     }
 
     /// The days from `first` to `last` for Personal experiments that began before the trend days, those with data.
-    /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The card asks for a month at a time.
-    func experimentDays(from first: RingDay, through last: RingDay) throws -> [ExperimentDay] {
+    /// Read-only; nothing is kept. Refused (`busy`) while a sync runs. The card asks for a month at a time, and for `steps`
+    /// only when an experiment is on them.
+    func experimentDays(from first: RingDay, through last: RingDay, steps: Bool) throws -> [ExperimentDay] {
         guard !syncing else { throw StoreError.busy }
-        let whole = Set(try history.wholeStepDays(from: first, through: last))
+        let whole = steps ? try history.wholeStepDays(from: first, through: last) : []
         return try history.dashboardDays(through: last, count: last.days(since: first) + 1).map {
             ExperimentDay(TrendDay($0), wholeSteps: whole.contains($0.date))
         }

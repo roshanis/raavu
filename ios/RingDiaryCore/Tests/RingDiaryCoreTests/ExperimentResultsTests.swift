@@ -355,6 +355,18 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(line(14, false), "Day 14 of 14 · waiting for last night · 7 nights with, 6 without")
         XCTAssertEqual(line(14, true), "Finished 15 Nov · 14 days · 7 nights with, 7 without")
         XCTAssertEqual(line(400, true), line(14, true), "a finished experiment stays as it is")
+        // One that goes on has no end of its own, and the nights after the plan count.
+        var log = DayTagLog()
+        for d in 0..<20 { if d % 2 == 0 { log.toggle(.morningWalk, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+        var e = PersonalExperiment(habit: .tag(.morningWalk), startDay: day(0), targetDays: 14, goesOn: true)
+        func going(_ today: Int) -> ExperimentOutcome {
+            ExperimentEvaluator.evaluate(e, log: log, days: (0...20).map { night($0) }, today: day(today), lastNightIn: true, locale: Locale(identifier: "en_GB"))
+        }
+        XCTAssertEqual(going(13).progressLine, "Day 14 of 14 · 7 nights with, 6 without")
+        XCTAssertEqual(going(20).progressLine, "Day 21 · counts on until you finish it · 10 nights with, 10 without")
+        XCTAssertFalse(going(20).isComplete)
+        e.endedDay = day(17)
+        XCTAssertEqual(going(20).progressLine, "Finished 19 Nov · 18 days · 9 nights with, 9 without")
     }
 
     func testTooFewNightsSaysWhatIsMissing() {

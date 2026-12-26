@@ -299,7 +299,7 @@ public enum ExperimentEvaluator {
             sorted = sortBySteps(nights.compactMap { n in byDay[n.day]?.steps.map { ($0, n.night) } })
         case .bedtime:
             // Without an average bedtime they can't be put in order, but they are still counted.
-            sorted = sortByBedtime(center == nil ? nights.filter { byDay[$0.day + 1]?.bedtimeMinute != nil }.map { (0, $0.night) }
+            sorted = sortByBedtime(center == nil ? nights.filter { byDay[$0.day + 1]?.bedtimeMinute.map((0..<1440).contains) == true }.map { (0, $0.night) }
                                    : nights.compactMap { n in
                 n.night.values[.bedtime].map { (WeekReview.wholeNumber($0) + (center ?? 0), n.night) }
             }, allOver: center == nil)
@@ -533,15 +533,15 @@ public enum ExperimentEvaluator {
         guard experiment.habit.tag != nil else {
             return (complete ? "The \(span.count) days to \(last)" : "Waiting for last night") + " · \(total) \(total == 1 ? "night" : "nights")"
         }
-        let day: String
+        let number = experiment.dayText(elapsed), day: String
         if complete {
             day = "Finished \(last)" + (kept == nil ? " · \(elapsed) \(elapsed == 1 ? "day" : "days")" : "")
         } else if now > span.upperBound {
-            day = "Day \(elapsed) of \(experiment.targetDays) · waiting for last night"
+            day = "Day \(number) · waiting for last night"
         } else if now == span.upperBound {
-            day = "Day \(elapsed) of \(experiment.targetDays) · ends after tonight"
+            day = "Day \(number) · ends after tonight"
         } else {
-            day = "Day \(elapsed) of \(experiment.targetDays)"
+            day = "Day \(number)" + (elapsed > experiment.targetDays ? " · counts on until you finish it" : "")
         }
         if let kept { return kept.asked == 0 ? day : "\(day) · \(kept.line)" }
         let with = sorted.all.nights.count

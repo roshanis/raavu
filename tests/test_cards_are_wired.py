@@ -39,8 +39,11 @@ def test_personal_experiments_are_on_trends_and_kept():
 def test_an_experiment_reads_its_own_days_and_lets_a_sync_go_first():
     """The trend days are the last 30 only: an experiment that began before them reads the ring's history."""
     read = _body(EXPERIMENTS, "private func readOlder()")
-    assert "contents?.shownLog?.olderDays(today: index.today)" in EXPERIMENTS
-    assert "try await store.experimentDays(from: first, through: last)" in read
+    assert "steps: readsSteps, attempt: attempt)" in EXPERIMENTS and ".task(id: olderKey) { await readOlder() }" in EXPERIMENTS
+    # A return to the app doesn't read years of nights again, and a read that failed or stopped is not taken for done.
+    assert read.index("key != olderFor") < read.index("(olderFailed, olderFor) = (false, nil)") < read.index("store.experimentDays(")
+    assert "(older, olderRead, olderFor) = (found, ranges, key)" in read
+    assert "try await store.experimentDays(from: first, through: last, steps: key.steps)" in read
     assert "catch PhoneRingStore.StoreError.busy" in read
     assert "(older, olderRead, olderFailed) = ([], [], true)" in read, "after a failed read the old nights are not shown as read"
     assert "syncing: ring.isSyncing" in EXPERIMENTS and "version: ring.phoneDataVersion" in EXPERIMENTS, "read again after a sync"
@@ -65,10 +68,12 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
 
 
-def test_a_short_run_can_be_extended_and_old_ones_fold_away():
+def test_an_experiment_can_keep_going_and_old_ones_fold_away():
     row = _body(EXPERIMENTS, "private func experimentRow(")
-    assert "canExtend: outcome.confidence != .clear && log.canExtend(exp, today: today)" in row
-    assert "mutate { $0.extend(id: exp.id, today: today) }" in EXPERIMENTS
+    assert "canKeepGoing: log.canKeepGoing(exp, today: today)" in row
+    assert "mutate { $0.keepGoing(id: exp.id, today: today) }" in EXPERIMENTS
+    # The nights of the folded ones are read once they are opened.
+    assert "filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)" in EXPERIMENTS
     assert "ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in" in EXPERIMENTS
     assert "past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)" in EXPERIMENTS
     data = _code(APP / "DashboardData.swift")

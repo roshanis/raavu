@@ -47,6 +47,8 @@ struct PersonalExperimentsCard: View {
     @State private var older: [ExperimentDay] = []
     @State private var olderRead: [ExperimentLog.DayRange] = []
     @State private var olderFailed = false
+    /// What `older` was read for: a return to the app reads it again only when that has changed. A long one reads years.
+    @State private var olderFor: OlderKey? = nil
     /// Goes up with "Try again" under nights that could not be read.
     @State private var attempt = 0
     @State private var saveFailed = false
@@ -64,12 +66,23 @@ struct PersonalExperimentsCard: View {
         let syncing: Bool
         let active: Bool
         let days: [ExperimentLog.DayRange]
+        let steps: Bool
         let attempt: Int
     }
 
-    private var olderDays: [ExperimentLog.DayRange] {
-        sample ? [] : contents?.shownLog?.olderDays(today: index.today) ?? []
+    private var olderKey: OlderKey {
+        OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
+                 steps: readsSteps, attempt: attempt)
     }
+
+    private var olderDays: [ExperimentLog.DayRange] {
+        guard !sample, let log = contents?.shownLog else { return [] }
+        // Those of the past ones once the person opens them.
+        return ExperimentLog(experiments: log.experiments.filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)
+    }
+
+    /// Which days have all of their steps takes longer to read, so only for an experiment on them.
+    private var readsSteps: Bool { contents?.shownLog?.experiments.contains { $0.habit == .steps } == true }
 
     private var days: [ExperimentDay] {
         if sample { return ExperimentSample(today: today).days }
@@ -104,10 +117,7 @@ struct PersonalExperimentsCard: View {
         }
         .onAppear { load() }
         .onChange(of: ring.entriesVersion) { _, _ in load() }
-        .task(id: OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
-                            attempt: attempt)) {
-            await readOlder()
-        }
+        .task(id: olderKey) { await readOlder() }
         .confirmationDialog("Remove this experiment?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
@@ -150,7 +160,7 @@ struct PersonalExperimentsCard: View {
                 caption(outcome.detailNote)
                 if let answer = outcome.headline { numbers(exp, answer, outcome.others) }
                 actions(exp, canFinish: exp.isRunning(today: today),
-                        canExtend: outcome.confidence != .clear && log.canExtend(exp, today: today))
+                        canKeepGoing: log.canKeepGoing(exp, today: today))
             } else {
                 heading(exp, sure: "")
                 caption(olderFailed ? "Its nights could not be read just now."
@@ -209,10 +219,10 @@ struct PersonalExperimentsCard: View {
         .tint(Ink.secondary)
     }
 
-    private func actions(_ exp: PersonalExperiment, canFinish: Bool, canExtend: Bool = false) -> some View {
+    private func actions(_ exp: PersonalExperiment, canFinish: Bool, canKeepGoing: Bool = false) -> some View {
         HStack(spacing: Space.m) {
-            if canExtend {
-                Button("Extend to \(PersonalExperiment.defaultDays) days") { mutate { $0.extend(id: exp.id, today: today) } }
+            if canKeepGoing {
+                Button("Keep going") { mutate { $0.keepGoing(id: exp.id, today: today) } }
                     .font(DashFont.caption.weight(.semibold))
             }
             if canFinish {
@@ -309,14 +319,14 @@ struct PersonalExperimentsCard: View {
     }
 
     private func readOlder() async {
-        let ranges = olderDays
-        guard scenePhase == .active, !ranges.isEmpty, let store = ring.dashboardStore else { return }
-        olderFailed = false
+        let key = olderKey, ranges = key.days
+        guard key.active, key != olderFor, !ranges.isEmpty, let store = ring.dashboardStore else { return }
+        (olderFailed, olderFor) = (false, nil)
         var found: [ExperimentDay] = []
         do {
             for range in ranges {
                 guard let first = RingDay(iso: range.first), let last = RingDay(iso: range.last) else { continue }
-                found += try await store.experimentDays(from: first, through: last)
+                found += try await store.experimentDays(from: first, through: last, steps: key.steps)
                 try Task.checkCancellation()
             }
         } catch is CancellationError {
@@ -328,7 +338,7 @@ struct PersonalExperimentsCard: View {
             (older, olderRead, olderFailed) = ([], [], true)
             return
         }
-        (older, olderRead) = (found, ranges)
+        (older, olderRead, olderFor) = (found, ranges, key)
     }
 
     private func mutate(_ edit: (inout ExperimentLog) -> Void) {

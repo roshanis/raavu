@@ -108,9 +108,11 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
     public var targetDays: Int
     public var endedDay: String?
     public var mode: ExperimentMode
+    /// It counts on after its planned days, until it is finished. One from 0.7.0 ended with them.
+    public var goesOn: Bool
 
     public init(id: String? = nil, habit: ExperimentHabit, title: String? = nil, startDay: String,
-                targetDays: Int = defaultDays, endedDay: String? = nil, mode: ExperimentMode = .days) {
+                targetDays: Int = defaultDays, endedDay: String? = nil, mode: ExperimentMode = .days, goesOn: Bool = false) {
         self.id = id ?? "\(habit.key)-\(startDay)"
         self.habit = habit
         self.mode = mode
@@ -118,13 +120,17 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         self.startDay = startDay
         self.targetDays = max(Self.minTargetDays, min(Self.maxTargetDays, targetDays))
         self.endedDay = endedDay
+        self.goesOn = goesOn
     }
+
+    /// The last day number of one that goes on and was not finished, after its first: a hundred years.
+    private static let noEnd = 36_500
 
     /// The day numbers it covers, first to last. Its last night ends the morning after. Nil for a damaged first day.
     var span: ClosedRange<Int>? {
         guard let first = IsoDay.days(startDay) else { return nil }
-        let planned = first + targetDays - 1
-        let last = endedDay.flatMap(IsoDay.days).map { min($0, planned) } ?? planned
+        let planned = first + targetDays - 1, ended = endedDay.flatMap(IsoDay.days)
+        let last = goesOn ? ended ?? first + Self.noEnd : ended.map { min($0, planned) } ?? planned
         return first...max(first, last)
     }
 
@@ -133,6 +139,9 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         guard let span else { return nil }
         return mode == .habit ? span.lowerBound - targetDays...span.upperBound : span
     }
+
+    /// "6 of 28", and "41" past its planned days.
+    func dayText(_ number: Int) -> String { number > targetDays ? "\(number)" : "\(number) of \(targetDays)" }
 
     /// Whether `today` is one of its days and it wasn't finished.
     public func isRunning(today: String) -> Bool {
@@ -187,7 +196,7 @@ public struct ExperimentLog: Equatable, Sendable {
             id = "\(habit.key)-\(startDay)-\(suffix)"
             suffix += 1
         }
-        let started = PersonalExperiment(id: id, habit: habit, startDay: startDay, targetDays: days, mode: mode)
+        let started = PersonalExperiment(id: id, habit: habit, startDay: startDay, targetDays: days, mode: mode, goesOn: !looksBack)
         experiments.insert(started, at: 0)
         return started
     }
@@ -200,21 +209,21 @@ public struct ExperimentLog: Equatable, Sendable {
         }
     }
 
-    /// Whether a shorter experiment on a tag can go on to `defaultDays`: from its last day on, while its longer end is
-    /// still to come. Not one that was finished by hand, or that another one on the same tag has followed.
-    public func canExtend(_ experiment: PersonalExperiment, today: String) -> Bool {
-        guard let now = IsoDay.days(today), let span = experiment.span, experiment.habit.tag != nil,
-              experiment.endedDay == nil, experiment.targetDays < PersonalExperiment.defaultDays else { return false }
-        let end = span.lowerBound + PersonalExperiment.defaultDays - 1
-        return (span.upperBound...end).contains(now) && !experiments.contains {
-            $0.id != experiment.id && $0.habit == experiment.habit && $0.span?.overlaps(span.upperBound + 1...end) == true
+    /// Whether an experiment on a tag that is over can count on: until a week after its last day, and not when another one
+    /// on the same tag has followed.
+    public func canKeepGoing(_ experiment: PersonalExperiment, today: String) -> Bool {
+        guard let now = IsoDay.days(today), let last = experiment.span?.upperBound, experiment.habit.tag != nil,
+              last...(last + PersonalExperiment.shownDays) ~= now else { return false }
+        return !experiments.contains {
+            $0.id != experiment.id && $0.habit == experiment.habit && $0.span.map { $0.upperBound > last } == true
         }
     }
 
-    /// Lets it run for `defaultDays` from its first day. The days since its last one count too, where they were tagged.
-    public mutating func extend(id: String, today: String) {
-        guard let i = experiments.firstIndex(where: { $0.id == id }), canExtend(experiments[i], today: today) else { return }
-        experiments[i].targetDays = PersonalExperiment.defaultDays
+    /// Lets it count on until it is finished. The days since its last one count too, where they were tagged.
+    public mutating func keepGoing(id: String, today: String) {
+        guard let i = experiments.firstIndex(where: { $0.id == id }), canKeepGoing(experiments[i], today: today) else { return }
+        experiments[i].endedDay = nil
+        experiments[i].goesOn = true
     }
 
     /// Removes an experiment from the list.
@@ -358,10 +367,15 @@ public enum ExperimentFile {
                       known == .days || habit.tag?.daily != nil else { continue }
                 mode = known
             }
+            var goesOn = false
+            if let raw = item["goes_on"] {
+                guard let known = raw as? Bool else { continue }
+                goesOn = known
+            }
             let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             seen.insert(id)
             out.append(PersonalExperiment(id: id, habit: habit, title: title, startDay: startDay,
-                                          targetDays: targetDays, endedDay: item["ended_day"] as? String, mode: mode))
+                                          targetDays: targetDays, endedDay: item["ended_day"] as? String, mode: mode, goesOn: goesOn))
         }
         return (ExperimentLog(experiments: out), out.count == rawList.count)
     }
@@ -377,6 +391,8 @@ public enum ExperimentFile {
             ]
             if let ended = e.endedDay { dict["ended_day"] = ended }
             if e.mode != .days { dict["mode"] = e.mode.rawValue }
+            // 0.7.0 doesn't know it, and ends the experiment with its planned days.
+            if e.goesOn { dict["goes_on"] = true }
             return dict
         }
         let old = log.experiments.allSatisfy { $0.habit.tag != nil && $0.mode == .days }

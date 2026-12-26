@@ -128,13 +128,13 @@ final class ExperimentKeptTests: XCTestCase {
         log.start(.tag(.alcohol), today: day(-20))
         let e = try XCTUnwrap(log.start(.tag(.alcohol), today: day(0), targetDays: 14, mode: .habit))
         XCTAssertEqual(log.experiments.map(\.endedDay), [nil, day(-1)], "the one for the same tag ends the day before")
-        XCTAssertTrue(e.isRunning(today: day(13)))
-        XCTAssertFalse(e.isRunning(today: day(14)))
+        XCTAssertTrue(e.isRunning(today: day(13)) && e.isRunning(today: day(14)), "until it is finished")
         XCTAssertEqual(ExperimentAsk.all(log, on: day(5)).map(\.line), ["No alcohol · day 6 of 14"])
         // Its days and as many before them are read from the ring's history once the trend days have left them.
-        let alone = ExperimentLog(experiments: [e])
+        var alone = ExperimentLog(experiments: [e])
+        alone.finish(id: e.id, on: day(13))
         XCTAssertEqual(alone.olderDays(today: day(60)), [.init(first: day(-14), last: day(14))])
-        XCTAssertTrue(alone.canExtend(e, today: day(13)))
+        XCTAssertTrue(alone.canKeepGoing(alone.experiments[0], today: day(13)))
         XCTAssertEqual(TagKind.allCases.filter { $0.daily == nil }, [.travel, .highStress, .restDay])
     }
 

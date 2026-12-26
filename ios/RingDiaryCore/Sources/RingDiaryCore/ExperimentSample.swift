@@ -34,7 +34,10 @@ public struct ExperimentSample: Equatable, Sendable {
                 restingHR: Double((later ? 60 : 55) + (drank ? 6 : 0) + jitter / 4), hrv: Double((later ? 40 : 46) + jitter / 3),
                 steps: back == 0 ? nil : 3_900 + walk * 3_100 + (jitter + 9) * 40))
         }
-        if let start = IsoDay.iso(now - Self.habitBack) { log.start(.tag(.alcohol), today: start, targetDays: 14, mode: .habit) }
+        if let start = IsoDay.iso(now - Self.habitBack), let end = IsoDay.iso(now - Self.habitBack + 13),
+           let habit = log.start(.tag(.alcohol), today: start, targetDays: 14, mode: .habit) {
+            log.finish(id: habit.id, on: end)
+        }
         log.start(.steps, today: IsoDay.iso(now - 3) ?? today)
         if let start = IsoDay.iso(now - 23) { log.start(.tag(.lateMeal), today: start) }
     }

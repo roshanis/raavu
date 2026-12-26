@@ -343,12 +343,13 @@ public final class RingDatabase {
         Self.rawRows(try connection.query("SELECT id, synced_at, label, hex, batch FROM raw_packets ORDER BY id"))
     }
 
-    /// The rows of the activity replies that came on `day` or later and were for a day before the ring's today, in id order.
-    public func rawActivityOfEarlierDays(since day: RingDay) throws -> [RawPacketRow] {
+    /// The rows of the activity replies that came from `day` on, before `end`, and were for a day before the ring's today, in
+    /// id order.
+    public func rawActivityOfEarlierDays(since day: RingDay, before end: RingDay) throws -> [RawPacketRow] {
         Self.rawRows(try connection.query("""
             SELECT id, synced_at, label, hex, batch FROM raw_packets \
-            WHERE synced_at >= ? AND label LIKE 'steps:%' AND label NOT LIKE 'steps:0%' ORDER BY id
-            """, [.text(day.iso)]))
+            WHERE synced_at >= ? AND synced_at < ? AND label LIKE 'steps:%' AND label NOT LIKE 'steps:0%' ORDER BY id
+            """, [.text(day.iso), .text(end.iso)]))
     }
 
     private static func rawRows(_ rows: [[SQLValue]]) -> [RawPacketRow] {

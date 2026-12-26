@@ -171,7 +171,7 @@ public struct ExperimentAsk: Equatable, Identifiable, Sendable {
         var out: [ExperimentAsk] = []
         for e in log.experiments {
             guard let tag = e.habit.tag, let span = e.span, span.contains(number), !out.contains(where: { $0.tag == tag }) else { continue }
-            out.append(ExperimentAsk(tag: tag, line: "\(e.mode == .habit ? e.title : tag.label + " experiment") · day \(number - span.lowerBound + 1) of \(e.targetDays)"))
+            out.append(ExperimentAsk(tag: tag, line: "\(e.mode == .habit ? e.title : tag.label + " experiment") · day \(e.dayText(number - span.lowerBound + 1))"))
         }
         return out
     }
