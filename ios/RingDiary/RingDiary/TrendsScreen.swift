@@ -17,6 +17,7 @@ struct TrendsScreen: View {
     @State var range = 7
     @State var scrolled = false
     @State private var showDreams = false
+    @State private var showExperiments = false
     private var showsSampleDreams: Bool { model.isDemo && model.demoScreen == "dream-diary" }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
@@ -125,7 +126,7 @@ struct TrendsScreen: View {
                     guard model.isDemo, let screen = model.demoScreen,
                           screen == "trends-day" || screen == "trends-recovery" || screen == "trends-30"
                             || screen == "trends-week-more" || screen == "trends-scores"
-                            || screen == "trends-scores-low" || screen.hasPrefix("trends-experiments")
+                            || screen == "trends-scores-low"
                     else { return }
                     // "trends-30": the 30-day charts, for the shot that checks their date labels.
                     if screen == "trends-30" { range = 30 }
@@ -135,10 +136,6 @@ struct TrendsScreen: View {
                     try? await Task.sleep(for: .milliseconds(400))
                     if screen == "trends-scores-low" {
                         proxy.scrollTo("trends-scores", anchor: .bottom)   // the Activity row and its axis
-                        return
-                    }
-                    if screen.hasPrefix("trends-experiments") {
-                        proxy.scrollTo("trends-experiments", anchor: screen == "trends-experiments-past" ? .bottom : .top)
                         return
                     }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
@@ -153,6 +150,7 @@ struct TrendsScreen: View {
             .navigationDestination(isPresented: $showDreams) {
                 DreamDiaryPage(trends: dash.index?.trends ?? [], sample: model.isDemo)
             }
+            .navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }
             .task {
                 // Sample mode only: the diary with two made-up dreams, for a screenshot.
                 guard showsSampleDreams else { return }
@@ -246,13 +244,9 @@ struct TrendsScreen: View {
             .id("trends-day")
         }
         // Also without recent readings: an experiment has its own days, and keeps its answer.
-        let now = DashboardDates.fixedNow ?? Date()
-        let clockDay = DashboardDates.wallDay(now) ?? index.today
-        PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index,
-                                sample: model.isDemo,
-                                demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers",
-                                demoPast: model.isDemo && model.demoScreen == "trends-experiments-past")
-            .id("trends-experiments")
+        ExperimentsRow(today: DashboardDates.wallDay(DashboardDates.fixedNow ?? Date()) ?? index.today, sample: model.isDemo) {
+            showExperiments = true
+        }
         if !noTrends {
             WeekendSleepCard(trends: index.trends)
             DataCoverageCard(trends: index.trends, throughISO: index.today)

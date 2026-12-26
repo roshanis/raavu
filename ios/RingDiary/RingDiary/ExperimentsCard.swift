@@ -22,19 +22,21 @@ extension ExperimentDay {
     }
 }
 
-/// The experiments the person started, each with its answer, and the list to start one from (docs/SCORES.md "Personal
-/// experiments"). The answers are worked out here each time and never stored: an experiment that began before the trend
-/// days gets its own days from the ring's history.
-struct PersonalExperimentsCard: View {
+/// What the Experiments and habits page holds: the experiments the person started, each with its answer, and the list to
+/// start one from (docs/SCORES.md "Personal experiments"). The answers are worked out here each time and never stored: an
+/// experiment that began before the trend days gets its own days from the ring's history.
+struct ExperimentsList: View {
     let today: String
     let lastNightIn: Bool
     let index: DashboardIndex
     /// Sample mode: made-up experiments, never kept.
     let sample: Bool
-    /// Sample mode only: "Show the numbers" open, for a screenshot.
-    var demoNumbers = false
-    /// Sample mode only: "Past experiments" open, for a screenshot.
-    var demoPast = false
+    /// Sample mode only: what is open, for a screenshot.
+    var demo: Demo? = nil
+
+    enum Demo: String {
+        case running = "experiments", numbers = "experiments-numbers", past = "experiments-past", start = "experiments-start"
+    }
 
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.scenePhase) private var scenePhase
@@ -95,31 +97,31 @@ struct PersonalExperimentsCard: View {
     }
 
     var body: some View {
-        DashCard(title: "Personal experiments") {
+        VStack(alignment: .leading, spacing: Space.xl) {
             if let contents, let log = contents.shownLog {
                 let nights = days
-                VStack(alignment: .leading, spacing: Space.m) {
-                    ForEach([contents.notice].compactMap { $0 } + lost, id: \.self) { ChartCaption($0) }
-                    if log.experiments.isEmpty {
-                        ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
-                    }
-                    ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in
-                        experimentRow(exp, log, days: nights)
-                    }
-                    if saveFailed {
-                        ChartCaption(ExperimentEvaluator.saveFailedNotice)
-                    }
-                    past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)
-                    picker(log, days: nights)
+                ForEach([contents.notice].compactMap { $0 } + lost, id: \.self) { ChartCaption($0) }
+                if log.experiments.isEmpty {
+                    ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
                 }
+                ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in
+                    experimentRow(exp, log, days: nights).dashCard()
+                }
+                if saveFailed {
+                    ChartCaption(ExperimentEvaluator.saveFailedNotice)
+                }
+                picker(log, days: nights).dashCard()
+                past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)
             } else if contents == .unreadable {
                 VStack(alignment: .leading, spacing: Space.s) {
                     ChartCaption(ExperimentEvaluator.unreadableNotice)
                     Button("Try again") { load() }
                         .font(DashFont.body)
                 }
+                .dashCard()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { load() }
         .onChange(of: ring.entriesVersion) { _, _ in load() }
         .task(id: olderKey) { await readOlder() }
@@ -141,15 +143,17 @@ struct PersonalExperimentsCard: View {
     @ViewBuilder private func past(_ ended: [PersonalExperiment], _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
         if !ended.isEmpty {
             DisclosureGroup(isExpanded: $showPast) {
-                VStack(alignment: .leading, spacing: Space.m) {
+                VStack(alignment: .leading, spacing: Space.xl) {
                     ForEach(ended) { experimentRow($0, log, days: days) }
                 }
-                .padding(.top, Space.s)
+                .padding(.top, Space.l)
             } label: {
                 Text("Past experiments (\(ended.count))")
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
             }
+            .dashCard()
+            .id("past")
         }
     }
 
@@ -177,7 +181,6 @@ struct PersonalExperimentsCard: View {
                 actions(exp, canFinish: exp.isRunning(today: today))
             }
         }
-        .padding(.vertical, Space.xs)
     }
 
     private func heading(_ exp: PersonalExperiment) -> some View {
@@ -260,7 +263,7 @@ struct PersonalExperimentsCard: View {
             }
             .padding(.top, Space.s)
         } label: {
-            Text(log.experiments.isEmpty ? "Start an experiment" : "Start another experiment")
+            Text(log.experiments.isEmpty ? "Start one" : "Start another")
                 .font(DashFont.body)
                 .foregroundStyle(Ink.primary)
         }
@@ -366,8 +369,9 @@ struct PersonalExperimentsCard: View {
             let made = ExperimentSample(today: today)
             if contents == nil { contents = .log(made.log) }
             (tagLog, checkIns) = (made.tags, made.checkIns)
-            if demoNumbers, let steps = made.log.experiments.first(where: { $0.habit == .steps }) { openNumbers = [steps.id] }
-            if demoPast { showPast = true }
+            if demo == .numbers, let steps = made.log.experiments.first(where: { $0.habit == .steps }) { openNumbers = [steps.id] }
+            if demo == .past { showPast = true }
+            if demo == .start { (contents, showPicker, openTag) = (.log(ExperimentLog()), true, .lateMeal) }
             return
         }
         // Without its tags or check-ins an experiment would show another answer, so it waits for all three.
@@ -377,7 +381,10 @@ struct PersonalExperimentsCard: View {
             return
         }
         lost = [tagFile.notice, checkInFile.notice].compactMap { $0 }
+        let first = contents == nil
         (contents, tagLog, checkIns) = (ExperimentStore.read(), tags, felt)
+        // Nothing was ever started: the list is what the person came for.
+        if first, contents?.shownLog?.experiments.isEmpty == true { showPicker = true }
     }
 
     private func readOlder() async {

@@ -238,6 +238,10 @@ for look in light dark; do
   shot "13b-card-hrv-$look" card-hrv              # the HRV card, as a tap on the vitals strip opens it
   shot "04c-dream-question-$look" dream-question  # "What were you dreaming?", above the scores
   shot "10-today-bottom-$look" end
+  # The same at 20:30: a running experiment asks how much, or how late, under Daily tags from 18:00 on.
+  bar_clock 20:30
+  shot "10b-evening-tags-$look" evening-tags
+  xcrun simctl status_bar "$UDID" override --time "8:15"
   shot "11-folded-cards-$look" folded        # under the scores, every card folded to one line (FoldCard)
   shot "11b-checkin-first-$look" checkin-first   # "Check in before the score": numbers covered until an answer or Skip
   # Today at the four moments of the day (TodayMoment): what comes first follows the clock.
@@ -252,9 +256,10 @@ for look in light dark; do
   shot "08a4-trends-scores-low-$look" trends-scores-low  # Activity 80, 5, 70, today 1: the hollow dot inside the row
   shot "08b-trends-stress-steps-$look" trends-day   # the lower card: stress and steps
   shot "08c-trends-recovery-$look" trends-recovery  # Recovery's lower half: skin temperature, blood oxygen
-  shot "08h-trends-experiments-$look" trends-experiments   # a running experiment, and a finished one in three steps
-  shot "08h2-trends-experiments-numbers-$look" trends-experiments-numbers   # the finished one with "Show the numbers" open
-  shot "08h4-trends-experiments-past-$look" trends-experiments-past   # a habit, two weeks against two weeks, under "Past experiments"
+  shot "08h-experiments-$look" experiments   # Experiments and habits: a running one, and a finished one in three steps
+  shot "08h2-experiments-numbers-$look" experiments-numbers   # the finished one with "Show the numbers" open
+  shot "08h4-experiments-past-$look" experiments-past   # a habit, two weeks against two weeks, under "Past experiments"
+  shot "08h5-experiments-start-$look" experiments-start   # none started: the list, with one tag's first look open
   shot "08e-tree-ring-$look" tree-ring  # the Tree Ring picture, opened from the last card on Trends
   shot "08g-dream-diary-$look" dream-diary   # the dream diary with two made-up dreams, opened from its card on Trends
   shot "08d-trends-30-$look" trends-30          # the same on 30 days: four dates under each chart, never all 30
@@ -263,7 +268,7 @@ for look in light dark; do
   shot "08e-trends-30-largest-$look" trends-30
   shot "08e2-trends-scores-largest-$look" trends-scores
   shot "08e4-tree-ring-largest-$look" tree-ring
-  shot "08h3-trends-experiments-largest-$look" trends-experiments
+  shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)

@@ -54,10 +54,10 @@ public enum TodayMoment {
     }
 
     /// The places on today's page, by the key Today scrolls to. `hero` is the score card at the top,
-    /// `checkin` the morning check-in, `nudges` the reminders, `drift` the early-warning card; the rest are
-    /// `CardFolding.cards`. `stepsNow`, `yourDay`, `lightsOut` and `battery` are the moments' own short cards.
+    /// `checkin` the morning check-in, `nudges` the reminders, `drift` the early-warning card, `experiments` the line that
+    /// opens Experiments and habits; the rest are `CardFolding.cards`. `stepsNow`, `yourDay`, `lightsOut` and `battery` are the moments' own short cards.
     public enum Slot: String, CaseIterable, Equatable, Sendable {
-        case hero, checkin, nudges, drift
+        case hero, checkin, nudges, drift, experiments
         case readiness = "Readiness", sleep = "Sleep", activityScore = "Activity"
         case night, vitals, activity, day, timeline, tags
         case stepsNow, yourDay, lightsOut, battery
@@ -65,7 +65,7 @@ public enum TodayMoment {
 
     /// The cards every order keeps: the page as it was before the moments.
     public static let fixedOrder: [Slot] = [
-        .hero, .checkin, .nudges, .drift, .readiness, .sleep, .activityScore, .night, .vitals, .activity, .day,
+        .hero, .checkin, .nudges, .drift, .experiments, .readiness, .sleep, .activityScore, .night, .vitals, .activity, .day,
         .timeline, .tags,
     ]
 
@@ -76,13 +76,13 @@ public enum TodayMoment {
         case nil:
             return fixedOrder
         case .morning:
-            return [.hero, .checkin, .nudges, .drift, .night, .readiness, .sleep, .activityScore, .vitals, .activity,
-                    .day, .timeline, .tags]
+            return [.hero, .checkin, .nudges, .drift, .experiments, .night, .readiness, .sleep, .activityScore, .vitals,
+                    .activity, .day, .timeline, .tags]
         case .day:
-            return [.stepsNow, .drift, .hero, .checkin, .nudges, .day, .activity, .timeline, .readiness, .sleep,
-                    .activityScore, .night, .vitals, .tags]
+            return [.stepsNow, .drift, .hero, .checkin, .nudges, .experiments, .day, .activity, .timeline, .readiness,
+                    .sleep, .activityScore, .night, .vitals, .tags]
         case .evening, .night:
-            return [.yourDay, .drift, .lightsOut, .tags, .battery, .hero, .checkin, .nudges, .day, .activity,
+            return [.yourDay, .drift, .lightsOut, .experiments, .tags, .battery, .hero, .checkin, .nudges, .day, .activity,
                     .timeline, .readiness, .sleep, .activityScore, .night, .vitals]
         }
     }

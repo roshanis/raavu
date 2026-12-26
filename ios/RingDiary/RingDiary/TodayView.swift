@@ -15,6 +15,8 @@ struct MainTabs: View {
     @EnvironmentObject var ring: RingSyncModel
     @StateObject var dash = DashboardModel()
     @State var tab: AppTab = .today
+    /// Experiments and habits, opened from its line on Today.
+    @State var showExperiments = false
 
     /// Re-tapping the Today tab while already on Today jumps back to the current date.
     private var tabSelection: Binding<AppTab> {
@@ -29,7 +31,7 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
-            TodayView(dash: dash)
+            TodayView(dash: dash, showExperiments: $showExperiments)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
             TrendsScreen(dash: dash)
@@ -50,8 +52,7 @@ struct MainTabs: View {
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
-                 "trends-scores", "trends-scores-low", "trends-experiments", "trends-experiments-numbers", "trends-experiments-past",
-                 "tree-ring", "dream-diary": tab = .trends
+                 "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends
             case "battery", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
@@ -60,6 +61,7 @@ struct MainTabs: View {
         // tap came before the tabs appeared (a tap that launched the app), and clear the request.
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
+            if requested == .today { showExperiments = false }
             tab = requested
             ring.requestedTab = nil
         }
@@ -67,6 +69,7 @@ struct MainTabs: View {
         // exactly what opening it from its icon runs; no sync rule changes.
         .onOpenURL { url in
             guard WidgetShare.opensToday(url) else { return }
+            showExperiments = false
             tab = .today
             if ring.phoneHasData { ring.preferredSource = .ring }
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
@@ -100,6 +103,7 @@ struct TodayView: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
+    @Binding var showExperiments: Bool
     @State var picking = false
     /// Ask Raavu's sheet, from the toolbar.
     @State var asking = false
@@ -297,6 +301,7 @@ struct TodayView: View {
                     }
                 }
             }
+            .navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }
             .sheet(isPresented: $asking) { askSheet() }
             .onChange(of: privacyMode) { _, hidden in if hidden { asking = false } }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
@@ -629,6 +634,10 @@ struct TodayView: View {
                 }
             case .drift:
                 if let drift = page.drift { BodyDriftCard(drift: drift).id("drift") }
+            case .experiments:
+                if isToday {
+                    ExperimentsRow(today: DashboardDates.wallDay(now) ?? today, sample: ring.isDemo) { showExperiments = true }
+                }
             case .readiness:
                 FoldCard(key: "Readiness", summary: CardFolding.scoreSummary(
                     score: page.readiness.score, label: DashboardWording.scoreLabel(page.readiness.score)),
@@ -876,8 +885,14 @@ struct TodayView: View {
             }
             asking = true
         }
+        if model.isDemo, model.demoScreen.flatMap(ExperimentsList.Demo.init(rawValue:)) != nil {
+            for _ in 0..<30 where dash.index == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            showExperiments = true
+        }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end", "evening-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
@@ -895,7 +910,7 @@ struct TodayView: View {
         }
         try? await Task.sleep(for: .milliseconds(400))
         switch screen {
-        case "end": proxy.scrollTo("end", anchor: .bottom)
+        case "end", "evening-tags": proxy.scrollTo("end", anchor: .bottom)
         // The score cards from the Readiness card down (the hero, now with the vitals strip, is too tall
         // to keep in view as well).
         case "scores", "folded": proxy.scrollTo("Readiness", anchor: .top)

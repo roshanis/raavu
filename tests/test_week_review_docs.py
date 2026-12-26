@@ -156,8 +156,7 @@ def test_the_last_week_card_has_its_screenshot():
     # Both sample mode values open the Trends tab.
     tabs = _code(APP / "TodayView.swift")
     assert ('case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",\n'
-            '                 "trends-scores", "trends-scores-low", "trends-experiments", "trends-experiments-numbers", "trends-experiments-past",\n'
-            '                 "tree-ring", "dream-diary": tab = .trends' in tabs)
+            '                 "trends-scores", "trends-scores-low", "tree-ring", "dream-diary": tab = .trends' in tabs)
     # In sample mode the card's "More about last week" is open for the two week values and closed for every
     # other; outside sample mode the card gets nil and leaves the stored state alone.
     trends_screen = " ".join(_code(APP / "TrendsScreen.swift").split())
@@ -287,6 +286,7 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     main = tabs[tabs.index("struct MainTabs: View {"):tabs.index("final class ScrubClock")]
     assert ("        .onChange(of: ring.requestedTab, initial: true) { _, requested in\n"
             "            guard let requested else { return }\n"
+            "            if requested == .today { showExperiments = false }\n"
             "            tab = requested\n"
             "            ring.requestedTab = nil\n"
             "        }\n" in main)

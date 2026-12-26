@@ -6,7 +6,8 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Added
 
-- **Experiments with more than yes or no** (Trends > Personal experiments). An answer now goes in up to three steps and says where the change begins, such as "After your usual days, your nights are about as long as after lighter ones. After your bigger days, they run 30 min longer." With too few nights in one of the steps it puts two of them together ([#246](https://github.com/roshanis/raavu/issues/246)).
+- **Experiments and habits on Today.** One line near the top of Today says what runs ("Late meal · day 6 of 28") and opens a page of its own, with the running ones, the list to start from and the past ones. It took the place of the Personal experiments card at the bottom of Trends, which keeps the same line.
+- **Experiments with more than yes or no.** An answer now goes in up to three steps and says where the change begins, such as "After your usual days, your nights are about as long as after lighter ones. After your bigger days, they run 30 min longer." With too few nights in one of the steps it puts two of them together ([#246](https://github.com/roshanis/raavu/issues/246)).
 - **Steps and bedtime as experiments.** The ring reads both, so there is nothing to tag: Raavu sorts your last 28 days into lighter, usual and bigger days, or earlier, usual and later bedtimes, and answers at once.
 - **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about the first reading with enough nights in an order that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
 - **Every daily tag can be tested**, not only six of them, and there are four new tags: Morning sunlight, Evening walk, Reading before bed and Evening meditation.
@@ -26,7 +27,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Fixed
 
-- **An experiment keeps its answer.** It was worked out from the last 30 days only, so a finished one faded back to "Gathering nights". It now reads its own days from the ring's history, old experiments get their answers back, and the card stays on Trends when the last weeks have no readings.
+- **An experiment keeps its answer.** It was worked out from the last 30 days only, so a finished one faded back to "Gathering nights". It now reads its own days from the ring's history, old experiments get their answers back, also when the last weeks have no readings.
 - An experiment was "Finished" on the morning of its last day, before that day and its night. It now waits for the last night.
 - Starting the same experiment again counted that day in both runs.
 - One damaged entry in the list of experiments was dropped for good at the next change. The file is now kept in a copy first, and a new list takes the old one's place only after it was read back.

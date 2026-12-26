@@ -622,6 +622,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     main = tabs[tabs.index("struct MainTabs: View {"):tabs.index("final class ScrubClock")]
     assert (".onOpenURL { url in\n"
             "            guard WidgetShare.opensToday(url) else { return }\n"
+            "            showExperiments = false\n"
             "            tab = .today\n"
             "            if ring.phoneHasData { ring.preferredSource = .ring }\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
@@ -1095,6 +1096,7 @@ def test_worded_texts_are_shown_with_the_gap():
               "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
+              "ExperimentsPage.swift": {"line?"},   # what runs, no numbers from the nights (ExperimentsLine)
               "SetupView.swift": {"self"},
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []

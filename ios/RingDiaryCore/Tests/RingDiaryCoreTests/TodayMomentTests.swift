@@ -82,11 +82,16 @@ final class TodayMomentTests: XCTestCase {
     }
 
     func testWhatComesFirst() {
-        XCTAssertEqual(TodayMoment.order(.morning).prefix(5), [.hero, .checkin, .nudges, .drift, .night])
+        XCTAssertEqual(TodayMoment.order(.morning).prefix(6), [.hero, .checkin, .nudges, .drift, .experiments, .night])
         XCTAssertEqual(TodayMoment.order(.day).first, .stepsNow)
         // An early-warning card stays right under the moment's own first card.
         XCTAssertEqual(TodayMoment.order(.day).prefix(3), [.stepsNow, .drift, .hero])
-        XCTAssertEqual(TodayMoment.order(.evening).prefix(5), [.yourDay, .drift, .lightsOut, .tags, .battery])
+        XCTAssertEqual(TodayMoment.order(.evening).prefix(6), [.yourDay, .drift, .lightsOut, .experiments, .tags, .battery])
+        // The line that opens Experiments and habits is above every folding card, all day.
+        let folding = Set(CardFolding.cards.map(\.key))
+        for order in [TodayMoment.fixedOrder] + TodayMoment.Moment.allCases.map({ TodayMoment.order($0) }) {
+            XCTAssertEqual(order.first { $0 == .experiments || folding.contains($0.rawValue) }, .experiments)
+        }
         XCTAssertEqual(TodayMoment.order(.night), TodayMoment.order(.evening))
         XCTAssertTrue(TodayMoment.nightOpens(.morning))
         XCTAssertFalse(TodayMoment.heroFolds(.morning))

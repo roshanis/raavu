@@ -6,18 +6,39 @@ from test_folded_cards import APP, CORE, _body, _code
 TRENDS = _code(APP / "TrendsScreen.swift")
 TODAY = _code(APP / "TodayView.swift")
 EXPERIMENTS = _code(APP / "ExperimentsCard.swift")
+EXPERIMENTS_PAGE = _code(APP / "ExperimentsPage.swift")
 CARDS = _code(APP / "DashboardCards.swift")
 
 
-def test_personal_experiments_are_on_trends_and_kept():
-    assert "PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index," in TRENDS
-    store = _body(EXPERIMENTS, "enum ExperimentStore")
-    assert "RingFolder.file(ExperimentFile.name)" in store and "ExperimentFile.read(" in store
-    # Under the privacy cover with the rest of the page, and also when the last 7 or 30 days have no reading.
+def test_one_line_on_today_opens_experiments_and_habits():
+    row = _body(EXPERIMENTS_PAGE, "struct ExperimentsRow")
+    # What runs, never an answer: the line reads the list of experiments alone.
+    assert "ExperimentsLine($0, today: today, opened: opened)" in row
+    for word in ("ExperimentEvaluator", "DayTagStore", "MorningCheckInStore", "trends"):
+        assert word not in row, word
+    assert "chevron.right" in row and "line.isNew ? .semibold : .regular" in row
+    # On today's page only, under its privacy cover, and on Trends also without recent readings.
+    cards = _body(TODAY, "func dayCards(")
+    slot = cards[cards.index("case .experiments:"):cards.index("case .readiness:")]
+    assert "if isToday {" in slot and "ExperimentsRow(" in slot and "showExperiments = true" in slot
     page = _body(TRENDS, "func content(_ index: DashboardIndex)")
-    before, after = page.split("PersonalExperimentsCard(")
+    before, after = page.split("ExperimentsRow(")
     assert before.count("{") == before.count("}") + 1, "inside no condition"
     assert "if noTrends {" in before and "if !noTrends {" in after
+    for screen in (TODAY, TRENDS):
+        assert screen.count(".navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }") == 1
+    # A tap on the widget or on a notification for Today shows Today, not the page left open over it.
+    tabs = _body(TODAY, "struct MainTabs")
+    assert tabs.count("showExperiments = false") == 3
+
+
+def test_the_experiments_page_is_covered_and_kept():
+    page = _body(EXPERIMENTS_PAGE, "struct ExperimentsPage")
+    listed = page.index("ExperimentsList(today: today, lastNightIn: ring.lastNightIn(at: now), index: index, sample: model.isDemo, demo: demo)")
+    assert page.index(".privacyCover(privacyMode)") > listed
+    assert "if !covered, !model.isDemo { opened = today }" in page, "an answer under the cover was not seen"
+    store = _body(EXPERIMENTS, "enum ExperimentStore")
+    assert "RingFolder.file(ExperimentFile.name)" in store and "ExperimentFile.read(" in store
     # Never in sample mode, whose experiments are made up.
     assert re.search(r"if !sample \{ try ExperimentFile\.save\(\w+, to: try ExperimentStore\.url\(\), was: was\) \}", EXPERIMENTS)
     assert EXPERIMENTS.count("ExperimentFile.save(") == 1
@@ -62,8 +83,8 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
     # Never by colour alone (promise V2): the step where the change begins has a border and bold text.
     rows = _body(EXPERIMENTS, "struct ExperimentAnswerRows")
     assert "lineWidth: step.begins ? 1.5 : 1" in rows and "step.begins ? .semibold : .regular" in rows
-    for screen in ("trends-experiments", "trends-experiments-numbers", "trends-experiments-past"):
-        assert f'"{screen}"' in TODAY, screen
+    for screen in ("experiments", "experiments-numbers", "experiments-past", "experiments-start"):
+        assert f'"{screen}"' in _body(EXPERIMENTS, "enum Demo"), screen
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
 
 
@@ -115,6 +136,10 @@ def test_a_running_experiment_asks_on_the_daily_tags_card():
     assert "change { $0.pick(answer, for: ask.tag, on: day) }" in card
     row = CARDS[CARDS.index("private struct ExperimentAskRow"):]
     assert "ForEach(ask.tag.amountChoices" in row and "isOn: answer == choice.answer" in row
+    # Its picture is taken at 20:30, after 18:00.
+    shots = (APP.parents[2] / "tools/ios_screenshots.sh").read_text()
+    assert 'bar_clock 20:30\n  shot "10b-evening-tags-$look" evening-tags\n' in shots
+    assert 'case "evening-tags": (20, 30)' in (APP / "SummaryModel.swift").read_text()
 
 
 def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
