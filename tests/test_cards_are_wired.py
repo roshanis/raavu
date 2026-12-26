@@ -29,8 +29,6 @@ def test_personal_experiments_are_on_trends_and_kept():
     assert "if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }" in load
     assert "if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }" in load
     assert "ForEach([contents.notice].compactMap { $0 } + lost, id: \\.self) { ChartCaption($0) }" in EXPERIMENTS
-    # What an interrupted save left goes before the file is read, on the main thread like every save.
-    assert store.index("ExperimentFile.removeStaged(beside: file)") < store.index("ExperimentFile.read(file)")
     # Every result ends with this, word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
     assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")

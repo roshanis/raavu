@@ -138,6 +138,21 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(try said([300, 400, 450, 530]), first + "there is no clear change. The steps don't line up, so this is no clear answer.")
         let near = try answer([400, 400, 400, 400], [421, 421, 421, 421], [419, 419, 419, 419], .inBed)
         XCTAssertTrue(near.sentence.hasSuffix("but after 2 or more about the same, so this is no clear answer."))
+        let almost = try answer([400, 400, 400, 400], [420, 420, 420, 420], [401, 401, 401, 401], .inBed)
+        XCTAssertTrue(almost.sentence.hasSuffix("but after 2 or more about the same, so this is no clear answer."))
+    }
+
+    /// Like days can turn round a step against the first one without turning the last two rows.
+    func testEachStepKeepsItsOwnWeekdayNote() throws {
+        func side(_ weekdays: [Double], _ weekend: Double? = nil) -> [Night] {
+            nights(weekdays + [weekend].compactMap { $0 }, .inBed, weekend: { $0 >= weekdays.count })
+        }
+        func basis(_ one: [Night], _ two: [Night]) throws -> String? {
+            try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side([400, 400, 400, 400]), one, two), center: 0)).basis
+        }
+        let turned = "among weekday nights alone, it looks different, so the day of the week may play a part."
+        XCTAssertEqual(try basis(side([380, 380, 380], 500), side([440, 440, 440, 440])), "After 1 drink: \(turned)")
+        XCTAssertEqual(try basis(side([350, 350, 350, 350]), side([380, 380, 380], 500)), "After 2 or more: \(turned)")
     }
 
     /// Every way the three comparisons can come out: each step against the first, and the last one against the middle one.
@@ -503,6 +518,11 @@ final class ExperimentResultsTests: XCTestCase {
                                          lastNightIn: true).summaryLine
         }
         XCTAssertEqual(Set((0..<40).map { _ in summary(limit.shuffled()) }).count, 1)
+        // Nor does it matter which days they fall on.
+        for early in [Set(1...7), Set(14...20)] {
+            let answer = summary((1...20).map { night($0, early.contains($0) ? 390 : 450, bed: early.contains($0) ? 10 * 60 : 22 * 60) })
+            XCTAssertEqual(plain(answer), "With your other bedtimes, your nights run 1 h longer than with earlier ones.")
+        }
         XCTAssertTrue(shifts.progressLine.hasSuffix("28 nights"), shifts.progressLine)
         let few = run(.bedtime) { night($0, bed: $0 > 10 ? nil : $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
         XCTAssertEqual(few.summaryLine, "Needs at least 12 nights with a bedtime in the 28 days. There are 10.")

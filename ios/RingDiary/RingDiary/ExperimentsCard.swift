@@ -8,10 +8,8 @@ enum ExperimentStore {
         try RingFolder.file(ExperimentFile.name)
     }
 
-    /// Read and saved on the main thread only, so what is left of an interrupted save can go first.
     static func read() -> ExperimentFile.Contents {
         guard let file = try? url() else { return .unreadable }
-        ExperimentFile.removeStaged(beside: file)
         return ExperimentFile.read(file)
     }
 }

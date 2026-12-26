@@ -200,7 +200,8 @@ public enum AskRaavu {
         let angles = minutes.map { Double($0) / 1440 * 2 * Double.pi }
         let s = angles.map(sin).reduce(0, +) / Double(angles.count)
         let c = angles.map(cos).reduce(0, +) / Double(angles.count)
-        guard (s * s + c * c).squareRoot() >= 0.3 else { return nil }
+        // Times right at the limit have an average, whichever way the last digit of the sum falls.
+        guard (s * s + c * c).squareRoot() >= 0.3 - DayTypeCheck.hair else { return nil }
         let m = Int((atan2(s, c) / (2 * Double.pi) * 1440).rounded())
         return ((m % 1440) + 1440) % 1440
     }
