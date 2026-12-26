@@ -29,6 +29,7 @@ The twelfth tagged release: Experiments and habits, with a line of its own near 
 
 - Experiments run 28 days unless you pick 14, because three steps need more nights than two.
 - A difference must also stand out from how much the nights with the habit vary, not only the nights without it, so some differences 0.7.0 named are "no clear change" now. Averages are compared before rounding.
+- A new [design principle](docs/ARCHITECTURE.md#core-design-principles): Raavu asks before it looks for patterns in your tags and nights by itself, and before it repeats an experiment. It does neither today, so nothing in the app changes.
 - "Gathering nights", "Moderate" and "Clear sample" are now "Collecting nights", "Early answer" and "Enough nights".
 
 ### Removed

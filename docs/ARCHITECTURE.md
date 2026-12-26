@@ -87,6 +87,7 @@ The iPhone app is the product and works without a Mac. The Python side is kept a
 4. **No network requests in the iPhone app.** Automated tests verify that the iOS app makes no network requests. Data leaves the phone only through explicit, opt-in Apple OS boundaries: a user-chosen backups folder (such as iCloud Drive), Apple Health, or a manual iOS share sheet action (Report for your doctor / Share plain data / All your days in one file).
 5. **Single source of truth via golden files.** Python is the executable reference for packet decoding, database rules, history import, scores, body drift, dashboard day metrics, and plain morning-note wording. Swift modules mirror those rules and are checked against generated JSON fixtures on every CI run.
 6. **Protect human autonomy and psychological well-being.** Raavu must never exploit anxiety, create dependency, encourage compulsive checking or manipulate users into spending more time in the app.
+7. **Ask first.** Raavu asks before it looks for patterns in someone's tags and nights by itself, and before it repeats an experiment. Until they say yes, it does neither. This holds with and without AI. Comparing the tags a person tapped, or an experiment they opened, is not such a search. Neither feature exists yet ([#251](https://github.com/roshanis/raavu/issues/251)).
 
 ### On-device AI principles
 
