@@ -401,8 +401,9 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertEqual(try compare(own(84, hours: 86, temperature: 84, neither: 86)).standing, .below)
     }
 
-    /// Codex, round 6: when the days of each way of scoring show the same difference by themselves, it is said.
-    func testADifferenceEachWayShowsByItselfIsSaid() throws {
+    /// Codex, round 6: when the days of each way of scoring show the same difference by themselves, it is said. More than
+    /// half of the days scored one way are enough, because then the others can't change it, whatever they had scored.
+    func testMostDaysScoredOneWayAreEnough() throws {
         let fixed = ScoreBasis(parts: all), hours = ScoreBasis(parts: all, own: ["sleep_hours"])
         func today(_ score: Int, neither: Int) -> ScoreBasis {
             ScoreBasis(parts: all, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: score, []: neither])
@@ -422,11 +423,11 @@ final class UsualComparisonTests: XCTestCase {
             XCTAssertFalse(c.detail.contains("less certain"), c.detail)
             XCTAssertEqual(try compare(lower, turned ? down.reversed() : down).line, "Compared with you: 3 below your usual")
         }
-        // It takes 7 days of one way, and the fewer days of the other have to agree. 2 points don't show a difference of 3.
-        XCTAssertEqual(try compare(higher, rows(88, 6, 89, 8)).line, "Compared with you: 3 above your usual")
-        XCTAssertEqual(try compare(higher, rows(88, 6, 89, 6)).standing, .atUsual)
-        XCTAssertEqual(try compare(higher, rows(89, 1, 89, 13)).standing, .atUsual)
-        XCTAssertEqual(try compare(higher, rows(89, 7, 89, 8)).standing, .atUsual)
+        // With half of the days or fewer it can't be told, and by the fixed hours it is only 2.
+        for (n, m, standing) in [(1, 13, UsualComparison.Standing.above), (7, 8, .above), (7, 7, .atUsual), (8, 7, .atUsual)] {
+            XCTAssertEqual(try compare(higher, rows(89, n, 89, m)).standing, standing, "\(n), \(m)")
+            XCTAssertEqual(try compare(lower, rows(91, n, 91, m)).standing, standing == .above ? .below : .atUsual, "\(n), \(m)")
+        }
         // Days that don't count for the usual have no say, whatever they show.
         let other = (60, ScoreBasis(parts: ["sleep"]))
         XCTAssertEqual(try compare(higher, Array(repeating: other, count: 5) + rows(88, 7, 89, 8)).standing, .above)
@@ -435,7 +436,8 @@ final class UsualComparisonTests: XCTestCase {
     }
 
     /// Codex, PR 245: nights at 100, then nights at 99 by either way of scoring. As the 28 days move on, fewer and fewer of
-    /// them used fixed hours, and the line stays the same.
+    /// them used fixed hours. Once most used the person's own, the line stays the same. At 14 and 14 fixed hours for all
+    /// nights give the same score as usual, and what the 14 would score by the own hours isn't known.
     func testASmallRealDifferenceStaysWhileTheFixedNightsRunOut() throws {
         for (usual, usualFixed, now, line) in [(100, 98, 99, "1 below usual"), (90, 92, 91, "1 above usual")] {
             let today = ScoreBasis(parts: ["timing"], own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: now, []: now])
@@ -443,8 +445,14 @@ final class UsualComparisonTests: XCTestCase {
             let fixed = ScoreBasis(parts: ["timing"], scoreWithOnly: [[]: usual])
             for left in 0...14 {
                 let points = days(Array(repeating: (usual, fixed), count: left) + Array(repeating: (usual, own), count: 28 - left))
-                XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: now, basis: today, points: points)?.shortLine, line, "\(left)")
+                XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: now, basis: today, points: points)?.shortLine,
+                               left < 14 ? line : "about usual", "\(left)")
             }
+        }
+        // One night that ties by fixed hours doesn't hide what the other 27 show.
+        for (score, fixed, before, beforeFixed, line) in [(99, 98, 100, 98, "1 below usual"), (100, 98, 99, 98, "1 above usual")] {
+            let points = days([(beforeFixed, sleep(beforeFixed))] + Array(repeating: (before, sleep(before, fixed: beforeFixed)), count: 27))
+            XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: score, basis: sleep(score, fixed: fixed), points: points)?.shortLine, line)
         }
     }
 
@@ -486,7 +494,8 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
-    /// Only the temperature rule changes. Dropping the personal hours too would hide the change.
+    /// Only the temperature rule changes. Dropping the personal hours too would hide the change. A day that has no score
+    /// under personal hours counts against the difference, and is never left out.
     func testKeepTheSettingSharedByBothMethods() {
         let now = own(92, hours: 91, temperature: 92, neither: 90)
         let hours = ScoreBasis(parts: all, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 88, []: 89])
@@ -494,10 +503,14 @@ final class UsualComparisonTests: XCTestCase {
         let rows = Array(repeating: (88, hours), count: 4) + Array(repeating: (89, recent), count: 6)
         let confirmed = UsualComparison.compute(day: "2026-11-29", score: 92, basis: now, points: days(rows))
         XCTAssertEqual(confirmed?.line, "Compared with you: 3 above your usual")
-        // One day doesn't have a score under personal hours. Don't use just the other ten.
-        let partial = rows + [(89, ScoreBasis(parts: all, own: ["temperature"]))]
-        let uncertain = UsualComparison.compute(day: "2026-11-29", score: 92, basis: now, points: days(partial))
-        XCTAssertEqual(uncertain?.line, "Compared with you: about your usual")
+        // By the temperature alone today is 91, only 2 above.
+        let today = own(92, hours: 91, temperature: 91, neither: 90)
+        for (n, words) in [(9, "3 above your usual"), (10, "about your usual")] {
+            let more = rows + Array(repeating: (89, ScoreBasis(parts: all, own: ["temperature"])), count: n)
+            let c = UsualComparison.compute(day: "2026-11-29", score: 92, basis: today, points: days(more))
+            XCTAssertEqual(c?.days, 10 + n)
+            XCTAssertEqual(c?.line, "Compared with you: " + words)
+        }
     }
 
     func testWhyThisScoreGivesTheComparisonOnce() throws {
@@ -517,7 +530,7 @@ final class UsualComparisonTests: XCTestCase {
     func testAnUncertainComparisonNeverGetsAFourWeekHigh() throws {
         let fixed = ScoreBasis(parts: all, scoreWithOnly: [[]: 89])
         let recent = own(89, hours: 89, temperature: 89, neither: 89)
-        let window = days([(89, fixed)] + Array(repeating: (89, recent), count: 12))
+        let window = days(Array(repeating: (89, fixed), count: 8) + Array(repeating: (89, recent), count: 8))
         let uncertain = own(92, hours: 92, temperature: 91, neither: 91)
         let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 92, basis: uncertain, points: window))
         XCTAssertTrue(u.couldBeTheYardstick)
@@ -527,6 +540,10 @@ final class UsualComparisonTests: XCTestCase {
             let now = own(score, hours: score, temperature: neither, neither: neither)
             XCTAssertEqual(AmbientLook.isPersonalBest(day: "2026-11-29", score: score, basis: now, points: window), high, "\(score), \(neither)")
         }
+        // 12 of 13 days make "1 above your usual" sure, but the last one could have been as high by the person's own way.
+        let most = days([(89, fixed)] + Array(repeating: (89, recent), count: 12)), now = own(90, hours: 90, temperature: 89, neither: 89)
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 90, basis: now, points: most)?.line, "Compared with you: 1 above your usual")
+        XCTAssertFalse(AmbientLook.isPersonalBest(day: "2026-11-29", score: 90, basis: now, points: most))
     }
 
     /// A point of rounding on one morning must not change which days make the usual (Codex, day 22 to 24).

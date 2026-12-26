@@ -181,12 +181,30 @@ final class WeekReviewRuleTests: XCTestCase {
         // A change that the fixed hours show too is named, and so is any once every night was scored alike.
         XCTAssertEqual(week { $0 < 7 ? (92, 90, true) : (82, 82, false) }.facts[.sleep]?.direction, .higher)
         XCTAssertEqual(week { $0 < 7 ? (92, 82, true) : (82, 82, true) }.facts[.sleep]?.direction, .higher)
-        // So is one between nights that all used the own hours, when fixed hours hide it: 97 against 100, 4 below.
-        for (now, fixed, earlier) in [(97, 97, 21), (96, 100, 27)] {
+        // So is one between nights that all used the own hours, when fixed hours shrink it (97 against 100) or hide it.
+        for (now, fixed, earlier) in [(97, 97, 14), (97, 97, 21), (97, 97, 27), (96, 100, 27)] {
             let f = try XCTUnwrap(week { $0 < 7 ? (now, fixed, true) : $0 < 7 + earlier ? (100, 98, true) : (100, 100, false) }.facts[.sleep])
             XCTAssertEqual(f.direction, .lower)
             XCTAssertEqual(f.difference, 100 - now)
         }
+        // Codex: 14 good nights by fixed hours (94), then 2 good (100) and 12 worse ones (93) by the own hours. The usual
+        // reads 94, and with one way for all nights 97 or 91. So a week of 4 good and 3 worse nights is no gain, 5 and 2
+        // are 1 point more and not 4, and 1 and 6 are 3 points less and not "about the same".
+        for good in 1...6 {
+            let f = try XCTUnwrap(week { back in
+                let isGood = back < 7 ? back < good : back >= 19, own = back < 21
+                return (isGood ? (own ? 100 : 94) : 93, isGood ? 94 : 87, own)
+            }.facts[.sleep])
+            XCTAssertEqual([f.week, f.before], [93 + good, 94])
+            XCTAssertEqual(f.direction, [2, 3].contains(good) ? .same : nil, "\(good)")
+        }
+        // The same 4 to 3 week once the own hours are lost isn't 3 points lower.
+        let lost = week { back in
+            let isGood = back < 7 ? back < 4 : back >= 19, own = 7..<21 ~= back
+            return (isGood ? (own ? 100 : 94) : own ? 93 : 87, isGood ? 94 : 87, own)
+        }
+        XCTAssertEqual([lost.facts[.sleep]?.week, lost.facts[.sleep]?.before], [91, 94])
+        XCTAssertEqual(lost.facts[.sleep]?.unlike, true)
         // With 13 such nights before, too few for an average, only the fixed hours count.
         XCTAssertEqual(week { $0 < 7 ? (97, 97, true) : $0 < 20 ? (100, 96, true) : (100, 100, false) }.facts[.sleep]?.unlike, true)
         // Most people sleep inside the fixed hours: nothing changes for them.

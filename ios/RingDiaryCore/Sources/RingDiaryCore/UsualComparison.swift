@@ -99,33 +99,22 @@ public struct UsualComparison: Equatable, Sendable {
         return out
     }
 
-    /// Check both sides under each earlier method. Changing only today's score can hide a real
-    /// difference or create one when the middle of the earlier scores moves. Never drop a day
-    /// to make this check. If a method isn't available for every day, keep the displayed middle.
-    /// A difference that gets a tint has to keep it. A smaller one has to stay above or below.
+    /// Whether the difference can come from the yardsticks alone. It can't when it also shows with one way of scoring for
+    /// today and all these days: with a tint it has to keep the tint, and at 1 or 2 points to stay above or below.
     private func uncertain(_ basis: ScoreBasis, _ same: [TrendScorePoint]) -> Bool {
         let near = abs(delta) > Self.nearPoints ? Self.nearPoints : 0
-        let shown = Self.standing(delta: delta, within: near)
-        let groups = Dictionary(grouping: same) { day in
-            day.basis.map { basis.own.intersection($0.own) } ?? basis.own
+        return !Self.holdsWithOneWay(score: usual + delta, basis, same, unknown: delta > 0 ? 100 : 0) { score, earlier in
+            Self.standing(delta: score - Self.median(earlier), within: near) == Self.standing(delta: delta, within: near)
         }
-        func scoreOf(_ day: TrendScorePoint, by method: Set<String>) -> Int? {
-            day.basis?.own == method ? day.score : day.basis?.scoreWithOnly[method]
-        }
-        let changed = groups.keys.contains { method in
-            guard let score = basis.scoreWithOnly[method] else { return false }
-            let scores = same.compactMap { scoreOf($0, by: method) }
-            let middle = scores.count == same.count ? Self.median(scores) : usual
-            return Self.standing(delta: score - middle, within: near) != shown
-        }
-        guard changed else { return false }
+    }
 
-        // Keep the number if every group shows the same by itself, and one of them has days enough for a usual.
-        guard groups.values.contains(where: { $0.count >= Self.minimumDays }) else { return true }
-        return !groups.allSatisfy { method, days in
-            guard let score = basis.scoreWithOnly[method] else { return false }
-            let middle = Self.median(days.compactMap { scoreOf($0, by: method) ?? $0.score })
-            return Self.standing(delta: score - middle, within: near) == shown
+    /// Whether `test` holds for the day's score and the earlier ones when one way of scoring is used for all of them. A day
+    /// without a score of that kind counts as `unknown`, the score that speaks most against it. So what holds would hold
+    /// whatever that day had scored.
+    static func holdsWithOneWay(score: Int, _ basis: ScoreBasis, _ earlier: [TrendScorePoint], unknown: Int,
+                                _ test: (Int, [Int]) -> Bool) -> Bool {
+        basis.scoreWithOnly.merging([basis.own: score]) { $1 }.contains { way, score in
+            test(score, earlier.map { ($0.basis?.own == way ? $0.score : $0.basis?.scoreWithOnly[way]) ?? unknown })
         }
     }
 

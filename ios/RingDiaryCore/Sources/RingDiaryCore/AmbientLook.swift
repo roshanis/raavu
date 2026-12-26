@@ -59,7 +59,11 @@ public enum AmbientLook {
         guard alike >= UsualComparison.minimumDays, 2 * alike >= earlier.count, let top = earlier.compactMap(\.score).max() else { return false }
         guard score > top else { return false }
         // Don't announce a high beside "about your usual". A definite one-point high still counts.
-        return UsualComparison.compute(score: score, basis: basis, earlier: earlier)?.couldBeTheYardstick == false
+        guard UsualComparison.compute(score: score, basis: basis, earlier: earlier)?.couldBeTheYardstick == false else { return false }
+        guard let basis else { return true }
+        return UsualComparison.holdsWithOneWay(score: score, basis, UsualComparison.like(basis, earlier), unknown: 100) { score, days in
+            days.allSatisfy { score > $0 }
+        }
     }
 
     /// Under the usual line on such a day. Shown in both looks: it is words, not colour.

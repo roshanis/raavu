@@ -136,8 +136,8 @@ def pick_unpair_target(peers: list[tuple[object, str | None, str | None]], pin: 
     """The one ring macOS holds that tools/unpair_ring.py may release, and why. `peers` holds
     (peripheral, name, this Mac's identifier) for rings macOS holds right now (`looks_like_ring` and
     offering the ring's service). With a pin that knows this Mac's identifier, only that ring. With a pin
-    that knows only the end of the ring's name, only a ring named "..._XXXX" with that end: "COLMI Ring 2" is
-    the name of every new R09, so it tells nothing. Without a pin, the one ring there is (an unpinned Mac
+    that knows only the end of the ring's name, only a ring named "R0x_XXXX" or "R1x_XXXX" with that end: "COLMI Ring 2"
+    is the name of every new R09, so it tells nothing. Without a pin, the one ring there is (an unpinned Mac
     must still be able to release its ring). Never a guess between two.
     Returns (peripheral or None, reason)."""
     if not peers:
@@ -148,7 +148,8 @@ def pick_unpair_target(peers: list[tuple[object, str | None, str | None]], pin: 
         hits = [p for p, _n, ident in peers if ident and ident.upper() == known.upper()]
         why = "the pinned ring"
     elif pin is not None:
-        hits = [p for p, n, _i in peers if name_end and (n or "").strip().upper().endswith("_" + name_end.upper())]
+        hits = [p for p, n, _i in peers if name_end and (n or "").strip().startswith(("R0", "R1"))
+                and (n or "").strip().upper().endswith("_" + name_end.upper())]
         why = f"the pinned ring (name ending {name_end})"
     else:
         hits = [p for p, _n, _i in peers]

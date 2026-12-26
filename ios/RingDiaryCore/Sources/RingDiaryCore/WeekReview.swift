@@ -180,7 +180,7 @@ public struct WeekReview: Equatable, Sendable {
             review.facts[kind] = fact(kind, week: week.compactMap { value(kind, $0) },
                                       before: before.compactMap { value(kind, $0) })
         }
-        for (kind, holds) in [(Kind.readiness, holdsBetweenLikeDays), (.sleep, holdsBetweenNightsScoredAlike)] {
+        for (kind, holds) in [(Kind.readiness, holdsBetweenLikeDays), (.sleep, holdsWithOneWayOfScoring)] {
             guard let shown = review.facts[kind], !holds(shown, week, before) else { continue }
             review.facts[kind]?.direction = nil
             review.facts[kind]?.difference = nil
@@ -251,19 +251,35 @@ public struct WeekReview: Equatable, Sendable {
         return shows(direction, shown.difference ?? 0, in: fact(.readiness, week: values(week), before: values(before)))
     }
 
-    /// The same for Sleep. The change from fixed hours to the person's own can add up to 10 points to the same night
-    /// (issue 234). So when some of these nights had one and some the other, the difference has to show between those
-    /// with the same, when both sides have enough of them, or with fixed hours for all.
-    static func holdsBetweenNightsScoredAlike(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
-        guard let direction = shown.direction else { return true }
+    /// The most points a change between fixed hours and the person's own can move a Sleep score: the weight of its timing.
+    static let sleepHoursPoints = 10
+
+    /// The same for Sleep, where fixed hours and the person's own can score the same night differently (issue 234). When
+    /// some of these nights had one and some the other, the difference has to show with one way of scoring for all of them.
+    static func holdsWithOneWayOfScoring(_ shown: WeekFact, week: [WeekDay], before: [WeekDay]) -> Bool {
+        guard let direction = shown.direction, let difference = shown.difference else { return true }
         let nights = (week + before).filter { value(.sleep, $0) != nil }
         guard Set(nights.map(\.sleepOwnHours)).count > 1 else { return true }
-        func scored(_ days: [WeekDay], own: Bool) -> [Double] { days.filter { $0.sleepOwnHours == own }.compactMap { value(.sleep, $0) } }
-        if [true, false].contains(where: { own in
-            shows(direction, shown.difference ?? 0, in: fact(.sleep, week: scored(week, own: own), before: scored(before, own: own)))
-        }) { return true }
-        func values(_ days: [WeekDay]) -> [Double] { days.compactMap { $0.sleepWithFixedHours.map(Double.init) } }
-        return shows(direction, shown.difference ?? 0, in: fact(.sleep, week: values(week), before: values(before)))
+        func scored(_ inWeek: (WeekDay) -> Double?, _ earlier: (WeekDay) -> Double?) -> WeekFact {
+            fact(.sleep, week: week.compactMap(inWeek), before: before.compactMap(earlier))
+        }
+        func fixed(_ day: WeekDay) -> Double? { day.sleepWithFixedHours.map(Double.init) }
+        func own(_ day: WeekDay) -> Double? { day.sleepOwnHours ? value(.sleep, day) : nil }
+        let allFixed = scored(fixed, fixed)
+        if shows(direction, difference, in: allFixed) { return true }
+
+        // Fixed hours can shrink a real difference until it is too small to name. Then the nights with the own hours have to
+        // show it by themselves, and half of it has to be left with one way for all nights. For the own hours the nights
+        // that had fixed ones count as what speaks most against it.
+        guard direction != .same, shows(direction, difference, in: scored(own, own)) else { return false }
+        let sign = direction == .higher ? 1 : -1
+        func least(_ sign: Int) -> (WeekDay) -> Double? {
+            { day in own(day) ?? value(.sleep, day).map { min(100, max(0, $0 - Double(sign * sleepHoursPoints))) } }
+        }
+        return [allFixed, scored(least(sign), least(-sign))].contains { fair in
+            guard let now = fair.week, let then = fair.before else { return false }
+            return 2 * sign * (now - then) >= difference
+        }
     }
 
     /// Whether `fair`, made from days scored alike, moved the same way and at least half as much.

@@ -207,6 +207,20 @@ final class PromiseDisplayTests: XCTestCase {
                 }
             }
         }
+        // Codex, PR 245: 6 nights with fixed hours and 22 with the person's own. With either way for all 28 nights the day is
+        // right at the usual, though the scores as shown are 1 apart.
+        for (score, fixed, first, then) in [
+            (100, 99, [97, 99], [(98, 100), (100, 99)]), (99, 98, [100, 98], [(100, 97), (99, 98)]),
+        ] {
+            let nights = first.flatMap { Array(repeating: ($0, sleep($0)), count: 3) }
+                + then.flatMap { Array(repeating: ($0.0, sleep($0.0, fixed: $0.1)), count: 11) }
+            let points = nights.enumerated().map {
+                TrendScorePoint(iso: "2026-11-\(String(format: "%02d", 2 + $0.offset))", score: $0.element.0, basis: $0.element.1)
+            }
+            let c = try XCTUnwrap(UsualComparison.compute(day: "2026-11-30", score: score, basis: sleep(score, fixed: fixed), points: points))
+            XCTAssertEqual([c.days, abs(c.delta)], [28, 1])
+            XCTAssertEqual(c.shortLine, "about usual")
+        }
         // The day itself never counts, nor does a later day.
         let withSelfAndLater = pts(week + [("2026-11-30", 10), ("2026-12-01", 10)])
         XCTAssertEqual(UsualComparison.compute(day: "2026-11-30", score: 85, points: withSelfAndLater)?.usual, 76)

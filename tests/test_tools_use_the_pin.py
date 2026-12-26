@@ -143,6 +143,10 @@ def test_unpair_never_takes_a_ring_by_the_name_every_new_one_has():
     assert pick_unpair_target(both, known)[0] is A
     assert pick_unpair_target(other, known)[0] is None
     assert pick_unpair_target(other, None)[0] is B  # no pin: the one ring this Mac holds
+    # A second ring whose name ends the same, with the brand in front: only the Mac's number can tell them apart.
+    branded = [(B, "COLMI " + NAME_A, PEERS[1][2])]
+    assert pick_unpair_target(branded, PIN)[0] is None
+    assert pick_unpair_target(branded, {**PIN, "mac_peripheral_id": PEERS[1][2]})[0] is B
 
 
 def test_unpair_leaves_everything_when_the_pinned_ring_is_not_held():
