@@ -61,6 +61,29 @@ public enum CheckInFirst {
         return openDay.isEmpty || openDay >= day || widget ? nil : .before
     }
 
+    /// The day whose scores Today has open: nil while they are covered or nothing is read yet. Another day's page and Ask
+    /// Raavu count as today's, since both can show them.
+    /// - Parameters:
+    ///   - today: the newest day of the day list, nil until it is read. `summary`: the short page is there before it.
+    ///   - waits: whether today's page is covered.
+    public static func openDay(source: TodaySource, clockDay: String?, today: String?, selected: String?, asking: Bool,
+                               summary: Bool, waits: (String) -> Bool) -> String? {
+        switch source {
+        case .none: return nil
+        case .mac: return clockDay
+        case .ring:
+            guard let day = today ?? (summary ? clockDay : nil) else { return nil }
+            return (selected ?? day) == day && !asking && waits(day) ? nil : day
+        }
+    }
+
+    /// What `openDayKey` holds once a page with scores was open on `day`: the later of the two, as after a flight west a
+    /// day can come again. Not a day further ahead than that, which a wrongly set clock left there.
+    public static func noted(_ day: String, was: String) -> String {
+        guard let now = IsoDay.days(day), let then = IsoDay.days(was), then == now + 1 else { return day }
+        return was
+    }
+
     public static let prompt = "How do you feel this morning?"
     public static let waitingLine = "Today's numbers are ready. Answer first, or skip to see them now."
     public static let skip = "Skip for today"

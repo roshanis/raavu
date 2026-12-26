@@ -1935,7 +1935,7 @@ struct DailyTagsCard: View {
         let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
         if rows.isEmpty {
             let progress = TagComparison.progress(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
-            ChartCaption(TagComparison.progressLine(days: progress.days, tags: progress.tags))
+            ChartCaption(TagComparison.progressLine(days: progress.days, tags: progress.tags, later: progress.later))
         } else {
             VStack(alignment: .leading, spacing: Space.l) {
                 ForEach(rows, id: \.tag) { row in

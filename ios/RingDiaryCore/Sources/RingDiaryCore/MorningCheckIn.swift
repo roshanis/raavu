@@ -105,26 +105,27 @@ public enum MorningCheckInFile {
     public enum Contents: Equatable, Sendable {
         case none
         case log(MorningCheckInLog)
-        /// The answers that could be read, and the file as it is: the next save would lose the others.
-        case partly(MorningCheckInLog, Data)
+        /// What could be read, and the file as it is: the next save would lose the rest. `answers`: whether an answer is
+        /// missing, and not just whether one came before or after the score.
+        case partly(MorningCheckInLog, Data, answers: Bool)
         case unreadable
         case damaged(Data)
 
         public var shownLog: MorningCheckInLog? {
             switch self {
             case .none, .damaged: return MorningCheckInLog()
-            case .log(let log), .partly(let log, _): return log
+            case .log(let log), .partly(let log, _, _): return log
             case .unreadable: return nil
             }
         }
 
         /// Whether the file, or an answer in it, could not be read.
-        public var isDamaged: Bool { toKeep != nil }
+        public var isDamaged: Bool { notice != nil }
 
         /// The bytes to keep in a copy before the file is written again.
         var toKeep: Data? {
             switch self {
-            case .damaged(let data), .partly(_, let data): return data
+            case .damaged(let data), .partly(_, let data, _): return data
             case .none, .log, .unreadable: return nil
             }
         }
@@ -133,8 +134,8 @@ public enum MorningCheckInFile {
         public var notice: String? {
             switch self {
             case .damaged: return MorningCheckInFile.damagedNotice
-            case .partly: return MorningCheckInFile.someDamagedNotice
-            case .none, .log, .unreadable: return nil
+            case .partly(_, _, answers: true): return MorningCheckInFile.someDamagedNotice
+            case .none, .log, .partly, .unreadable: return nil
             }
         }
     }
@@ -147,6 +148,11 @@ public enum MorningCheckInFile {
 
     /// `skipped`: the answers that could not be read, such as one a newer version added. The others stay.
     static func parse(_ data: Data) -> (log: MorningCheckInLog, skipped: Int)? {
+        parts(data).map { ($0.log, $0.skipped) }
+    }
+
+    /// `whole`: whether everything in `order` could be read too. What couldn't is not known, and its answer stays.
+    private static func parts(_ data: Data) -> (log: MorningCheckInLog, skipped: Int, whole: Bool)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind, object["schema"] as? Int == schema,
               let raw = object["days"] as? [String: Any] else { return nil }
@@ -154,9 +160,10 @@ public enum MorningCheckInFile {
         for (day, value) in raw where IsoDay.days(day) != nil {
             out[day] = (value as? String).flatMap(MorningFeeling.init(rawValue:))
         }
-        // An order that can't be read is not known. The answer is there, so nothing counts as skipped.
-        let order = (object["order"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? String).flatMap(CheckInOrder.init(rawValue:)) }
-        return (MorningCheckInLog(days: out, order: order), raw.count - out.count)
+        let rawOrder = object["order"].map { $0 as? [String: Any] } ?? [:]
+        let order = (rawOrder ?? [:]).compactMapValues { ($0 as? String).flatMap(CheckInOrder.init(rawValue:)) }
+        let log = MorningCheckInLog(days: out, order: order)
+        return (log, raw.count - out.count, log.order.count == rawOrder?.count)
     }
 
     public static func encode(_ log: MorningCheckInLog) -> Data {
@@ -170,8 +177,8 @@ public enum MorningCheckInFile {
     public static func read(_ url: URL) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? Data(contentsOf: url) else { return .unreadable }
-        guard let (log, skipped) = parse(data) else { return .damaged(data) }
-        return skipped == 0 ? .log(log) : .partly(log, data)
+        guard let (log, skipped, whole) = parts(data) else { return .damaged(data) }
+        return skipped == 0 && whole ? .log(log) : .partly(log, data, answers: skipped > 0)
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {

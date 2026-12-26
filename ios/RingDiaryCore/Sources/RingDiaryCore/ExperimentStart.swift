@@ -18,7 +18,7 @@ public struct ExperimentStart: Equatable, Sendable {
 
     public init(_ tag: TagKind, log: DayTagLog, checkIns: MorningCheckInLog, days: [ExperimentDay], today: String, lastNightIn: Bool) {
         let back = PersonalExperiment.defaultDays, now = IsoDay.days(today) ?? 0
-        let first = IsoDay.iso(now - back) ?? today
+        let first = IsoDay.iso(now - back) ?? today, log = log.offering(tag)
         let found = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(tag), startDay: first, targetDays: back), log: log,
                                                  checkIns: checkIns, days: days, today: today, lastNightIn: lastNightIn)
         if let answer = found.headline {
@@ -35,15 +35,15 @@ public struct ExperimentStart: Equatable, Sendable {
         let tagged = last.filter { if case .yes = log.answer(for: tag, on: $0) { return true } else { return false } }.count
         let least = ExperimentEvaluator.minNightsPerGroup
         let line = "You tagged \(tag.label) on \(tagged) of the last \(back) days"
-        // A shorter one should have about 5 nights on each side.
-        let known = last.filter { log.counts(for: tag, on: $0) }.count >= Self.shortDays
-        let isShort = known && 10...back - 10 ~= tagged
+        // A day with nothing tapped is on neither side. A shorter one should have about 5 nights on each.
+        let without = last.filter { log.counts(for: tag, on: $0) }.count - tagged
+        let isShort = min(tagged, without) >= 10
         suggestedDays = isShort ? Self.shortDays : back
-        if !known {
+        if tagged + without < Self.shortDays {
             lengthHint = nil
         } else if tagged < least {
             lengthHint = "\(line). An answer needs at least \(least) nights with it."
-        } else if back - tagged < least {
+        } else if without < least {
             lengthHint = "\(line). An answer needs at least \(least) nights without it."
         } else {
             lengthHint = isShort ? "\(line), so \(Self.shortDays) days can be enough." : "\(line), so \(back) days is the better length."

@@ -327,7 +327,7 @@ public enum AskRaavu {
             lines.append(TagComparison.footer)
             return AskFacts(title: title, lines: lines)
         }
-        let progress = TagComparison.progress(log: tags, nights: tagNights, today: today, lastNightIn: lastNightIn)
+        let progress = TagComparison.progress(log: tags.offering(tag), nights: tagNights, today: today, lastNightIn: lastNightIn)
         let have = progress.tags.first(where: { $0.0 == tag })?.1 ?? 0
         let other = progress.days - have
         var lines: [String] = []

@@ -194,6 +194,8 @@ final class SavedEntriesTests: XCTestCase {
         for broken in ["{broken", "{broken", one, #"{"days":{"2026-12-01":[""]},"kind":"ring-diary-tags","schema":1}"#, "{broken", "{", "{broken", "{"] {
             try damage(.tags, broken)
         }
+        // One wrong letter in what only says before or after the score.
+        try damage(.checkIns, #"{"days":{"2026-12-01":"good"},"kind":"ring-diary-morning-checkins","order":{"2026-12-01":"bef0re"},"schema":1}"#)
         for _ in 0..<2 {
             try damage(.checkIns, "{")
             try damage(.experiments, "{")

@@ -22,7 +22,7 @@ struct MainTabs: View {
 
     /// Trends and the Ring tab aren't covered for the check-in: a check-in after them is not before the score.
     private func noteOtherTab() {
-        if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = day }
+        if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay) }
     }
 
     /// Re-tapping the Today tab while already on Today jumps back to the current date.
@@ -214,23 +214,11 @@ struct TodayView: View {
                            skippedDay: checkInSkippedDay, day: day)
     }
 
-    /// The day whose scores this page has open, for `CheckInFirst.order`: nil while they are covered or not read yet.
-    /// Another day's page and Ask Raavu count too.
+    /// For `CheckInFirst.order`.
     private var openDay: String? {
-        let clockDay = DashboardDates.wallDay(Date())
-        switch TodaySource.shown(source, problem: ring.syncProblem) {
-        case .none:
-            return nil
-        case .mac:
-            return clockDay
-        case .ring:
-            guard let index = dash.index else {
-                guard let clockDay, ring.phoneSummary != nil else { return nil }
-                return checkInWaits(day: clockDay, isToday: true) ? nil : clockDay
-            }
-            let onToday = (dash.selected ?? index.today) == index.today && !asking
-            return onToday && checkInWaits(day: index.today, isToday: true) ? nil : index.today
-        }
+        CheckInFirst.openDay(source: TodaySource.shown(source, problem: ring.syncProblem), clockDay: DashboardDates.wallDay(Date()),
+                             today: dash.index?.today, selected: dash.selected, asking: asking, summary: ring.phoneSummary != nil,
+                             waits: { checkInWaits(day: $0, isToday: true) })
     }
 
     private var sectionSpacing: CGFloat { compactDashboard ? Space.m : Space.xl }
@@ -293,7 +281,7 @@ struct TodayView: View {
                 .task { await demoScroll(proxy) }
             }
             .onChange(of: openDay, initial: true) { _, day in
-                if let day, !ring.isDemo { scoresOpenDay = day }
+                if let day, !ring.isDemo { scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay) }
             }
             .environment(\.colorScheme, shown.nightPage ? .dark : colorScheme)
             .toolbarColorScheme(shown.nightPage ? .dark : nil, for: .navigationBar, .tabBar)
@@ -430,12 +418,9 @@ struct TodayView: View {
                                    onAnswer: { noteCheckIn($0, day: day) }, onSkip: { checkInSkippedDay = day })
             }
             Group {
-                summaryCards(s, proxy: proxy)
+                if waiting { CoveredCards() } else { summaryCards(s, proxy: proxy) }
             }
-            .redacted(reason: waiting ? .placeholder : [])
             .privacyCover(privacyMode)
-            .allowsHitTesting(!waiting)
-            .accessibilityHidden(waiting)
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
@@ -584,13 +569,13 @@ struct TodayView: View {
         // At night the page is the dim night card until "Show today's numbers" is tapped for this day.
         let nightPage = moment == .night && nightNumbersDay != page.iso
         VStack(alignment: .leading, spacing: sectionSpacing) {
-            if isToday, waiting {
+            if waiting {
                 MorningCheckInCard(day: page.iso, trends: dash.index?.trends ?? [],
                                    saves: live && !ring.isDemo, readsFile: !ring.isDemo, waiting: true,
                                    onAnswer: { noteCheckIn($0, day: page.iso) }, onSkip: { checkInSkippedDay = page.iso })
                     .id("checkin")
-            }
-            if nightPage {
+                CoveredCards()
+            } else if nightPage {
                 NightPageCard(wakeMinute: ring.wakeMinute,
                               batteryLine: tonightBattery(minute: minute, now: now),
                               onShow: { nightNumbersDay = page.iso })
@@ -598,7 +583,6 @@ struct TodayView: View {
             if moment == .night {
                 BackToNightButton { nightNumbersDay = nil }
             }
-            Group {
             // Under the scores every card is one line until tapped (FoldCard); sample mode shows them all.
             // Its one screenshot of the folded page is the sample screen "folded".
             let open = ring.isDemo && model.demoScreen != "folded" && !(model.demoScreen ?? "").hasPrefix("moment-")
@@ -642,7 +626,7 @@ struct TodayView: View {
                 }
                 }
             case .checkin:
-                if isToday, !waiting {
+                if isToday {
                     // Near the top, folded to one line once answered (docs/SCORES.md "Morning check-in").
                     MorningCheckInCard(day: page.iso, trends: dash.index?.trends ?? [],
                                        saves: live && !ring.isDemo, readsFile: !ring.isDemo,
@@ -750,10 +734,6 @@ struct TodayView: View {
                 }
             }
             }
-            }
-            .redacted(reason: waiting ? .placeholder : [])
-            .allowsHitTesting(!waiting)
-            .accessibilityHidden(waiting)
             }
         }
         }
@@ -1011,6 +991,31 @@ struct BarDayTitle: View {
     }
 }
 
+/// The hero's shape without a score, whose taps open nothing.
+private struct EmptyHero: View {
+    var heading = ""
+    let band: String
+
+    var body: some View {
+        ScoreHero(heading: heading,
+                  scores: [
+                      HeroScore(title: "Readiness", score: nil, color: Metric.readiness, band: band),
+                      HeroScore(title: "Sleep", score: nil, color: Metric.sleep, band: band),
+                      HeroScore(title: "Activity", score: nil, color: Metric.activity, band: band),
+                  ],
+                  note: nil)
+            .allowsHitTesting(false)
+    }
+}
+
+/// In place of the day's cards while the page waits for the check-in. It is given nothing of the day's, so it looks the
+/// same whatever the scores are: a redacted card still draws its rings, bars and colours.
+struct CoveredCards: View {
+    var body: some View {
+        EmptyHero(band: "Covered").redacted(reason: .placeholder).accessibilityHidden(true)
+    }
+}
+
 /// While the first read runs: the hero and a score card's shapes, gently pulsing, never a bare
 /// spinner. VoiceOver hears the one sentence.
 struct LoadingCards: View {
@@ -1018,16 +1023,8 @@ struct LoadingCards: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
-            ScoreHero(heading: text,
-                      scores: [
-                          HeroScore(title: "Readiness", score: nil, color: Metric.readiness, band: "Loading"),
-                          HeroScore(title: "Sleep", score: nil, color: Metric.sleep, band: "Loading"),
-                          HeroScore(title: "Activity", score: nil, color: Metric.activity, band: "Loading"),
-                      ],
-                      note: nil)
-                // A placeholder: its rings open no card, since the real hero replaces it (and would
-                // close the card) as soon as the day is read.
-                .allowsHitTesting(false)
+            // The real hero takes its place as soon as the day is read, and would close a card opened from this one.
+            EmptyHero(heading: text, band: "Loading")
             VStack(alignment: .leading, spacing: Space.l) {
                 ScoreHeader(title: "Readiness", score: nil, ink: Ink.secondary, label: "Loading")
                 Text("Your scores and what shaped them appear here in a moment.")
@@ -1545,7 +1542,10 @@ private struct MorningCheckInCard: View {
             }
         }
         .onAppear { load() }
-        .task(id: scenePhase) { if waiting { widget = await PlacedWidget.exists() } }
+        .task(id: scenePhase) {
+            widget = true
+            if waiting { widget = await PlacedWidget.exists() }
+        }
         // A new day (midnight with the app open) reads again, so Today learns that day's answer; and so does a restored
         // backup that added answers.
         .onChange(of: day) { _, _ in load() }

@@ -162,6 +162,10 @@ final class DailyTagsTests: XCTestCase {
             throw ReadFailed()
         })
         XCTAssertEqual(try Data(contentsOf: copy(4)), broken)
+        // When the file can't be read again just before it is replaced, its bytes get a copy once more too.
+        try FileManager.default.removeItem(at: url)
+        try DayTagFile.keeping(broken, of: url) {}
+        XCTAssertEqual(try Data(contentsOf: copy(5)), broken)
     }
 
     /// A day that lost one of its ids is said, and so is one that lost its only one.
@@ -401,6 +405,29 @@ final class DailyTagsTests: XCTestCase {
         let progress = TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true)
         XCTAssertEqual(progress.days, 20)
         XCTAssertEqual(progress.tags.map(\.1), [6])
+    }
+
+    /// 0.7.0 had no Evening walk, so the days before its first tap can't be nights without one. Alcohol was there all along.
+    func testANewTagIsComparedFromItsFirstTapOn() throws {
+        func days(_ ids: String, _ count: Int, _ minutes: Int) -> [(ids: [String], inBed: Int?, rhr: Double?)] {
+            Array(repeating: (ids: [ids], inBed: minutes, rhr: 55), count: count)
+        }
+        for (tag, compared) in [(TagKind.eveningWalk, false), (.alcohol, true)] {
+            let d = diary(days(DayTagLog.nothing, 21, 420) + days(tag.rawValue, 7, 480))
+            XCTAssertEqual(rows(d).map(\.tag), compared ? [tag] : [])
+            let progress = TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true)
+            XCTAssertEqual(progress.later, compared ? [] : [tag])
+            XCTAssertEqual(TagComparison.progressLine(days: 28, tags: progress.tags, later: progress.later).hasSuffix(
+                "There are 28 such days now: Evening walk 7. For Evening walk, only days from its first tap on count."), !compared)
+        }
+        // The days after the first tap are compared: 14 without, and not the 8 before it.
+        let d = diary(days(DayTagLog.nothing, 8, 300) + days("evening_walk", 1, 480) + days(DayTagLog.nothing, 14, 420) + days("evening_walk", 6, 480))
+        let row = try XCTUnwrap(rows(d).first?.comparisons.first)
+        XCTAssertEqual([row.taggedNights, row.otherNights, row.tagged, row.other], [7, 14, 480, 420])
+        // "No" to an experiment's question says that it was offered too.
+        XCTAssertEqual(DayTagLog(days: ["2026-12-01": ["travel"], "2026-12-02": ["evening_walk:no"], "2026-12-03": ["nothing"]]).offering(.eveningWalk),
+                       DayTagLog(days: ["2026-12-02": ["evening_walk:no"], "2026-12-03": ["nothing"]]))
+        XCTAssertEqual(DayTagLog(days: ["2026-12-01": ["travel"]]).offering(.eveningWalk), DayTagLog())
     }
 
     /// Rows and the progress line keep the card's own order (TagKind), never the size of a gap or a count

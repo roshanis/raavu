@@ -49,9 +49,10 @@ public struct DayTypeCheck: Equatable, Sendable {
 
     /// `difference` is tagged minus other: as shown for Daily tags, and unrounded for an experiment, whose averages are
     /// compared as they are (`rounds` false). `floor` and `noiseFactor` are those of the comparison it comes from. Each day type counts by the nights it has on both sides, n1 x n2 / (n1 + n2), and the
-    /// allowance for chance uses the other nights' spread within the day types compared.
+    /// allowance for chance uses the other nights' spread within the day types compared. `minPairs` is one less when an
+    /// experiment tries its answer without one of the nights.
     static func of(difference: Double, tagged: [Reading], other: [Reading], floor: Int, noiseFactor: Double,
-                   rounds: Bool = true) -> DayTypeCheck {
+                   rounds: Bool = true, minPairs: Int = DayTypeCheck.minPairs) -> DayTypeCheck {
         var sum = 0.0, weight = 0.0, squares = 0.0, free = 0
         var check = DayTypeCheck(verdict: .noOverlap, weekdays: Nights(), weekends: Nights())
         for weekend in [false, true] {

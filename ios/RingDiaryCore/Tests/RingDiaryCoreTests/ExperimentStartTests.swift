@@ -10,10 +10,10 @@ final class ExperimentStartTests: XCTestCase {
 
     /// 28 days with `tag` on those `with` says and "Nothing to tag" on those `tapped` says, seen on the day after.
     private func start(_ tag: TagKind = .lateMeal, with: (Int) -> Bool, tapped: (Int) -> Bool = { _ in true },
-                       minutes: (Bool) -> Int = { _ in 450 }) -> ExperimentStart {
+                       minutes: (Bool) -> Int = { _ in 450 }, earlier: Bool = true) -> ExperimentStart {
         var log = DayTagLog()
         // Tags from before the 28 days don't count.
-        for d in -20..<0 { log.toggle(tag, on: day(d)) }
+        if earlier { for d in -20..<0 { log.toggle(tag, on: day(d)) } }
         for d in 0..<28 { if with(d) { log.toggle(tag, on: day(d)) } else if tapped(d) { log.toggleNothing(on: day(d)) } }
         let days = (-20...28).map { ExperimentDay(day: day($0), inBedMinutes: minutes(with($0 - 1)), bedtimeMinute: 1_380, restingHR: nil) }
         return ExperimentStart(tag, log: log, checkIns: MorningCheckInLog(), days: days, today: day(28), lastNightIn: true)
@@ -50,9 +50,29 @@ final class ExperimentStartTests: XCTestCase {
             XCTAssertEqual(found.suggestedDays, days, "\(tagged)")
             XCTAssertEqual(found.lengthHint, hint)
         }
+        // Days with nothing tapped are not days without it.
+        let oneSided = start(with: { $0 % 2 == 0 }, tapped: { _ in false })
+        XCTAssertEqual(oneSided.firstLook, "14 nights after a late meal and 0 without one are too few to compare.")
+        XCTAssertEqual(oneSided.suggestedDays, 28)
+        XCTAssertEqual(oneSided.lengthHint, "You tagged Late meal on 14 of the last 28 days. An answer needs at least 4 nights without it.")
+        XCTAssertEqual(start(with: { $0 % 2 == 0 }, tapped: { $0 < 20 }).suggestedDays, 14, "10 without it")
+        XCTAssertEqual(start(with: { $0 % 2 == 0 }, tapped: { $0 < 18 }).suggestedDays, 28, "9 without it")
         // With hardly a day tapped there is nothing to go by.
         let few = start(with: { $0 >= 0 && $0 < 12 }, tapped: { $0 < 13 })
         XCTAssertEqual(few.suggestedDays, 28)
         XCTAssertNil(few.lengthHint)
+    }
+
+    /// Walks after an update from 0.7.0, which had no such tag: the 21 days before the first one say nothing about it.
+    func testANewTagHasNoDaysWithoutItFromBeforeItWasOffered() {
+        let new = start(.eveningWalk, with: { $0 >= 21 }, minutes: { $0 ? 480 : 420 }, earlier: false)
+        XCTAssertEqual(new.firstLook, "7 nights after an evening walk and 0 without one are too few to compare.")
+        XCTAssertNil(new.lengthHint)
+        let old = start(.morningWalk, with: { $0 >= 21 }, minutes: { $0 ? 480 : 420 }, earlier: false)
+        XCTAssertEqual(plain(old.firstLook), "After a morning walk, your nights run 1 h longer than without one.")
+        // From its first day on it is like any other tag.
+        let later = start(.eveningWalk, with: { $0 > 6 && $0 % 2 == 1 }, minutes: { $0 ? 480 : 420 }, earlier: false)
+        XCTAssertEqual(plain(later.firstLook), "After an evening walk, your nights run 1 h longer than without one.")
+        XCTAssertEqual(later.lengthHint, "You tagged Evening walk on 11 of the last 28 days, so 14 days can be enough.")
     }
 }

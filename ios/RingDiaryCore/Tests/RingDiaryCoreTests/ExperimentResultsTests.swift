@@ -232,7 +232,28 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(step.steps.map(\.begins), [false, false, false])
     }
 
-    /// Of made-up nights, whatever is named is named with any one of them left out too, unless too few like days are left.
+    /// One night can take the only like days that show it: here the weekend's, and the two pairs of weekday nights that are
+    /// left are the same. Also when it is neither the lowest nor the highest.
+    func testOneNightAlsoDecidesWhenLikeDaysGoWithIt() {
+        func readings(_ weekdays: [Double], _ weekends: [Double] = []) -> [DayTypeCheck.Reading] {
+            weekdays.map { .init(value: $0, weekend: false) } + weekends.map { .init(value: $0, weekend: true) }
+        }
+        let meals = readings([400, 400], [520, 520, 520, 520, 520, 520])
+        let two = ExperimentEvaluator.compare(.inBed, meals, with: readings([400, 400, 400, 400], [400, 400]))
+        XCTAssertEqual([two.difference, two.likePairs], [90, 4])
+        XCTAssertFalse(two.named)
+        XCTAssertTrue(two.onOneNight)
+        let three = ExperimentEvaluator.compare(.inBed, meals, with: readings([400, 400, 400, 400], [400, 400, 400]))
+        XCTAssertEqual(three.direction, .higher)
+        // Two weekday pairs that show it by themselves are enough.
+        XCTAssertEqual(ExperimentEvaluator.compare(.inBed, readings([520, 520], [520, 520]), with: readings([400, 400, 400, 400], [400, 400])).direction, .higher)
+
+        let middle = ExperimentEvaluator.compare(.inBed, readings([420, 450, 470, 470]), with: readings([380, 390, 400, 440]))
+        XCTAssertEqual([middle.difference, middle.limit], [50, 38])
+        XCTAssertTrue(middle.onOneNight, "without the 390 or the 400")
+    }
+
+    /// Of made-up nights, whatever is named is named with any one of them left out too.
     func testANamedDifferenceStandsWithoutAnyOneNight() {
         var rng = Rng(20_261_226), named = 0
         for _ in 0..<400 {
@@ -243,12 +264,11 @@ final class ExperimentResultsTests: XCTestCase {
             let all = ExperimentEvaluator.compare(.inBed, step, with: base)
             guard all.named else { continue }
             named += 1
-            for i in step.indices {
-                var left = step
-                left.remove(at: i)
-                let a = WeekReview.mean(left.map(\.value)), b = WeekReview.mean(base.map(\.value))
-                XCTAssertEqual(a > b, all.direction == .higher)
-                XCTAssertGreaterThanOrEqual(abs(a - b) + 1e-9, 20)
+            for i in 0..<step.count + base.count {
+                var step = step, base = base
+                if i < step.count { step.remove(at: i) } else { base.remove(at: i - step.count) }
+                let left = ExperimentEvaluator.compareOnce(.inBed, step, with: base, side: "after", minPairs: 2).change
+                XCTAssertEqual(left.direction, all.direction)
             }
         }
         XCTAssertGreaterThan(named, 100)

@@ -16,15 +16,14 @@ The twelfth tagged release: Experiments and habits, with a line of its own near 
 - **Experiments with more than yes or no.** An answer now goes in up to three steps and says where the change begins, such as "After your usual days, your nights are about as long as after lighter ones. After your bigger days, they run 30 min longer." With too few nights in one of the steps it puts two of them together ([#246](https://github.com/roshanis/raavu/issues/246)).
 - **Steps and bedtime as experiments.** The ring reads both, so there is nothing to tag: Raavu sorts your last 28 days into lighter, usual and bigger days, or earlier, usual and later bedtimes, and answers at once.
 - **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about the first reading with enough nights in an order that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
-- **Every daily tag can be tested**, not only six of them, and there are four new tags: Morning sunlight, Evening walk, Reading before bed and Evening meditation.
+- **Every daily tag can be tested**, not only six of them, and there are four new tags: Morning sunlight, Evening walk, Reading before bed and Evening meditation. Days before your first tap on a new one don't count as days without it.
 - **Experiments are questions**, such as "Does eating late make a difference for me?" or "How late can I have coffee?". Tapping one shows a first look at your last 28 days before you start, and suggests 14 or 28 days from how often you tagged it.
-- **One odd night can't decide an answer.** A difference is named only when it holds with any single night left out.
+- **One odd night can't decide an answer.** A difference is named only when it holds with any single night left out, also between weekday nights and between weekend nights.
 - **How much, and how late.** While an experiment on a tag runs, Daily tags on Today shows which day of it this is and asks one question: how many drinks, when you ate, how long the screen was on. "No" is an answer too. It asks from 18:00 on, or as soon as you tap the tag, only on the card and never with a notification. A tap on the tag alone still means yes. With amounts on most nights, the answer goes in steps, such as "1 drink" and "2 or more". The file with all your days has them in a new last column, `tag_amounts`.
 - **Try a habit** ([#248](https://github.com/roshanis/raavu/issues/248)). For what you do every day, such as magnesium or a month without alcohol, there are no days without it to compare. "Try a habit" puts its 14 or 28 days next to as many days before them, says how many days you kept it, and says that these are different weeks, with the nights of travel or an early warning in each.
 - **Mixed days are counted.** When most nights with the habit also had another tag or a late bedtime, the card says so with the numbers, such as "Late meal was also tagged on 5 of the 7 nights after alcohol, so the two can't be told apart." It also counts nights tagged Travel and nights with an early warning.
 - **Nothing expires.** The 14 or 28 days are a plan: an experiment counts on after them until you finish it, and its answer is worked out again from all of its nights. "Keep going" takes a finished one up again within a week. Older ones fold away under "Past experiments" and keep their answers.
 - **Your backups hold your tags, morning check-ins and experiments too**, inside the same locked file. Restoring one adds what this phone doesn't have and changes nothing that is there. Copies from before 0.7.1 don't have them, so tap Back up now once after the update.
-
 - **A check-in remembers whether you had seen your score** (first part of [#150](https://github.com/roshanis/raavu/issues/150)). It is "before" only when the numbers were covered and nothing of Raavu's on the iPhone can have shown them that day, a widget included. Earlier answers are "not known". It is kept with your check-ins and in your backups, for later; nothing on screen or in a score uses it.
 
 ### Changed
@@ -40,6 +39,7 @@ The twelfth tagged release: Experiments and habits, with a line of its own near 
 
 ### Fixed
 
+- **"Check in before the score" covers everything.** The covered page still drew the rings at the largest text sizes, the bars and charts of cards that were open, and a small mark for a low score. It now shows an empty card that is the same every day.
 - **An experiment keeps its answer.** It was worked out from the last 30 days only, so a finished one faded back to "Gathering nights". It now reads its own days from the ring's history, old experiments get their answers back, also when the last weeks have no readings.
 - An experiment was "Finished" on the morning of its last day, before that day and its night. It now waits for the last night.
 - Starting the same experiment again counted that day in both runs.

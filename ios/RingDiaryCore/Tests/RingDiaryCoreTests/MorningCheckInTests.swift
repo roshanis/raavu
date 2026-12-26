@@ -63,7 +63,7 @@ final class MorningCheckInTests: XCTestCase {
         let bytes = Data(#"{"days":{"2026-12-01":"great","2026-12-02":3,"2026-12-03":"okay","2026-12-04":"fine","2026-12-05":null,"soon":"good"},"kind":"ring-diary-morning-checkins","schema":1}"#.utf8)
         try bytes.write(to: file)
         let log = MorningCheckInLog(days: ["2026-12-01": .great, "2026-12-03": .okay])
-        XCTAssertEqual(MorningCheckInFile.read(file), .partly(log, bytes))
+        XCTAssertEqual(MorningCheckInFile.read(file), .partly(log, bytes, answers: true))
         XCTAssertEqual(MorningCheckInFile.read(file).notice, MorningCheckInFile.someDamagedNotice)
         XCTAssertTrue(MorningCheckInFile.read(file).isDamaged, "All your days in one file isn't made without them")
         XCTAssertEqual(MorningCheckInFile.parse(bytes)?.skipped, 4)
@@ -93,14 +93,27 @@ final class MorningCheckInTests: XCTestCase {
         XCTAssertEqual(MorningCheckInFile.decode(Data(new.utf8)), log)
     }
 
-    /// Damage there is "not known": no answer is lost with it, and the file isn't called damaged.
+    /// Damage there is "not known". No answer is lost with it, so nothing is said, and the file is kept in a copy.
     func testAnOrderThatCantBeReadIsNotKnown() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(MorningCheckInFile.name)
+        var copies = 0
         for (order, read) in [(#"{"2026-12-01":"during","2026-12-02":"after","2026-12-09":"before","soon":"before"}"#, ["2026-12-02": CheckInOrder.after]),
                               (#"{"2026-12-01":1,"2026-12-02":null}"#, [:]), ("3", [:]), ("null", [:]), (#"["before"]"#, [:])] {
-            try Data(#"{"days":{"2026-12-01":"good","2026-12-02":"low"},"kind":"ring-diary-morning-checkins","order":\#(order),"schema":1}"#.utf8).write(to: file)
-            XCTAssertEqual(MorningCheckInFile.read(file), .log(MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .low], order: read)), order)
+            let bytes = Data(#"{"days":{"2026-12-01":"good","2026-12-02":"low"},"kind":"ring-diary-morning-checkins","order":\#(order),"schema":1}"#.utf8)
+            try bytes.write(to: file)
+            var log = MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .low], order: read)
+            let was = MorningCheckInFile.read(file)
+            XCTAssertEqual(was, .partly(log, bytes, answers: false), order)
+            XCTAssertNil(was.notice)
+            XCTAssertFalse(was.isDamaged, "All your days in one file needs only the answers")
+            log.select(.great, on: "2026-12-03", order: .before)
+            try MorningCheckInFile.save(log, to: file, was: was)
+            copies += 1
+            XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file, number: copies)), bytes, order)
+            XCTAssertEqual(MorningCheckInFile.read(file), .log(log), order)
         }
     }
 

@@ -429,7 +429,10 @@ public enum TagComparison {
         let all = pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
         return TagKind.allCases.compactMap { tag in
             let with = all.filter { $0.tags.contains(tag) }
-            let without = all.filter { !$0.tags.contains(tag) }
+            guard with.count >= minTagged else { return nil }
+            let since = log.offering(tag)
+            let without = (since == log ? all : pairs(log: since, nights: nights, today: today, lastNightIn: lastNightIn))
+                .filter { !$0.tags.contains(tag) }
             let comparisons = [
                 compareAlike(.inBed, tagged: with.map(\.inBed), other: without.map(\.inBed)),
                 compareAlike(.restingHR, tagged: with.compactMap(\.restingHR), other: without.compactMap(\.restingHR)),
@@ -481,12 +484,14 @@ public enum TagComparison {
     }
 
     /// For the line shown before any comparison: the days with an entry and a night after them that is
-    /// compared, and how many of those each tag has (tags with none are left out).
+    /// compared, and how many of those each tag has (tags with none are left out). `later`: the tags that some of these
+    /// days are too early for (`DayTagLog.offering`).
     public static func progress(log: DayTagLog, nights: [Night], today: String,
-                                lastNightIn: Bool) -> (days: Int, tags: [(TagKind, Int)]) {
-        let all = pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
-        let counts = TagKind.allCases.map { tag in (tag, all.filter { $0.tags.contains(tag) }.count) }
-        return (all.count, counts.filter { $0.1 > 0 })
+                                lastNightIn: Bool) -> (days: Int, tags: [(TagKind, Int)], later: [TagKind]) {
+        func days(_ log: DayTagLog) -> [Pair] { pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn) }
+        let all = days(log)
+        let counts = TagKind.allCases.map { tag in (tag, all.filter { $0.tags.contains(tag) }.count) }.filter { $0.1 > 0 }
+        return (all.count, counts, counts.map(\.0).filter { ExperimentFile.newTags.contains($0) && days(log.offering($0)).count < all.count })
     }
 
     // MARK: wording
@@ -556,7 +561,7 @@ public enum TagComparison {
     /// tag). They start once a tag has 7 such days with a night after them, and there are 14 other such days.
     /// There are 9 such days now: Late meal 2, Travel 3." A day with nothing tapped has no entry (`pairs`),
     /// so the line says that the other days need a tap too.
-    public static func progressLine(days: Int, tags: [(TagKind, Int)]) -> String {
+    public static func progressLine(days: Int, tags: [(TagKind, Int)], later: [TagKind] = []) -> String {
         let start = "Comparisons use the nights of the last \(windowDays) days. "
             + "Only days with a tap count (a tag, or \(DayTagLog.nothingLabel)). "
             + "They start once a tag has \(minTagged) such days with a night after them, "
@@ -565,5 +570,6 @@ public enum TagComparison {
         let list = tags.map { "\($0.0.label) \($0.1)" }.joined(separator: ", ")
         let now = days == 1 ? "There is 1 such day now" : "There are \(days) such days now"
         return start + " " + now + (list.isEmpty ? "." : ": " + list + ".")
+            + later.map { " For \($0.label), only days from its first tap on count." }.joined()
     }
 }

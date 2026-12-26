@@ -130,6 +130,15 @@ extension DayTagLog {
         hasEntry(day) || answer(for: tag, on: day) != nil
     }
 
+    /// The days that can say whether `tag` happened, for a look back at days before an experiment. 0.7.0 didn't offer the
+    /// four newest tags, so a day without one of them says nothing about it before the first day it was tapped or answered.
+    func offering(_ tag: TagKind) -> DayTagLog {
+        guard ExperimentFile.newTags.contains(tag) else { return self }
+        let own = Set([tag.rawValue] + Self.answerIDs(for: tag))
+        guard let first = days.filter({ !own.isDisjoint(with: $0.value) }).keys.min() else { return DayTagLog() }
+        return DayTagLog(days: days.filter { $0.key >= first })
+    }
+
     /// Picks an answer for `tag`. An amount puts the tag on, and tapping it again leaves a plain yes. "No" takes the tag
     /// off, and tapping it again leaves the question open.
     public mutating func pick(_ answer: TagAnswer, for tag: TagKind, on day: String) {

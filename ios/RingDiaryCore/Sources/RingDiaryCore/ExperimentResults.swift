@@ -490,9 +490,9 @@ public enum ExperimentEvaluator {
         var out = compareOnce(measure, step, with: base, side: side)
         guard out.change.named else { return out.change }
         func still(_ step: [DayTypeCheck.Reading], _ base: [DayTypeCheck.Reading]) -> Bool {
-            let left = compareOnce(measure, step, with: base, side: side)
-            // With a night fewer there can be too few like days to check: that alone is no reason.
-            return left.direction == out.direction && left.change.dayType.map { $0.verdict == .holds || !$0.canCompare } != false
+            // One night can take two pairs of like nights with it. The two that are left then have to show it by themselves.
+            let left = compareOnce(measure, step, with: base, side: side, minPairs: DayTypeCheck.minPairs - 1)
+            return left.direction == out.direction && left.change.dayType?.verdict == .holds
         }
         /// `nights` with one of them left out, for each. Of over 100, only the lowest and highest of each kind of day: one of
         /// the others can't move so many. Two nights alike need one try.
@@ -514,8 +514,8 @@ public enum ExperimentEvaluator {
     }
 
     /// `direction` is that of the averages, before the weekday check.
-    private static func compareOnce(_ measure: ExperimentMeasure, _ step: [DayTypeCheck.Reading], with base: [DayTypeCheck.Reading],
-                                    side: String) -> (change: ExperimentChange, direction: TagComparison.Direction) {
+    static func compareOnce(_ measure: ExperimentMeasure, _ step: [DayTypeCheck.Reading], with base: [DayTypeCheck.Reading],
+                                    side: String, minPairs: Int = DayTypeCheck.minPairs) -> (change: ExperimentChange, direction: TagComparison.Direction) {
         let a = WeekReview.mean(step.map(\.value)), b = WeekReview.mean(base.map(\.value))
         let spread = max(WeekReview.sampleSD(step.map(\.value)), WeekReview.sampleSD(base.map(\.value)))
         let noise = noiseFactor * spread * (1 / Double(step.count) + 1 / Double(base.count)).squareRoot()
@@ -527,7 +527,8 @@ public enum ExperimentEvaluator {
                                    direction: gap < Double(measure.floor) ? .aboutTheSame : gap < Double(limit) ? .notClear
                                        : a > b ? .higher : .lower)
         let direction = out.direction
-        var check = DayTypeCheck.of(difference: a - b, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor, rounds: false)
+        var check = DayTypeCheck.of(difference: a - b, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor,
+                                    rounds: false, minPairs: minPairs)
         check.side = side
         out.likePairs = check.pairs
         // A small difference is said too when like days clearly turn it round.
