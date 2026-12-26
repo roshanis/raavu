@@ -17,12 +17,16 @@ public enum TagKind: String, CaseIterable, Sendable {
     case alcohol = "alcohol"
     case workout = "workout"
     case morningWalk = "morning_walk"
+    case morningSunlight = "morning_sunlight"
     case magnesium = "magnesium"
     case coldShower = "cold_shower"
     case travel = "travel"
     case highStress = "high_stress"
     case restDay = "rest_day"
     case lateScreen = "late_screen"
+    case eveningWalk = "evening_walk"
+    case readingBeforeBed = "reading_before_bed"
+    case eveningMeditation = "evening_meditation"
 
     public var label: String {
         switch self {
@@ -31,12 +35,16 @@ public enum TagKind: String, CaseIterable, Sendable {
         case .alcohol: return "Alcohol"
         case .workout: return "Workout"
         case .morningWalk: return "Morning walk"
+        case .morningSunlight: return "Morning sunlight"
         case .magnesium: return "Magnesium"
         case .coldShower: return "Cold shower"
         case .travel: return "Travel"
         case .highStress: return "High stress"
         case .restDay: return "Rest day"
         case .lateScreen: return "Late screen"
+        case .eveningWalk: return "Evening walk"
+        case .readingBeforeBed: return "Reading before bed"
+        case .eveningMeditation: return "Evening meditation"
         }
     }
 
@@ -48,12 +56,16 @@ public enum TagKind: String, CaseIterable, Sendable {
         case .alcohol: return "wineglass"
         case .workout: return "figure.run"
         case .morningWalk: return "figure.walk"
+        case .morningSunlight: return "sun.max"
         case .magnesium: return "pills"
         case .coldShower: return "snowflake"
         case .travel: return "airplane"
         case .highStress: return "bolt"
         case .restDay: return "leaf"
         case .lateScreen: return "iphone"
+        case .eveningWalk: return "sunset"
+        case .readingBeforeBed: return "book"
+        case .eveningMeditation: return "figure.mind.and.body"
         }
     }
 }
@@ -307,7 +319,7 @@ public enum TagComparison {
     /// (`DashboardDay.defaultDays` in RingKit; tests/test_daily_tags_docs.py checks that the two agree).
     public static let windowDays = 30
     /// The allowance for chance: larger than the weekly summary's 2, because the card makes many
-    /// comparisons at once (up to two for each of the 11 tags).
+    /// comparisons at once (up to two for each of the 15 tags).
     public static let noiseFactor = 3.5
     /// The smallest difference not called "about the same": 20 minutes in bed, 2 bpm.
     public static let inBedFloor = 20

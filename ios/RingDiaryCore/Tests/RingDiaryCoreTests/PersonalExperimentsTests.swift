@@ -127,6 +127,17 @@ final class PersonalExperimentsTests: XCTestCase {
         XCTAssertTrue(log.canKeepGoing(log.experiments[0], today: "2027-02-08"), "another tag's experiment is not in the way")
     }
 
+    /// 0.7.0 would drop an experiment on a tag it doesn't know, so it gets a schema it keeps aside whole.
+    func testATagThatIsNewIn071IsWrittenAsSchema2() throws {
+        for tag in TagKind.allCases {
+            var log = ExperimentLog()
+            log.start(.tag(tag), today: day(0))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: ExperimentFile.encode(log)) as? [String: Any])
+            let new = ["morning_sunlight", "evening_walk", "reading_before_bed", "evening_meditation"].contains(tag.rawValue)
+            XCTAssertEqual(object["schema"] as? Int, new ? 2 : 1, tag.rawValue)
+        }
+    }
+
     func testTheFileKeepsWhetherItGoesOn() throws {
         var log = ExperimentLog()
         log.start(.tag(.alcohol), today: day(0), targetDays: 14)

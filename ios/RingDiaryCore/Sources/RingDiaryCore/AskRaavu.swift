@@ -480,7 +480,8 @@ public enum AskRaavu {
 
     /// Instructions for sorting a typed question. No example facts (the morning note's first trial showed the
     /// model copies them), and no health topic is named. Each line ends with its label: when the label came first, the
-    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings.
+    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings, before
+    /// 0.7.1 added four tags; those are not in it, so they have only the fixed questions.
     public static let sortInstructions = "You sort one question about a person's own sleep tracker into exactly one "
         + "label. Reply with the label and nothing else. If the question is not clearly about one of these, reply "
         + "none.\n\n"

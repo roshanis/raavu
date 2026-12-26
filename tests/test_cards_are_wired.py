@@ -84,13 +84,28 @@ def test_an_experiment_can_keep_going_and_old_ones_fold_away():
 def test_starting_one_on_a_tag_asks_how_to_compare():
     picker = _body(EXPERIMENTS, "private func picker(")
     assert "ForEach([ExperimentMode.days, .habit], id: \\.self) { Text($0.label).tag($0) }" in picker
-    assert "running?.mode.runningLabel(chosen: chosenMode)" in _body(EXPERIMENTS, "private func startRow(")
-    assert "chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil" in picker
-    assert "mode: habit.tag == nil ? .days : chosenMode" in _body(EXPERIMENTS, "private func startRow(")
+    assert "running.mode.runningLabel(chosen: chosenMode)" in _body(EXPERIMENTS, "private func tagRow(")
+    assert "TagKind.allCases.filter { chosenMode == .days || $0.daily != nil }" in picker
+    before = _body(EXPERIMENTS, "private func beforeStart(")
+    assert "start(.tag(tag), days: chosenDays, mode: chosenMode)" in before
+    assert "mode: .days)" in _body(EXPERIMENTS, "private func lookBackRow("), "steps and bedtime always look back"
     # Before and during are different weeks: said under every answer of a habit, and in the guide.
     said = "These are different weeks, so anything else that changed between them can be behind this too."
     assert f'"{said}"' in _code(CORE / "ExperimentMix.swift")
     assert said in (APP.parents[2] / "docs/SCORES.md").read_text()
+
+
+def test_only_the_tag_that_is_open_shows_a_first_look():
+    # Among 15 first looks one would differ by chance, so the list never shows more than one.
+    row = _body(EXPERIMENTS, "private func tagRow(")
+    assert "get: { openTag == tag }" in row and "if openTag == tag { beforeStart(tag, look(tag, days)) }" in row
+    assert "look(tag, days).suggestedDays" in row
+    assert EXPERIMENTS.count("ExperimentStart(") == 1 and EXPERIMENTS.count("beforeStart(") == 2
+    before = _body(EXPERIMENTS, "private func beforeStart(")
+    for text in ("look.firstLook", "look.firstLookNote", "look.lengthHint"):
+        assert text in before, text
+    # Cards and list name an experiment by its question.
+    assert "exp.question" in _body(EXPERIMENTS, "private func heading(")
 
 
 def test_a_running_experiment_asks_on_the_daily_tags_card():

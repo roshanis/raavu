@@ -77,7 +77,7 @@ enum ExperimentMix {
         let known = base.nights.compactMap(\.tags)
         guard 2 * known.count >= base.nights.count else { return nil }
         // These make the steps of a day themselves.
-        let part: Set<TagKind> = habit == .steps ? [.workout, .morningWalk, .restDay] : []
+        let part: Set<TagKind> = habit == .steps ? [.workout, .morningWalk, .eveningWalk, .restDay] : []
         var most: (tag: TagKind, nights: Int)?
         for tag in TagKind.allCases where tag != habit.tag && !part.contains(tag) {
             let n = group.nights.filter { $0.tags?.contains(tag) == true }.count

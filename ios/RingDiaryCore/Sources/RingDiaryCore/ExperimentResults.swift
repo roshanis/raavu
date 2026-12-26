@@ -99,12 +99,14 @@ public struct ExperimentChange: Equatable, Sendable {
     public let difference: Int
     /// The smallest difference named for these nights.
     public let limit: Int
-    /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold.
+    /// `.notClear` too when the difference reaches the limit but `dayType` doesn't hold, or one night decides it.
     public var direction: TagComparison.Direction
     /// Set for a difference that reaches the limit, and always when the nights can't be compared fairly.
     public var dayType: DayTypeCheck? = nil
     /// Pairs of nights from the same kind of day, weekday or weekend (`DayTypeCheck`).
     var likePairs = 0
+    /// The difference would be named, but not any more with one of the nights left out.
+    var onOneNight = false
 
     public var named: Bool { direction == .higher || direction == .lower }
 }
@@ -482,8 +484,38 @@ public enum ExperimentEvaluator {
 
     /// One step against the first. The averages are compared as they are and rounded only to be shown. The allowance for
     /// chance takes the larger of the two sides' spreads, so nights that differ a lot after the habit don't pass as a finding.
+    /// A difference is named only when it still would be with any one night left out.
     static func compare(_ measure: ExperimentMeasure, _ step: [DayTypeCheck.Reading], with base: [DayTypeCheck.Reading],
                         side: String = "after") -> ExperimentChange {
+        var out = compareOnce(measure, step, with: base, side: side)
+        guard out.change.named else { return out.change }
+        func still(_ step: [DayTypeCheck.Reading], _ base: [DayTypeCheck.Reading]) -> Bool {
+            let left = compareOnce(measure, step, with: base, side: side)
+            // With a night fewer there can be too few like days to check: that alone is no reason.
+            return left.direction == out.direction && left.change.dayType.map { $0.verdict == .holds || !$0.canCompare } != false
+        }
+        /// `nights` with one of them left out, for each. Of over 100, only the lowest and highest of each kind of day: one of
+        /// the others can't move so many. Two nights alike need one try.
+        func oneLeftOut(_ nights: [DayTypeCheck.Reading]) -> [[DayTypeCheck.Reading]] {
+            var tries: [DayTypeCheck.Reading] = []
+            for kind in [nights.filter(\.weekend), nights.filter { !$0.weekend }] {
+                let sorted = kind.sorted { $0.value < $1.value }
+                for r in nights.count > 100 ? [sorted.first, sorted.last].compactMap({ $0 }) : sorted where tries.last != r { tries.append(r) }
+            }
+            return tries.compactMap { r in
+                nights.firstIndex(of: r).map { Array(nights[..<$0] + nights[($0 + 1)...]) }
+            }
+        }
+        if !oneLeftOut(step).allSatisfy({ still($0, base) }) || !oneLeftOut(base).allSatisfy({ still(step, $0) }) {
+            out.change.onOneNight = true
+            out.change.direction = .notClear
+        }
+        return out.change
+    }
+
+    /// `direction` is that of the averages, before the weekday check.
+    private static func compareOnce(_ measure: ExperimentMeasure, _ step: [DayTypeCheck.Reading], with base: [DayTypeCheck.Reading],
+                                    side: String) -> (change: ExperimentChange, direction: TagComparison.Direction) {
         let a = WeekReview.mean(step.map(\.value)), b = WeekReview.mean(base.map(\.value))
         let spread = max(WeekReview.sampleSD(step.map(\.value)), WeekReview.sampleSD(base.map(\.value)))
         let noise = noiseFactor * spread * (1 / Double(step.count) + 1 / Double(base.count)).squareRoot()
@@ -494,14 +526,15 @@ public enum ExperimentEvaluator {
         var out = ExperimentChange(difference: difference, limit: limit,
                                    direction: gap < Double(measure.floor) ? .aboutTheSame : gap < Double(limit) ? .notClear
                                        : a > b ? .higher : .lower)
+        let direction = out.direction
         var check = DayTypeCheck.of(difference: a - b, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor, rounds: false)
         check.side = side
         out.likePairs = check.pairs
         // A small difference is said too when like days clearly turn it round.
-        guard out.named || !check.canCompare || check.verdict == .reversed else { return out }
+        guard out.named || !check.canCompare || check.verdict == .reversed else { return (out, direction) }
         out.dayType = check
         if check.verdict != .holds { out.direction = .notClear }
-        return out
+        return (out, direction)
     }
 
     private static func shown(_ measure: ExperimentMeasure, _ readings: [DayTypeCheck.Reading], center: Int) -> String {
@@ -519,7 +552,7 @@ public enum ExperimentEvaluator {
     static func confidence(_ headline: ExperimentAnswer?) -> ExperimentConfidence {
         guard let headline else { return .early }
         func enoughAlike(_ change: ExperimentChange?) -> Bool {
-            change.map { $0.likePairs >= clearNightsPerGroup && $0.dayType?.note == nil } ?? true
+            change.map { $0.likePairs >= clearNightsPerGroup && $0.dayType?.note == nil && !$0.onOneNight } ?? true
         }
         let enough = headline.steps.allSatisfy { $0.nights >= clearNightsPerGroup && enoughAlike($0.change) } && enoughAlike(headline.rise)
         return enough ? .clear : .moderate
@@ -575,12 +608,16 @@ extension TagKind {
         case .alcohol: return ("after alcohol", "without it")
         case .workout: return ("after a workout", "without one")
         case .morningWalk: return ("after a morning walk", "without one")
+        case .morningSunlight: return ("after morning sunlight", "without it")
         case .magnesium: return ("after magnesium", "without it")
         case .coldShower: return ("after a cold shower", "without one")
         case .travel: return ("after travel", "without it")
         case .highStress: return ("after high stress", "without it")
         case .restDay: return ("after a rest day", "without one")
         case .lateScreen: return ("after late screen time", "without it")
+        case .eveningWalk: return ("after an evening walk", "without one")
+        case .readingBeforeBed: return ("after reading before bed", "without it")
+        case .eveningMeditation: return ("after evening meditation", "without it")
         }
     }
 }
@@ -655,11 +692,12 @@ enum ExperimentWording {
     /// The last step against the one before it is named when like days turn that round, because the rows then show a change
     /// that the days alike do not. Not when the last step has that note itself.
     static func basis(_ steps: [(name: ExperimentStepName, change: ExperimentChange)], begins: Int?, rise: ExperimentChange?) -> String? {
-        guard steps.count > 1 else { return steps.first?.change.dayType?.basis }
+        guard steps.count > 1 else { return steps.first.flatMap { $0.change.onOneNight ? nil : $0.change.dayType?.basis } }
         // Where the steps don't line up nothing is claimed, so nothing holds.
         let zigzag = steps[0].change.named && begins == nil
         func small(_ text: String) -> String { text.prefix(1).lowercased() + text.dropFirst() }
         var lines = steps.compactMap { step -> String? in
+            if step.change.onOneNight { return "\(start(step.name.phrase)), a single night decides the difference." }
             guard let check = step.change.dayType else { return nil }
             return check.note.map { "\(start(step.name.phrase)): \(small($0))" }
                 ?? (zigzag ? nil : check.basis).map { "\(start(step.name.phrase)), \(small($0))" }
@@ -729,6 +767,9 @@ enum ExperimentWording {
         case .aboutTheSame:
             return ("\(after), \(same(measure)) as \(base.phrase).", nil)
         case .notClear:
+            if step.change.onOneNight {
+                return ("\(after), \(does(measure, step.change.difference)) than \(base.phrase), but a single night decides that.", nil)
+            }
             guard let note = step.change.dayType?.note else {
                 return ("\(after), \(does(measure, step.change.difference)) than \(base.phrase), but your nights differ by that much anyway.", nil)
             }

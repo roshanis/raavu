@@ -87,17 +87,17 @@ final class ExperimentResultsTests: XCTestCase {
         func side(_ minutes: [Double], _ weekends: Int) -> [Night] {
             nights(minutes, .inBed, weekend: { $0 >= minutes.count - weekends })
         }
-        let few = side([Double](repeating: 400, count: 8), 2), some = side([Double](repeating: 440, count: 8), 0)
-        let many = side([400, 400, 400, 520, 520, 520, 520, 520], 5)
+        let few = side([Double](repeating: 400, count: 9), 3), some = side([Double](repeating: 440, count: 8), 0)
+        let many = side([400, 400, 400] + [Double](repeating: 520, count: 6), 6)
         let a = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(few, some, many), center: 0))
-        XCTAssertEqual(plain(a.sentence), "After 1 drink, your nights run 40 min longer than after no drinks, and after 2 or more 1 h 15 m longer.")
+        XCTAssertEqual(plain(a.sentence), "After 1 drink, your nights run 40 min longer than after no drinks, and after 2 or more 1 h 20 m longer.")
         XCTAssertEqual(a.basis, "After 1 drink, it also holds between like days: 8 weekday nights after and 6 others. "
                        + "Between the last two rows: among weekday nights alone, it looks different, so the day of the week may play a part.")
         XCTAssertEqual(a.steps.map(\.begins), [false, true, false])
         // 440.4 and 459.6 minutes show as 440 and 460, and are 19.2 apart.
         let near = try answer([400, 400, 400, 400, 400], [440, 440, 440, 441, 441], [460, 460, 460, 459, 459], .inBed)
         XCTAssertEqual(plain(near.sentence), "After 1 drink, your nights run 40 min longer than after no drinks. After 2 or more, the change is about as big.")
-        let felt = try answer([Double](repeating: 0, count: 8), [100, 100, 100, 100, 0, 0], [Double](repeating: 100, count: 6), .felt)
+        let felt = try answer([Double](repeating: 0, count: 8), [100, 100, 100, 100, 100, 100, 0, 0, 0], [Double](repeating: 100, count: 9), .felt)
         XCTAssertEqual(felt.sentence, "After 1 drink and after 2 or more, you feel Good or Great more often than after no drinks.")
     }
 
@@ -116,7 +116,7 @@ final class ExperimentResultsTests: XCTestCase {
         func side(_ weekdays: Int, _ weekday: Double, _ weekends: Int = 0, _ weekend: Double = 0) -> [Night] {
             nights([Double](repeating: weekday, count: weekdays) + [Double](repeating: weekend, count: weekends), .inBed, weekend: { $0 >= weekdays })
         }
-        let turned = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(7, 400, 2, 400), side(10, 400), side(3, 380, 6, 500)), center: 0))
+        let turned = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(7, 400, 4, 400), side(10, 400), side(4, 380, 8, 500)), center: 0))
         XCTAssertEqual(plain(turned.sentence), "After 1 drink, your nights are about as long as after no drinks. "
                        + "After 2 or more, they run 1 h longer than after no drinks.")
         XCTAssertFalse(turned.steps.contains(where: \.begins))
@@ -207,6 +207,51 @@ final class ExperimentResultsTests: XCTestCase {
         }
         XCTAssertEqual(try sure((8, 1)), .moderate)
         XCTAssertEqual(try sure((7, 2)), .clear)
+    }
+
+    /// Longer nights that are all weekend nights, against a base with two of them: without one of the two only weekday nights
+    /// are left to compare, and those are the same.
+    func testADifferenceThatOneNightDecidesIsNotNamed() throws {
+        func side(_ weekdays: Int, _ weekends: Int, _ weekend: Double) -> [Night] {
+            nights([Double](repeating: 400, count: weekdays) + [Double](repeating: weekend, count: weekends), .inBed, weekend: { $0 >= weekdays })
+        }
+        func two(_ others: Int) throws -> ExperimentAnswer {
+            let sorted = ExperimentEvaluator.Sorted(base: Group(name: .init(row: "Without", phrase: "without it"), nights: side(6, others, 400)),
+                                                    all: Group(name: .init(row: "With", phrase: "after it"), nights: side(3, 5, 520)))
+            return try XCTUnwrap(ExperimentEvaluator.answer(.inBed, sorted, center: 0))
+        }
+        let one = try two(2), more = try two(3)
+        XCTAssertEqual(plain(one.sentence), "After it, your nights run 1 h 15 m longer than without it, but a single night decides that.")
+        XCTAssertEqual(one.steps.last?.note, "no clear change")
+        XCTAssertNil(one.basis)
+        XCTAssertEqual(ExperimentEvaluator.confidence(one), .moderate)
+        XCTAssertEqual(plain(more.sentence), "After it, your nights run 1 h 15 m longer than without it.")
+        // Of three steps, the one it is about.
+        let step = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(6, 2, 400), side(6, 2, 400), side(3, 5, 520)), center: 0))
+        XCTAssertEqual(step.basis, "After 2 or more, a single night decides the difference.")
+        XCTAssertEqual(step.steps.map(\.begins), [false, false, false])
+    }
+
+    /// Of made-up nights, whatever is named is named with any one of them left out too, unless too few like days are left.
+    func testANamedDifferenceStandsWithoutAnyOneNight() {
+        var rng = Rng(20_261_226), named = 0
+        for _ in 0..<400 {
+            func readings(_ n: Int, _ mean: Double) -> [DayTypeCheck.Reading] {
+                (0..<n).map { _ in .init(value: mean + Double.random(in: -25...25, using: &rng), weekend: Int.random(in: 0..<4, using: &rng) == 0) }
+            }
+            let step = readings(Int.random(in: 3...16, using: &rng), 450), base = readings(Int.random(in: 4...16, using: &rng), 415)
+            let all = ExperimentEvaluator.compare(.inBed, step, with: base)
+            guard all.named else { continue }
+            named += 1
+            for i in step.indices {
+                var left = step
+                left.remove(at: i)
+                let a = WeekReview.mean(left.map(\.value)), b = WeekReview.mean(base.map(\.value))
+                XCTAssertEqual(a > b, all.direction == .higher)
+                XCTAssertGreaterThanOrEqual(abs(a - b) + 1e-9, 20)
+            }
+        }
+        XCTAssertGreaterThan(named, 100)
     }
 
     /// A step that the weekday check turns down says so under its own name.
@@ -582,6 +627,12 @@ final class ExperimentResultsTests: XCTestCase {
         var texts = [ExperimentEvaluator.caveat, ExperimentEvaluator.chanceNote, ExperimentEvaluator.damagedNotice,
                      ExperimentEvaluator.unreadableNotice, ExperimentEvaluator.saveFailedNotice]
         texts += ExperimentHabit.all.map(\.title)
+        let questions = ExperimentHabit.all.map(\.question) + TagKind.allCases.compactMap { $0.daily?.question }
+        for q in questions { XCTAssertTrue(q.hasSuffix("?") && q.count < 60, q) }
+        XCTAssertEqual(Set(questions).count, questions.count)
+        XCTAssertEqual(TagKind.lateMeal.daily?.question, "What changes without late meals?")
+        XCTAssertEqual(TagKind.morningWalk.daily?.question, "What changes with a morning walk every day?")
+        texts += questions
         texts += TagKind.allCases.map(\.experimentWords.after) + TagKind.allCases.map(\.experimentWords.without)
         texts += ExperimentMeasure.allCases.map(\.title)
         texts += [ExperimentConfidence.early, .moderate, .clear].map(\.label)

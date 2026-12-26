@@ -21,7 +21,7 @@ extension ExperimentEvaluator {
         init(_ tag: TagKind, log: DayTagLog, span: ClosedRange<Int>, planned: Int, now: Int) {
             self.tag = tag
             self.log = log
-            habit = tag.daily ?? DailyHabit(title: tag.label, goesWithout: false, name: .init(row: tag.label, phrase: tag.experimentWords.after))
+            habit = tag.daily ?? DailyHabit(title: tag.label, question: tag.label, goesWithout: false, name: .init(row: tag.label, phrase: tag.experimentWords.after))
             start = span.lowerBound
             guard now >= start else { return }
             for day in start...min(now, span.upperBound) {

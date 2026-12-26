@@ -56,6 +56,8 @@ struct PersonalExperimentsCard: View {
     @State private var showPast = false
     @State private var chosenDays = PersonalExperiment.defaultDays
     @State private var chosenMode = ExperimentMode.days
+    /// The tag in the list that was tapped: its first look, length and Start are shown under it.
+    @State private var openTag: TagKind? = nil
     @State private var openNumbers: Set<String> = []
     /// The experiment whose Remove was tapped, waiting for the confirmation.
     @State private var removing: PersonalExperiment? = nil
@@ -108,7 +110,7 @@ struct PersonalExperimentsCard: View {
                         ChartCaption(ExperimentEvaluator.saveFailedNotice)
                     }
                     past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)
-                    picker(log)
+                    picker(log, days: nights)
                 }
             } else if contents == .unreadable {
                 VStack(alignment: .leading, spacing: Space.s) {
@@ -156,8 +158,8 @@ struct PersonalExperimentsCard: View {
             if sample || ExperimentLog.isRead(exp, today: index.today, read: olderRead) {
                 let outcome = ExperimentEvaluator.evaluate(exp, log: tagLog, checkIns: checkIns, days: days, today: today,
                                                            lastNightIn: lastNightIn)
-                heading(exp, sure: outcome.confidence.label)
-                caption(outcome.progressLine)
+                heading(exp)
+                caption("\(outcome.confidence.label) · \(outcome.progressLine)")
                 line(outcome.summaryLine)
                 if let answer = outcome.headline { ExperimentAnswerRows(answer: answer) }
                 caption(outcome.detailNote)
@@ -165,7 +167,7 @@ struct PersonalExperimentsCard: View {
                 actions(exp, canFinish: exp.isRunning(today: today),
                         canKeepGoing: log.canKeepGoing(exp, today: today))
             } else {
-                heading(exp, sure: "")
+                heading(exp)
                 caption(olderFailed ? "Its nights could not be read just now."
                         : ring.isSyncing ? "Its nights are read when the sync is done." : "Reading its nights…")
                 if olderFailed {
@@ -178,14 +180,12 @@ struct PersonalExperimentsCard: View {
         .padding(.vertical, Space.xs)
     }
 
-    private func heading(_ exp: PersonalExperiment, sure: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Label(exp.title, systemImage: exp.habit.symbol)
-                .font(DashFont.body.weight(.semibold))
-                .foregroundStyle(Ink.primary)
-            Spacer(minLength: Space.s)
-            caption(sure).multilineTextAlignment(.trailing)
-        }
+    private func heading(_ exp: PersonalExperiment) -> some View {
+        Label(exp.question, systemImage: exp.habit.symbol)
+            .font(DashFont.body.weight(.semibold))
+            .foregroundStyle(Ink.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func line(_ text: String) -> some View {
@@ -242,27 +242,21 @@ struct PersonalExperimentsCard: View {
 
     // MARK: starting one
 
-    private func picker(_ log: ExperimentLog) -> some View {
+    private func picker(_ log: ExperimentLog, days: [ExperimentDay]) -> some View {
         DisclosureGroup(isExpanded: $showPicker) {
             VStack(alignment: .leading, spacing: Space.s) {
                 caption("From your ring. Looks back over the last \(PersonalExperiment.defaultDays) days, with nothing to tag.")
-                ForEach(ExperimentHabit.all.filter { $0.tag == nil }, id: \.self) { startRow($0, log) }
+                ForEach(ExperimentHabit.all.filter { $0.tag == nil }, id: \.self) { lookBackRow($0, log) }
                 caption("From your daily tags.").padding(.top, Space.s)
                 Picker("How to compare", selection: $chosenMode) {
                     ForEach([ExperimentMode.days, .habit], id: \.self) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: chosenMode) { _, _ in openTag = nil }
                 caption(chosenMode == .habit
-                        ? "Keep it every day, against the \(chosenDays) days before you start. Today asks each evening."
-                        : "Some days with it and some without. Tag your days on Today for:")
-                Picker("Length", selection: $chosenDays) {
-                    Text("14 days").tag(14)
-                    Text("28 days").tag(28)
-                }
-                .pickerStyle(.segmented)
-                ForEach(ExperimentHabit.all.filter { chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil }, id: \.self) {
-                    startRow($0, log)
-                }
+                        ? "Keep it every day, against the 14 or 28 days before you start. Today asks each evening."
+                        : "Some days with it and some without. Tag your days on Today.")
+                ForEach(TagKind.allCases.filter { chosenMode == .days || $0.daily != nil }, id: \.self) { tagRow($0, log, days: days) }
             }
             .padding(.top, Space.s)
         } label: {
@@ -272,30 +266,96 @@ struct PersonalExperimentsCard: View {
         }
     }
 
-    private func startRow(_ habit: ExperimentHabit, _ log: ExperimentLog) -> some View {
-        let running = log.experiments.first { $0.habit == habit && $0.isRunning(today: today) }
+    /// Steps and bedtime have their nights already, so a tap answers at once.
+    private func lookBackRow(_ habit: ExperimentHabit, _ log: ExperimentLog) -> some View {
+        let running = self.running(habit, log) != nil
         return Button {
-            mutate { $0.start(habit, today: today, targetDays: chosenDays, mode: habit.tag == nil ? .days : chosenMode) }
-            showPicker = false
+            start(habit, days: PersonalExperiment.defaultDays, mode: .days)
         } label: {
-            HStack(spacing: Space.s) {
-                Image(systemName: habit.symbol)
-                    .foregroundStyle(Metric.sleepInk)
-                    .frame(width: 26)
-                    .accessibilityHidden(true)
-                Text((chosenMode == .habit ? habit.tag?.daily?.title : nil) ?? habit.title)
-                    .font(DashFont.body)
-                    .foregroundStyle(Ink.primary)
-                Spacer(minLength: Space.xs)
-                Text(running?.mode.runningLabel(chosen: chosenMode) ?? (habit.tag == nil ? "Look back" : "Start"))
-                    .font(DashFont.caption.weight(.semibold))
-                    .foregroundStyle(running == nil ? Metric.sleepInk : Ink.secondary)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            pickerRow(habit.symbol, habit.question, running ? "Running" : "Look back")
         }
         .buttonStyle(.plain)
-        .disabled(running != nil)
+        .disabled(running)
+    }
+
+    /// A tag opens to what its nights say so far, a length and Start. Only the open one has that first look: among many tags
+    /// shown at once, one would differ by chance.
+    @ViewBuilder private func tagRow(_ tag: TagKind, _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
+        let name = (chosenMode == .habit ? tag.daily?.question : nil) ?? ExperimentHabit.tag(tag).question
+        if let running = self.running(.tag(tag), log) {
+            pickerRow(tag.symbol, name, running.mode.runningLabel(chosen: chosenMode))
+        } else {
+            DisclosureGroup(isExpanded: Binding(
+                get: { openTag == tag },
+                set: { open in
+                    openTag = open ? tag : nil
+                    if open { chosenDays = chosenMode == .days ? look(tag, days).suggestedDays : PersonalExperiment.defaultDays }
+                })) {
+                if openTag == tag { beforeStart(tag, look(tag, days)) }
+            } label: {
+                pickerRow(tag.symbol, name)
+            }
+            .tint(Ink.secondary)
+        }
+    }
+
+    private func look(_ tag: TagKind, _ days: [ExperimentDay]) -> ExperimentStart {
+        ExperimentStart(tag, log: tagLog, checkIns: checkIns, days: days, today: today, lastNightIn: lastNightIn)
+    }
+
+    private func beforeStart(_ tag: TagKind, _ look: ExperimentStart) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            caption("A first look at your last \(PersonalExperiment.defaultDays) days")
+            line(look.firstLook)
+            if let note = look.firstLookNote { caption(note) }
+            Picker("Length", selection: $chosenDays) {
+                Text("14 days").tag(14)
+                Text("28 days").tag(28)
+            }
+            .pickerStyle(.segmented)
+            .padding(.top, Space.s)
+            if chosenMode == .days, let hint = look.lengthHint { caption(hint) }
+            Button { start(.tag(tag), days: chosenDays, mode: chosenMode) } label: {
+                Text("Start")
+                    .font(DashFont.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(Ink.onProminent)
+                    .background(Surface.prominent, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, Space.m)
+    }
+
+    private func pickerRow(_ symbol: String, _ name: String, _ action: String? = nil) -> some View {
+        HStack(spacing: Space.s) {
+            Image(systemName: symbol)
+                .foregroundStyle(Metric.sleepInk)
+                .frame(width: 26)
+                .accessibilityHidden(true)
+            Text(name)
+                .font(DashFont.body)
+                .foregroundStyle(Ink.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Space.xs)
+            if let action {
+                Text(action)
+                    .font(DashFont.caption.weight(.semibold))
+                    .foregroundStyle(action == "Running" ? Ink.secondary : Metric.sleepInk)
+            }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private func running(_ habit: ExperimentHabit, _ log: ExperimentLog) -> PersonalExperiment? {
+        log.experiments.first { $0.habit == habit && $0.isRunning(today: today) }
+    }
+
+    private func start(_ habit: ExperimentHabit, days: Int, mode: ExperimentMode) {
+        mutate { $0.start(habit, today: today, targetDays: days, mode: mode) }
+        (showPicker, openTag) = (false, nil)
     }
 
     // MARK: reading and saving

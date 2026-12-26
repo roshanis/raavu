@@ -78,7 +78,8 @@ extension TagKind {
                            afterSecond: (.init(row: "Easy or medium", phrase: "after an easy or medium workout"),
                                          .init(row: "Hard", phrase: "after a hard one")),
                            without: "without one", more: "The harder, the bigger the change.")
-        case .morningWalk, .magnesium, .coldShower, .travel, .highStress, .restDay:
+        case .morningWalk, .morningSunlight, .magnesium, .coldShower, .travel, .highStress, .restDay, .eveningWalk,
+             .readingBeforeBed, .eveningMeditation:
             return TagDial(question: "How much?", labels: ["A little", "Some", "A lot"], ids: ["little", "some", "a_lot"],
                            afterFirst: (.init(row: "A little", phrase: "after a little"),
                                         .init(row: "Some or a lot", phrase: "after some or a lot")),

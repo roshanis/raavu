@@ -41,6 +41,33 @@ public enum ExperimentHabit: Hashable, Sendable {
         }
     }
 
+    /// What the experiment asks, as the card and its list name it.
+    public var question: String {
+        switch self {
+        case .steps: return "Do my nights change when I walk more?"
+        case .bedtime: return "What changes when I go to bed later?"
+        case .tag(let tag):
+            switch tag {
+            case .lateMeal: return "Does eating late make a difference for me?"
+            case .lateCaffeine: return "How late can I have coffee?"
+            case .alcohol: return "Does alcohol change my nights?"
+            case .workout: return "What do workouts do to my nights?"
+            case .morningWalk: return "Does a morning walk make a difference for me?"
+            case .morningSunlight: return "Does morning sunlight make a difference for me?"
+            case .magnesium: return "Does magnesium make a difference for me?"
+            case .coldShower: return "Does a cold shower make a difference for me?"
+            case .travel: return "How do I sleep after travel?"
+            case .highStress: return "What do stressful days do to my nights?"
+            case .restDay: return "Does a rest day make a difference for me?"
+            case .lateScreen: return "Do I go to bed later after evening screens?"
+            case .eveningWalk: return "Does an evening walk make a difference for me?"
+            case .readingBeforeBed: return "Does reading before bed make a difference for me?"
+            case .eveningMeditation: return "Does evening meditation make a difference for me?"
+            }
+        }
+    }
+
+    /// The name kept in experiments.json, which 0.7.0 shows.
     public var title: String {
         switch self {
         case .steps: return "Steps & sleep"
@@ -71,6 +98,8 @@ public enum ExperimentMode: String, CaseIterable, Sendable {
 public struct DailyHabit: Equatable, Sendable {
     /// "No alcohol", "Magnesium every day".
     public let title: String
+    /// "What changes without alcohol?", "What changes with magnesium every day?"
+    public let question: String
     /// Kept by going without the tag, not by tapping it.
     public let goesWithout: Bool
     /// The row of an answer, and its nights in a sentence.
@@ -81,20 +110,26 @@ extension TagKind {
     /// Nil for what nobody does every day: travel, high stress and rest days.
     public var daily: DailyHabit? {
         func every(_ title: String) -> DailyHabit {
-            DailyHabit(title: title, goesWithout: false, name: .init(row: label, phrase: experimentWords.after))
+            DailyHabit(title: title, question: "What changes with \(title.prefix(1).lowercased() + title.dropFirst())?", goesWithout: false,
+                       name: .init(row: label, phrase: experimentWords.after))
         }
-        func no(_ title: String, _ without: String) -> DailyHabit {
-            DailyHabit(title: title, goesWithout: true, name: .init(row: title, phrase: "after a day without \(without)"))
+        func no(_ title: String, _ without: String, _ all: String? = nil) -> DailyHabit {
+            DailyHabit(title: title, question: "What changes without \(all ?? without)?", goesWithout: true,
+                       name: .init(row: title, phrase: "after a day without \(without)"))
         }
         switch self {
         case .alcohol: return no("No alcohol", "alcohol")
         case .lateCaffeine: return no("No late caffeine", "late caffeine")
-        case .lateMeal: return no("No late meals", "a late meal")
+        case .lateMeal: return no("No late meals", "a late meal", "late meals")
         case .lateScreen: return no("No late screens", "late screen time")
         case .workout: return every("A workout every day")
         case .morningWalk: return every("A morning walk every day")
+        case .morningSunlight: return every("Morning sunlight every day")
         case .magnesium: return every("Magnesium every day")
         case .coldShower: return every("A cold shower every day")
+        case .eveningWalk: return every("An evening walk every day")
+        case .readingBeforeBed: return every("Reading before bed every day")
+        case .eveningMeditation: return every("Evening meditation every day")
         case .travel, .highStress, .restDay: return nil
         }
     }
@@ -128,6 +163,8 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         self.endedDay = endedDay
         self.goesOn = goesOn
     }
+
+    public var question: String { (mode == .habit ? habit.tag?.daily?.question : nil) ?? habit.question }
 
     /// The last day number of one that goes on and was not finished, after its first: a hundred years.
     private static let noEnd = 36_500
@@ -305,6 +342,9 @@ public enum ExperimentFile {
     public static let kind = "ring-diary-experiments"
     /// The newest this build reads.
     public static let schema = 2
+    public static let maxDamagedCopies = 99
+    /// Tags that 0.7.0 doesn't know.
+    static let newTags: Set<TagKind> = [.morningSunlight, .eveningWalk, .readingBeforeBed, .eveningMeditation]
 
     public enum Contents: Equatable, Sendable {
         case none
@@ -399,7 +439,7 @@ public enum ExperimentFile {
             if e.goesOn { dict["goes_on"] = true }
             return dict
         }
-        let old = log.experiments.allSatisfy { $0.habit.tag != nil && $0.mode == .days }
+        let old = log.experiments.allSatisfy { $0.habit.tag.map { !newTags.contains($0) } == true && $0.mode == .days }
         let object: [String: Any] = ["kind": kind, "schema": old ? 1 : 2, "experiments": items]
         return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
     }

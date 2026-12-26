@@ -128,7 +128,7 @@ def test_the_daily_tags_rules_in_scores_md_match_the_code():
 
 def test_the_tag_list_in_the_docs_is_the_cards():
     labels = _labels()
-    assert len(labels) == 11
+    assert len(labels) == 15
     scores = _section("SCORES.md", "Daily tags")
     assert ", ".join(labels[:-1]) + " and " + labels[-1] in scores
     assert '"Nothing to tag"' in scores and 'nothingLabel = "Nothing to tag"' in TAGS.read_text()
