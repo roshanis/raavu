@@ -247,14 +247,15 @@ public enum ExperimentEvaluator {
             case .bedtime: return true
             }
         }
+        // In their order, so that the same nights always give the same average bedtime to the last digit.
         let mornings = byDay.filter { number, d in
             number > span.lowerBound && number <= lastMorning
                 && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true && dayCounts(number - 1)
-        }
-        let bedtimes = mornings.values.compactMap(\.bedtimeMinute).filter { (0..<1440).contains($0) }
+        }.sorted { $0.key < $1.key }
+        let bedtimes = mornings.compactMap(\.value.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
         var nights: [(day: Int, night: Night)] = []
-        for (number, d) in mornings.sorted(by: { $0.key < $1.key }) {
+        for (number, d) in mornings {
             nights.append((number - 1, Night(weekend: StepPaceComparison.isWeekend(d.day),
                                              values: values(d, feeling: checkIns.feeling(on: d.day), center: center))))
         }
@@ -599,7 +600,7 @@ enum ExperimentWording {
 
     /// What the weekday check adds, with its step when there are two of them; the sentence of a single one has its note.
     /// The last step against the one before it is named when like days turn that round, because the rows then show a change
-    /// that the days alike do not.
+    /// that the days alike do not. Not when the last step has that note itself.
     static func basis(_ steps: [(name: ExperimentStepName, change: ExperimentChange)], begins: Int?, rise: ExperimentChange?) -> String? {
         guard steps.count > 1 else { return steps.first?.change.dayType?.basis }
         // Where the steps don't line up nothing is claimed, so nothing holds.
@@ -610,7 +611,7 @@ enum ExperimentWording {
             return check.note.map { "\(start(step.name.phrase)): \(small($0))" }
                 ?? (zigzag ? nil : check.basis).map { "\(start(step.name.phrase)), \(small($0))" }
         }
-        if steps[1].change.named, let check = rise?.dayType, check.verdict == .reversed, let note = check.note {
+        if steps[1].change.dayType?.verdict != .reversed, let check = rise?.dayType, check.verdict == .reversed, let note = check.note {
             lines.append("Between the last two rows: \(small(note))")
         }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
@@ -643,7 +644,10 @@ enum ExperimentWording {
         let first = "\(start(a.name.phrase)), \(does(measure, a.change.difference)) than \(base.phrase)"
         guard b.change.named else {
             let same = b.change.direction == .aboutTheSame
-            return ("\(first), but \(b.name.phrase) \(same ? "about the same" : "there is no clear change"). \(zigzag)", nil)
+            // The rows go back only when the last one is that much closer to the first again. Else it is just less sure.
+            let back = rise.map { abs($0.difference) >= measure.floor && ($0.difference > 0) != (a.change.difference > 0) } ?? true
+            return ("\(first), but \(b.name.phrase) \(same ? "about the same" : "there is no clear change")"
+                    + (back ? ". \(zigzag)" : ", so this is no clear answer."), nil)
         }
         if a.change.direction != b.change.direction {
             return ("\(first), but \(b.name.phrase) \(amount(measure, b.change.difference)). \(zigzag)", nil)

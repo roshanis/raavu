@@ -120,7 +120,56 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(plain(turned.sentence), "After 1 drink, your nights are about as long as after no drinks. "
                        + "After 2 or more, they run 1 h longer than after no drinks.")
         XCTAssertFalse(turned.steps.contains(where: \.begins))
-        XCTAssertEqual(turned.basis, "Between the last two rows: among weekday nights alone, it looks different, so the day of the week may play a part.")
+        let note = "Between the last two rows: among weekday nights alone, it looks different, so the day of the week may play a part."
+        XCTAssertEqual(turned.basis, note)
+        // Also where the last step is about as the first one: the rows still show a rise that the weekdays don't.
+        let back = try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side(7, 470, 2, 470), side(10, 400), side(3, 380, 6, 500)), center: 0))
+        XCTAssertEqual(back.steps.map { plain($0.value) }, ["7 h 50 m", "6 h 40 m", "7 h 40 m"])
+        XCTAssertTrue(back.sentence.hasSuffix("but after 2 or more about the same. The steps don't line up, so this is no clear answer."))
+        XCTAssertEqual(back.basis, note)
+    }
+
+    /// A last step that varies more, or misses the limit by a little, is only less sure: the steps do line up.
+    func testStepsThatOnlyVaryMoreStillLineUp() throws {
+        let first = "After 1 drink, your nights run 40 min longer than after no drinks, but after 2 or more "
+        func said(_ two: [Double]) throws -> String { plain(try answer([400, 400, 400, 400], [440, 440, 440, 440], two, .inBed).sentence) }
+        XCTAssertEqual(try said([400, 430, 450, 480]), first + "there is no clear change, so this is no clear answer.")
+        XCTAssertEqual(try said([300, 400, 500, 600, 700]), first + "there is no clear change, so this is no clear answer.")
+        XCTAssertEqual(try said([300, 400, 450, 530]), first + "there is no clear change. The steps don't line up, so this is no clear answer.")
+        let near = try answer([400, 400, 400, 400], [421, 421, 421, 421], [419, 419, 419, 419], .inBed)
+        XCTAssertTrue(near.sentence.hasSuffix("but after 2 or more about the same, so this is no clear answer."))
+    }
+
+    /// Every way the three comparisons can come out: each step against the first, and the last one against the middle one.
+    func testEveryCombinationOfTheStepsSaysWhatItsRowsShow() {
+        typealias Named = (name: ExperimentStepName, change: ExperimentChange)
+        let turned = DayTypeCheck(verdict: .reversed, weekdays: .init(tagged: 5, other: 5), weekends: .init(tagged: 0, other: 0))
+        /// `clear`: the nights vary little enough. `turns`: like days say the opposite.
+        func change(_ gap: Int, clear: Bool, turns: Bool = false) -> ExperimentChange {
+            ExperimentChange(difference: gap, limit: 20, direction: turns ? .notClear : abs(gap) < 20 ? .aboutTheSame : !clear ? .notClear
+                                 : gap > 0 ? .higher : .lower, dayType: turns ? turned : nil)
+        }
+        let gaps = [-60, -30, -10, 0, 10, 30, 60], base = ExperimentStepName(row: "None", phrase: "after no drinks"), flags = [true, false]
+        var seen = 0
+        for one in gaps { for two in gaps { for (a, b, c) in flags.flatMap({ x in flags.flatMap { y in flags.map { (x, y, $0) } } }) {
+            for (topTurns, riseTurns) in [(false, false), (false, true), (true, true)] where !riseTurns || one != two {
+                let (first, last, rise) = (change(one, clear: a), change(two, clear: b, turns: topTurns), change(two - one, clear: c, turns: riseTurns))
+                let steps: [Named] = [(.init(row: "1", phrase: "after 1 drink"), first), (.init(row: "2 or more", phrase: "after 2 or more"), last)]
+                let (text, begins) = ExperimentWording.story(.inBed, base: base, steps: steps, rise: rise, values: ["", "", ""], more: "More.")
+                let together = last.named && last.direction == first.direction, goesBack = rise.named && rise.direction != first.direction
+                let case_ = "\(first.direction) \(last.direction) \(rise.direction) \(one) \(two): \(text)"
+                XCTAssertEqual(begins, first.named ? (together && !goesBack ? 0 : nil) : last.named && rise.direction == last.direction ? 1 : nil, case_)
+                XCTAssertEqual(text.hasSuffix("More."), first.named && together && rise.direction == first.direction, case_)
+                XCTAssertEqual(text.contains("no clear answer"), first.named && begins == nil, case_)
+                // The rows don't line up when the last one is back by at least the smallest difference there is.
+                XCTAssertEqual(text.contains("don't line up"), first.named && begins == nil && (two - one) * one.signum() <= -20, case_)
+                let basis = ExperimentWording.basis(steps, begins: begins, rise: rise) ?? ""
+                XCTAssertEqual(basis.contains("Between the last two rows"), riseTurns && !topTurns, case_)
+                XCTAssertEqual(basis.contains("After 2 or more: "), topTurns, case_)
+                seen += 1
+            }
+        } } }
+        XCTAssertEqual(seen, 7 * 7 * 8 + 7 * 6 * 8 * 2)
     }
 
     /// One step without a change and one that isn't clear are not the same thing.
@@ -447,6 +496,13 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(same.summaryLine, "Most of your bedtimes were too much alike to compare earlier with later ones.")
         let shifts = run(.bedtime) { night($0, bed: $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
         XCTAssertEqual(shifts.summaryLine, "Your bedtimes are too far apart to compare earlier with later ones.")
+        // At the limit of "too far apart" the last digit of the average decides, so the nights are always added in their order.
+        let limit = (1...20).map { night($0, $0 % 3 == 0 ? 390 : 450, bed: $0 % 3 == 0 || $0 == 20 ? 10 * 60 : 22 * 60) }
+        func summary(_ days: [ExperimentDay]) -> String {
+            ExperimentEvaluator.evaluate(PersonalExperiment(habit: .bedtime, startDay: day(0)), log: DayTagLog(), days: days, today: day(28),
+                                         lastNightIn: true).summaryLine
+        }
+        XCTAssertEqual(Set((0..<40).map { _ in summary(limit.shuffled()) }).count, 1)
         XCTAssertTrue(shifts.progressLine.hasSuffix("28 nights"), shifts.progressLine)
         let few = run(.bedtime) { night($0, bed: $0 > 10 ? nil : $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
         XCTAssertEqual(few.summaryLine, "Needs at least 12 nights with a bedtime in the 28 days. There are 10.")
