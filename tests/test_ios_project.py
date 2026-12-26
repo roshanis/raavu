@@ -1712,14 +1712,17 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert "TempCopies.leftovers(in: names, prefixes: prefixes)" in code
     assert "allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]" in code
     assert "+ TempCopies.restorePrefixes\n" in code
-    assert "DoctorReportFiles.removeAll()" in _body(code, "static func removeAtLaunch()")
+    launch = _body(code, "static func removeAtLaunch()")
+    assert "DoctorReportFiles.removeAll()" in launch
+    # A list of experiments that a save was stopped with goes at launch too, before anything can save a new one.
+    assert "if let list = try? ExperimentStore.url() { ExperimentFile.removeStaged(beside: list) }" in launch
     page = _code(APP / "DoctorReportPage.swift")
     assert page.count("DoctorReportFiles.removeAll()") == 0
     model = _code(APP / "PhoneBackupModel.swift")
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
     backup = _function(model, "backUpNow")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
-            < backup.index("store.writeBackup(day: day)"))
+            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: try RingFolder.url()))"))
     mac = _code(APP / "MacBackupCopy.swift")
     assert 'static let folderPrefix = "mac-import-"' in mac
     assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")

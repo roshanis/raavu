@@ -161,6 +161,7 @@ final class AllDaysModel: ObservableObject {
         for i in rows.indices {
             let day = rows[i].numbers.date.iso
             rows[i].tags = tags.names(on: day)
+            rows[i].tagAmounts = tags.amounts(on: day)
             rows[i].felt = felt.feeling(on: day)?.label
         }
         let made = WallMinute(instant: Date(), timeZone: .current) ?? last.midnight

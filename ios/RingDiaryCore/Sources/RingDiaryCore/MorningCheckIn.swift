@@ -64,6 +64,9 @@ public struct MorningCheckInLog: Equatable, Sendable {
             days[day] = feeling
         }
     }
+
+    /// Adds the answers of `other` for days without one here, and changes no answer that is here.
+    public mutating func add(_ other: MorningCheckInLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
 }
 
 public enum MorningCheckInFile {

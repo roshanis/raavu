@@ -138,7 +138,7 @@ struct TrendsScreen: View {
                         return
                     }
                     if screen.hasPrefix("trends-experiments") {
-                        proxy.scrollTo("trends-experiments", anchor: .top)
+                        proxy.scrollTo("trends-experiments", anchor: screen == "trends-experiments-past" ? .bottom : .top)
                         return
                     }
                     proxy.scrollTo(screen == "trends-30" ? "trends-recovery" : screen, anchor: .top)
@@ -250,7 +250,8 @@ struct TrendsScreen: View {
         let clockDay = DashboardDates.wallDay(now) ?? index.today
         PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index,
                                 sample: model.isDemo,
-                                demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers")
+                                demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers",
+                                demoPast: model.isDemo && model.demoScreen == "trends-experiments-past")
             .id("trends-experiments")
         if !noTrends {
             WeekendSleepCard(trends: index.trends)

@@ -8,10 +8,8 @@ enum ExperimentStore {
         try RingFolder.file(ExperimentFile.name)
     }
 
-    /// Read and saved on the main thread only, so what is left of an interrupted save can go first.
     static func read() -> ExperimentFile.Contents {
         guard let file = try? url() else { return .unreadable }
-        ExperimentFile.removeStaged(beside: file)
         return ExperimentFile.read(file)
     }
 }
@@ -20,7 +18,7 @@ extension ExperimentDay {
     /// `wholeSteps`: whether the ring has sent all of the day's steps (`RingHistory.wholeStepDays`).
     init(_ d: TrendDay, wholeSteps: Bool) {
         self.init(day: d.iso, inBedMinutes: d.nightMinutes, asleepMinutes: d.asleepMinutes, bedtimeMinute: d.bedtimeMinute,
-                  restingHR: d.restingHR, hrv: d.hrv, steps: wholeSteps ? d.steps : nil)
+                  restingHR: d.restingHR, hrv: d.hrv, steps: wholeSteps ? d.steps : nil, warningNights: d.warningNights)
     }
 }
 
@@ -35,6 +33,8 @@ struct PersonalExperimentsCard: View {
     let sample: Bool
     /// Sample mode only: "Show the numbers" open, for a screenshot.
     var demoNumbers = false
+    /// Sample mode only: "Past experiments" open, for a screenshot.
+    var demoPast = false
 
     @EnvironmentObject private var ring: RingSyncModel
     @Environment(\.scenePhase) private var scenePhase
@@ -47,11 +47,15 @@ struct PersonalExperimentsCard: View {
     @State private var older: [ExperimentDay] = []
     @State private var olderRead: [ExperimentLog.DayRange] = []
     @State private var olderFailed = false
+    /// What `older` was read for: a return to the app reads it again only when that has changed. A long one reads years.
+    @State private var olderFor: OlderKey? = nil
     /// Goes up with "Try again" under nights that could not be read.
     @State private var attempt = 0
     @State private var saveFailed = false
     @State private var showPicker = false
+    @State private var showPast = false
     @State private var chosenDays = PersonalExperiment.defaultDays
+    @State private var chosenMode = ExperimentMode.days
     @State private var openNumbers: Set<String> = []
     /// The experiment whose Remove was tapped, waiting for the confirmation.
     @State private var removing: PersonalExperiment? = nil
@@ -62,12 +66,23 @@ struct PersonalExperimentsCard: View {
         let syncing: Bool
         let active: Bool
         let days: [ExperimentLog.DayRange]
+        let steps: Bool
         let attempt: Int
     }
 
-    private var olderDays: [ExperimentLog.DayRange] {
-        sample ? [] : contents?.shownLog?.olderDays(today: index.today) ?? []
+    private var olderKey: OlderKey {
+        OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
+                 steps: readsSteps, attempt: attempt)
     }
+
+    private var olderDays: [ExperimentLog.DayRange] {
+        guard !sample, let log = contents?.shownLog else { return [] }
+        // Those of the past ones once the person opens them.
+        return ExperimentLog(experiments: log.experiments.filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)
+    }
+
+    /// Which days have all of their steps takes longer to read, so only for an experiment on them.
+    private var readsSteps: Bool { contents?.shownLog?.experiments.contains { $0.habit == .steps } == true }
 
     private var days: [ExperimentDay] {
         if sample { return ExperimentSample(today: today).days }
@@ -83,12 +98,13 @@ struct PersonalExperimentsCard: View {
                     if log.experiments.isEmpty {
                         ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
                     }
-                    ForEach(log.experiments) { exp in
-                        experimentRow(exp, days: nights)
+                    ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in
+                        experimentRow(exp, log, days: nights)
                     }
                     if saveFailed {
                         ChartCaption(ExperimentEvaluator.saveFailedNotice)
                     }
+                    past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)
                     picker(log)
                 }
             } else if contents == .unreadable {
@@ -100,10 +116,8 @@ struct PersonalExperimentsCard: View {
             }
         }
         .onAppear { load() }
-        .task(id: OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
-                            attempt: attempt)) {
-            await readOlder()
-        }
+        .onChange(of: ring.entriesVersion) { _, _ in load() }
+        .task(id: olderKey) { await readOlder() }
         .confirmationDialog("Remove this experiment?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
@@ -118,7 +132,23 @@ struct PersonalExperimentsCard: View {
 
     // MARK: one experiment
 
-    @ViewBuilder private func experimentRow(_ exp: PersonalExperiment, days: [ExperimentDay]) -> some View {
+    /// The ones that ended over a week ago, folded away with their answers.
+    @ViewBuilder private func past(_ ended: [PersonalExperiment], _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
+        if !ended.isEmpty {
+            DisclosureGroup(isExpanded: $showPast) {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    ForEach(ended) { experimentRow($0, log, days: days) }
+                }
+                .padding(.top, Space.s)
+            } label: {
+                Text("Past experiments (\(ended.count))")
+                    .font(DashFont.body)
+                    .foregroundStyle(Ink.primary)
+            }
+        }
+    }
+
+    @ViewBuilder private func experimentRow(_ exp: PersonalExperiment, _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
             if sample || ExperimentLog.isRead(exp, today: index.today, read: olderRead) {
                 let outcome = ExperimentEvaluator.evaluate(exp, log: tagLog, checkIns: checkIns, days: days, today: today,
@@ -129,7 +159,8 @@ struct PersonalExperimentsCard: View {
                 if let answer = outcome.headline { ExperimentAnswerRows(answer: answer) }
                 caption(outcome.detailNote)
                 if let answer = outcome.headline { numbers(exp, answer, outcome.others) }
-                actions(exp, canFinish: exp.isRunning(today: today))
+                actions(exp, canFinish: exp.isRunning(today: today),
+                        canKeepGoing: log.canKeepGoing(exp, today: today))
             } else {
                 heading(exp, sure: "")
                 caption(olderFailed ? "Its nights could not be read just now."
@@ -188,8 +219,12 @@ struct PersonalExperimentsCard: View {
         .tint(Ink.secondary)
     }
 
-    private func actions(_ exp: PersonalExperiment, canFinish: Bool) -> some View {
+    private func actions(_ exp: PersonalExperiment, canFinish: Bool, canKeepGoing: Bool = false) -> some View {
         HStack(spacing: Space.m) {
+            if canKeepGoing {
+                Button("Keep going") { mutate { $0.keepGoing(id: exp.id, today: today) } }
+                    .font(DashFont.caption.weight(.semibold))
+            }
             if canFinish {
                 Button("Finish") { mutate { $0.finish(id: exp.id, on: today) } }
                     .font(DashFont.caption.weight(.semibold))
@@ -207,13 +242,23 @@ struct PersonalExperimentsCard: View {
             VStack(alignment: .leading, spacing: Space.s) {
                 caption("From your ring. Looks back over the last \(PersonalExperiment.defaultDays) days, with nothing to tag.")
                 ForEach(ExperimentHabit.all.filter { $0.tag == nil }, id: \.self) { startRow($0, log) }
-                caption("From your daily tags. Tag your days on Today for:").padding(.top, Space.s)
+                caption("From your daily tags.").padding(.top, Space.s)
+                Picker("How to compare", selection: $chosenMode) {
+                    Text("Compare days").tag(ExperimentMode.days)
+                    Text("Try a habit").tag(ExperimentMode.habit)
+                }
+                .pickerStyle(.segmented)
+                caption(chosenMode == .habit
+                        ? "Keep it every day, against as many days before you start. Today asks each evening."
+                        : "Some days with it and some without. Tag your days on Today for:")
                 Picker("Length", selection: $chosenDays) {
                     Text("14 days").tag(14)
                     Text("28 days").tag(28)
                 }
                 .pickerStyle(.segmented)
-                ForEach(ExperimentHabit.all.filter { $0.tag != nil }, id: \.self) { startRow($0, log) }
+                ForEach(ExperimentHabit.all.filter { chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil }, id: \.self) {
+                    startRow($0, log)
+                }
             }
             .padding(.top, Space.s)
         } label: {
@@ -226,7 +271,7 @@ struct PersonalExperimentsCard: View {
     private func startRow(_ habit: ExperimentHabit, _ log: ExperimentLog) -> some View {
         let running = log.experiments.contains { $0.habit == habit && $0.isRunning(today: today) }
         return Button {
-            mutate { $0.start(habit, today: today, targetDays: chosenDays) }
+            mutate { $0.start(habit, today: today, targetDays: chosenDays, mode: habit.tag == nil ? .days : chosenMode) }
             showPicker = false
         } label: {
             HStack(spacing: Space.s) {
@@ -234,7 +279,7 @@ struct PersonalExperimentsCard: View {
                     .foregroundStyle(Metric.sleepInk)
                     .frame(width: 26)
                     .accessibilityHidden(true)
-                Text(habit.title)
+                Text((chosenMode == .habit ? habit.tag?.daily?.title : nil) ?? habit.title)
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                 Spacer(minLength: Space.xs)
@@ -257,7 +302,8 @@ struct PersonalExperimentsCard: View {
             let made = ExperimentSample(today: today)
             if contents == nil { contents = .log(made.log) }
             (tagLog, checkIns) = (made.tags, made.checkIns)
-            if demoNumbers, let last = made.log.experiments.last { openNumbers = [last.id] }
+            if demoNumbers, let steps = made.log.experiments.first(where: { $0.habit == .steps }) { openNumbers = [steps.id] }
+            if demoPast { showPast = true }
             return
         }
         // Without its tags or check-ins an experiment would show another answer, so it waits for all three.
@@ -273,14 +319,14 @@ struct PersonalExperimentsCard: View {
     }
 
     private func readOlder() async {
-        let ranges = olderDays
-        guard scenePhase == .active, !ranges.isEmpty, let store = ring.dashboardStore else { return }
-        olderFailed = false
+        let key = olderKey, ranges = key.days
+        guard key.active, key != olderFor, !ranges.isEmpty, let store = ring.dashboardStore else { return }
+        (olderFailed, olderFor) = (false, nil)
         var found: [ExperimentDay] = []
         do {
             for range in ranges {
                 guard let first = RingDay(iso: range.first), let last = RingDay(iso: range.last) else { continue }
-                found += try await store.experimentDays(from: first, through: last)
+                found += try await store.experimentDays(from: first, through: last, steps: key.steps)
                 try Task.checkCancellation()
             }
         } catch is CancellationError {
@@ -292,16 +338,22 @@ struct PersonalExperimentsCard: View {
             (older, olderRead, olderFailed) = ([], [], true)
             return
         }
-        (older, olderRead) = (found, ranges)
+        (older, olderRead, olderFor) = (found, ranges, key)
     }
 
     private func mutate(_ edit: (inout ExperimentLog) -> Void) {
-        guard let was = contents, var log = was.shownLog else { return }
+        // To what the file has now: a restored backup may have added experiments since the card read it.
+        guard let was = sample ? contents : ExperimentStore.read(), var log = was.shownLog else {
+            saveFailed = true
+            return
+        }
         edit(&log)
         do {
             if !sample { try ExperimentFile.save(log, to: try ExperimentStore.url(), was: was) }
             contents = .log(log)
             saveFailed = false
+            // Daily tags on Today asks about a running one.
+            if !sample { ring.entriesChanged() }
         } catch {
             saveFailed = true
         }

@@ -1,0 +1,152 @@
+import Foundation
+import XCTest
+@testable import RingDiaryCore
+
+/// Tags, check-ins and experiments in Your backups: what goes in, and what a restore adds. Made-up days in temporary
+/// folders only.
+final class SavedEntriesTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("saved-entries-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: folder) }
+
+    private func file(_ kind: SavedEntries.Kind) -> URL { folder.appendingPathComponent(kind.fileName) }
+    private func bytes(_ kind: SavedEntries.Kind) -> Data? { try? Data(contentsOf: file(kind)) }
+
+    private func tags(_ days: [String: [String]]) -> Data { DayTagFile.encode(DayTagLog(days: days)) }
+    private func checkIns(_ days: [String: MorningFeeling]) -> Data { MorningCheckInFile.encode(MorningCheckInLog(days: days)) }
+    private func experiments(_ list: [PersonalExperiment]) -> Data { ExperimentFile.encode(ExperimentLog(experiments: list)) }
+    private func alcohol(_ start: String, days: Int = 14, ended: String? = nil) -> PersonalExperiment {
+        PersonalExperiment(habit: .tag(.alcohol), startDay: start, targetDays: days, endedDay: ended)
+    }
+
+    /// Backed up and brought back on an empty phone, every file is there again, an answer about the amount included.
+    func testABackupComesBackWholeOnANewPhone() throws {
+        let made: [SavedEntries.Kind: Data] = [
+            .tags: tags(["2026-12-01": ["alcohol", "alcohol:3_or_more"], "2026-12-02": ["alcohol:no"], "2026-12-03": ["nothing"], "2026-12-04": ["gym"]]),
+            .checkIns: checkIns(["2026-12-02": .great, "2026-12-03": .low]),
+            .experiments: experiments([alcohol("2026-12-01"), PersonalExperiment(habit: .bedtime, startDay: "2026-11-03", targetDays: 28)]),
+        ]
+        for (kind, data) in made { try data.write(to: file(kind)) }
+        try Data("not taken along".utf8).write(to: folder.appendingPathComponent("dreams.json"))
+        let backup = try SavedEntries.files(in: folder)
+        XCTAssertEqual(backup, Dictionary(uniqueKeysWithValues: made.map { ($0.key.fileName, $0.value) }))
+        for kind in SavedEntries.Kind.allCases { try FileManager.default.removeItem(at: file(kind)) }
+
+        let restored = SavedEntries.restore(backup, to: folder)
+        XCTAssertEqual(restored.map(\.line), ["Tagged days: 4 new, 0 already here", "Morning check-ins: 2 new, 0 already here",
+                                              "Experiments: 2 new, 0 already here"])
+        for (kind, data) in made { XCTAssertEqual(bytes(kind), data, kind.rawValue) }
+    }
+
+    func testOnlyWhatIsThereGoesIntoABackup() throws {
+        XCTAssertEqual(try SavedEntries.files(in: folder), [:])
+        try tags(["2026-12-01": ["travel"]]).write(to: file(.tags))
+        XCTAssertEqual(try SavedEntries.files(in: folder).keys.sorted(), ["day-tags.json"])
+        // Bytes this version can't read go along as they are.
+        try Data("{broken".utf8).write(to: file(.experiments))
+        XCTAssertEqual(try SavedEntries.files(in: folder)["experiments.json"], Data("{broken".utf8))
+    }
+
+    /// Without this a copy without tags would take the place of an earlier one of the same day that has them.
+    func testAFileThatCantBeReadStopsTheBackup() throws {
+        try tags(["2026-12-01": ["travel"]]).write(to: file(.tags))
+        XCTAssertThrowsError(try SavedEntries.files(in: folder, reading: { _ in throw CocoaError(.fileReadNoPermission) })) {
+            XCTAssertEqual($0 as? SavedEntries.Unreadable, SavedEntries.Unreadable())
+        }
+    }
+
+    /// Promise D7, for random made-up entries on both sides: nothing that is here changes, everything else comes, and
+    /// the second restore writes nothing.
+    func test_D7_aRestoreOnlyAddsTagsCheckInsAndExperiments() throws {
+        var state: UInt64 = 0
+        func next(_ n: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(n))
+        }
+        func random() -> (DayTagLog, MorningCheckInLog, ExperimentLog) {
+            var tags = DayTagLog(), answers = MorningCheckInLog(), experiments = ExperimentLog()
+            for d in 0..<30 {
+                let day = IsoDay.iso(20_700 + d)!
+                for _ in 0..<next(4) { tags.pick([.no, .yes(nil), .yes(next(3))][next(3)], for: TagKind.allCases[next(3)], on: day) }
+                if next(3) > 0 { answers.select(MorningFeeling.allCases[next(4)], on: day) }
+                if next(8) == 0 { experiments.start(ExperimentHabit.all[next(5)], today: day, targetDays: [14, 28][next(2)]) }
+            }
+            return (tags, answers, experiments)
+        }
+        for seed: UInt64 in 1...25 {
+            state = seed
+            let here = random(), there = random()
+            try DayTagFile.encode(here.0).write(to: file(.tags))
+            try MorningCheckInFile.encode(here.1).write(to: file(.checkIns))
+            try ExperimentFile.encode(here.2).write(to: file(.experiments))
+            let backup = ["day-tags.json": DayTagFile.encode(there.0), "morning-checkins.json": MorningCheckInFile.encode(there.1),
+                          "experiments.json": ExperimentFile.encode(there.2)]
+            _ = SavedEntries.restore(backup, to: folder)
+            let tags = try XCTUnwrap(DayTagFile.read(file(.tags)).shownLog).days
+            let answers = try XCTUnwrap(MorningCheckInFile.read(file(.checkIns)).shownLog).days
+            let list = try XCTUnwrap(ExperimentFile.read(file(.experiments)).shownLog).experiments
+            XCTAssertEqual(tags, here.0.days.merging(there.0.days) { mine, _ in mine }, "seed \(seed)")
+            XCTAssertEqual(answers, here.1.days.merging(there.1.days) { mine, _ in mine }, "seed \(seed)")
+            XCTAssertEqual(Array(list.prefix(here.2.experiments.count)), here.2.experiments, "seed \(seed)")
+            XCTAssertEqual(Set(list.map(\.id)), Set((here.2.experiments + there.2.experiments).map(\.id)), "seed \(seed)")
+            let after = SavedEntries.Kind.allCases.map(bytes)
+            for r in SavedEntries.restore(backup, to: folder) {
+                guard case .added(let n) = r.outcome else { return XCTFail("\(r)") }
+                XCTAssertEqual(n.new, 0)
+            }
+            XCTAssertEqual(SavedEntries.Kind.allCases.map(bytes), after)
+        }
+    }
+
+    func testAPhonesOwnEntryStaysAsItIs() throws {
+        try tags(["2026-12-01": ["alcohol"], "2026-12-02": ["travel"]]).write(to: file(.tags))
+        try experiments([alcohol("2026-12-01", ended: "2026-12-09")]).write(to: file(.experiments))
+        let restored = SavedEntries.restore(["day-tags.json": tags(["2026-12-01": ["alcohol", "alcohol:2"], "2026-12-02": ["travel"], "2026-12-05": ["nothing"]]),
+                                             "experiments.json": experiments([alcohol("2026-12-01"), alcohol("2026-11-01")])], to: folder)
+        XCTAssertEqual(restored.map(\.line), ["Tagged days: 1 new, 1 already here, 1 kept as they are on this phone",
+                                              "Experiments: 1 new, 0 already here, 1 kept as they are on this phone"])
+        XCTAssertEqual(ExperimentFile.read(file(.experiments)).shownLog?.experiments, [alcohol("2026-12-01", ended: "2026-12-09"), alcohol("2026-11-01")])
+        XCTAssertNil(bytes(.checkIns), "a backup without check-ins makes no file")
+    }
+
+    func testABackupThatCantBeReadChangesNothing() throws {
+        let mine = tags(["2026-12-01": ["alcohol"]])
+        try mine.write(to: file(.tags))
+        let newer = Data(#"{"days":{"2026-12-02":["travel"]},"kind":"ring-diary-tags","schema":9}"#.utf8)
+        let restored = SavedEntries.restore(["day-tags.json": newer, "experiments.json": Data("{".utf8), "other.json": Data()], to: folder)
+        XCTAssertEqual(restored.map(\.outcome), [.notReadable, .notReadable])
+        XCTAssertEqual(restored.first?.line, "Tagged days: this version of the app can't read them, so none were added")
+        XCTAssertEqual(bytes(.tags), mine)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["day-tags.json"])
+    }
+
+    /// A damaged file here is kept in a copy first, as at any other save.
+    func testADamagedFileHereIsKeptAside() throws {
+        try Data("{broken".utf8).write(to: file(.tags))
+        XCTAssertEqual(SavedEntries.restore(["day-tags.json": tags(["2026-12-01": ["travel"]])], to: folder).map(\.outcome), [.added(AddedEntries(new: 1))])
+        XCTAssertEqual(DayTagFile.read(file(.tags)), .log(DayTagLog(days: ["2026-12-01": ["travel"]])))
+        XCTAssertEqual(try Data(contentsOf: DayTagFile.damagedCopyURL(for: file(.tags))), Data("{broken".utf8))
+    }
+
+    func testASaveThatFailsIsSaid() throws {
+        let gone = folder.appendingPathComponent("missing", isDirectory: true)
+        let restored = SavedEntries.restore(["day-tags.json": tags(["2026-12-01": ["travel"]])], to: gone)
+        XCTAssertEqual(restored.map(\.outcome), [.notSaved])
+        XCTAssertEqual(restored.first?.line, "Tagged days: could not be saved on this phone. Restore this backup again to add them")
+    }
+
+    func testTheTitleOnlySaysNothingNewWhenThatIsTrue() {
+        func title(_ outcome: SavedEntries.Outcome) -> String {
+            HistoryImportWording.title(added: "0", alreadyImported: true, from: .phoneBackup, entries: [.init(kind: .tags, outcome: outcome)])
+        }
+        XCTAssertEqual(title(.added(AddedEntries(new: 0, same: 3, kept: 1))), "That backup is already here. Nothing new to add.")
+        for outcome in [SavedEntries.Outcome.added(AddedEntries(new: 1)), .notSaved, .notReadable] {
+            XCTAssertEqual(title(outcome), "The readings in that backup are already here.")
+        }
+    }
+}

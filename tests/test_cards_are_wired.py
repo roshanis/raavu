@@ -6,6 +6,7 @@ from test_folded_cards import APP, CORE, _body, _code
 TRENDS = _code(APP / "TrendsScreen.swift")
 TODAY = _code(APP / "TodayView.swift")
 EXPERIMENTS = _code(APP / "ExperimentsCard.swift")
+CARDS = _code(APP / "DashboardCards.swift")
 
 
 def test_personal_experiments_are_on_trends_and_kept():
@@ -29,9 +30,7 @@ def test_personal_experiments_are_on_trends_and_kept():
     assert "if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }" in load
     assert "if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }" in load
     assert "ForEach([contents.notice].compactMap { $0 } + lost, id: \\.self) { ChartCaption($0) }" in EXPERIMENTS
-    # What an interrupted save left goes before the file is read, on the main thread like every save.
-    assert store.index("ExperimentFile.removeStaged(beside: file)") < store.index("ExperimentFile.read(file)")
-    # Every result ends with this, word for word, also in the guide.
+    # A result ends with this when nothing else stands out (`ExperimentMix`), word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
     assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")
     assert caveat in (APP.parents[2] / "docs/SCORES.md").read_text()
@@ -40,8 +39,11 @@ def test_personal_experiments_are_on_trends_and_kept():
 def test_an_experiment_reads_its_own_days_and_lets_a_sync_go_first():
     """The trend days are the last 30 only: an experiment that began before them reads the ring's history."""
     read = _body(EXPERIMENTS, "private func readOlder()")
-    assert "contents?.shownLog?.olderDays(today: index.today)" in EXPERIMENTS
-    assert "try await store.experimentDays(from: first, through: last)" in read
+    assert "steps: readsSteps, attempt: attempt)" in EXPERIMENTS and ".task(id: olderKey) { await readOlder() }" in EXPERIMENTS
+    # A return to the app doesn't read years of nights again, and a read that failed or stopped is not taken for done.
+    assert read.index("key != olderFor") < read.index("(olderFailed, olderFor) = (false, nil)") < read.index("store.experimentDays(")
+    assert "(older, olderRead, olderFor) = (found, ranges, key)" in read
+    assert "try await store.experimentDays(from: first, through: last, steps: key.steps)" in read
     assert "catch PhoneRingStore.StoreError.busy" in read
     assert "(older, olderRead, olderFailed) = ([], [], true)" in read, "after a failed read the old nights are not shown as read"
     assert "syncing: ring.isSyncing" in EXPERIMENTS and "version: ring.phoneDataVersion" in EXPERIMENTS, "read again after a sync"
@@ -61,9 +63,69 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
     # Never by colour alone (promise V2): the step where the change begins has a border and bold text.
     rows = _body(EXPERIMENTS, "struct ExperimentAnswerRows")
     assert "lineWidth: step.begins ? 1.5 : 1" in rows and "step.begins ? .semibold : .regular" in rows
-    for screen in ("trends-experiments", "trends-experiments-numbers"):
+    for screen in ("trends-experiments", "trends-experiments-numbers", "trends-experiments-past"):
         assert f'"{screen}"' in TODAY, screen
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
+
+
+def test_an_experiment_can_keep_going_and_old_ones_fold_away():
+    row = _body(EXPERIMENTS, "private func experimentRow(")
+    assert "canKeepGoing: log.canKeepGoing(exp, today: today)" in row
+    assert "mutate { $0.keepGoing(id: exp.id, today: today) }" in EXPERIMENTS
+    # The nights of the folded ones are read once they are opened.
+    assert "filter { showPast || !$0.isPast(today: today) }).olderDays(today: index.today)" in EXPERIMENTS
+    assert "ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in" in EXPERIMENTS
+    assert "past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)" in EXPERIMENTS
+    data = _code(APP / "DashboardData.swift")
+    assert "warningNights = d.drift?.nights ?? 0" in data and "warningNights: d.warningNights" in EXPERIMENTS
+
+
+def test_starting_one_on_a_tag_asks_how_to_compare():
+    picker = _body(EXPERIMENTS, "private func picker(")
+    assert 'Text("Compare days").tag(ExperimentMode.days)' in picker and 'Text("Try a habit").tag(ExperimentMode.habit)' in picker
+    assert "chosenMode == .habit ? $0.tag?.daily != nil : $0.tag != nil" in picker
+    assert "mode: habit.tag == nil ? .days : chosenMode" in _body(EXPERIMENTS, "private func startRow(")
+    # Before and during are different weeks: said under every answer of a habit, and in the guide.
+    said = "These are different weeks, so anything else that changed between them can be behind this too."
+    assert f'"{said}"' in _code(CORE / "ExperimentMix.swift")
+    assert said in (APP.parents[2] / "docs/SCORES.md").read_text()
+
+
+def test_a_running_experiment_asks_on_the_daily_tags_card():
+    card = CARDS[CARDS.index("struct DailyTagsCard"):CARDS.index("private struct ExperimentAskRow")]
+    assert "ForEach(ExperimentAsk.all(experiments, on: day)) { ask in" in card
+    assert "isOpen: ask.isOpen(log, on: day, evening: evening)" in card
+    assert "change { $0.pick(answer, for: ask.tag, on: day) }" in card
+    row = CARDS[CARDS.index("private struct ExperimentAskRow"):]
+    assert "ForEach(ask.tag.amountChoices" in row and "isOn: answer == choice.answer" in row
+
+
+def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
+    # Your backups takes the files as they are, or saves nothing when one of them can't be read.
+    model = (APP / "PhoneBackupModel.swift").read_text(encoding="utf-8")
+    backup = _body(model, "func backUpNow(")
+    assert "entries: try SavedEntries.files(in: try RingFolder.url())" in backup
+    unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]
+    unread = unread[:unread.index("\n            } catch")]
+    assert ".noEntries" in unread and "isSaving = false" in unread and unread.rstrip().endswith("return")
+    # A restore adds them after the readings are in, on the main thread like every tap, and the cards read them again.
+    sync = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
+    assert "@MainActor\nfinal class RingSyncModel" in sync
+    restore = _body(sync, "func restorePhoneBackup(")
+    assert restore.index("store.importPhoneBackup(") < restore.index("restoreEntries(report.files)")
+    entries = _body(sync, "private func restoreEntries(")
+    assert entries.index("SavedEntries.restore(files, to: folder)") < entries.index("entriesChanged()")
+    assert "await" not in entries and "Task" not in entries
+    assert "func entriesChanged() { entriesVersion += 1 }" in sync
+    assert "version: ring.entriesVersion" in TODAY
+    assert TODAY.count(".onChange(of: ring.entriesVersion) { _, _ in load() }") == 1
+    assert EXPERIMENTS.count(".onChange(of: ring.entriesVersion) { _, _ in load() }") == 1
+    # A tap changes what the file has now, not what the card read before the restore.
+    assert "saves ? MorningCheckInStore.read() : contents" in TODAY
+    assert "sample ? contents : ExperimentStore.read()" in EXPERIMENTS
+    # Starting an experiment reaches the card on Today that asks about it.
+    mutate = _body(EXPERIMENTS, "private func mutate(")
+    assert mutate.index("ExperimentFile.save(") < mutate.index("if !sample { ring.entriesChanged() }")
 
 
 def test_weekend_sleep_and_coverage_are_on_trends():

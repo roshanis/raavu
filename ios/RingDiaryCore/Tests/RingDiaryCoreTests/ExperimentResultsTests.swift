@@ -138,6 +138,21 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(try said([300, 400, 450, 530]), first + "there is no clear change. The steps don't line up, so this is no clear answer.")
         let near = try answer([400, 400, 400, 400], [421, 421, 421, 421], [419, 419, 419, 419], .inBed)
         XCTAssertTrue(near.sentence.hasSuffix("but after 2 or more about the same, so this is no clear answer."))
+        let almost = try answer([400, 400, 400, 400], [420, 420, 420, 420], [401, 401, 401, 401], .inBed)
+        XCTAssertTrue(almost.sentence.hasSuffix("but after 2 or more about the same, so this is no clear answer."))
+    }
+
+    /// Like days can turn round a step against the first one without turning the last two rows.
+    func testEachStepKeepsItsOwnWeekdayNote() throws {
+        func side(_ weekdays: [Double], _ weekend: Double? = nil) -> [Night] {
+            nights(weekdays + [weekend].compactMap { $0 }, .inBed, weekend: { $0 >= weekdays.count })
+        }
+        func basis(_ one: [Night], _ two: [Night]) throws -> String? {
+            try XCTUnwrap(ExperimentEvaluator.answer(.inBed, drinks(side([400, 400, 400, 400]), one, two), center: 0)).basis
+        }
+        let turned = "among weekday nights alone, it looks different, so the day of the week may play a part."
+        XCTAssertEqual(try basis(side([380, 380, 380], 500), side([440, 440, 440, 440])), "After 1 drink: \(turned)")
+        XCTAssertEqual(try basis(side([350, 350, 350, 350]), side([380, 380, 380], 500)), "After 2 or more: \(turned)")
     }
 
     /// Every way the three comparisons can come out: each step against the first, and the last one against the middle one.
@@ -340,6 +355,18 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertEqual(line(14, false), "Day 14 of 14 · waiting for last night · 7 nights with, 6 without")
         XCTAssertEqual(line(14, true), "Finished 15 Nov · 14 days · 7 nights with, 7 without")
         XCTAssertEqual(line(400, true), line(14, true), "a finished experiment stays as it is")
+        // One that goes on has no end of its own, and the nights after the plan count.
+        var log = DayTagLog()
+        for d in 0..<20 { if d % 2 == 0 { log.toggle(.morningWalk, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+        var e = PersonalExperiment(habit: .tag(.morningWalk), startDay: day(0), targetDays: 14, goesOn: true)
+        func going(_ today: Int) -> ExperimentOutcome {
+            ExperimentEvaluator.evaluate(e, log: log, days: (0...20).map { night($0) }, today: day(today), lastNightIn: true, locale: Locale(identifier: "en_GB"))
+        }
+        XCTAssertEqual(going(13).progressLine, "Day 14 of 14 · 7 nights with, 6 without")
+        XCTAssertEqual(going(20).progressLine, "Day 21 · counts on until you finish it · 10 nights with, 10 without")
+        XCTAssertFalse(going(20).isComplete)
+        e.endedDay = day(17)
+        XCTAssertEqual(going(20).progressLine, "Finished 19 Nov · 18 days · 9 nights with, 9 without")
     }
 
     func testTooFewNightsSaysWhatIsMissing() {
@@ -347,7 +374,7 @@ final class ExperimentResultsTests: XCTestCase {
         XCTAssertNil(early.headline)
         XCTAssertEqual(early.confidence, .early)
         XCTAssertEqual(early.summaryLine, "Needs at least 4 nights after a morning walk and 4 without one to compare.")
-        XCTAssertEqual(early.detailNote, "Still needed: 1 more with it and 2 more without. A day without it counts once you tap any other tag, or Nothing to tag, on Today.")
+        XCTAssertEqual(early.detailNote, "Still needed: 1 more with it and 2 more without. Today asks about it from the evening on. A day without it also counts once you tap any other tag, or Nothing to tag.")
         // The night before is missing until the ring is read; then there are 4 on each side, of which 2 pairs are alike.
         for (inYet, without, verdict) in [(false, 3, nil), (true, 4, .tooFew)] as [(Bool, Int, DayTypeCheck.Verdict?)] {
             let out = run(.tag(.morningWalk), days: 14, with: { $0 < 4 }, today: 8, lastNightIn: inYet) { night($0) }
@@ -389,7 +416,8 @@ final class ExperimentResultsTests: XCTestCase {
         // The same for days whose steps the ring hasn't sent whole, or that it wasn't worn on.
         func walked(_ others: Int?) -> ExperimentAnswer? {
             run(.steps) { d in
-                night(d, bed: d > 18 ? 11 * 60 + 20 : 23 * 60 + [40, 0, 20][d % 3], steps: d < 18 ? [4_000, 7_000, 10_000][d % 3] : others)
+                let bed: Int = 23 * 60 + [40, 0, 20][d % 3], steps: Int = [4_000, 7_000, 10_000][d % 3]
+                return night(d, bed: d > 18 ? 11 * 60 + 20 : bed, steps: d < 18 ? steps : others)
             }.answer(.bedtime)
         }
         XCTAssertEqual(walked(nil)?.steps.map(\.value).map(plain), ["23:00", "23:20", "23:40"])
@@ -503,6 +531,11 @@ final class ExperimentResultsTests: XCTestCase {
                                          lastNightIn: true).summaryLine
         }
         XCTAssertEqual(Set((0..<40).map { _ in summary(limit.shuffled()) }).count, 1)
+        // Nor does it matter which days they fall on.
+        for early in [Set(1...7), Set(14...20)] {
+            let answer = summary((1...20).map { night($0, early.contains($0) ? 390 : 450, bed: early.contains($0) ? 10 * 60 : 22 * 60) })
+            XCTAssertEqual(plain(answer), "With your other bedtimes, your nights run 1 h longer than with earlier ones.")
+        }
         XCTAssertTrue(shifts.progressLine.hasSuffix("28 nights"), shifts.progressLine)
         let few = run(.bedtime) { night($0, bed: $0 > 10 ? nil : $0 % 2 == 0 ? 23 * 60 : 11 * 60) }
         XCTAssertEqual(few.summaryLine, "Needs at least 12 nights with a bedtime in the 28 days. There are 10.")
@@ -562,7 +595,8 @@ final class ExperimentResultsTests: XCTestCase {
 
     // MARK: sample mode
 
-    /// The pictures show one running experiment with an answer, and a finished one whose change begins at a step.
+    /// The pictures show one running experiment and a finished one, both with a step where the change begins, and a habit
+    /// under "Past experiments".
     func testTheSampleShowsBothKinds() throws {
         for today in ["2026-12-26", "2026-12-28", "2027-01-01", "2026-03-01"] {
             let sample = ExperimentSample(today: today)
@@ -570,10 +604,12 @@ final class ExperimentResultsTests: XCTestCase {
             let found = sample.log.experiments.map {
                 ExperimentEvaluator.evaluate($0, log: sample.tags, checkIns: sample.checkIns, days: sample.days, today: today, lastNightIn: true)
             }
-            XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps])
-            XCTAssertEqual(found.map(\.isComplete), [false, true])
-            XCTAssertEqual(found.map { $0.headline?.steps.count }, [2, 3], today)
-            XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true], "\(found.map(\.summaryLine))")
+            XCTAssertEqual(found.map(\.experiment.habit), [.tag(.lateMeal), .steps, .tag(.alcohol)])
+            XCTAssertEqual(found.map(\.isComplete), [false, true, true])
+            XCTAssertEqual(found.map { $0.experiment.isPast(today: today) }, [false, false, true])
+            XCTAssertEqual(found.map { $0.headline?.steps.count }, [3, 3, 2], today)
+            XCTAssertEqual(found[0].headline?.steps.map(\.name), ["Without", "Before 8", "8 or later"])
+            XCTAssertEqual(found.map { $0.headline?.steps.last?.begins }, [true, true, true], "\(found.map(\.summaryLine))")
             XCTAssertNotNil(found[0].answer(.felt))
         }
         XCTAssertEqual(ExperimentSample(today: "nonsense").log.experiments, [])
