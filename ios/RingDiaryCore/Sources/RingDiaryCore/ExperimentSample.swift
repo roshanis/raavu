@@ -4,7 +4,7 @@ import Foundation
 /// with made-up days, tags and check-ins. The same for the same day, and never kept.
 public struct ExperimentSample: Equatable, Sendable {
     public var log = ExperimentLog()
-    public var tags = DayTagLog(newTagsSince: "")
+    public var tags = DayTagLog()
     public var checkIns = MorningCheckInLog()
     public var days: [ExperimentDay] = []
 

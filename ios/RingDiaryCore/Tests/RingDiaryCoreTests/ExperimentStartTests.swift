@@ -11,10 +11,11 @@ final class ExperimentStartTests: XCTestCase {
     /// 28 days with `tag` on those `with` says and "Nothing to tag" on those `tapped` says, seen on the day after.
     private func start(_ tag: TagKind = .lateMeal, with: (Int) -> Bool, tapped: (Int) -> Bool = { _ in true },
                        minutes: (Bool) -> Int = { _ in 450 }, earlier: Bool = true, since: Int? = nil, edit: Int? = nil) -> ExperimentStart {
-        var log = DayTagLog(newTagsSince: since.map(day))
+        var log = DayTagLog()
         // Tags from before the 28 days don't count.
         if earlier { for d in -20..<0 { log.toggle(tag, on: day(d)) } }
         for d in 0..<28 { if with(d) { log.toggle(tag, on: day(d)) } else if tapped(d) { log.toggleNothing(on: day(d)) } }
+        if let since { log = log.savedBy070(before: day(since)) }
         if let edit { log.toggle(tag, on: day(edit)) }
         let days = (-20...28).map { ExperimentDay(day: day($0), inBedMinutes: minutes(with($0 - 1)), bedtimeMinute: 1_380, restingHR: nil) }
         return ExperimentStart(tag, log: log, checkIns: MorningCheckInLog(), days: days, today: day(28), lastNightIn: true)

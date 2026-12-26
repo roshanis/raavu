@@ -146,9 +146,6 @@ def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
     # The folder ring.db is in, made as ring.db's is.
     store = card[card.index("enum DayTagStore"):card.index("struct DailyTagsCard")]
     assert "try RingFolder.file(DayTagFile.name)" in store
-    # Each read brings along from which day on the newest tags were there to tap.
-    assert "return DashboardDates.firstFullDay().map(contents.offeringNewTags) ?? contents" in store
-    assert store.count("DayTagFile.read(") == 1
     # Never the settings storage: not in the card, and no line of the app that uses the settings storage
     # mentions a tag.
     for word in ("UserDefaults", "@AppStorage", "@SceneStorage", "JSONEncoder"):

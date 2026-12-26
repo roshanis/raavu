@@ -122,36 +122,42 @@ extension DayTagLog {
         if ids.contains(tag.rawValue) {
             return .yes(tag.dial.ids.indices.last { Self.answerID(.yes($0), for: tag).map(ids.contains) == true })
         }
-        return isNothing(on: day) || Self.answerID(.no, for: tag).map(ids.contains) == true ? .no : nil
+        return Self.answerID(.no, for: tag).map(ids.contains) == true || (isNothing(on: day) && offers(tag, on: day)) ? .no : nil
     }
 
-    /// Whether `day` counts in an experiment on `tag`: the day has an entry, or the question about `tag` was answered.
+    /// Whether `day` counts in an experiment on `tag`: the question about it was answered, or the day has an entry that can
+    /// say whether it happened.
     public func counts(for tag: TagKind, on day: String) -> Bool {
-        hasEntry(day) || answer(for: tag, on: day) != nil
+        answer(for: tag, on: day) != nil || (hasEntry(day) && offers(tag, on: day))
     }
 
-    /// Whether the entry of `day` can say that `tag` did not happen. 0.7.0 didn't offer the four newest tags, so an entry
-    /// from before the update says nothing about them, unless the tag itself was tapped or answered there.
+    /// The id that a tap adds to its day since 0.7.1, which has four more tags. It stays with the day in a backup, and 0.7.0
+    /// keeps it as one it doesn't know.
+    static let newTagsShown = "new_tags_shown"
+
+    /// Whether the entry of `day` can say that `tag` did not happen. 0.7.0 didn't offer the four newest tags, so an entry it
+    /// made says nothing about them.
     func offers(_ tag: TagKind, on day: String) -> Bool {
         guard ExperimentFile.newTags.contains(tag) else { return true }
-        if let newTagsSince, day >= newTagsSince { return true }
-        return !Set(days[day] ?? []).isDisjoint(with: [tag.rawValue] + Self.answerIDs(for: tag))
+        return !Set(days[day] ?? []).isDisjoint(with: [Self.newTagsShown, tag.rawValue] + Self.answerIDs(for: tag))
     }
 
-    /// The days that can say whether `tag` happened, for a look back at days before an experiment.
-    func offering(_ tag: TagKind) -> DayTagLog {
-        DayTagLog(days: days.filter { offers(tag, on: $0.key) }, newTagsSince: newTagsSince)
-    }
+    /// The days that can say whether `tag` happened.
+    func offering(_ tag: TagKind) -> DayTagLog { DayTagLog(days: days.filter { offers(tag, on: $0.key) }) }
 
     /// Picks an answer for `tag`. An amount puts the tag on, and tapping it again leaves a plain yes. "No" takes the tag
     /// off, and tapping it again leaves the question open.
     public mutating func pick(_ answer: TagAnswer, for tag: TagKind, on day: String) {
         let now = self.answer(for: tag, on: day)
-        if answer == .no, isNothing(on: day) { return }
+        if answer == .no, isNothing(on: day) {
+            // "Nothing to tag" says so already, or does once the day was tapped with this tag on the card.
+            if now == nil { tapped(days[day] ?? [], on: day) }
+            return
+        }
         var ids = (days[day] ?? []).filter { $0 != Self.nothing && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
         if case .yes = answer { ids.append(tag.rawValue) }
         if now != answer, let id = Self.answerID(answer, for: tag) { ids.append(id) }
-        setIDs(ids, on: day)
+        tapped(ids, on: day)
     }
 
     /// The amounts said for `day`, for the file of all days: "Alcohol: 3 or more", "Late meal: No".
@@ -166,8 +172,8 @@ extension DayTagLog {
         }
     }
 
-    /// Whether an id is an entry of the day by itself: not an answer about one tag.
-    static func isEntry(_ id: String) -> Bool { !answerIDs.contains(id) }
+    /// Whether an id is an entry of the day by itself: not an answer about one tag, or what a tap adds.
+    static func isEntry(_ id: String) -> Bool { id != newTagsShown && !answerIDs.contains(id) }
 }
 
 /// A running experiment on the Daily tags card: its day, and the question about the amount.

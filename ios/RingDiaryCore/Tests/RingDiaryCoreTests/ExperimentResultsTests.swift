@@ -324,6 +324,28 @@ final class ExperimentResultsTests: XCTestCase {
 
     // MARK: falling back to two sides
 
+    /// An experiment on a tag new in 0.7.1 that began on the day of the update. What 0.7.0 saved that morning says nothing
+    /// about the tag, so the day counts once it is answered.
+    func testTheDayOfTheUpdateCountsOnceItIsAnswered() {
+        for tag in ExperimentFile.newTags {
+            for old in ["nothing", "workout"] {
+                var log = DayTagLog(days: [day(0): [old]])
+                for d in 1...7 { if d <= 4 { log.toggle(tag, on: day(d)) } else { log.toggleNothing(on: day(d)) } }
+                func out() -> ExperimentOutcome {
+                    ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(tag), startDay: day(0)), log: log,
+                                                 days: (0...8).map { night($0, 2...5 ~= $0 ? 480 : 420) }, today: day(8), lastNightIn: true)
+                }
+                XCTAssertEqual([out().habitNights, out().otherNights], [4, 3])
+                XCTAssertNil(out().headline)
+                XCTAssertNil(log.answer(for: tag, on: day(0)))
+                log.pick(.no, for: tag, on: day(0))
+                XCTAssertEqual(DayTagFile.decode(DayTagFile.encode(log))?.answer(for: tag, on: day(0)), .no)
+                XCTAssertTrue(log.taps[day(0)]?.first == old, "the entry stays")
+                XCTAssertEqual([out().habitNights, out().otherNights], [4, 4])
+            }
+        }
+    }
+
     func testAThinStepIsPutWithItsNeighbour() throws {
         let a = try answer(around(56, 8), around(61, 2), around(61, 6))
         XCTAssertEqual(a.steps.map(\.name), ["None", "Any"])

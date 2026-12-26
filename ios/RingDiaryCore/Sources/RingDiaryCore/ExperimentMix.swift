@@ -75,19 +75,19 @@ enum ExperimentMix {
     /// `travel` goes into the line when Travel is the tag it names.
     private static func sameNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group, base: ExperimentEvaluator.Group,
                                    travel: String = "") -> (tag: TagKind, line: String)? {
-        // Nights with nothing tapped say nothing about a tag; when most of the others are like that there is no line.
-        let known = base.nights.filter { $0.tags != nil }
-        guard 2 * known.count >= base.nights.count else { return nil }
         // These make the steps of a day themselves.
         let part: Set<TagKind> = habit == .steps ? [.workout, .morningWalk, .eveningWalk, .restDay] : []
         var most: (tag: TagKind, nights: Int)?
         for tag in TagKind.allCases where tag != habit.tag && !part.contains(tag) {
-            // On both sides only the nights that can say whether it happened, and still most of all with the habit.
+            // On both sides without the days whose entry can't say whether it happened.
             func offered(_ nights: [ExperimentEvaluator.Night]) -> [ExperimentEvaluator.Night] { nights.filter { !$0.notOffered.contains(tag) } }
             func tagged(_ nights: [ExperimentEvaluator.Night]) -> Int { nights.filter { $0.tags?.contains(tag) == true }.count }
+            // Nights with nothing tapped say nothing about a tag; when most of the others are like that it is not named.
+            let others = offered(base.nights), known = others.filter { $0.tags != nil }
             let n = tagged(group.nights)
-            guard 2 * n > group.nights.count, goesAlong(n, of: offered(group.nights).count, tagged(known), of: offered(known).count),
-                  n > most?.nights ?? 0 else { continue }
+            // Most of all nights with the habit, also of those that can't say.
+            guard 2 * known.count >= others.count, 2 * n > group.nights.count,
+                  goesAlong(n, of: offered(group.nights).count, tagged(known), of: known.count), n > most?.nights ?? 0 else { continue }
             most = (tag, n)
         }
         return most.map { most in

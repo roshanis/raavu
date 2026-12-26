@@ -43,6 +43,25 @@ final class SavedEntriesTests: XCTestCase {
         for (kind, data) in made { XCTAssertEqual(bytes(kind), data, kind.rawValue) }
     }
 
+    /// 14 days that 0.7.0 saved, then 7 evening walks and 7 days without one. Wherever they are brought back, the old days
+    /// say nothing about walks and the others still do.
+    func testADayKeepsWhichTagsItCouldHaveOnAnotherPhone() throws {
+        func day(_ n: Int) -> String { IsoDay.iso(IsoDay.days("2026-12-01")! + n)! }
+        var made = DayTagLog()
+        for n in 0..<28 { if n >= 14, n % 2 == 0 { made.toggle(.eveningWalk, on: day(n)) } else { made.toggleNothing(on: day(n)) } }
+        made = made.savedBy070(before: day(14))
+        // An empty phone; one that has 0.7.1 for longer; one where 0.7.0 saved the last two days itself.
+        for here in [[:], [day(-20): ["travel", "new_tags_shown"]], [day(26): ["nothing"], day(27): ["nothing"]]] {
+            try? FileManager.default.removeItem(at: file(.tags))
+            try tags(here).write(to: file(.tags))
+            XCTAssertEqual(SavedEntries.restore(["day-tags.json": DayTagFile.encode(made)], to: folder).count, 1)
+            let log = try XCTUnwrap(DayTagFile.read(file(.tags)).shownLog)
+            XCTAssertEqual(log.days, here.merging(made.days) { mine, _ in mine })
+            XCTAssertEqual((0..<28).filter { log.counts(for: .eveningWalk, on: day($0)) }, Array(14..<(here[day(26)] == nil ? 28 : 26)))
+            XCTAssertEqual((0..<28).filter { log.counts(for: .alcohol, on: day($0)) }, Array(0..<28))
+        }
+    }
+
     func testOnlyWhatIsThereGoesIntoABackup() throws {
         XCTAssertEqual(try SavedEntries.files(in: folder), [:])
         try tags(["2026-12-01": ["travel"]]).write(to: file(.tags))

@@ -285,7 +285,7 @@ public enum ExperimentEvaluator {
             nights.append((number - 1, Night(weekend: StepPaceComparison.isWeekend(d.day),
                                              values: values(d, feeling: checkIns.feeling(on: d.day), center: center),
                                              tags: log.hasEntry(day) ? Set(log.tags(on: day)) : nil,
-                                             notOffered: ExperimentFile.newTags.filter { !log.offers($0, on: day) },
+                                             notOffered: log.hasEntry(day) ? ExperimentFile.newTags.filter { !log.offers($0, on: day) } : [],
                                              warned: warned.contains(number))))
         }
 

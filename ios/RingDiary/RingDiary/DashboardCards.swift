@@ -1809,9 +1809,7 @@ enum DayTagStore {
 
     static func read() -> DayTagFile.Contents {
         guard let file = try? url() else { return .unreadable }
-        // The file is read before the first tap, so every entry from that day on was made with the newest tags on the card.
-        let contents = DayTagFile.read(file)
-        return DashboardDates.firstFullDay().map(contents.offeringNewTags) ?? contents
+        return DayTagFile.read(file)
     }
 }
 

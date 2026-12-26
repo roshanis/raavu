@@ -13,7 +13,7 @@ final class TagAmountsTests: XCTestCase {
     func testATapOnTheTagIsStillAPlainYes() throws {
         var log = DayTagLog()
         log.toggle(.alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["alcohol"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol"]])
         XCTAssertEqual(log.answer(for: .alcohol, on: day), .yes(nil))
         XCTAssertNil(log.answer(for: .lateMeal, on: day))
         XCTAssertEqual(log.amounts(on: day), [])
@@ -24,16 +24,16 @@ final class TagAmountsTests: XCTestCase {
         var log = DayTagLog()
         log.toggleNothing(on: day)
         log.pick(.yes(1), for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["alcohol", "alcohol:2"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol", "alcohol:2"]])
         XCTAssertEqual(try saved(log), log)
         XCTAssertEqual(log.tags(on: day), [.alcohol])
         XCTAssertEqual(log.amounts(on: day), ["Alcohol: 2"])
         XCTAssertEqual(log.names(on: day), ["Alcohol"])
         XCTAssertEqual(log.unknownIDs(on: day), [])
         log.pick(.yes(2), for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["alcohol", "alcohol:3_or_more"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol", "alcohol:3_or_more"]])
         log.pick(.yes(2), for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["alcohol"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol"]])
         // Taking the tag off takes its amount with it.
         log.pick(.yes(0), for: .alcohol, on: day)
         log.toggle(.alcohol, on: day)
@@ -45,7 +45,7 @@ final class TagAmountsTests: XCTestCase {
     func testNoIsAnAnswerForThatTagAlone() throws {
         var log = DayTagLog()
         log.pick(.no, for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["alcohol:no"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol:no"]])
         XCTAssertEqual(try saved(log), log)
         XCTAssertEqual(log.answer(for: .alcohol, on: day), .no)
         XCTAssertTrue(log.counts(for: .alcohol, on: day))
@@ -57,11 +57,11 @@ final class TagAmountsTests: XCTestCase {
         log.toggle(.lateMeal, on: day)
         XCTAssertEqual(log.answer(for: .alcohol, on: day), .no)
         log.pick(.yes(0), for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["late_meal", "alcohol", "alcohol:1"]])
+        XCTAssertEqual(log.taps, [day: ["late_meal", "alcohol", "alcohol:1"]])
         log.pick(.no, for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["late_meal", "alcohol:no"]])
+        XCTAssertEqual(log.taps, [day: ["late_meal", "alcohol:no"]])
         log.pick(.no, for: .alcohol, on: day)
-        XCTAssertEqual(log.days, [day: ["late_meal"]])
+        XCTAssertEqual(log.taps, [day: ["late_meal"]])
         XCTAssertNil(log.answer(for: .alcohol, on: day))
         XCTAssertTrue(log.counts(for: .alcohol, on: day), "another tag counts as a day without it, as before")
     }
@@ -71,13 +71,13 @@ final class TagAmountsTests: XCTestCase {
         log.pick(.yes(2), for: .workout, on: day)
         log.pick(.no, for: .alcohol, on: day)
         log.toggleNothing(on: day)
-        XCTAssertEqual(log.days, [day: ["nothing"]])
+        XCTAssertEqual(log.taps, [day: ["nothing"]])
         XCTAssertEqual(log.answer(for: .workout, on: day), .no)
         log.pick(.no, for: .workout, on: day)
-        XCTAssertEqual(log.days, [day: ["nothing"]])
+        XCTAssertEqual(log.taps, [day: ["nothing"]])
         XCTAssertEqual(log.amounts(on: day), [])
         log.toggle(.workout, on: day)
-        XCTAssertEqual(log.days, [day: ["workout"]])
+        XCTAssertEqual(log.taps, [day: ["workout"]])
     }
 
     // MARK: other versions of the app
@@ -97,7 +97,7 @@ final class TagAmountsTests: XCTestCase {
         for d in ["2026-12-01", "2026-12-02", "2026-12-04"] { XCTAssertEqual(left.amounts(on: d), []) }
         var log = left
         log.toggle(.alcohol, on: "2026-12-01")
-        XCTAssertEqual(log.days["2026-12-01"], ["alcohol"], "an amount left behind doesn't come back")
+        XCTAssertEqual(log.taps["2026-12-01"], ["alcohol"], "an amount left behind doesn't come back")
     }
 
     /// The file keeps the form 0.7.0 reads: schema 1, and for each day a list of ids.
@@ -106,7 +106,7 @@ final class TagAmountsTests: XCTestCase {
         log.pick(.yes(0), for: .lateMeal, on: day)
         log.pick(.no, for: .alcohol, on: day)
         XCTAssertEqual(String(decoding: DayTagFile.encode(log), as: UTF8.self),
-                       #"{"days":{"2026-12-01":["late_meal","late_meal:before_8","alcohol:no"]},"kind":"ring-diary-tags","schema":1}"#)
+                       #"{"days":{"2026-12-01":["late_meal","late_meal:before_8","alcohol:no","new_tags_shown"]},"kind":"ring-diary-tags","schema":1}"#)
     }
 
     func testAnswersOfANewerVersionAreKept() throws {
@@ -116,7 +116,7 @@ final class TagAmountsTests: XCTestCase {
         log.pick(.yes(1), for: .alcohol, on: day)
         log.toggle(.alcohol, on: day)
         log.toggleNothing(on: day)
-        XCTAssertEqual(log.days[day], ["alcohol:7_or_more", "nothing"])
+        XCTAssertEqual(log.taps[day], ["alcohol:7_or_more", "nothing"])
     }
 
     func testEveryTagHasThreeAmountsAndItsOwnIDs() {
@@ -324,7 +324,8 @@ final class TagAmountsTests: XCTestCase {
         log.toggle(.workout, on: "2026-12-02")
         XCTAssertTrue(amount.holds(in: log))
         amount.apply(to: &log)
-        XCTAssertEqual(log.days, [day: ["alcohol"], "2026-12-02": ["travel", "workout"]])
+        XCTAssertEqual(log.taps, [day: ["alcohol"], "2026-12-02": ["travel", "workout"]])
+        XCTAssertEqual(log.days[day], ["alcohol"], "exactly as it was")
         tap("2026-12-03") { $0.toggle(.travel, on: "2026-12-03") }.apply(to: &log)
         XCTAssertNil(log.days["2026-12-03"])
     }

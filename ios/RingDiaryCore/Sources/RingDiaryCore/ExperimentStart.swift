@@ -18,7 +18,7 @@ public struct ExperimentStart: Equatable, Sendable {
 
     public init(_ tag: TagKind, log: DayTagLog, checkIns: MorningCheckInLog, days: [ExperimentDay], today: String, lastNightIn: Bool) {
         let back = PersonalExperiment.defaultDays, now = IsoDay.days(today) ?? 0
-        let first = IsoDay.iso(now - back) ?? today, log = log.offering(tag)
+        let first = IsoDay.iso(now - back) ?? today
         let found = ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(tag), startDay: first, targetDays: back), log: log,
                                                  checkIns: checkIns, days: days, today: today, lastNightIn: lastNightIn)
         if let answer = found.headline {

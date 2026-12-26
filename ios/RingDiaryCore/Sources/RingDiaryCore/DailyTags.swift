@@ -81,13 +81,9 @@ public struct DayTagLog: Equatable, Sendable {
 
     /// Every day with an entry; a day with no entry is not in it.
     public private(set) var days: [String: [String]]
-    /// The first day whose entry was made with the four newest tags on the card, which 0.7.0 didn't offer (`offers`). Nil
-    /// when that is not known. Not in the file: the app sets it after each read (`FirstFullDay`).
-    public var newTagsSince: String?
 
-    public init(days: [String: [String]] = [:], newTagsSince: String? = nil) {
+    public init(days: [String: [String]] = [:]) {
         self.days = days.filter { !$0.value.isEmpty }
-        self.newTagsSince = newTagsSince
     }
 
     /// The known tags tapped for `day`.
@@ -123,19 +119,26 @@ public struct DayTagLog: Equatable, Sendable {
         let was = days[day] ?? []
         var ids = was.filter { $0 != Self.nothing && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
         if !was.contains(tag.rawValue) { ids.append(tag.rawValue) }
-        setIDs(ids, on: day)
+        tapped(ids, on: day)
     }
 
     /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list. Ids this
     /// build does not know are kept either way.
     public mutating func toggleNothing(on day: String) {
         let unknown = unknownIDs(on: day)
-        setIDs(isNothing(on: day) ? unknown : unknown + [Self.nothing], on: day)
+        tapped(isNothing(on: day) ? unknown : unknown + [Self.nothing], on: day)
     }
 
     /// Adds the days of `other` that have nothing here, and changes no day that has.
     public mutating func add(_ other: DayTagLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
 
+    /// What a tap leaves of a day. The four tags new in 0.7.1 were on the card too, and the day says so (`offers`).
+    mutating func tapped(_ ids: [String], on day: String) {
+        let own = ids.filter { $0 != Self.newTagsShown }
+        setIDs(own.isEmpty ? [] : own + [Self.newTagsShown], on: day)
+    }
+
+    /// The day as given, without that mark: for Undo.
     mutating func setIDs(_ ids: [String], on day: String) {
         days[day] = ids.isEmpty ? nil : ids
     }
@@ -161,8 +164,8 @@ public struct DayTagUndo: Equatable, Sendable {
     }
 }
 
-/// day-tags.json: `{"days": {"2026-11-19": ["alcohol", "alcohol:2"]}, "kind": "ring-diary-tags", "schema": 1}`, in the
-/// folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
+/// day-tags.json: `{"days": {"2026-12-27": ["alcohol", "alcohol:2", "new_tags_shown"]}, "kind": "ring-diary-tags",
+/// "schema": 1}`, in the folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
 /// written over. One that is damaged, in whole or in one day, or written by a newer build, is kept in a copy before the
 /// next save, and a copy is never written over.
 public enum DayTagFile {
@@ -191,19 +194,6 @@ public enum DayTagFile {
             case .none, .damaged: return DayTagLog()
             case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
-            }
-        }
-
-        /// The same tags, with `DayTagLog.newTagsSince`.
-        public func offeringNewTags(since day: String) -> Contents {
-            switch self {
-            case .log(var log):
-                log.newTagsSince = day
-                return .log(log)
-            case .partly(var log, let data):
-                log.newTagsSince = day
-                return .partly(log, data)
-            case .none, .unreadable, .damaged: return self
             }
         }
 

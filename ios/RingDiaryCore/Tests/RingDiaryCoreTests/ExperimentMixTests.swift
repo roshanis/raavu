@@ -11,7 +11,7 @@ final class ExperimentMixTests: XCTestCase {
     private func run(_ habit: ExperimentHabit = .tag(.alcohol), other: [TagKind: (Int) -> Bool] = [:],
                      entry: (Int) -> Bool = { _ in true }, bed: (Int) -> Int = { _ in 23 * 60 },
                      warning: (Int) -> Int = { _ in 0 }, steps: (Int) -> Int = { _ in 6_000 },
-                     bpm: (Int) -> Double = { 57 + Double($0 % 2) }) -> ExperimentOutcome {
+                     bpm: (Int) -> Double = { 57 + Double($0 % 2) }, by070: Int = 0) -> ExperimentOutcome {
         var log = DayTagLog(), nights: [ExperimentDay] = []
         for d in 0...28 {
             nights.append(ExperimentDay(day: day(d), inBedMinutes: 450 + d % 3, bedtimeMinute: bed(d), restingHR: bpm(d),
@@ -20,7 +20,7 @@ final class ExperimentMixTests: XCTestCase {
             if habit != .tag(.alcohol) || d % 3 != 0 { if entry(d) { log.toggleNothing(on: day(d)) } } else { log.toggle(.alcohol, on: day(d)) }
             for tag in TagKind.allCases where other[tag]?(d) == true { log.toggle(tag, on: day(d)) }
         }
-        return ExperimentEvaluator.evaluate(PersonalExperiment(habit: habit, startDay: day(0)), log: log, days: nights,
+        return ExperimentEvaluator.evaluate(PersonalExperiment(habit: habit, startDay: day(0)), log: log.savedBy070(before: day(by070)), days: nights,
                                             today: day(28), lastNightIn: true)
     }
 
@@ -63,7 +63,7 @@ final class ExperimentMixTests: XCTestCase {
     /// Evening walk came with 0.7.1. Late meals on every other day, then the same with 14 days from before the update.
     func testATagFromBeforeItWasOfferedIsNotCounted() {
         func note(walks: (Int) -> Bool, since: Int, late: (Int) -> Bool = { $0 >= 14 && $0 % 2 == 0 }) -> String {
-            var log = DayTagLog(newTagsSince: day(since)), nights: [ExperimentDay] = []
+            var log = DayTagLog(), nights: [ExperimentDay] = []
             for d in 0...28 {
                 nights.append(ExperimentDay(day: day(d), inBedMinutes: late(d - 1) ? 480 : 420, restingHR: nil))
                 guard d < 28 else { break }
@@ -71,7 +71,7 @@ final class ExperimentMixTests: XCTestCase {
                 if walks(d) { log.toggle(.eveningWalk, on: day(d)) }
                 if !log.hasEntry(day(d)) { log.toggleNothing(on: day(d)) }
             }
-            return ExperimentStart(.lateMeal, log: log, checkIns: MorningCheckInLog(), days: nights, today: day(28), lastNightIn: true).firstLookNote ?? "no answer"
+            return ExperimentStart(.lateMeal, log: log.savedBy070(before: day(since)), checkIns: MorningCheckInLog(), days: nights, today: day(28), lastNightIn: true).firstLookNote ?? "no answer"
         }
         let other = ExperimentEvaluator.caveat + " An experiment tests it on new days."
         let walked = "Evening walk was also tagged on 7 of the 7 nights after a late meal, so the two can't be told apart. An experiment tests it on new days."
@@ -80,6 +80,33 @@ final class ExperimentMixTests: XCTestCase {
         XCTAssertEqual(note(walks: { $0 >= 14 && $0 % 2 == 0 || [15, 17].contains($0) }, since: 14), walked, "on 2 of the 7 others")
         // Most of all nights with the habit, not only of those since the update.
         XCTAssertEqual(note(walks: { $0 >= 14 && $0 % 2 == 0 }, since: 14, late: { $0 % 2 == 0 }), other, "on 7 of 14")
+    }
+
+    /// Days with nothing tapped since the update can't be made up for by taps from before it.
+    func testTapsFromBeforeTheUpdateDontMakeATagKnown() {
+        // Magnesium and an evening walk every day from day 14 on. Of the 14 days before, 7 are from 0.7.0.
+        func habit(_ tapped: Int) -> String {
+            var log = DayTagLog(), nights: [ExperimentDay] = []
+            for d in 0...21 {
+                nights.append(ExperimentDay(day: day(d), inBedMinutes: d > 14 ? 480 : 420, restingHR: nil))
+                if d < 7 + tapped { log.toggleNothing(on: day(d)) }
+                if d >= 14, d < 21 { for tag in [TagKind.magnesium, .eveningWalk] { log.toggle(tag, on: day(d)) } }
+            }
+            return ExperimentEvaluator.evaluate(PersonalExperiment(habit: .tag(.magnesium), startDay: day(14), targetDays: 14, mode: .habit),
+                                                log: log.savedBy070(before: day(7)), days: nights, today: day(21), lastNightIn: true).detailNote
+        }
+        XCTAssertFalse(habit(1).contains("Evening walk"), habit(1))
+        XCTAssertTrue(habit(4).contains("Evening walk was also tagged on 7 of the 7 nights"), habit(4))
+        // Reading on each of the bigger days, and on each night after a late bedtime.
+        let steps: (Int) -> Int = { [4_000, 7_000, 12_000][$0 % 3] + $0 * 10 }, bed: (Int) -> Int = { [23, 21, 22][$0 % 3] * 60 + $0 % 4 }
+        for kind in [ExperimentHabit.steps, .bedtime] {
+            func named(_ entry: @escaping (Int) -> Bool, by070: Int) -> Bool {
+                run(kind, other: [.readingBeforeBed: { $0 % 3 == 2 }], entry: entry, bed: kind == .bedtime ? bed : { _ in 23 * 60 },
+                    steps: steps, by070: by070).detailNote.contains("Reading before bed was also tagged on")
+            }
+            XCTAssertTrue(named({ _ in true }, by070: 0), "\(kind)")
+            XCTAssertFalse(named({ $0 < 18 }, by070: 18), "\(kind): nothing tapped since")
+        }
     }
 
     func testALateBedtimeIsNamed() {
