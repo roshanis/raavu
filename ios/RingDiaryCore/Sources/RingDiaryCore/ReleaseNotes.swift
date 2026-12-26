@@ -11,15 +11,15 @@ public struct ReleaseNotes: Equatable, Sendable {
     public let changes: [String]
 
     public static let current = ReleaseNotes(
-        version: "0.7.0",
-        day: "2026-12-25",
+        version: "0.7.1",
+        day: "2026-12-26",
         changes: [
-            "Trends has your nights as a tree ring. On Today in the evening, pick a bedtime to see how mornings went.",
-            "Under Last night, pick a later start or an earlier end for a night. What the ring recorded is kept.",
-            "Ask Raavu answers four more questions and can show the numbers behind them.",
-            "Turn on App lock and a dream diary in Ring tab > Settings. One file with all your days is there too.",
-            "With a passcode set, Raavu checks it's you before sharing or restoring ring data, even with App lock off.",
-            "Raavu checks whether a difference in tags or Readiness still holds between days that are alike.",
+            "Experiments and habits has a line of its own near the top of Today. Tap it to see them or start one.",
+            "An experiment answers in up to three steps, and counts on until you finish it. Its answer stays.",
+            "Test your steps or bedtime with nothing to tag, or use \"Try a habit\" for something you do every day.",
+            "While one on a tag runs, Daily tags asks how much or how late. There are four new tags, too.",
+            "Your backups hold your tags, morning check-ins and experiments too. Tap Back up now once to add them.",
+            "The tree ring picture is gone from Trends. Your nights and tags are as they were.",
         ])
 
     public static let versionLabel = "Version"

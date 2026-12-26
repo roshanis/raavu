@@ -4,6 +4,12 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+## 0.7.1 - 2026-12-26
+
+The twelfth tagged release: Experiments and habits, with a line of its own near the top of Today. An experiment is a question now. It shows a first look at your last 28 days before you start, asks how much or how late, answers in up to three steps and says where a change begins. Steps and bedtime can be tested with nothing to tag, and "Try a habit" puts what you do every day next to the days before. An experiment counts on until you finish it, and its answer no longer fades after 30 days. Your backups hold your tags, morning check-ins and experiments too. The tree ring picture is gone. No new request is sent to the ring, and nothing about its sync changed.
+
+- App version 0.7.1 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
+
 ### Added
 
 - **Experiments and habits on Today.** One line near the top of Today says what runs ("Late meal · day 6 of 28") and opens a page of its own, with the running ones, the list to start from and the past ones. It took the place of the Personal experiments card at the bottom of Trends, which keeps the same line.
