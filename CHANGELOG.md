@@ -11,6 +11,8 @@ All notable changes to this project are recorded in this file. The layout follow
 - **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about the first reading with enough nights in an order that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
 - **Every daily tag can be tested**, not only six of them.
 - **How much, and how late.** While an experiment on a tag runs, Daily tags on Today shows which day of it this is and asks one question: how many drinks, when you ate, how long the screen was on. "No" is an answer too. It asks from 18:00 on, or as soon as you tap the tag, only on the card and never with a notification. A tap on the tag alone still means yes. With amounts on most nights, the answer goes in steps, such as "1 drink" and "2 or more". The file with all your days has them in a new last column, `tag_amounts`.
+- **Mixed days are counted.** When most nights with the habit also had another tag or a late bedtime, the card says so with the numbers, such as "Late meal was also tagged on 5 of the 7 nights after alcohol, so the two can't be told apart." It also counts nights tagged Travel and nights with an early warning.
+- **Extend to 28 days**, for a 14-day experiment that ends without enough nights. Experiments that ended over a week ago fold away under "Past experiments".
 - **Your backups hold your tags, morning check-ins and experiments too**, inside the same locked file. Restoring one adds what this phone doesn't have and changes nothing that is there. Copies from before 0.7.1 don't have them, so tap Back up now once after the update.
 
 ### Changed

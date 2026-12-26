@@ -77,6 +77,44 @@ final class PersonalExperimentsTests: XCTestCase {
         }
     }
 
+    func testAShortRunCanGoOnToFourWeeks() throws {
+        var log = ExperimentLog()
+        let id = try XCTUnwrap(log.start(.tag(.alcohol), today: "2026-12-01", targetDays: 14)).id
+        func can(_ today: String) -> Bool { log.canExtend(log.experiments.first { $0.id == id }!, today: today) }
+        XCTAssertFalse(can("2026-12-13"))
+        XCTAssertTrue(can("2026-12-14"), "its last day")
+        XCTAssertTrue(can("2026-12-28"), "the last day of the four weeks")
+        XCTAssertFalse(can("2026-12-29"))
+        log.extend(id: id, today: "2026-12-29")
+        XCTAssertEqual(log.experiments[0].targetDays, 14)
+        log.extend(id: id, today: "2026-12-16")
+        XCTAssertEqual(log.experiments[0].targetDays, 28)
+        XCTAssertTrue(log.experiments[0].isRunning(today: "2026-12-16"))
+        XCTAssertFalse(can("2026-12-28"), "four weeks is the longest")
+        // Not one that was finished by hand, one the ring reads, or one that was started again.
+        log = ExperimentLog()
+        log.start(.steps, today: "2026-12-14")
+        XCTAssertFalse(log.canExtend(log.experiments[0], today: "2026-12-14"))
+        log.start(.tag(.travel), today: "2026-12-01", targetDays: 14)
+        log.finish(id: log.experiments[0].id, on: "2026-12-14")
+        XCTAssertFalse(log.canExtend(log.experiments[0], today: "2026-12-14"))
+        log = ExperimentLog()
+        log.start(.tag(.alcohol), today: "2026-12-01", targetDays: 14)
+        log.start(.tag(.alcohol), today: "2026-12-16", targetDays: 14)
+        XCTAssertFalse(log.canExtend(log.experiments[1], today: "2026-12-17"))
+        log.start(.tag(.lateMeal), today: "2026-12-16", targetDays: 14)
+        XCTAssertTrue(log.canExtend(log.experiments[1], today: "2026-12-29"), "another tag's experiment is not in the way")
+    }
+
+    func testAnExperimentIsPastAWeekAfterItsLastDay() {
+        var e = PersonalExperiment(habit: .tag(.alcohol), startDay: "2026-12-01", targetDays: 14)
+        XCTAssertFalse(e.isPast(today: "2026-12-21"))
+        XCTAssertTrue(e.isPast(today: "2026-12-22"))
+        e.endedDay = "2026-12-03"
+        XCTAssertTrue(e.isPast(today: "2026-12-11"))
+        XCTAssertFalse(e.isPast(today: "2026-12-10"))
+    }
+
     func testOlderDaysCoverEveryNightOnceAndAMonthAtMost() {
         let base = IsoDay.days(day(0))!
         // `before` is the oldest trend day: 29 days before today.

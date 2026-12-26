@@ -18,9 +18,11 @@ public struct ExperimentDay: Equatable, Sendable {
     public var hrv: Double?
     /// The steps of `day` itself, once the ring has sent the whole day (`RingHistory.wholeStepDays`). Nil until then.
     public var steps: Int?
+    /// How many nights in a row up to this one the early warning named that morning (`BodyDrift.nights`), 0 without one.
+    public var warningNights: Int
 
     public init(day: String, inBedMinutes: Int?, asleepMinutes: Int? = nil, bedtimeMinute: Int? = nil,
-                restingHR: Double?, hrv: Double? = nil, steps: Int? = nil) {
+                restingHR: Double?, hrv: Double? = nil, steps: Int? = nil, warningNights: Int = 0) {
         self.day = day
         self.inBedMinutes = inBedMinutes
         self.asleepMinutes = asleepMinutes
@@ -28,6 +30,7 @@ public struct ExperimentDay: Equatable, Sendable {
         self.restingHR = restingHR
         self.hrv = hrv
         self.steps = steps
+        self.warningNights = warningNights
     }
 }
 
@@ -195,6 +198,10 @@ public enum ExperimentEvaluator {
     struct Night: Equatable {
         var weekend: Bool
         var values: [ExperimentMeasure: Double]
+        /// The tags of the day before it, nil when nothing was tapped.
+        var tags: Set<TagKind>? = nil
+        /// Among the nights an early warning named.
+        var warned = false
 
         func reading(_ measure: ExperimentMeasure) -> DayTypeCheck.Reading? {
             values[measure].map { DayTypeCheck.Reading(value: $0, weekend: weekend) }
@@ -258,10 +265,13 @@ public enum ExperimentEvaluator {
         }.sorted { $0.key < $1.key }
         let bedtimes = mornings.compactMap(\.value.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
+        let warned = Set(byDay.flatMap { number, d in d.warningNights > 0 ? Array(number - d.warningNights + 1...number) : [] })
         var nights: [(day: Int, night: Night)] = []
         for (number, d) in mornings {
+            let day = IsoDay.iso(number - 1) ?? ""
             nights.append((number - 1, Night(weekend: StepPaceComparison.isWeekend(d.day),
-                                             values: values(d, feeling: checkIns.feeling(on: d.day), center: center))))
+                                             values: values(d, feeling: checkIns.feeling(on: d.day), center: center),
+                                             tags: log.hasEntry(day) ? Set(log.tags(on: day)) : nil, warned: warned.contains(number))))
         }
 
         let sorted: Sorted
@@ -301,7 +311,8 @@ public enum ExperimentEvaluator {
             summaryLine: headline?.sentence ?? sorted.missing
                 ?? "Needs at least \(minNightsPerGroup) nights \(sorted.all.name.phrase) and \(minNightsPerGroup) \(sorted.base.name.phrase) to compare.",
             detailNote: headline.map { answer in
-                [answer.basis, answer.steps.count > 2 ? leftOut(sorted.unsorted) : nil, caveat].compactMap { $0 }.joined(separator: " ")
+                [answer.basis, answer.steps.count > 2 ? leftOut(sorted.unsorted) : nil,
+                 ExperimentMix.sentence(experiment.habit, sorted, headline: answer) ?? caveat].compactMap { $0 }.joined(separator: " ")
             } ?? needed(experiment, sorted: sorted, complete: complete)
         )
     }

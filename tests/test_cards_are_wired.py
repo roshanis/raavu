@@ -6,6 +6,7 @@ from test_folded_cards import APP, CORE, _body, _code
 TRENDS = _code(APP / "TrendsScreen.swift")
 TODAY = _code(APP / "TodayView.swift")
 EXPERIMENTS = _code(APP / "ExperimentsCard.swift")
+CARDS = _code(APP / "DashboardCards.swift")
 
 
 def test_personal_experiments_are_on_trends_and_kept():
@@ -29,7 +30,7 @@ def test_personal_experiments_are_on_trends_and_kept():
     assert "if case .damaged = tagFile { lost.append(TagComparison.damagedNotice) }" in load
     assert "if case .damaged = checkInFile { lost.append(MorningCheckInFile.damagedNotice) }" in load
     assert "ForEach([contents.notice].compactMap { $0 } + lost, id: \\.self) { ChartCaption($0) }" in EXPERIMENTS
-    # Every result ends with this, word for word, also in the guide.
+    # A result ends with this when nothing else stands out (`ExperimentMix`), word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
     assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")
     assert caveat in (APP.parents[2] / "docs/SCORES.md").read_text()
@@ -62,6 +63,16 @@ def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
     for screen in ("trends-experiments", "trends-experiments-numbers"):
         assert f'"{screen}"' in TODAY, screen
         assert f" {screen} " in (APP.parents[2] / "tools/ios_screenshots.sh").read_text(), screen
+
+
+def test_a_short_run_can_be_extended_and_old_ones_fold_away():
+    row = _body(EXPERIMENTS, "private func experimentRow(")
+    assert "canExtend: outcome.confidence != .clear && log.canExtend(exp, today: today)" in row
+    assert "mutate { $0.extend(id: exp.id, today: today) }" in EXPERIMENTS
+    assert "ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in" in EXPERIMENTS
+    assert "past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)" in EXPERIMENTS
+    data = _code(APP / "DashboardData.swift")
+    assert "warningNights = d.drift?.nights ?? 0" in data and "warningNights: d.warningNights" in EXPERIMENTS
 
 
 def test_a_running_experiment_asks_on_the_daily_tags_card():

@@ -1,0 +1,76 @@
+import Foundation
+
+// ExperimentMix: what else was different on the nights with the habit, with the real counts (docs/SCORES.md "Personal
+// experiments"). Another tag, or a late bedtime, that goes along with the habit on most nights can't be told apart from
+// it, and the card says so in place of its fixed line about other factors.
+
+enum ExperimentMix {
+    /// Nights another tag, travel or an early warning needs before it is named.
+    static let minNights = 3
+    /// Minutes past the average bedtime of the nights without the habit.
+    static let lateBy = 60.0
+
+    /// The one line, nil when nothing stands out. Only one: another tag first, then a late bedtime, then nights that were
+    /// tagged Travel or had an early warning.
+    static func sentence(_ habit: ExperimentHabit, _ sorted: ExperimentEvaluator.Sorted, headline: ExperimentAnswer) -> String? {
+        let group = compared(habit, sorted, headline: headline)
+        return sameNights(habit, group, base: sorted.base)
+            ?? lateNights(habit, group, base: sorted.base, headline: headline)
+            ?? unusualNights(habit, sorted.base.nights + sorted.all.nights)
+    }
+
+    /// The nights the line is about: those with the habit, or the last step when the change begins there. Of the
+    /// person's own days it is always the last step, the bigger days or later bedtimes.
+    private static func compared(_ habit: ExperimentHabit, _ sorted: ExperimentEvaluator.Sorted,
+                                 headline: ExperimentAnswer) -> ExperimentEvaluator.Group {
+        guard headline.steps.count > 2, let top = sorted.steps.last, habit.tag == nil || headline.steps.last?.begins == true else {
+            return sorted.all
+        }
+        return top
+    }
+
+    /// Whether most of `with` have it, and at most half as large a part of `without`.
+    private static func goesAlong(_ n: Int, of with: Int, _ m: Int, of without: Int) -> Bool {
+        n >= minNights && 2 * n > with && without > 0 && 2 * m * with <= n * without
+    }
+
+    private static func sameNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group,
+                                   base: ExperimentEvaluator.Group) -> String? {
+        // Nights with nothing tapped say nothing about a tag; when most of the others are like that there is no line.
+        let known = base.nights.compactMap(\.tags)
+        guard 2 * known.count >= base.nights.count else { return nil }
+        // These make the steps of a day themselves.
+        let part: Set<TagKind> = habit == .steps ? [.workout, .morningWalk, .restDay] : []
+        var most: (tag: TagKind, nights: Int)?
+        for tag in TagKind.allCases where tag != habit.tag && !part.contains(tag) {
+            let n = group.nights.filter { $0.tags?.contains(tag) == true }.count
+            guard goesAlong(n, of: group.nights.count, known.filter { $0.contains(tag) }.count, of: known.count),
+                  n > most?.nights ?? 0 else { continue }
+            most = (tag, n)
+        }
+        return most.map { "\($0.tag.label) was also tagged on \($0.nights) of the \(group.nights.count) nights \(group.name.phrase), so the two can't be told apart." }
+    }
+
+    /// Not where bedtime is what the experiment is about, or what the card's sentence is about.
+    private static func lateNights(_ habit: ExperimentHabit, _ group: ExperimentEvaluator.Group, base: ExperimentEvaluator.Group,
+                                   headline: ExperimentAnswer) -> String? {
+        guard habit != .bedtime, headline.measure != .bedtime else { return nil }
+        let with = group.nights.compactMap { $0.values[.bedtime] }, without = base.nights.compactMap { $0.values[.bedtime] }
+        guard !without.isEmpty else { return nil }
+        let late = WeekReview.mean(without) + lateBy
+        let n = with.filter { $0 >= late }.count
+        guard goesAlong(n, of: with.count, without.filter { $0 >= late }.count, of: without.count) else { return nil }
+        return "On \(n) of the \(with.count) nights \(group.name.phrase) you also went to bed an hour or more later than usual, so the two can't be told apart."
+    }
+
+    private static func unusualNights(_ habit: ExperimentHabit, _ nights: [ExperimentEvaluator.Night]) -> String? {
+        let travel = habit == .tag(.travel) ? 0 : nights.filter { $0.tags?.contains(.travel) == true }.count
+        let warned = nights.filter(\.warned).count, harder = "your body seemed to be working harder than usual"
+        switch (travel >= minNights, warned >= minNights) {
+        case (true, true): return "\(travel) of these nights were tagged Travel, and on \(warned) \(harder). Both can change them too."
+        case (true, false): return "\(travel) of these nights were tagged Travel, which can change them too."
+        case (false, true): return "On \(warned) of these nights \(harder), which can change them too."
+        case (false, false): return nil
+        }
+    }
+}

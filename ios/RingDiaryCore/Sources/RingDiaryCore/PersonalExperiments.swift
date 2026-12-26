@@ -90,6 +90,15 @@ public struct PersonalExperiment: Equatable, Identifiable, Sendable {
         endedDay == nil && habit.tag != nil && IsoDay.days(today).map { span?.contains($0) == true } == true
     }
 
+    /// How long a finished experiment stays among the others, in days after its last one.
+    static let shownDays = 7
+
+    /// Whether it ended so long ago that the card folds it away.
+    public func isPast(today: String) -> Bool {
+        guard let last = span?.upperBound, let now = IsoDay.days(today) else { return false }
+        return now > last + Self.shownDays
+    }
+
     /// Whether its last night is over: read, or its morning is past.
     public func isOver(today: String, lastNightIn: Bool) -> Bool {
         guard let last = span?.upperBound, let now = IsoDay.days(today) else { return endedDay != nil }
@@ -140,6 +149,23 @@ public struct ExperimentLog: Equatable, Sendable {
         if experiments[i].endedDay == nil {
             experiments[i].endedDay = day
         }
+    }
+
+    /// Whether a shorter experiment on a tag can go on to `defaultDays`: from its last day on, while its longer end is
+    /// still to come. Not one that was finished by hand, or that another one on the same tag has followed.
+    public func canExtend(_ experiment: PersonalExperiment, today: String) -> Bool {
+        guard let now = IsoDay.days(today), let span = experiment.span, experiment.habit.tag != nil,
+              experiment.endedDay == nil, experiment.targetDays < PersonalExperiment.defaultDays else { return false }
+        let end = span.lowerBound + PersonalExperiment.defaultDays - 1
+        return (span.upperBound...end).contains(now) && !experiments.contains {
+            $0.id != experiment.id && $0.habit == experiment.habit && $0.span?.overlaps(span.upperBound + 1...end) == true
+        }
+    }
+
+    /// Lets it run for `defaultDays` from its first day. The days since its last one count too, where they were tagged.
+    public mutating func extend(id: String, today: String) {
+        guard let i = experiments.firstIndex(where: { $0.id == id }), canExtend(experiments[i], today: today) else { return }
+        experiments[i].targetDays = PersonalExperiment.defaultDays
     }
 
     /// Removes an experiment from the list.

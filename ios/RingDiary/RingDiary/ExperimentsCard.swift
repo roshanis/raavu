@@ -18,7 +18,7 @@ extension ExperimentDay {
     /// `wholeSteps`: whether the ring has sent all of the day's steps (`RingHistory.wholeStepDays`).
     init(_ d: TrendDay, wholeSteps: Bool) {
         self.init(day: d.iso, inBedMinutes: d.nightMinutes, asleepMinutes: d.asleepMinutes, bedtimeMinute: d.bedtimeMinute,
-                  restingHR: d.restingHR, hrv: d.hrv, steps: wholeSteps ? d.steps : nil)
+                  restingHR: d.restingHR, hrv: d.hrv, steps: wholeSteps ? d.steps : nil, warningNights: d.warningNights)
     }
 }
 
@@ -49,6 +49,7 @@ struct PersonalExperimentsCard: View {
     @State private var attempt = 0
     @State private var saveFailed = false
     @State private var showPicker = false
+    @State private var showPast = false
     @State private var chosenDays = PersonalExperiment.defaultDays
     @State private var openNumbers: Set<String> = []
     /// The experiment whose Remove was tapped, waiting for the confirmation.
@@ -81,12 +82,13 @@ struct PersonalExperimentsCard: View {
                     if log.experiments.isEmpty {
                         ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
                     }
-                    ForEach(log.experiments) { exp in
-                        experimentRow(exp, days: nights)
+                    ForEach(log.experiments.filter { !$0.isPast(today: today) }) { exp in
+                        experimentRow(exp, log, days: nights)
                     }
                     if saveFailed {
                         ChartCaption(ExperimentEvaluator.saveFailedNotice)
                     }
+                    past(log.experiments.filter { $0.isPast(today: today) }, log, days: nights)
                     picker(log)
                 }
             } else if contents == .unreadable {
@@ -117,7 +119,23 @@ struct PersonalExperimentsCard: View {
 
     // MARK: one experiment
 
-    @ViewBuilder private func experimentRow(_ exp: PersonalExperiment, days: [ExperimentDay]) -> some View {
+    /// The ones that ended over a week ago, folded away with their answers.
+    @ViewBuilder private func past(_ ended: [PersonalExperiment], _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
+        if !ended.isEmpty {
+            DisclosureGroup(isExpanded: $showPast) {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    ForEach(ended) { experimentRow($0, log, days: days) }
+                }
+                .padding(.top, Space.s)
+            } label: {
+                Text("Past experiments (\(ended.count))")
+                    .font(DashFont.body)
+                    .foregroundStyle(Ink.primary)
+            }
+        }
+    }
+
+    @ViewBuilder private func experimentRow(_ exp: PersonalExperiment, _ log: ExperimentLog, days: [ExperimentDay]) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
             if sample || ExperimentLog.isRead(exp, today: index.today, read: olderRead) {
                 let outcome = ExperimentEvaluator.evaluate(exp, log: tagLog, checkIns: checkIns, days: days, today: today,
@@ -128,7 +146,8 @@ struct PersonalExperimentsCard: View {
                 if let answer = outcome.headline { ExperimentAnswerRows(answer: answer) }
                 caption(outcome.detailNote)
                 if let answer = outcome.headline { numbers(exp, answer, outcome.others) }
-                actions(exp, canFinish: exp.isRunning(today: today))
+                actions(exp, canFinish: exp.isRunning(today: today),
+                        canExtend: outcome.confidence != .clear && log.canExtend(exp, today: today))
             } else {
                 heading(exp, sure: "")
                 caption(olderFailed ? "Its nights could not be read just now."
@@ -187,8 +206,12 @@ struct PersonalExperimentsCard: View {
         .tint(Ink.secondary)
     }
 
-    private func actions(_ exp: PersonalExperiment, canFinish: Bool) -> some View {
+    private func actions(_ exp: PersonalExperiment, canFinish: Bool, canExtend: Bool = false) -> some View {
         HStack(spacing: Space.m) {
+            if canExtend {
+                Button("Extend to \(PersonalExperiment.defaultDays) days") { mutate { $0.extend(id: exp.id, today: today) } }
+                    .font(DashFont.caption.weight(.semibold))
+            }
             if canFinish {
                 Button("Finish") { mutate { $0.finish(id: exp.id, on: today) } }
                     .font(DashFont.caption.weight(.semibold))

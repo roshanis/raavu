@@ -273,6 +273,8 @@ struct TrendDay: Identifiable, Sendable, Equatable {
     let bedtimeMinute: Int?
     let wakeMinute: Int?
     let asleepMinutes: Int?
+    /// Nights in a row up to this one that the early warning names (`BodyDrift.nights`), 0 without one. For Personal experiments.
+    let warningNights: Int
     /// The 14-day range (mean ± 1 SD of the 14 days before), once there is a 14-day average.
     let restingBand: ClosedRange<Double>?
     let hrvBand: ClosedRange<Double>?
@@ -301,6 +303,7 @@ struct TrendDay: Identifiable, Sendable, Equatable {
         let stageMap = Dictionary(d.stageTotals.map { ($0.stage, $0.minutes) }, uniquingKeysWith: { _, last in last })
         let asleepTotal = (stageMap["light"] ?? 0) + (stageMap["deep"] ?? 0) + (stageMap["rem"] ?? 0)
         asleepMinutes = asleepTotal > 0 ? asleepTotal : nil
+        warningNights = d.drift?.nights ?? 0
         restingBand = TrendDay.band(d.baseline.restingHR)
         hrvBand = TrendDay.band(d.baseline.hrvNight)
         tempBand = TrendDay.band(d.baseline.tempNight)
