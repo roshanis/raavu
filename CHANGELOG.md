@@ -25,6 +25,8 @@ The twelfth tagged release: Experiments and habits, with a line of its own near 
 - **Nothing expires.** The 14 or 28 days are a plan: an experiment counts on after them until you finish it, and its answer is worked out again from all of its nights. "Keep going" takes a finished one up again within a week. Older ones fold away under "Past experiments" and keep their answers.
 - **Your backups hold your tags, morning check-ins and experiments too**, inside the same locked file. Restoring one adds what this phone doesn't have and changes nothing that is there. Copies from before 0.7.1 don't have them, so tap Back up now once after the update.
 
+- **A check-in remembers whether you had seen your score** (first part of [#150](https://github.com/roshanis/raavu/issues/150)). It is "before" only when the numbers were covered and nothing of Raavu's on the iPhone can have shown them that day, a widget included. Earlier answers are "not known". It is kept with your check-ins and in your backups, for later; nothing on screen or in a score uses it.
+
 ### Changed
 
 - Experiments run 28 days unless you pick 14, because three steps need more nights than two.

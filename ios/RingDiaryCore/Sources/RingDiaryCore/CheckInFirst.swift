@@ -10,6 +10,8 @@ public enum CheckInFirst {
     public static let enabledKey = "display.checkin-first"
     /// The day (YYYY-MM-DD) whose check-in was skipped; any other day asks again.
     public static let skippedDayKey = "display.checkin-skipped-day"
+    /// The last day (YYYY-MM-DD) that a page which can show its scores was open; nothing before 0.7.1 (`order`).
+    public static let openDayKey = "checkin.scores-open-day"
 
     /// What is known about today's answer.
     public enum Answer: Equatable, Sendable {
@@ -45,6 +47,18 @@ public enum CheckInFirst {
     /// ("Change", then the chosen face again). The numbers were already seen, so they stay shown.
     public static func clearedAfterAnswer(was: Answer, now: Answer) -> Bool {
         was == .answered && now == .notYet
+    }
+
+    /// Whether an answer for `day` comes before or after Raavu showed that morning's score. Nil when that can't be told.
+    /// - Parameters:
+    ///   - covered: the numbers are covered while the person answers.
+    ///   - scoreShown: the page that asks also shows the day's Readiness.
+    ///   - openDay: what `openDayKey` holds, "" when nothing was noted yet.
+    ///   - widget: a Raavu widget on this iPhone may show the score, or iOS didn't say.
+    public static func order(day: String, covered: Bool, scoreShown: Bool, openDay: String, widget: Bool) -> CheckInOrder? {
+        guard covered else { return scoreShown ? .after : nil }
+        // Later than `day` when the clock went back, as after a flight west.
+        return openDay.isEmpty || openDay >= day || widget ? nil : .before
     }
 
     public static let prompt = "How do you feel this morning?"

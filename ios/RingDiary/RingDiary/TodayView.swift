@@ -17,6 +17,13 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
+    @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// Trends and the Ring tab aren't covered for the check-in: a check-in after them is not before the score.
+    private func noteOtherTab() {
+        if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = day }
+    }
 
     /// Re-tapping the Today tab while already on Today jumps back to the current date.
     private var tabSelection: Binding<AppTab> {
@@ -65,6 +72,9 @@ struct MainTabs: View {
             tab = requested
             ring.requestedTab = nil
         }
+        // Coming from another tab counts as well: it may have been open since the day before.
+        .onChange(of: tab) { _, _ in noteOtherTab() }
+        .onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }
         // A tap on the home screen widget: Today, on the day the tile showed. Opening the app this way runs
         // exactly what opening it from its icon runs; no sync rule changes.
         .onOpenURL { url in
@@ -117,6 +127,7 @@ struct TodayView: View {
     /// check-in card last reported it.
     @AppStorage(CheckInFirst.enabledKey) private var checkInFirst = false
     @AppStorage(CheckInFirst.skippedDayKey) private var checkInSkippedDay = ""
+    @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @State private var checkInAnswer = CheckInFirst.Answer.unknown
     /// The dream diary (DreamDiary): its switches and the morning "I don't remember" was tapped for.
     @AppStorage(DreamDiary.enabledKey) private var dreamDiary = false
@@ -203,6 +214,25 @@ struct TodayView: View {
                            skippedDay: checkInSkippedDay, day: day)
     }
 
+    /// The day whose scores this page has open, for `CheckInFirst.order`: nil while they are covered or not read yet.
+    /// Another day's page and Ask Raavu count too.
+    private var openDay: String? {
+        let clockDay = DashboardDates.wallDay(Date())
+        switch TodaySource.shown(source, problem: ring.syncProblem) {
+        case .none:
+            return nil
+        case .mac:
+            return clockDay
+        case .ring:
+            guard let index = dash.index else {
+                guard let clockDay, ring.phoneSummary != nil else { return nil }
+                return checkInWaits(day: clockDay, isToday: true) ? nil : clockDay
+            }
+            let onToday = (dash.selected ?? index.today) == index.today && !asking
+            return onToday && checkInWaits(day: index.today, isToday: true) ? nil : index.today
+        }
+    }
+
     private var sectionSpacing: CGFloat { compactDashboard ? Space.m : Space.xl }
 
     var source: TodaySource { ring.source(macSummary: model.summary) }
@@ -261,6 +291,9 @@ struct TodayView: View {
                     await PullToSync.run(summary: model, dash: dash, ring: ring)
                 }
                 .task { await demoScroll(proxy) }
+            }
+            .onChange(of: openDay, initial: true) { _, day in
+                if let day, !ring.isDemo { scoresOpenDay = day }
             }
             .environment(\.colorScheme, shown.nightPage ? .dark : colorScheme)
             .toolbarColorScheme(shown.nightPage ? .dark : nil, for: .navigationBar, .tabBar)
@@ -613,6 +646,7 @@ struct TodayView: View {
                     // Near the top, folded to one line once answered (docs/SCORES.md "Morning check-in").
                     MorningCheckInCard(day: page.iso, trends: dash.index?.trends ?? [],
                                        saves: live && !ring.isDemo, readsFile: !ring.isDemo,
+                                       scoreShown: page.readiness.score != nil,
                                        onAnswer: { noteCheckIn($0, day: page.iso) })
                         .id("checkin")
                 }
@@ -1413,6 +1447,8 @@ private struct MorningCheckInCard: View {
     let readsFile: Bool
     /// Today's numbers are covered until this card is answered or skipped (CheckInFirst).
     var waiting = false
+    /// The page shows the day's Readiness.
+    var scoreShown = false
     /// Tells Today what is known about the day's answer, after each read and each pick.
     var onAnswer: (CheckInFirst.Answer) -> Void = { _ in }
     var onSkip: () -> Void = {}
@@ -1422,6 +1458,10 @@ private struct MorningCheckInCard: View {
     @State private var saveFailed = false
     /// Open again after an answer, to change it.
     @State private var changing = false
+    /// For `CheckInFirst.order`. Until iOS has said that there is no widget, there may be one.
+    @State private var widget = true
+    @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// The four answers side by side; at the accessibility text sizes one under the other, where a word would not fit
@@ -1505,6 +1545,7 @@ private struct MorningCheckInCard: View {
             }
         }
         .onAppear { load() }
+        .task(id: scenePhase) { if waiting { widget = await PlacedWidget.exists() } }
         // A new day (midnight with the app open) reads again, so Today learns that day's answer; and so does a restored
         // backup that added answers.
         .onChange(of: day) { _, _ in load() }
@@ -1528,7 +1569,8 @@ private struct MorningCheckInCard: View {
             saveFailed = true
             return
         }
-        log.select(feeling, on: day)
+        log.select(feeling, on: day, order: CheckInFirst.order(day: day, covered: waiting, scoreShown: scoreShown,
+                                                               openDay: scoresOpenDay, widget: widget))
         changing = false
         guard saves else {
             contents = .log(log)

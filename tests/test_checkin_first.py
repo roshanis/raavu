@@ -17,7 +17,7 @@ def test_off_unless_turned_on_and_the_rule_is_the_core_one():
     # One decision for the dashboard and for the phone summary shown before it: the Core rule, with the
     # answer counted only for the day it was reported for. (The fourth call is the moment tint, which is
     # left out while the page waits.)
-    assert TODAY.count("CheckInFirst.waits(") == 1 and TODAY.count("checkInWaits(day:") == 5  # the 5th: Ask Raavu's button (askOffered)
+    assert TODAY.count("CheckInFirst.waits(") == 1 and TODAY.count("checkInWaits(day:") == 7  # Ask Raavu's button (askOffered), and twice openDay
     assert TODAY.count("CheckInFirst.answer(for: day, reportedDay: checkInAnswerDay, reported: checkInAnswer)") == 2
     assert "Text(CheckInFirst.switchTitle" not in ring and "CheckInFirst.switchNote" in ring
     core = _code(CORE / "CheckInFirst.swift")
@@ -54,6 +54,28 @@ def test_skip_is_always_offered_while_waiting_and_counts_for_the_day():
     # Today learns the answer after each read and each pick, and an unreadable file reports as such.
     assert card.count("report()") >= 4
     assert "return onAnswer(.unreadable)" in card
+
+
+def test_whether_the_score_was_seen_first_goes_by_all_that_can_show_it():
+    """`CheckInFirst.order` decides; the screens only say what was open."""
+    card = _body(TODAY, "struct MorningCheckInCard")
+    pick = card[card.index("private func pick("):]
+    assert ("log.select(feeling, on: day, order: CheckInFirst.order(day: day, covered: waiting, scoreShown: scoreShown,\n"
+            "                                                               openDay: scoresOpenDay, widget: widget))") in pick
+    assert TODAY.count("scoreShown: page.readiness.score != nil") == 1
+    # There may be a widget until iOS has said that there is none.
+    assert "@State private var widget = true" in card
+    assert ".task(id: scenePhase) { if waiting { widget = await PlacedWidget.exists() } }" in card
+    placed = _body(_code(APP / "WidgetPublisher.swift"), "func exists()")
+    assert "getCurrentConfigurations" in placed and "(try? found.get())?.isEmpty != true" in placed
+    # Today's page with its numbers open, another day's page, and Ask Raavu.
+    today = _body(TODAY, "struct TodayView")
+    assert ".onChange(of: openDay, initial: true) { _, day in\n                if let day, !ring.isDemo { scoresOpenDay = day }" in today
+    assert "(dash.selected ?? index.today) == index.today && !asking" in today
+    # Every other tab, also when it was open since the day before.
+    tabs = _body(TODAY, "struct MainTabs")
+    assert ".onChange(of: tab) { _, _ in noteOtherTab() }" in tabs
+    assert ".onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }" in tabs
 
 
 def test_the_phone_summary_shown_before_the_dashboard_waits_too_and_honours_privacy_mode():

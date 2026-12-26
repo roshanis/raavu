@@ -45,28 +45,43 @@ public enum MorningFeeling: String, CaseIterable, Codable, Equatable, Identifiab
     static func band(readiness: Int) -> Int { readiness < 70 ? 0 : readiness < 85 ? 1 : 2 }
 }
 
+/// Whether an answer came before or after Raavu showed that morning's score (`CheckInFirst.order`).
+public enum CheckInOrder: String, Sendable {
+    case before, after
+}
+
 public struct MorningCheckInLog: Equatable, Sendable {
     public private(set) var days: [String: MorningFeeling]
+    /// Only for days with an answer. A day that isn't here is not known: every answer from before 0.7.1, for one.
+    public private(set) var order: [String: CheckInOrder]
 
-    public init(days: [String: MorningFeeling] = [:]) {
-        self.days = days.filter { IsoDay.days($0.key) != nil }
+    public init(days: [String: MorningFeeling] = [:], order: [String: CheckInOrder] = [:]) {
+        let days = days.filter { IsoDay.days($0.key) != nil }
+        self.days = days
+        self.order = order.filter { days[$0.key] != nil }
     }
 
     public func feeling(on day: String) -> MorningFeeling? {
         days[day]
     }
 
-    public mutating func select(_ feeling: MorningFeeling, on day: String) {
+    /// `order` is this tap's own: a changed answer never keeps that of the one before it.
+    public mutating func select(_ feeling: MorningFeeling, on day: String, order: CheckInOrder? = nil) {
         guard IsoDay.days(day) != nil else { return }
         if days[day] == feeling {
             days[day] = nil // tapping the active pill clears it
+            self.order[day] = nil
         } else {
             days[day] = feeling
+            self.order[day] = order
         }
     }
 
-    /// Adds the answers of `other` for days without one here, and changes no answer that is here.
-    public mutating func add(_ other: MorningCheckInLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
+    /// Adds the answers of `other` for days without one here, each with its order, and changes no answer that is here.
+    public mutating func add(_ other: MorningCheckInLog) -> AddedEntries {
+        for (day, order) in other.order where days[day] == nil { self.order[day] = order }
+        return SavedEntries.merge(&days, other.days)
+    }
 }
 
 public enum MorningCheckInFile {
@@ -83,6 +98,8 @@ public enum MorningCheckInFile {
         let kind: String
         let schema: Int
         let days: [String: String]
+        /// Left out when no day has one. 0.7.0 reads the answers without it, and saves them without it.
+        let order: [String: String]?
     }
 
     public enum Contents: Equatable, Sendable {
@@ -137,12 +154,14 @@ public enum MorningCheckInFile {
         for (day, value) in raw where IsoDay.days(day) != nil {
             out[day] = (value as? String).flatMap(MorningFeeling.init(rawValue:))
         }
-        return (MorningCheckInLog(days: out), raw.count - out.count)
+        // An order that can't be read is not known. The answer is there, so nothing counts as skipped.
+        let order = (object["order"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? String).flatMap(CheckInOrder.init(rawValue:)) }
+        return (MorningCheckInLog(days: out, order: order), raw.count - out.count)
     }
 
     public static func encode(_ log: MorningCheckInLog) -> Data {
         let raw = Dictionary(uniqueKeysWithValues: log.days.map { ($0.key, $0.value.rawValue) })
-        let env = Envelope(kind: kind, schema: schema, days: raw)
+        let env = Envelope(kind: kind, schema: schema, days: raw, order: log.order.isEmpty ? nil : log.order.mapValues(\.rawValue))
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         return (try? enc.encode(env)) ?? Data()

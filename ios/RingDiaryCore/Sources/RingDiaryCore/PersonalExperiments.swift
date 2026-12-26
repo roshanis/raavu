@@ -342,7 +342,6 @@ public enum ExperimentFile {
     public static let kind = "ring-diary-experiments"
     /// The newest this build reads.
     public static let schema = 2
-    public static let maxDamagedCopies = 99
     /// Tags that 0.7.0 doesn't know.
     static let newTags: Set<TagKind> = [.morningSunlight, .eveningWalk, .readingBeforeBed, .eveningMeditation]
 
