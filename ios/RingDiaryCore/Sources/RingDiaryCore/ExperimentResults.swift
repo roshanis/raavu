@@ -130,7 +130,8 @@ public struct ExperimentAnswer: Equatable, Sendable {
     /// The first is what the others are compared with.
     public let steps: [ExperimentStep]
     public let sentence: String
-    /// What a named difference rests on, when nights of one kind of day are on one side alone.
+    /// What the weekday check adds to a step's difference: the nights it rests on, when nights of one kind of day are on
+    /// one side alone, or, of three steps, why a step has no clear change. It names its step.
     public let basis: String?
 }
 
@@ -183,6 +184,8 @@ public enum ExperimentEvaluator {
     public static let chanceNote = "The more readings you look at, the more likely it is that one of them differs by chance."
     public static let damagedNotice = "Your earlier experiments could not be read by this version of the app. "
         + "They are kept on this iPhone, and new experiments start a new list."
+    public static let someDamagedNotice = "Some of your experiments could not be read by this version of the app. "
+        + "They are kept on this iPhone."
     public static let unreadableNotice = "Your experiments could not be read just now."
     public static let saveFailedNotice = "That change could not be saved. Try again."
 
@@ -237,6 +240,8 @@ public enum ExperimentEvaluator {
         let mornings = byDay.filter { number, d in
             number > span.lowerBound && number <= lastMorning
                 && d.inBedMinutes.map(TagComparison.nightMinutes.contains) == true
+                // Only a night whose day counts, so that no other one moves the average bedtime.
+                && (experiment.habit.tag == nil || IsoDay.iso(number - 1).map(log.hasEntry) == true)
         }
         let bedtimes = mornings.values.compactMap(\.bedtimeMinute).filter { (0..<1440).contains($0) }
         let center = AskRaavu.meanClock(bedtimes)
@@ -249,10 +254,9 @@ public enum ExperimentEvaluator {
         let sorted: Sorted
         switch experiment.habit {
         case .tag(let tag):
-            let tapped = nights.filter { IsoDay.iso($0.day).map(log.hasEntry) == true }
             let with = Set(log.days(with: tag).compactMap(IsoDay.days))
-            sorted = sort(tag, with: tapped.filter { with.contains($0.day) }.map(\.night),
-                          without: tapped.filter { !with.contains($0.day) }.map(\.night))
+            sorted = sort(tag, with: nights.filter { with.contains($0.day) }.map(\.night),
+                          without: nights.filter { !with.contains($0.day) }.map(\.night))
         case .steps:
             sorted = sortBySteps(nights.compactMap { n in
                 byDay[n.day]?.steps.flatMap { $0 > 0 ? ($0, n.night) : nil }
@@ -260,7 +264,7 @@ public enum ExperimentEvaluator {
         case .bedtime:
             sorted = sortByBedtime(nights.compactMap { n in
                 n.night.values[.bedtime].map { (WeekReview.wholeNumber($0) + (center ?? 0), n.night) }
-            })
+            }, allOver: center == nil && bedtimes.count >= minNightsToSort)
         }
 
         let answers = sorted.missing != nil ? [] : ExperimentMeasure.order(for: experiment.habit).compactMap {
@@ -324,7 +328,8 @@ public enum ExperimentEvaluator {
     }
 
     /// The person's own nights in thirds by bedtime, earliest first. A bedtime after midnight is over 1440 here.
-    static func sortByBedtime(_ nights: [(value: Int, night: Night)]) -> Sorted {
+    /// `allOver`: they are spread over the whole day, so there is no earlier or later.
+    static func sortByBedtime(_ nights: [(value: Int, night: Night)], allOver: Bool = false) -> Sorted {
         var out = sortByOwn(nights, apart: bedtimeApart, cut: 5, tooFew: "nights with a bedtime",
                             cutText: { ClockText.minute(($0 % 1440 + 1440) % 1440) }) { low, high in
             (base: .init(row: "Earlier", detail: "up to \(low)", phrase: "with earlier ones"),
@@ -334,7 +339,8 @@ public enum ExperimentEvaluator {
              alike: "Most of your bedtimes were too much alike to compare earlier with later ones.")
         }
         out.more = "The later, the bigger the change."
-        out.side = "with it"
+        out.side = "with them"
+        if allOver { out.missing = "Your bedtimes are too far apart to compare earlier with later ones." }
         return out
     }
 
@@ -351,14 +357,20 @@ public enum ExperimentEvaluator {
                           missing: "Needs at least \(minNightsToSort) \(tooFew) in the 28 days. There are \(ordered.count).")
         }
         func down(_ x: Int) -> Int { Int((Double(x) / Double(cut)).rounded(.down)) * cut }
-        let low = -down(-ordered[third - 1]), high = down(ordered[ordered.count - third])
+        var low = -down(-ordered[third - 1]), high = down(ordered[ordered.count - third])
+        // Rounded, two cuts close together can pass each other.
+        if low >= high { (low, high) = (ordered[third - 1], ordered[ordered.count - third]) }
         let n = names(cutText(low), cutText(high))
         func part(_ keep: (Int) -> Bool) -> [Night] { nights.filter { keep($0.value) }.map(\.night) }
         let base = nights.filter { $0.value <= low }, top = nights.filter { $0.value >= high }
-        func mean(_ side: [(value: Int, night: Night)]) -> Double { WeekReview.mean(side.map { Double($0.value) }) }
+        // The middle one of each, so that a single day far from the others doesn't set them apart.
+        func middle(_ side: [(value: Int, night: Night)]) -> Double {
+            let v = side.map(\.value).sorted()
+            return Double(v[(v.count - 1) / 2] + v[v.count / 2]) / 2
+        }
         var out = Sorted(base: Group(name: n.base, nights: base.map(\.night)),
                          all: Group(name: n.all, nights: part { $0 > low }))
-        guard low < high, mean(top) - mean(base) >= Double(apart) else {
+        guard low < high, middle(top) - middle(base) >= Double(apart) else {
             out.missing = n.alike
             return out
         }
@@ -397,11 +409,13 @@ public enum ExperimentEvaluator {
                                         value: shown(measure, f.readings, center: center),
                                         note: ExperimentWording.note(measure, f.change), change: f.change, dots: dots(f.readings)))
         }
+        // The last step against the one before it: what is said about the two of them rests on their own nights.
+        let rise = found.count == 2 ? compare(measure, found[1].readings, with: found[0].readings, side: sorted.side) : nil
         let story = ExperimentWording.story(measure, base: sorted.base.name, steps: Array(zip(names, found.map(\.change))),
-                                            values: steps.map(\.value), more: sorted.more)
+                                            rise: rise, values: steps.map(\.value), more: sorted.more)
         if let begins = story.begins { steps[begins + 1].begins = true }
         return ExperimentAnswer(measure: measure, steps: steps, sentence: story.sentence,
-                                basis: found.compactMap { $0.change.dayType?.basis }.last)
+                                basis: ExperimentWording.basis(zip(names, found).map { ($0, $1.change) }, begins: story.begins))
     }
 
     /// One step against the first. The averages are compared as they are and rounded only to be shown. The allowance for
@@ -414,11 +428,11 @@ public enum ExperimentEvaluator {
         let limit = max(measure.floor, WeekReview.wholeNumber(noise.rounded(.up)))
         // Of the averages as shown, so that the numbers on the card add up.
         let difference = WeekReview.wholeNumber(a.rounded()) - WeekReview.wholeNumber(b.rounded())
-        let gap = abs(a - b)
+        let gap = abs(a - b) + DayTypeCheck.hair
         var out = ExperimentChange(difference: difference, limit: limit,
                                    direction: gap < Double(measure.floor) ? .aboutTheSame : gap < Double(limit) ? .notClear
                                        : a > b ? .higher : .lower)
-        var check = DayTypeCheck.of(difference: difference, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor)
+        var check = DayTypeCheck.of(difference: a - b, tagged: step, other: base, floor: measure.floor, noiseFactor: noiseFactor, rounds: false)
         check.side = side
         out.likePairs = check.pairs
         // A small difference is said too when like days clearly turn it round.
@@ -477,7 +491,10 @@ public enum ExperimentEvaluator {
         guard experiment.habit.tag != nil else {
             return "This looks back over what the ring recorded, so there is nothing to tag."
         }
-        if complete { return "There were too few nights with a tag for an answer." }
+        if complete {
+            let few = [sorted.all, sorted.base].filter { $0.nights.count < minNightsPerGroup }.map(\.name.phrase)
+            return "There were too few nights \(few.joined(separator: " and ")) for an answer."
+        }
         let with = max(0, minNightsPerGroup - sorted.all.nights.count)
         let without = max(0, minNightsPerGroup - sorted.base.nights.count)
         let parts = [with > 0 ? "\(with) more with it" : nil, without > 0 ? "\(without) more without" : nil].compactMap { $0 }
@@ -571,10 +588,25 @@ enum ExperimentWording {
 
     private static func start(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
-    /// The one sentence of an answer, and the step where the change begins (0 is the first after the base), nil when
-    /// nothing is named or the steps don't line up.
+    /// What the weekday check adds, with its step when there are two of them; the sentence of a single one has its note.
+    static func basis(_ steps: [(name: ExperimentStepName, change: ExperimentChange)], begins: Int?) -> String? {
+        guard steps.count > 1 else { return steps.first?.change.dayType?.basis }
+        // Where the steps don't line up nothing is claimed, so nothing holds.
+        let zigzag = steps[0].change.named && begins == nil
+        func small(_ text: String) -> String { text.prefix(1).lowercased() + text.dropFirst() }
+        let lines = steps.compactMap { step -> String? in
+            guard let check = step.change.dayType else { return nil }
+            return check.note.map { "\(start(step.name.phrase)): \(small($0))" }
+                ?? (zigzag ? nil : check.basis).map { "\(start(step.name.phrase)), \(small($0))" }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+
+    /// The headline's words, one or two sentences, and the step where the change begins (0 is the first after the base),
+    /// nil when nothing is named, the steps don't line up, or the nights don't show at which step it begins. `rise` is the
+    /// second step against the first.
     static func story(_ measure: ExperimentMeasure, base: ExperimentStepName, steps: [(name: ExperimentStepName, change: ExperimentChange)],
-                      values: [String], more: String) -> (sentence: String, begins: Int?) {
+                      rise: ExperimentChange?, values: [String], more: String) -> (sentence: String, begins: Int?) {
         guard let last = steps.last else { return ("", nil) }
         guard steps.count == 2 else { return two(measure, base: base, step: last, values: values) }
         let (a, b) = (steps[0], last)
@@ -592,24 +624,30 @@ enum ExperimentWording {
                         + "\(start(b.name.phrase)), \(does(measure, b.change.difference, again: true)).", 1)
             }
             return ("\(start(a.name.phrase)), \(unclear). \(start(b.name.phrase)), "
-                    + "\(does(measure, b.change.difference, again: measure == .restingHR || measure == .hrv)) than \(base.phrase).", 1)
+                    + "\(does(measure, b.change.difference, again: measure == .restingHR || measure == .hrv)) than \(base.phrase).",
+                    rise?.direction == b.change.direction ? 1 : nil)
         }
         let first = "\(start(a.name.phrase)), \(does(measure, a.change.difference)) than \(base.phrase)"
         guard b.change.named else {
-            return ("\(first), but \(b.name.phrase) there is no clear change. \(zigzag)", nil)
+            let same = b.change.direction == .aboutTheSame
+            return ("\(first), but \(b.name.phrase) \(same ? "about the same" : "there is no clear change"). \(zigzag)", nil)
         }
         if a.change.direction != b.change.direction {
             return ("\(first), but \(b.name.phrase) \(amount(measure, b.change.difference)). \(zigzag)", nil)
         }
-        let further = abs(b.change.difference) - abs(a.change.difference)
-        if further <= -measure.floor {
+        let much = amount(measure, b.change.difference)
+        switch rise?.direction {
+        case b.change.direction:
+            return ("\(first), and \(b.name.phrase) \(measure == .felt ? "even " : "")\(much). \(more)", 0)
+        case .higher, .lower:
             return ("\(first), but \(b.name.phrase) the difference is smaller. \(zigzag)", nil)
+        case .aboutTheSame:
+            return ("\(first). \(start(b.name.phrase)), the change is about as big.", 0)
+        case .notClear, nil:
+            // Both differ from the first step. Whether the last one does more isn't clear, so nothing is said about it.
+            if measure == .felt { return ("\(start(a.name.phrase)) and \(b.name.phrase), \(does(measure, b.change.difference)) than \(base.phrase).", 0) }
+            return ("\(first), and \(b.name.phrase) \(much).", 0)
         }
-        if further >= measure.floor {
-            let much = (measure == .felt ? "even " : "") + amount(measure, b.change.difference)
-            return ("\(first), and \(b.name.phrase) \(much). \(more)", 0)
-        }
-        return ("\(first). \(start(b.name.phrase)), the change is about as big.", 0)
     }
 
     private static func two(_ measure: ExperimentMeasure, base: ExperimentStepName, step: (name: ExperimentStepName, change: ExperimentChange),

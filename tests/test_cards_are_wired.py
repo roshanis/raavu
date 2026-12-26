@@ -12,12 +12,19 @@ def test_personal_experiments_are_on_trends_and_kept():
     assert "PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index," in TRENDS
     store = _body(EXPERIMENTS, "enum ExperimentStore")
     assert "RingFolder.file(ExperimentFile.name)" in store and "ExperimentFile.read(" in store
-    assert "contents = ExperimentStore.read()" in EXPERIMENTS
+    # Under the privacy cover with the rest of the page, and also when the last 7 or 30 days have no reading.
+    page = _body(TRENDS, "func content(_ index: DashboardIndex)")
+    before, after = page.split("PersonalExperimentsCard(")
+    assert before.count("{") == before.count("}") + 1, "inside no condition"
+    assert "if noTrends {" in before and "if !noTrends {" in after
     # Never in sample mode, whose experiments are made up.
     assert re.search(r"if !sample \{ try ExperimentFile\.save\(\w+, to: try ExperimentStore\.url\(\), was: was\) \}", EXPERIMENTS)
     assert EXPERIMENTS.count("ExperimentFile.save(") == 1
     load = _body(EXPERIMENTS, "private func load()")
     assert load.index("guard !sample else {") < load.index("ExperimentStore.read()")
+    # Tags or check-ins that can't be read are not taken for none.
+    assert re.search(r"guard let tags = DayTagStore\.read\(\)\.shownLog, let felt = MorningCheckInStore\.read\(\)\.shownLog else \{\s*contents = \.unreadable", load)
+    assert "if let notice = contents.notice { ChartCaption(notice) }" in EXPERIMENTS
     # Every result ends with this, word for word, also in the guide.
     caveat = "Other factors may explain part of this difference."
     assert f'caveat = "{caveat}"' in _code(CORE / "ExperimentResults.swift")
@@ -30,6 +37,7 @@ def test_an_experiment_reads_its_own_days_and_lets_a_sync_go_first():
     assert "contents?.shownLog?.olderDays(today: index.today)" in EXPERIMENTS
     assert "try await store.experimentDays(from: first, through: last)" in read
     assert "catch PhoneRingStore.StoreError.busy" in read
+    assert "(older, olderRead, olderFailed) = ([], [], true)" in read, "after a failed read the old nights are not shown as read"
     assert "syncing: ring.isSyncing" in EXPERIMENTS and "version: ring.phoneDataVersion" in EXPERIMENTS, "read again after a sync"
     # Without its days an experiment has no answer: the card says so instead of counting the nights it has.
     row = _body(EXPERIMENTS, "private func experimentRow(")

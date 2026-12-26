@@ -195,8 +195,9 @@ struct TrendsScreen: View {
         // 90 to 100 for ordinary nights (values of 95 to 98 then fill the chart instead of hugging its
         // top); lower, in steps of 5, only when a night needs it. Only the view changes, never a value.
         let spo2Low = min(90, (((shown.compactMap(\.spo2).min() ?? 90) - 2) / 5).rounded(.down) * 5)
-        if shown.allSatisfy({ $0.sleep == nil && $0.readiness == nil && $0.activity == nil && $0.steps == nil
-            && $0.restingHR == nil }) {
+        let noTrends = shown.allSatisfy { $0.sleep == nil && $0.readiness == nil && $0.activity == nil && $0.steps == nil
+            && $0.restingHR == nil }
+        if noTrends {
             DashCard(title: "Trends") {
                 EmptyState("No trends yet. They fill in as the ring records more days.",
                            symbol: "chart.line.uptrend.xyaxis")
@@ -243,12 +244,15 @@ struct TrendsScreen: View {
                 StepsTrend(days: shown, inProgress: stepsInProgress)
             }
             .id("trends-day")
-            let now = DashboardDates.fixedNow ?? Date()
-            let clockDay = DashboardDates.wallDay(now) ?? index.today
-            PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index,
-                                    sample: model.isDemo,
-                                    demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers")
-                .id("trends-experiments")
+        }
+        // Also without recent readings: an experiment has its own days, and keeps its answer.
+        let now = DashboardDates.fixedNow ?? Date()
+        let clockDay = DashboardDates.wallDay(now) ?? index.today
+        PersonalExperimentsCard(today: clockDay, lastNightIn: ring.lastNightIn(at: now), index: index,
+                                sample: model.isDemo,
+                                demoNumbers: model.isDemo && model.demoScreen == "trends-experiments-numbers")
+            .id("trends-experiments")
+        if !noTrends {
             WeekendSleepCard(trends: index.trends)
             DataCoverageCard(trends: index.trends, throughISO: index.today)
         }

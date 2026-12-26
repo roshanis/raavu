@@ -375,7 +375,7 @@ public enum TagComparison {
     /// between like days (`DayTypeCheck`).
     static func compareAlike(_ measure: Measure, tagged: [DayTypeCheck.Reading], other: [DayTypeCheck.Reading]) -> Comparison? {
         guard var c = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
-        let check = DayTypeCheck.of(difference: c.tagged - c.other, tagged: tagged, other: other,
+        let check = DayTypeCheck.of(difference: Double(c.tagged - c.other), tagged: tagged, other: other,
                                     floor: gapFloor(measure), noiseFactor: noiseFactor)
         // A small difference is said too when like days clearly turn it round.
         guard c.direction == .higher || c.direction == .lower || !check.canCompare || check.verdict == .reversed else { return c }

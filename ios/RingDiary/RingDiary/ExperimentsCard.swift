@@ -43,6 +43,8 @@ struct PersonalExperimentsCard: View {
     @State private var older: [ExperimentDay] = []
     @State private var olderRead: [ExperimentLog.DayRange] = []
     @State private var olderFailed = false
+    /// Goes up with "Try again" under nights that could not be read.
+    @State private var attempt = 0
     @State private var saveFailed = false
     @State private var showPicker = false
     @State private var chosenDays = PersonalExperiment.defaultDays
@@ -56,6 +58,7 @@ struct PersonalExperimentsCard: View {
         let syncing: Bool
         let active: Bool
         let days: [ExperimentLog.DayRange]
+        let attempt: Int
     }
 
     private var olderDays: [ExperimentLog.DayRange] {
@@ -72,9 +75,7 @@ struct PersonalExperimentsCard: View {
             if let contents, let log = contents.shownLog {
                 let nights = days
                 VStack(alignment: .leading, spacing: Space.m) {
-                    if contents.isDamaged {
-                        ChartCaption(ExperimentEvaluator.damagedNotice)
-                    }
+                    if let notice = contents.notice { ChartCaption(notice) }
                     if log.experiments.isEmpty {
                         ChartCaption("Test one habit on your own nights: how you sleep with it, and without it.")
                     }
@@ -95,7 +96,8 @@ struct PersonalExperimentsCard: View {
             }
         }
         .onAppear { load() }
-        .task(id: OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays)) {
+        .task(id: OlderKey(version: ring.phoneDataVersion, syncing: ring.isSyncing, active: scenePhase == .active, days: olderDays,
+                            attempt: attempt)) {
             await readOlder()
         }
         .confirmationDialog("Remove this experiment?", isPresented: Binding(
@@ -123,11 +125,15 @@ struct PersonalExperimentsCard: View {
                 if let answer = outcome.headline { ExperimentAnswerRows(answer: answer) }
                 caption(outcome.detailNote)
                 if let answer = outcome.headline { numbers(exp, answer, outcome.others) }
-                actions(exp, canFinish: exp.habit.tag != nil && exp.endedDay == nil && !outcome.isComplete)
+                actions(exp, canFinish: exp.isRunning(today: today))
             } else {
                 heading(exp, sure: "")
                 caption(olderFailed ? "Its nights could not be read just now."
                         : ring.isSyncing ? "Its nights are read when the sync is done." : "Reading its nights…")
+                if olderFailed {
+                    Button("Try again") { attempt += 1 }
+                        .font(DashFont.body)
+                }
                 actions(exp, canFinish: exp.isRunning(today: today))
             }
         }
@@ -250,14 +256,18 @@ struct PersonalExperimentsCard: View {
             if demoNumbers, let last = made.log.experiments.last { openNumbers = [last.id] }
             return
         }
-        contents = ExperimentStore.read()
-        tagLog = DayTagStore.read().shownLog ?? DayTagLog()
-        checkIns = MorningCheckInStore.read().shownLog ?? MorningCheckInLog()
+        // Without its tags or check-ins an experiment would show another answer, so it waits for all three.
+        guard let tags = DayTagStore.read().shownLog, let felt = MorningCheckInStore.read().shownLog else {
+            contents = .unreadable
+            return
+        }
+        (contents, tagLog, checkIns) = (ExperimentStore.read(), tags, felt)
     }
 
     private func readOlder() async {
         let ranges = olderDays
         guard scenePhase == .active, !ranges.isEmpty, let store = ring.dashboardStore else { return }
+        olderFailed = false
         var found: [ExperimentDay] = []
         do {
             for range in ranges {
@@ -270,10 +280,11 @@ struct PersonalExperimentsCard: View {
         } catch PhoneRingStore.StoreError.busy {
             return   // a sync is running: `OlderKey` starts this again when it ends
         } catch {
-            olderFailed = true
+            // Not the nights from before an import or a sync: they may have changed.
+            (older, olderRead, olderFailed) = ([], [], true)
             return
         }
-        (older, olderRead, olderFailed) = (found, ranges, false)
+        (older, olderRead) = (found, ranges)
     }
 
     private func mutate(_ edit: (inout ExperimentLog) -> Void) {

@@ -34,11 +34,13 @@ final class PersonalExperimentsTests: XCTestCase {
         log.start(.tag(.lateMeal), today: day(0), targetDays: 14)
         log.start(.tag(.alcohol), today: day(5), targetDays: 14)
         XCTAssertEqual(log.experiments.map(\.endedDay), [nil, nil, day(4)])
-        // Twice on one day: nothing to end earlier than its own first day.
-        log.start(.tag(.alcohol), today: day(5), targetDays: 14)
-        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, day(5), nil, day(4)])
-        XCTAssertEqual(Set(log.experiments.map(\.id)).count, 4)
-        XCTAssertEqual(log.experiments.map { $0.isRunning(today: day(5)) }, [true, false, true, false])
+        // Twice on one day, also after Finish: that day is in one run only.
+        log.finish(id: log.experiments[0].id, on: day(5))
+        log.start(.tag(.alcohol), today: day(5), targetDays: 28)
+        XCTAssertEqual(log.experiments.map(\.endedDay), [nil, nil, day(4)])
+        XCTAssertEqual(log.experiments.map(\.id), ["alcohol-\(day(5))", "late_meal-\(day(0))", "alcohol-\(day(0))"])
+        XCTAssertEqual(log.experiments.map(\.targetDays), [28, 14, 14])
+        XCTAssertEqual(log.experiments.map { $0.isRunning(today: day(5)) }, [true, true, false])
         // Finished and started again on one day: that day is the new one's.
         log.finish(id: log.experiments[0].id, on: day(8))
         log.start(.tag(.alcohol), today: day(8), targetDays: 14)
@@ -85,8 +87,13 @@ final class PersonalExperimentsTests: XCTestCase {
         let b = PersonalExperiment(habit: .tag(.workout), startDay: day(10), targetDays: 60)
         let inside = PersonalExperiment(habit: .tag(.lateMeal), startDay: day(20), targetDays: 14)
         let new = PersonalExperiment(habit: .tag(.travel), startDay: day(95), targetDays: 28)
-        XCTAssertEqual(ranges([new, inside, b, a], before: 90), [0...14, 15...44, 45...70])
-        XCTAssertEqual(ranges([new, inside, b, a], before: 50), [0...14, 15...44, 45...49])
+        XCTAssertEqual(ranges([new, inside, b, a], before: 90), [0...29, 30...59, 60...70])
+        XCTAssertEqual(ranges([new, inside, b, a], before: 50), [0...29, 30...49])
+        // Steps looked back on day after day are one stretch: 40 days in two reads, not 12.
+        let daily = (0..<12).map { PersonalExperiment(habit: .steps, startDay: day($0)) }
+        XCTAssertEqual(ranges(daily, before: 90), [0...29, 30...39])
+        let apart = PersonalExperiment(habit: .tag(.travel), startDay: day(40), targetDays: 7)
+        XCTAssertEqual(ranges([a, apart], before: 90), [0...14, 40...47])
         XCTAssertEqual(ranges([new], before: 90), [])
         XCTAssertEqual(ranges([], before: 90), [])
         XCTAssertEqual(ranges([a], before: 0), [])
@@ -129,6 +136,38 @@ final class PersonalExperimentsTests: XCTestCase {
         // Unreadable refuses to overwrite
         XCTAssertThrowsError(try ExperimentFile.save(log, to: file, was: .unreadable)) { err in
             XCTAssertEqual(err as? ExperimentFile.SaveError, .unreadableAtLoad)
+        }
+    }
+
+    /// One damaged entry is not dropped for good at the next save, and a stopped run does not start again.
+    func testOneDamagedEntryIsKeptAside() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(ExperimentFile.name)
+        var log = ExperimentLog()
+        log.start(.tag(.alcohol), today: "2026-11-01")
+        log.finish(id: "alcohol-2026-11-01", on: "2026-11-10")
+        log.start(.steps, today: "2026-12-20")
+        let whole = String(decoding: ExperimentFile.encode(log), as: UTF8.self)
+        for (good, bad, left) in [("ring_steps\"", "ring_stops\"", "alcohol-2026-11-01"), ("2026-11-10", "2026-11-1x", "ring_steps-2026-11-22"),
+                                  (":28,", ":2800,", nil), ("\"title\":\"Steps & sleep\"}", "\"title\":\"Steps & sleep\"},7", "both")] as [(String, String, String?)] {
+            let text = whole.replacingOccurrences(of: good, with: bad)
+            XCTAssertNotEqual(text, whole)
+            try Data(text.utf8).write(to: file)
+            let read = ExperimentFile.read(file)
+            let entries = try XCTUnwrap(read.shownLog)
+            XCTAssertEqual(entries.experiments.map(\.id), left == "both" ? log.experiments.map(\.id) : left.map { [$0] } ?? [])
+            XCTAssertEqual(read, .partly(entries, Data(text.utf8)))
+            XCTAssertEqual(read.notice, ExperimentEvaluator.someDamagedNotice)
+            var next = entries
+            next.start(.tag(.magnesium), today: "2026-12-21")
+            try ExperimentFile.save(next, to: file, was: read)
+            XCTAssertEqual(ExperimentFile.read(file), .log(next))
+            XCTAssertNil(ExperimentFile.read(file).notice)
+            let copy = ExperimentFile.damagedCopyURL(for: file)
+            XCTAssertEqual(try Data(contentsOf: copy), Data(text.utf8))
+            try FileManager.default.removeItem(at: copy)
         }
     }
 

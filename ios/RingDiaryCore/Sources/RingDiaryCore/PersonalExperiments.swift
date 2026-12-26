@@ -106,7 +106,7 @@ public struct ExperimentLog: Equatable, Sendable {
     }
 
     /// Starts an experiment on `today`. An earlier one for the same habit that has `today` in it ends the day before, so
-    /// no day counts twice. A habit the ring reads looks back over the `defaultDays` days before `today`, so its answer is there at once; asked again on
+    /// no day counts twice; one that began today has no other day, so the new one takes its place. A habit the ring reads looks back over the `defaultDays` days before `today`, so its answer is there at once; asked again on
     /// the same day it stays the one in the list.
     @discardableResult
     public mutating func start(_ habit: ExperimentHabit, today: String,
@@ -115,10 +115,13 @@ public struct ExperimentLog: Equatable, Sendable {
         let looksBack = habit.tag == nil
         let days = looksBack ? PersonalExperiment.defaultDays : targetDays
         guard let startDay = IsoDay.iso(looksBack ? now - days : now) else { return nil }
-        for i in experiments.indices where experiments[i].habit == habit {
-            if looksBack, experiments[i].startDay == startDay { return experiments[i] }
-            guard !looksBack, let span = experiments[i].span, span.contains(now) else { continue }
-            experiments[i].endedDay = IsoDay.iso(max(span.lowerBound, now - 1))
+        if looksBack {
+            if let same = experiments.first(where: { $0.habit == habit && $0.startDay == startDay }) { return same }
+        } else {
+            experiments.removeAll { $0.habit == habit && $0.span?.lowerBound == now }
+            for i in experiments.indices where experiments[i].habit == habit && experiments[i].span?.contains(now) == true {
+                experiments[i].endedDay = IsoDay.iso(now - 1)
+            }
         }
         var id = "\(habit.key)-\(startDay)"
         var suffix = 2
@@ -172,23 +175,26 @@ public struct ExperimentLog: Equatable, Sendable {
     private func older(today: String, most: Int) -> [ClosedRange<Int>] {
         guard let now = IsoDay.days(today), most > 0 else { return [] }
         let limit = now - TagComparison.windowDays + 1
-        var out: [ClosedRange<Int>] = []
-        // The night of an experiment's last day ends the day after.
+        // Days in a row are one stretch, whichever experiment they are for, so that few reads are needed.
+        var stretches: [ClosedRange<Int>] = []
         for span in experiments.compactMap(\.span).sorted(by: { $0.lowerBound < $1.lowerBound }) {
-            var from = max(span.lowerBound, (out.last?.upperBound ?? Int.min + 1) + 1)
+            // The night of an experiment's last day ends the day after.
             let end = min(span.upperBound + 1, limit - 1)
-            while from <= end {
-                let to = min(end, from + most - 1)
-                out.append(from...to)
-                from = to + 1
+            guard span.lowerBound <= end else { continue }
+            if let last = stretches.last, span.lowerBound <= last.upperBound + 1 {
+                stretches[stretches.count - 1] = last.lowerBound...max(last.upperBound, end)
+            } else {
+                stretches.append(span.lowerBound...end)
             }
         }
-        return out
+        return stretches.flatMap { s in
+            stride(from: s.lowerBound, through: s.upperBound, by: most).map { $0...min(s.upperBound, $0 + most - 1) }
+        }
     }
 }
 
-/// experiments.json, next to day-tags.json and ring.db. Atomic writes with damaged-file preservation,
-/// mirroring `DayTagFile`'s data-safety guarantees. A list with something 0.7.0 doesn't know is written as schema 2:
+/// experiments.json, next to day-tags.json and ring.db. A save reads the new file back before it takes the old one's place
+/// (promise D4), and a file that is damaged, in whole or in one entry, is kept in a copy first, as `DayTagFile` does. A list with something 0.7.0 doesn't know is written as schema 2:
 /// 0.7.0 then keeps the file aside as it is, where in schema 1 it would drop those experiments at its next save.
 public enum ExperimentFile {
     public static let name = "experiments.json"
@@ -200,48 +206,69 @@ public enum ExperimentFile {
     public enum Contents: Equatable, Sendable {
         case none
         case log(ExperimentLog)
+        /// The entries that could be read, and the file as it is: the next save would lose the others.
+        case partly(ExperimentLog, Data)
         case unreadable
         case damaged(Data)
 
         public var shownLog: ExperimentLog? {
             switch self {
             case .none, .damaged: return ExperimentLog()
-            case .log(let log): return log
+            case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
             }
         }
 
-        public var isDamaged: Bool {
-            if case .damaged = self { return true }
-            return false
+        /// The bytes to keep in a copy before the file is written again.
+        var toKeep: Data? {
+            switch self {
+            case .damaged(let data), .partly(_, let data): return data
+            case .none, .log, .unreadable: return nil
+            }
+        }
+
+        /// What the card says above the list.
+        public var notice: String? {
+            switch self {
+            case .damaged: return ExperimentEvaluator.damagedNotice
+            case .partly: return ExperimentEvaluator.someDamagedNotice
+            case .none, .log, .unreadable: return nil
+            }
         }
     }
 
     public enum SaveError: Error, Equatable {
         case unreadableAtLoad
         case noRoomForCopy
+        /// What was written did not read back the same. The old file is still there.
+        case notReadBack
     }
 
-    public static func decode(_ data: Data) -> ExperimentLog? {
+    /// The entries that can be read; nil when the file as a whole can't.
+    public static func decode(_ data: Data) -> ExperimentLog? { parse(data)?.log }
+
+    /// `whole`: every entry was read as it was written. One that can't be, from its first day to the day it was stopped, is
+    /// left out: with another end it would give another answer.
+    private static func parse(_ data: Data) -> (log: ExperimentLog, whole: Bool)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind,
               let version = object["schema"] as? Int, (1...schema).contains(version),
-              let rawList = object["experiments"] as? [[String: Any]] else { return nil }
+              let rawList = object["experiments"] as? [Any] else { return nil }
         var out: [PersonalExperiment] = []
         var seen: Set<String> = []
-        for item in rawList {
-            guard let id = item["id"] as? String, !id.isEmpty, !seen.contains(id),
+        for raw in rawList {
+            guard let item = raw as? [String: Any], let id = item["id"] as? String, !id.isEmpty, !seen.contains(id),
                   let key = item["tag"] as? String, let habit = ExperimentHabit(key: key),
                   let startDay = item["start_day"] as? String, IsoDay.days(startDay) != nil,
-                  let targetDays = item["target_days"] as? Int else { continue }
+                  let targetDays = item["target_days"] as? Int,
+                  (PersonalExperiment.minTargetDays...PersonalExperiment.maxTargetDays).contains(targetDays),
+                  item["ended_day"] == nil || (item["ended_day"] as? String).flatMap(IsoDay.days) != nil else { continue }
             let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let endedRaw = item["ended_day"] as? String
-            let endedDay = endedRaw.flatMap { IsoDay.days($0) != nil ? $0 : nil }
             seen.insert(id)
             out.append(PersonalExperiment(id: id, habit: habit, title: title, startDay: startDay,
-                                          targetDays: targetDays, endedDay: endedDay))
+                                          targetDays: targetDays, endedDay: item["ended_day"] as? String))
         }
-        return ExperimentLog(experiments: out)
+        return (ExperimentLog(experiments: out), out.count == rawList.count)
     }
 
     public static func encode(_ log: ExperimentLog) -> Data {
@@ -268,8 +295,8 @@ public enum ExperimentFile {
     static func read(_ url: URL, reading: (URL) throws -> Data) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? reading(url) else { return .unreadable }
-        guard let log = decode(data) else { return .damaged(data) }
-        return .log(log)
+        guard let (log, whole) = parse(data) else { return .damaged(data) }
+        return whole ? .log(log) : .partly(log, data)
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
@@ -278,9 +305,22 @@ public enum ExperimentFile {
     }
 
     public static func save(_ log: ExperimentLog, to url: URL, was: Contents) throws {
+        try save(log, to: url, was: was, reading: { try Data(contentsOf: $0) })
+    }
+
+    /// The new list goes into a file beside the old one, is read back from there, and only then takes its place.
+    static func save(_ log: ExperimentLog, to url: URL, was: Contents, reading: (URL) throws -> Data) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if case .damaged(let old) = was { try keepCopy(old, of: url) }
-        try encode(log).write(to: url, options: .atomic)
+        if let old = was.toKeep { try keepCopy(old, of: url) }
+        let new = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".new")
+        do {
+            try encode(log).write(to: new, options: .atomic)
+            guard let back = try? reading(new), let read = parse(back), read.log == log, read.whole,
+                  rename(new.path, url.path) == 0 else { throw SaveError.notReadBack }
+        } catch {
+            try? FileManager.default.removeItem(at: new)
+            throw error
+        }
     }
 
     static func keepCopy(_ bytes: Data, of url: URL) throws {
