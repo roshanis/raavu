@@ -135,15 +135,17 @@ final class TagAmountsTests: XCTestCase {
         }
         XCTAssertEqual(ids, DayTagLog.answerIDs)
         // In saved data for good: a changed id would lose what was answered.
-        XCTAssertEqual(ids.sorted().joined(separator: " "),
-                       "alcohol:1 alcohol:2 alcohol:3_or_more alcohol:no cold_shower:a_lot cold_shower:little cold_shower:no "
-                       + "cold_shower:some high_stress:a_lot high_stress:little high_stress:no high_stress:some "
-                       + "late_caffeine:afternoon late_caffeine:evening late_caffeine:night late_caffeine:no late_meal:8_to_10 "
-                       + "late_meal:after_10 late_meal:before_8 late_meal:no late_screen:hour late_screen:little late_screen:longer "
-                       + "late_screen:no magnesium:a_lot magnesium:little magnesium:no magnesium:some morning_walk:a_lot "
-                       + "morning_walk:little morning_walk:no morning_walk:some rest_day:a_lot rest_day:little rest_day:no "
-                       + "rest_day:some travel:a_lot travel:little travel:no travel:some workout:easy workout:hard "
-                       + "workout:medium workout:no")
+        XCTAssertEqual(ids.sorted().joined(separator: " "), """
+            alcohol:1 alcohol:2 alcohol:3_or_more alcohol:no cold_shower:a_lot cold_shower:little \
+            cold_shower:no cold_shower:some high_stress:a_lot high_stress:little high_stress:no \
+            high_stress:some late_caffeine:afternoon late_caffeine:evening late_caffeine:night \
+            late_caffeine:no late_meal:8_to_10 late_meal:after_10 late_meal:before_8 late_meal:no \
+            late_screen:hour late_screen:little late_screen:longer late_screen:no magnesium:a_lot \
+            magnesium:little magnesium:no magnesium:some morning_walk:a_lot morning_walk:little \
+            morning_walk:no morning_walk:some rest_day:a_lot rest_day:little rest_day:no rest_day:some \
+            travel:a_lot travel:little travel:no travel:some workout:easy workout:hard workout:medium \
+            workout:no
+            """)
     }
 
     /// Any order of taps: a day never says two things about a tag, ids of another version stay, and the file gives back

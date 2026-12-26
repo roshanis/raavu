@@ -416,7 +416,8 @@ final class ExperimentResultsTests: XCTestCase {
         // The same for days whose steps the ring hasn't sent whole, or that it wasn't worn on.
         func walked(_ others: Int?) -> ExperimentAnswer? {
             run(.steps) { d in
-                night(d, bed: d > 18 ? 11 * 60 + 20 : 23 * 60 + [40, 0, 20][d % 3], steps: d < 18 ? [4_000, 7_000, 10_000][d % 3] : others)
+                let bed: Int = 23 * 60 + [40, 0, 20][d % 3], steps: Int = [4_000, 7_000, 10_000][d % 3]
+                return night(d, bed: d > 18 ? 11 * 60 + 20 : bed, steps: d < 18 ? steps : others)
             }.answer(.bedtime)
         }
         XCTAssertEqual(walked(nil)?.steps.map(\.value).map(plain), ["23:00", "23:20", "23:40"])

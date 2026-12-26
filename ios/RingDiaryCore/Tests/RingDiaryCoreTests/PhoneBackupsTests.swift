@@ -211,15 +211,16 @@ final class PhoneBackupsTests: XCTestCase {
                        + "iCloud Drive for it, so the copies are safe if this phone is lost. Each copy is locked first, so "
                        + "only your Apple devices can open it. Nothing is copied until you choose a folder.")
         XCTAssertEqual(PhoneBackupWording.alertTitle, "Keep backups in a folder?")
-        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000),
-                       "Raavu will save a copy of this phone's ring history, with your tags, morning check-ins and "
-                       + "experiments, in the folder you choose: once when you "
-                       + "choose it, and again each time you tap Back up now. Each copy is about 5 MB. Each copy is locked on "
-                       + "this phone before it is saved, with a key kept in your iCloud Keychain, which Apple can't read. A "
-                       + "new iPhone signed in to the same Apple account can open the copies. If iCloud Keychain is off, the "
-                       + "key stays on this phone only, and the copies can't be opened without it. In iCloud Drive, iCloud "
-                       + "uploads the copies to your Apple account, and may use mobile data for it. Make a new folder that "
-                       + "only you use: anyone you share the folder with can see the copies.")
+        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000), """
+            Raavu will save a copy of this phone's ring history, with your tags, morning check-ins and \
+            experiments, in the folder you choose: once when you choose it, and again each time you tap Back up \
+            now. Each copy is about 5 MB. Each copy is locked on this phone before it is saved, with a key kept \
+            in your iCloud Keychain, which Apple can't read. A new iPhone signed in to the same Apple account \
+            can open the copies. If iCloud Keychain is off, the key stays on this phone only, and the copies \
+            can't be opened without it. In iCloud Drive, iCloud uploads the copies to your Apple account, and \
+            may use mobile data for it. Make a new folder that only you use: anyone you share the folder with \
+            can see the copies.
+            """)
         XCTAssertEqual(PhoneBackupWording.alertChoose, "Choose a folder")
         XCTAssertEqual(PhoneBackupWording.alertCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.folderLabel, "Folder")
