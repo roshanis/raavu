@@ -89,6 +89,8 @@ final class CheckInFirstTests: XCTestCase {
         XCTAssertEqual(CheckInFirst.noted("2026-12-13", was: ""), "2026-12-13")
         XCTAssertEqual(CheckInFirst.noted("2026-12-13", was: "2026-12-12"), "2026-12-13")
         XCTAssertEqual(CheckInFirst.noted("2026-12-12", was: "2026-12-13"), "2026-12-13")
+        XCTAssertEqual(CheckInFirst.noted("2026-12-11", was: "2026-12-13"), "2026-12-13")
+        XCTAssertEqual(CheckInFirst.noted("2026-12-10", was: "2026-12-13"), "2026-12-10")
         XCTAssertEqual(CheckInFirst.noted("2026-12-12", was: "2027-12-12"), "2026-12-12")
         XCTAssertEqual(CheckInFirst.noted("2026-12-12", was: "soon"), "2026-12-12")
     }

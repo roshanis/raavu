@@ -78,9 +78,9 @@ public enum CheckInFirst {
     }
 
     /// What `openDayKey` holds once a page with scores was open on `day`: the later of the two, as after a flight west a
-    /// day can come again. Not a day further ahead than that, which a wrongly set clock left there.
+    /// day can come again (at most two). Not one further ahead, which a wrongly set clock left there.
     public static func noted(_ day: String, was: String) -> String {
-        guard let now = IsoDay.days(day), let then = IsoDay.days(was), then == now + 1 else { return day }
+        guard let now = IsoDay.days(day), let then = IsoDay.days(was), now...now + 2 ~= then else { return day }
         return was
     }
 
