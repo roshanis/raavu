@@ -544,21 +544,32 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
-    /// Sleep has no temperature part, so its note doesn't name the temperature swing (issue 252).
-    func testTheNoteNamesOnlyTheFixedValuesThatCount() throws {
-        func note(_ parts: Set<String>) throws -> String {
-            let fixed = ScoreBasis(parts: parts, scoreWithOnly: [[]: 89])
-            let now = ScoreBasis(parts: parts, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 91, []: 89])
+    /// The note names a fixed value only when its part counts and one of these days used it (issue 252).
+    func testTheNoteNamesOnlyTheFixedValuesThatWereUsed() throws {
+        // Seven days at 89, then a day at 91 that has `new` as well: 2 points that come from it alone.
+        func note(_ parts: Set<String>, before: Set<String> = [], new: String) throws -> String {
+            let then = ScoreBasis(parts: parts, own: before, scoreWithOnly: [before: 89])
+            let now = ScoreBasis(parts: parts, own: before.union([new]), scoreWithOnly: [before.union([new]): 91, before: 89])
             let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 91, basis: now,
-                                                          points: days(Array(repeating: (89, fixed), count: 7))))
+                                                          points: days(Array(repeating: (89, then), count: 7))))
             XCTAssertTrue(u.couldBeTheYardstick, "\(parts)")
             return u.detail
         }
-        XCTAssertTrue(try note(["total", "timing"]).contains("Some days used fixed sleep hours. "))
-        XCTAssertTrue(try note(["sleep", "hrv", "temperature"])
-            .contains("Some days used fixed sleep hours or a fixed temperature swing. "))
-        XCTAssertTrue(try note(["hrv", "temperature"]).contains("Some days used a fixed temperature swing. "))
-        XCTAssertTrue(try note(["sleep", "hrv"]).contains("Some days used fixed sleep hours. "))
+        let hours = "Some days used fixed sleep hours. ", swing = "Some days used a fixed temperature swing. "
+        let either = "Some days used fixed sleep hours or a fixed temperature swing. "
+        let sleep = "sleep_hours", temperature = "temperature"
+        XCTAssertTrue(try note(["total", "timing"], new: sleep).contains(hours))
+        XCTAssertTrue(try note(["sleep", "hrv"], new: sleep).contains(hours))
+        XCTAssertTrue(try note(["hrv", "temperature"], new: temperature).contains(swing))
+        let whole: Set<String> = ["sleep", "hrv", "temperature"]
+        XCTAssertTrue(try note(whole, new: sleep).contains(either), "no day had an own temperature swing")
+        XCTAssertTrue(try note(whole, new: temperature).contains(either))
+        XCTAssertTrue(try note(whole, before: [temperature], new: sleep).contains(hours))
+        XCTAssertTrue(try note(whole, before: [sleep], new: temperature).contains(swing))
+        // Nothing is kept where there is no note, so two comparisons that read the same are equal.
+        let same = ScoreBasis(parts: ["sleep", "hrv"]), seven = days(Array(repeating: (80, same), count: 7))
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 85, basis: same, points: seven),
+                       UsualComparison(usual: 80, delta: 5, days: 7))
     }
 
     func testAnUncertainComparisonNeverGetsAFourWeekHigh() throws {

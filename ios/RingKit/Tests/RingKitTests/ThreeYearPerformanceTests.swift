@@ -284,7 +284,8 @@ final class ThreeYearPerformanceTests: XCTestCase {
         }
         XCTAssertEqual(found.count, 32 * perSync)
         XCTAssertEqual(Set(found.map(\.label)), ["steps:1"])
-        assertFast(seconds, under: 1.0,
+        XCTAssertEqual(Set(found.map { String($0.syncedAt.prefix(10)) }), Set((0..<32).map { first.adding(days: $0)!.iso }))
+        assertFast(seconds, under: 0.3,
                    "One month's step replies in 3 years of raw replies took \(String(format: "%.3f", seconds))s")
     }
 

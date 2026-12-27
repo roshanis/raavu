@@ -760,10 +760,12 @@ def test_ci_runs_the_python_tests_on_a_mac_and_asks_github_for_one():
     # The screenshots job runs only when it is asked for by hand.
     macs = [name for name, job in jobs.items() if "macos" in str(job["runs-on"]) and name != "screenshots"]
     assert macs == ["ios"]
-    runs = [step for step in jobs["ios"]["steps"] if "python -m pytest -q" in str(step.get("run", "")).splitlines()]
-    assert len(runs) == 1 and not runs[0].get("continue-on-error")
-    # It runs when an earlier step failed, and never quietly not.
-    assert runs[0]["if"] == "${{ !cancelled() }}"
+    # Both steps run when an earlier one failed, and neither can fail quietly.
+    setup, run = jobs["ios"]["steps"][-2:]
+    assert setup["uses"].startswith("actions/setup-python@") and setup["with"]["python-version"] == "3.12"
+    assert run["run"].splitlines() == ["python -m pip install -r requirements-dev.txt", "python -m pytest -q"]
+    for step in (setup, run):
+        assert step["if"] == "${{ !cancelled() }}" and not step.get("continue-on-error") and "shell" not in step
 
 
 def test_a_ci_build_split_by_a_missing_backslash_fails():

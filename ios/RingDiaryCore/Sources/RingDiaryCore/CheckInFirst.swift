@@ -84,6 +84,7 @@ public enum CheckInFirst {
         return was
     }
 
+    /// The check-in card's question, whether or not it comes before the score.
     public static let prompt = "How did you feel this morning?"
     public static let waitingLine = "Today's numbers are ready. Answer first, or skip to see them now."
     public static let skip = "Skip for today"

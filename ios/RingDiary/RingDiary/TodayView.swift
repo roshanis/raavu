@@ -1497,7 +1497,7 @@ private struct MorningCheckInCard: View {
                     if let notice = contents.notice {
                         ChartCaption(notice)
                     }
-                    ChartCaption("How did you feel this morning?")
+                    ChartCaption(CheckInFirst.prompt)
                     answers {
                         ForEach(MorningFeeling.allCases) { feeling in
                             let selected = log.feeling(on: day) == feeling

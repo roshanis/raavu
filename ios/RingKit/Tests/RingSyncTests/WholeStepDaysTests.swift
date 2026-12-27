@@ -139,6 +139,13 @@ final class WholeStepDaysTests: XCTestCase {
             try record(reply(yesterday), ago: 1, in: history)
             XCTAssertEqual(try whole(history), [1], "byte \(byte), after a good reply")
         }
+        // And the last of four, with the first slot number that no day has.
+        let history = try RingHistory.inMemory()
+        var packets = reply(yesterday, slots: 4)
+        packets[4][4] = 96
+        packets[4][15] = UInt8(packets[4][0..<15].reduce(0) { $0 + Int($1) } & 0xFF)
+        try record(packets, ago: 1, in: history)
+        XCTAssertEqual(try whole(history), [])
     }
 
     /// The first ring's whole day stays whole when the next ring has nothing for it. When the next one was worn that day
@@ -157,10 +164,10 @@ final class WholeStepDaysTests: XCTestCase {
         XCTAssertEqual(try whole(history), [])
     }
 
-    /// A day of 0 steps has nothing stored, so nothing says that the ring was worn.
+    /// The zeros are stored but don't count here, so nothing says that the ring was worn.
     func testADayWithoutStepsIsNotWhole() throws {
         let history = try RingHistory.inMemory()
-        var packets = reply(yesterday)
+        var packets = reply(yesterday, slots: 5)
         for i in 1..<packets.count {
             packets[i][9] = 0; packets[i][10] = 0
             packets[i][15] = UInt8(packets[i][0..<15].reduce(0) { $0 + Int($1) } & 0xFF)
