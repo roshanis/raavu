@@ -10,6 +10,10 @@ The first part of 0.7.5, the fitness release.
 
 - **A shower of sparkles on a day with many steps.** From 120% of the day's step target up, sparkles fall over the Activity card for 2.5 seconds, once a day, when you see today's card and no sync is running. A small sparkle and "Well past the day's target" stand under the bar, also on earlier days. With Reduce Motion on, nothing falls. Nothing counts these days, and there is no sound and no notice. All of it stays away on a day when Raavu suggests taking it easy, a sync that brings this advice ends the shower at once, and promise S12's tests check both ([#168](https://github.com/roshanis/raavu/issues/168)).
 
+### Changed
+
+- Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, and only on GitHub, with an approving review or a comment on the pull request that approves it. Claude checks for it before merging, and every agent comment says which agent wrote it. `tests/test_pr_rules_docs.py` checks that the rule is written down. Nothing in the app changed.
+
 ### Fixed
 
 - **Sleep's "above usual".** In the third week Raavu starts to score a night's timing against your own usual hours in place of fixed ones. For someone who sleeps far outside the fixed hours, the same night then scored about 10 points more, and Today said "10 above usual" although nothing had changed. Sleep is now compared only with nights that were scored alike, as Readiness has been since 0.7.0, and the line is left out until there are 7 of them. A difference that doesn't also show with one way of scoring for all of those nights reads "about usual", so for a few weeks a real difference of a few points can read that way too. Last week no longer calls Sleep higher or lower when that comes only from the change. Promise S13 names Sleep now. No score changes ([#234](https://github.com/roshanis/raavu/issues/234)).
