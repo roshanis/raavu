@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, with a review or a comment on the pull request on GitHub. `tests/test_pr_rules_docs.py` checks that the rule is there. Nothing in the app changed.
+
 The first part of 0.7.5, the fitness release.
 
 ### Added

@@ -28,6 +28,19 @@ def test_the_cross_review_rule_is_in_both_rule_files():
     assert "only\n  the repository owner may waive a missing review" in agents or "waive a missing review" in agents
 
 
+def test_only_the_owner_approves_md_changes_and_only_on_github():
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "## Changes to `.md` files" in agents
+    rule = " ".join(agents.split("## Changes to `.md` files")[1].split("\n## ")[0].split())
+    for words in ("Only Roshan (`@roshanis`, the repository owner) can approve a change to a `.md` file, "
+                  "and only on GitHub.",
+                  "every `.md` file in the repository",
+                  "A yes in a chat or in another app does not count.",
+                  "does not merge before that approval is on it",
+                  "No agent gives this approval or writes it for Roshan."):
+        assert words in rule, words
+
+
 def test_the_readme_names_what_settings_offers():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     page = (ROOT / "ios" / "RingDiary" / "RingDiary" / "SettingsPage.swift").read_text(encoding="utf-8")

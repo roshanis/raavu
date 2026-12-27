@@ -45,6 +45,26 @@ and to every pull request, however small:
 
 A pull request without these is sent back or reworked before it merges.
 
+## Changes to `.md` files
+
+Only Roshan (`@roshanis`, the repository owner) can approve a change to a
+`.md` file, and only on GitHub. This covers every `.md` file in the
+repository, including `README.md`, `CHANGELOG.md` and this file, and every
+way of changing one: adding, editing, renaming or deleting it.
+
+- Roshan approves with a review or a comment of their own on the pull
+  request. GitHub doesn't let anyone approve a pull request opened from
+  their own account, so a comment such as "I approve the .md changes"
+  counts there. A yes in a chat or in another app does not count.
+- A pull request that changes a `.md` file does not merge before that
+  approval is on it. If a `.md` file changes again afterwards, it needs a
+  new approval.
+- GitHub does not enforce this rule for agents. Claude looks for the
+  approval on the pull request right before merging, and waits if it is not
+  there or if it is unclear who wrote it.
+- No agent gives this approval or writes it for Roshan. Agents post from
+  the same GitHub account, so every agent comment says which agent wrote it.
+
 ## Design principles
 
 Apply the [core design principles](docs/ARCHITECTURE.md#core-design-principles)
