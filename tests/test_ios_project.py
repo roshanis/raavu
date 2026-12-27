@@ -693,7 +693,8 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
     assert "kSecAttrAccessibleAfterFirstUnlock" in backup and "ThisDeviceOnly" not in backup
     for path in (HERE / "ios" / "RingKit", HERE / "ios" / "RingDiaryCore"):
         for p in path.rglob("*.swift"):
-            assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
+            if p.relative_to(path).parts[0] != ".build":  # what `swift test` writes there isn't ours
+                assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
     keychain = swift["Shared/WidgetKeychain.swift"]
     query = _body(keychain, "static var query: [CFString: Any]")
     assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: service,\n"
