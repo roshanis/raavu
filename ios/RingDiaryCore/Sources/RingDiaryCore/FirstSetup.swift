@@ -101,7 +101,7 @@ public enum FirstSetup {
 
     /// What a tap does, before the search and right above the rings that were found, on every way to them. In full it stands
     /// under the rings (`changes`), also for a ring that records already.
-    public static let changesInShort = "Raavu then adds its readings to yours, changes what it records and can set its clock."
+    public static let changesInShort = "Raavu adds its readings to yours, changes what it records and can set its clock."
     public static let beforeTheSearch = "Next you tap your ring in a list. " + changesInShort
     public static let changesTitle = "When you tap your ring, Raavu:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {

@@ -65,7 +65,7 @@ public enum FeatureTour {
                     line: "The last 7 or 30 days with readings, and a short summary of last week.",
                     place: "Trends", symbol: "chart.line.uptrend.xyaxis"),
             Feature(id: "step-sparkle", title: "A sparkle for a big step day",
-                    line: "It shows well past the day's step target, but not on a day to take it easy.",
+                    line: "It shows when you go well past the day's step target, except on an easy day.",
                     place: "The Activity card on Today", symbol: "figure.walk", since: "0.7.2"),
         ]),
         Page(title: "Turn on what you like", features: [
@@ -130,7 +130,7 @@ public enum FeatureTour {
 
     public static let title = "What Raavu can do"
     /// Under the tour's last page and "New in Raavu".
-    public static let staysIn = "This list stays in Ring tab > Settings > About."
+    public static let staysIn = "The full list is in Ring tab > Settings > About."
     public static let next = "Next"
     public static let skip = "Skip"
     public static func position(_ page: Int) -> String { "\(page + 1) of \(pages.count)" }
