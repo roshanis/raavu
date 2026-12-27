@@ -381,6 +381,12 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
+    /// Bluetooth is on again, or allowed: the line that asks for it goes, whether a search or a sync left it.
+    private func clearProblem(_ problem: SyncProblem) {
+        if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
+        if syncProblem == problem { syncProblem = nil }
+    }
+
     /// Asks the link whether iOS has the chosen ring paired to this phone, for the Ring section. While the
     /// link can't tell (Bluetooth still starting, or this app's own connection to the ring open or just
     /// ended), the line stays as it was; the link asks again once Bluetooth is on (`onBluetoothReady`),
@@ -427,7 +433,10 @@ final class RingSyncModel: ObservableObject {
             Task { @MainActor in RingSyncModel.shared.ringCameIntoRange() }
         }
         made.onBluetoothReady = {
-            Task { @MainActor in RingSyncModel.shared.refreshPairing() }
+            Task { @MainActor in
+                RingSyncModel.shared.clearProblem(.bluetoothOff)
+                RingSyncModel.shared.refreshPairing()
+            }
         }
         link = made
         return made
@@ -449,11 +458,7 @@ final class RingSyncModel: ObservableObject {
         }
         start()
         recheckNotifications()
-        // Allowed in iPhone Settings meanwhile: the line that asks for it goes.
-        if !PhoneLink.bluetoothNotAllowed {
-            if choiceMessage == RingWording.bluetoothNotAllowed { choiceMessage = nil }
-            if syncProblem == .bluetoothNotAllowed { syncProblem = nil }
-        }
+        if !PhoneLink.bluetoothNotAllowed { clearProblem(.bluetoothNotAllowed) }   // allowed in iPhone Settings meanwhile
         refreshWidgetClock(foreground: true)
         Task {
             await refreshPhoneSummary()

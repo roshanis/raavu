@@ -62,10 +62,17 @@ def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_rin
     # setup's list, and, when it asked for Bluetooth, once that is allowed.
     assert MODEL.count("choiceMessage = nil") == 4
     assert "choiceMessage = nil" in _func("private func clearRingList()")
-    allowed = MODEL[MODEL.index("        if !PhoneLink.bluetoothNotAllowed {"):]
-    allowed = allowed[:allowed.index("\n        }\n")]
-    assert "if choiceMessage == RingWording.bluetoothNotAllowed { choiceMessage = nil }" in allowed
-    assert "if syncProblem == .bluetoothNotAllowed { syncProblem = nil }" in allowed
+    active = MODEL[MODEL.index("func appBecameActive()"):]
+    assert "if !PhoneLink.bluetoothNotAllowed { clearProblem(.bluetoothNotAllowed) }" in active[:active.index("\n    }\n")]
+    # Codex on PR 259: "Bluetooth is off" stayed after it was turned on again. The link says when it is, without a new search or
+    # sync, also for a change made while the app was in the background.
+    ready = MODEL[MODEL.index("made.onBluetoothReady = {"):]
+    assert "clearProblem(.bluetoothOff)" in ready[:ready.index("\n        }\n")]
+    # Both places, and only that problem's line.
+    clear = MODEL[MODEL.index("private func clearProblem("):]
+    clear = clear[:clear.index("\n    }\n")]
+    assert "if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }" in clear
+    assert "if syncProblem == problem { syncProblem = nil }" in clear
     assert "\n        message = nil" in MODEL[MODEL.index("private func runSync("):]
     assert "choiceMessage = Self.tryoutMessage(" in _func("func choose(_ candidate: RingCandidate")
     assert "ring.choiceMessage" in (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
