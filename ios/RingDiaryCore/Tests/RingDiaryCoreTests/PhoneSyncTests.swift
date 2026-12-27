@@ -1565,9 +1565,22 @@ final class TodaySourceTests: XCTestCase {
     /// What a try leaves on the screen, whatever order its end and Bluetooth coming back have (Codex on PR 259).
     func testALineAboutBluetoothStandsOnlyWhileItIsTrue() {
         XCTAssertEqual(SyncProblem.bluetooth(allowed: true, on: false), .bluetoothOff)
-        XCTAssertEqual(SyncProblem.bluetooth(allowed: true, on: nil), .bluetoothOff)
         XCTAssertNil(SyncProblem.bluetooth(allowed: true, on: true))
+        // Starting or resetting isn't off: the rings a search found stay, and a failed try says only that it failed.
+        XCTAssertNil(SyncProblem.bluetooth(allowed: true, on: nil))
         for on in [true, false, nil] { XCTAssertEqual(SyncProblem.bluetooth(allowed: false, on: on), .bluetoothNotAllowed) }
+
+        // A line on the screen goes when iOS says that it is over, not while it can't tell.
+        XCTAssertTrue(SyncProblem.bluetoothOff.isOver(allowed: true, on: true))
+        for on in [false, nil] { XCTAssertFalse(SyncProblem.bluetoothOff.isOver(allowed: true, on: on)) }
+        for on in [true, false, nil] {
+            XCTAssertTrue(SyncProblem.bluetoothNotAllowed.isOver(allowed: true, on: on))
+            XCTAssertFalse(SyncProblem.bluetoothNotAllowed.isOver(allowed: false, on: on))
+            XCTAssertTrue(SyncProblem.bluetoothOff.isOver(allowed: false, on: on))
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            XCTAssertFalse(other.isOver(allowed: true, on: true))
+        }
 
         for failed in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
             // Still off, still refused, or allowed meanwhile but off: that is said.

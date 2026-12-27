@@ -388,8 +388,8 @@ final class RingSyncModel: ObservableObject {
 
     /// Once Bluetooth is on again, or allowed, the line that asks for it goes, whether a search or a sync left it.
     private func recheckBluetooth() {
-        let now = bluetoothProblem
-        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem != now {
+        let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn
+        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
             if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
             if syncProblem == problem { syncProblem = nil }
         }

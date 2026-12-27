@@ -669,10 +669,20 @@ public enum SyncProblem: Equatable, Sendable, CaseIterable {
     /// over it). It was left as it is.
     case dataFromNewerVersion
 
-    /// What keeps Raavu from Bluetooth right now, nil when nothing does. `on` is nil while iOS can't tell yet; that reads as off, as
-    /// the link says when it comes on.
+    /// What keeps Raavu from Bluetooth right now, nil when nothing does. `on` is nil while iOS can't tell (Bluetooth is starting or
+    /// resetting); that is never called off.
     public static func bluetooth(allowed: Bool, on: Bool?) -> SyncProblem? {
-        allowed ? (on == true ? nil : .bluetoothOff) : .bluetoothNotAllowed
+        allowed ? (on == false ? .bluetoothOff : nil) : .bluetoothNotAllowed
+    }
+
+    /// Whether a line on the screen that asks for Bluetooth has done its work. While iOS can't tell, "off" stays: the link says when
+    /// Bluetooth is on.
+    public func isOver(allowed: Bool, on: Bool?) -> Bool {
+        switch self {
+        case .bluetoothOff: return !allowed || on == true
+        case .bluetoothNotAllowed: return allowed
+        default: return false
+        }
     }
 
     /// The reason a try failed, as it is by the time the try has ended. A failed connection is known for up to 5 seconds before that,

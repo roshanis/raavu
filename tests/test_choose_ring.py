@@ -67,7 +67,8 @@ def test_a_line_about_bluetooth_goes_once_it_is_on_or_allowed():
     assert "RingSyncModel.shared.recheckBluetooth()" in ready[:ready.index("\n        }\n")]
     assert "        recheckBluetooth()" in _func("func appBecameActive()")
     recheck = _func("private func recheckBluetooth()")
-    assert "for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem != now {" in recheck
+    assert "let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn" in recheck
+    assert "for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {" in recheck
     assert "if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }" in recheck
     assert "if syncProblem == problem { syncProblem = nil }" in recheck
     # The line that a sync, a search or a tapped ring leaves at its end.
