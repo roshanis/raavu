@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -105,6 +106,26 @@ class EngineEmulatorTest {
         assertTrue(emptyZone is EngineResult.Failure)
         assertEquals("invalid_timezone", (emptyZone as EngineResult.Failure).error.code)
 
+        val emptyZoneExplicitDay = client.dayScores(samplePath, EXPECTED_DAY, "")
+        assertTrue(emptyZoneExplicitDay is EngineResult.Failure)
+        assertEquals("invalid_timezone", (emptyZoneExplicitDay as EngineResult.Failure).error.code)
+
+        // Embedded NUL in dbPath must fail with invalid_path without modifying any existing file at the prefix.
+        val sentinelFile = File(context.filesDir, "sample-nul-sentinel.db")
+        sentinelFile.writeText("keep-me")
+        try {
+            val nulScores = client.dayScores("${sentinelFile.absolutePath}\u0000ignored", EXPECTED_DAY, "America/Chicago")
+            assertTrue(nulScores is EngineResult.Failure)
+            assertEquals("invalid_path", (nulScores as EngineResult.Failure).error.code)
+
+            val nulSeed = client.seedSampleDatabase("${sentinelFile.absolutePath}\u0000ignored", EXPECTED_DAY)
+            assertTrue(nulSeed is EngineResult.Failure)
+            assertEquals("invalid_path", (nulSeed as EngineResult.Failure).error.code)
+            assertEquals("keep-me", sentinelFile.readText())
+        } finally {
+            sentinelFile.delete()
+        }
+
         val validZoneToday = client.dayScores(samplePath, "", "Asia/Kolkata")
         assertTrue("Expected valid IANA timeZoneId to succeed: $validZoneToday", validZoneToday is EngineResult.Success)
 
@@ -122,7 +143,12 @@ class EngineEmulatorTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val client = NativeEngineClient()
 
-        NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
+        val tempErr = NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
+        assertNull("Expected configureTempDirectory to succeed for cacheDir: $tempErr", tempErr)
+
+        val missingDirErr = NativeEngine.configureTempDirectory(File(context.cacheDir, "nonexistent-tmp-dir"))
+        assertNotNull("Expected configureTempDirectory to report error for missing directory", missingDirErr)
+        assertEquals("temp_dir_failed", missingDirErr!!.code)
 
         val first = client.probeRuntime(context.filesDir.absolutePath)
         assertTrue("Runtime probe failed: $first", first is EngineResult.Success)

@@ -4,14 +4,13 @@
 # stages their golden/fixture files and Swift runtime libraries on a running Android emulator via adb,
 # runs every test binary without skipping any test, and prints exact passed / failed / skipped counts.
 #
-# Never touches real rings or Bluetooth, never accepts SDK licenses, and never modifies Xcode's Swift.
+# Never touches real rings, real phones, or Bluetooth, never accepts SDK licenses, and never modifies Xcode's Swift.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 SWIFT_VERSION="${SWIFT_VERSION:-6.4.4}"
 SWIFT_SDK_ID="${SWIFT_SDK_ID:-swift-6.4.4-RELEASE_android}"
 ANDROID_TRIPLE="${ANDROID_TRIPLE:-aarch64-unknown-linux-android31}"
-REMOTE_ROOT="/data/local/tmp/raavu-tests"
 
 case "$ANDROID_TRIPLE" in
     aarch64-*)
@@ -32,12 +31,57 @@ ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 ADB="${ADB:-$ANDROID_HOME/platform-tools/adb}"
 SWIFTLY="${SWIFTLY_BIN:-$(command -v swiftly || true)}"
 
-if [ -z "$SWIFTLY" ] || [ ! -x "$SWIFTLY" ]; then
-    echo "ERROR: swiftly not found (set SWIFTLY_BIN or install swiftly)." >&2
-    exit 1
-fi
 if [ ! -x "$ADB" ]; then
     echo "ERROR: adb not found at $ADB (set ANDROID_HOME or ADB)." >&2
+    exit 1
+fi
+
+# Strictly validate the target emulator BEFORE issuing any device-targeted adb command:
+# 1) Serial must match emulator-<number>
+# 2) Serial must appear as an online "device" in `adb devices`
+# 3) The target device itself must report emulator properties (`ro.kernel.qemu=1` or `ro.boot.qemu=1`).
+CONNECTED_EMULATORS="$("$ADB" devices | awk '$2 == "device" && $1 ~ /^emulator-[0-9]+$/ {print $1}')"
+
+if [ -n "${ANDROID_SERIAL:-}" ]; then
+    case "$ANDROID_SERIAL" in
+        emulator-[0-9]*)
+            if ! printf '%s\n' "$ANDROID_SERIAL" | grep -Eq '^emulator-[0-9]+$'; then
+                echo "ERROR: refusing ANDROID_SERIAL='$ANDROID_SERIAL': must match emulator-<number>." >&2
+                exit 1
+            fi
+            ;;
+        *)
+            echo "ERROR: refusing ANDROID_SERIAL='$ANDROID_SERIAL': must match emulator-<number>." >&2
+            exit 1
+            ;;
+    esac
+    if ! printf '%s\n' "$CONNECTED_EMULATORS" | grep -Fxq "$ANDROID_SERIAL"; then
+        echo "ERROR: refusing ANDROID_SERIAL='$ANDROID_SERIAL': not in connected emulator list." >&2
+        exit 1
+    fi
+    SERIAL="$ANDROID_SERIAL"
+else
+    SERIAL="$(printf '%s\n' "$CONNECTED_EMULATORS" | head -n 1)"
+fi
+
+if [ -z "$SERIAL" ]; then
+    echo "ERROR: no booted Android emulator found via adb devices." >&2
+    exit 1
+fi
+
+adb_cmd() {
+    "$ADB" -s "$SERIAL" "$@"
+}
+
+IS_QEMU="$(adb_cmd shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r\n' || true)"
+IS_BOOT_QEMU="$(adb_cmd shell getprop ro.boot.qemu 2>/dev/null | tr -d '\r\n' || true)"
+if [ "$IS_QEMU" != "1" ] && [ "$IS_BOOT_QEMU" != "1" ]; then
+    echo "ERROR: refusing to run against $SERIAL: device did not confirm it is an emulator (ro.kernel.qemu='$IS_QEMU', ro.boot.qemu='$IS_BOOT_QEMU')." >&2
+    exit 1
+fi
+
+if [ -z "$SWIFTLY" ] || [ ! -x "$SWIFTLY" ]; then
+    echo "ERROR: swiftly not found (set SWIFTLY_BIN or install swiftly)." >&2
     exit 1
 fi
 
@@ -67,21 +111,7 @@ if [ ! -d "$SWIFT_RUNTIME_DIR" ]; then
     exit 1
 fi
 
-# Verify an emulator is connected (refuse real physical devices if ANDROID_SERIAL isn't an emulator).
-SERIAL="${ANDROID_SERIAL:-}"
-if [ -z "$SERIAL" ]; then
-    SERIAL="$("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/{print $1; exit}')"
-fi
-if [ -z "$SERIAL" ]; then
-    echo "ERROR: no booted Android emulator found via adb devices." >&2
-    exit 1
-fi
 echo "Using emulator: $SERIAL"
-
-adb_cmd() {
-    "$ADB" -s "$SERIAL" "$@"
-}
-
 echo "Emulator page size: $(adb_cmd shell getconf PAGESIZE | tr -d '\r')"
 echo "Emulator ABI:       $(adb_cmd shell getprop ro.product.cpu.abi | tr -d '\r')"
 echo "Emulator SDK:       $(adb_cmd shell getprop ro.build.version.sdk | tr -d '\r')"
@@ -89,8 +119,22 @@ echo "Emulator SDK:       $(adb_cmd shell getprop ro.build.version.sdk | tr -d '
 echo "=== Fetching and verifying official SQLite amalgamation for Android ==="
 bash "$REPO_ROOT/android/scripts/fetch-sqlite.sh"
 
+# Create a fresh per-run directory on the emulator and delete ONLY that directory on exit.
+REMOTE_ROOT="$(adb_cmd shell "mktemp -d /data/local/tmp/raavu-tests.XXXXXX" | tr -d '\r\n')"
+if ! printf '%s\n' "$REMOTE_ROOT" | grep -Eq '^/data/local/tmp/raavu-tests\.[A-Za-z0-9_-]+$'; then
+    echo "ERROR: unexpected remote staging directory '$REMOTE_ROOT'." >&2
+    exit 1
+fi
+
+cleanup_remote() {
+    if [ -n "${REMOTE_ROOT:-}" ]; then
+        adb_cmd shell "rm -rf '$REMOTE_ROOT'" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup_remote EXIT HUP INT TERM
+
 echo "=== Staging runtime libraries and test fixtures on emulator ($REMOTE_ROOT) ==="
-adb_cmd shell "rm -rf '$REMOTE_ROOT' && mkdir -p '$REMOTE_ROOT/bin' '$REMOTE_ROOT/tmp'"
+adb_cmd shell "mkdir -p '$REMOTE_ROOT/bin' '$REMOTE_ROOT/tmp'"
 adb_cmd push "$LIBCPP" "$REMOTE_ROOT/bin/libc++_shared.so" >/dev/null
 for so in "$SWIFT_RUNTIME_DIR"/*.so; do
     if [ -f "$so" ]; then
@@ -142,7 +186,7 @@ run_package_tests() {
         --triple "$ANDROID_TRIPLE" \
         --show-bin-path | tail -n 1)"
 
-    local pkg_bin_dir="$REMOTE_ROOT/pkg-$(echo "$pkg_rel" | tr '/' '_')"
+    local pkg_bin_dir="$REMOTE_ROOT/pkg-$pkg_slug"
     adb_cmd shell "mkdir -p '$pkg_bin_dir'"
 
     # Push package-built shared libraries (e.g. *Tests.so, libRaavuEngineJNI.so).

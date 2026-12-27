@@ -6,5 +6,5 @@
     <string name="score_activity">Activity</string>
     <string name="score_placeholder">--</string>
     <string name="status_loading">Loading scores…</string>
-    <string name="status_no_data">No ring readings stored yet.</string>
+    <string name="status_no_data">No readings for this day.</string>
 </resources>

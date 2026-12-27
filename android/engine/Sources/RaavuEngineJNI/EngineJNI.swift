@@ -23,28 +23,132 @@ public enum EngineJNIDispatch {
     #endif
 }
 
+/// Platform-neutral JNI string/exception vtable used by both the Android `@_cdecl` exports
+/// and host unit tests (`RaavuEngineTests`), so string read failures and pending-exception
+/// short-circuiting are tested on the exact same code path that runs on Android.
+public struct JNIBridgeEnv {
+    public let exceptionCheck: () -> Bool
+    public let getStringLength: (OpaquePointer) -> Int32
+    public let getStringChars: (OpaquePointer) -> UnsafePointer<UInt16>?
+    public let releaseStringChars: (OpaquePointer, UnsafePointer<UInt16>) -> Void
+    public let newString: (UnsafePointer<UInt16>?, Int32) -> OpaquePointer?
+
+    public init(
+        exceptionCheck: @escaping () -> Bool,
+        getStringLength: @escaping (OpaquePointer) -> Int32,
+        getStringChars: @escaping (OpaquePointer) -> UnsafePointer<UInt16>?,
+        releaseStringChars: @escaping (OpaquePointer, UnsafePointer<UInt16>) -> Void,
+        newString: @escaping (UnsafePointer<UInt16>?, Int32) -> OpaquePointer?
+    ) {
+        self.exceptionCheck = exceptionCheck
+        self.getStringLength = getStringLength
+        self.getStringChars = getStringChars
+        self.releaseStringChars = releaseStringChars
+        self.newString = newString
+    }
+}
+
+/// Shared JNI entry-point logic. Distinguishes failed JNI string reads (`nil`) from empty strings
+/// (`""`): on any read failure or pending JNI exception, returns `nil` immediately with the
+/// exception untouched and performs no further JNI or engine calls.
+public enum JNIBridgeCore {
+    /// Extracts a UTF-16 JNI string.
+    /// - Returns `""` when `jstr` is null or has length 0 (and no exception is pending).
+    /// - Returns `nil` if an exception is pending, `getStringLength` is negative, or
+    ///   `getStringChars` returns `nil`.
+    public static func readString(from env: JNIBridgeEnv, jstr: OpaquePointer?) -> String? {
+        if env.exceptionCheck() { return nil }
+        guard let jstr else { return "" }
+        let length = Int(env.getStringLength(jstr))
+        if env.exceptionCheck() || length < 0 { return nil }
+        guard length > 0 else { return "" }
+        guard let chars = env.getStringChars(jstr) else {
+            // Leave any pending JNI exception untouched; caller must return nil immediately.
+            return nil
+        }
+        defer { env.releaseStringChars(jstr, chars) }
+        let buffer = UnsafeBufferPointer(start: chars, count: length)
+        return String(decoding: buffer, as: UTF16.self)
+    }
+
+    public static func makeString(in env: JNIBridgeEnv, string: String) -> OpaquePointer? {
+        if env.exceptionCheck() { return nil }
+        let units = Array(string.utf16)
+        return units.withUnsafeBufferPointer { buffer in
+            env.newString(buffer.baseAddress, Int32(buffer.count))
+        }
+    }
+
+    public static func handleEngineInfo(
+        env: JNIBridgeEnv,
+        dispatch: () -> String = EngineJNIDispatch.engineInfo
+    ) -> OpaquePointer? {
+        if env.exceptionCheck() { return nil }
+        return makeString(in: env, string: dispatch())
+    }
+
+    public static func handleDayScores(
+        env: JNIBridgeEnv,
+        dbPath: OpaquePointer?,
+        dayIso: OpaquePointer?,
+        timeZoneId: OpaquePointer?,
+        dispatch: (String, String, String) -> String = EngineJNIDispatch.dayScores
+    ) -> OpaquePointer? {
+        guard let path = readString(from: env, jstr: dbPath),
+              let day = readString(from: env, jstr: dayIso),
+              let zone = readString(from: env, jstr: timeZoneId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(path, day, zone))
+    }
+
+    #if DEBUG
+    public static func handleProbeRuntime(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dispatch: (String) -> String = EngineJNIDispatch.probeRuntime
+    ) -> OpaquePointer? {
+        guard let dir = readString(from: env, jstr: storageDir) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(dir))
+    }
+
+    public static func handleSeedSampleDatabase(
+        env: JNIBridgeEnv,
+        dbPath: OpaquePointer?,
+        dayIso: OpaquePointer?,
+        dispatch: (String, String) -> String = EngineJNIDispatch.seedSampleDatabase
+    ) -> OpaquePointer? {
+        guard let path = readString(from: env, jstr: dbPath),
+              let day = readString(from: env, jstr: dayIso) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(path, day))
+    }
+    #endif
+}
+
 #if os(Android)
 import Android
 
-/// Safe UTF-16 JNI string extraction (avoids JNI Modified-UTF-8 bugs on non-BMP Unicode / NBSP).
-/// Returns an empty string if `env` or `jstr` is null; avoids force-unwraps or unchecked pointer dereferences.
-private func swiftString(from env: UnsafeMutablePointer<JNIEnv?>?, jstr: jstring?) -> String {
-    guard let env, let table = env.pointee?.pointee, let jstr else { return "" }
-    let length = Int(table.GetStringLength(env, jstr))
-    guard length > 0 else { return "" }
-    guard let chars = table.GetStringChars(env, jstr, nil) else { return "" }
-    defer { table.ReleaseStringChars(env, jstr, chars) }
-    let buffer = UnsafeBufferPointer(start: chars, count: length)
-    return String(decoding: buffer, as: UTF16.self)
-}
-
-/// Safe UTF-16 JNI string creation. Returns nil only if `env` is null or JVM allocation fails.
-private func javaString(from env: UnsafeMutablePointer<JNIEnv?>?, string: String) -> jstring? {
+private func makeBridgeEnv(_ env: UnsafeMutablePointer<JNIEnv?>?) -> JNIBridgeEnv? {
     guard let env, let table = env.pointee?.pointee else { return nil }
-    let units = Array(string.utf16)
-    return units.withUnsafeBufferPointer { buffer in
-        table.NewString(env, buffer.baseAddress, jsize(buffer.count))
-    }
+    return JNIBridgeEnv(
+        exceptionCheck: { table.ExceptionCheck(env) != 0 },
+        getStringLength: { jstr in
+            Int32(table.GetStringLength(env, UnsafeMutableRawPointer(jstr)))
+        },
+        getStringChars: { jstr in
+            table.GetStringChars(env, UnsafeMutableRawPointer(jstr), nil)
+        },
+        releaseStringChars: { jstr, chars in
+            table.ReleaseStringChars(env, UnsafeMutableRawPointer(jstr), chars)
+        },
+        newString: { ptr, len in
+            table.NewString(env, ptr, jsize(len)).map { OpaquePointer($0) }
+        }
+    )
 }
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo")
@@ -52,8 +156,8 @@ public func raavu_nativeEngineInfo(
     env: UnsafeMutablePointer<JNIEnv?>?,
     clazz: jclass?
 ) -> jstring? {
-    let json = EngineJNIDispatch.engineInfo()
-    return javaString(from: env, string: json)
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleEngineInfo(env: bridgeEnv).map { UnsafeMutableRawPointer($0) }
 }
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeDayScores")
@@ -64,11 +168,13 @@ public func raavu_nativeDayScores(
     dayIso: jstring?,
     timeZoneId: jstring?
 ) -> jstring? {
-    let path = swiftString(from: env, jstr: dbPath)
-    let day = swiftString(from: env, jstr: dayIso)
-    let zone = swiftString(from: env, jstr: timeZoneId)
-    let json = EngineJNIDispatch.dayScores(dbPath: path, dayISO: day, timeZoneID: zone)
-    return javaString(from: env, string: json)
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleDayScores(
+        env: bridgeEnv,
+        dbPath: dbPath.map { OpaquePointer($0) },
+        dayIso: dayIso.map { OpaquePointer($0) },
+        timeZoneId: timeZoneId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
 }
 
 #if DEBUG
@@ -78,9 +184,11 @@ public func raavu_nativeProbeRuntime(
     clazz: jclass?,
     storageDir: jstring?
 ) -> jstring? {
-    let dir = swiftString(from: env, jstr: storageDir)
-    let json = EngineJNIDispatch.probeRuntime(storageDir: dir)
-    return javaString(from: env, string: json)
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleProbeRuntime(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
 }
 
 @_cdecl("Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase")
@@ -90,10 +198,12 @@ public func raavu_nativeSeedSampleDatabase(
     dbPath: jstring?,
     dayIso: jstring?
 ) -> jstring? {
-    let path = swiftString(from: env, jstr: dbPath)
-    let day = swiftString(from: env, jstr: dayIso)
-    let json = EngineJNIDispatch.seedSampleDatabase(dbPath: path, dayISO: day)
-    return javaString(from: env, string: json)
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleSeedSampleDatabase(
+        env: bridgeEnv,
+        dbPath: dbPath.map { OpaquePointer($0) },
+        dayIso: dayIso.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
 }
 #endif
 #endif

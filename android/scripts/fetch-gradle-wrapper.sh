@@ -2,12 +2,9 @@
 # Downloads the official Gradle 9.9.4 wrapper jar into the gitignored gradle/wrapper/ folder,
 # verifies its pinned SHA-256 checksum, and fails loudly on any mismatch.
 #
+# Always uses the pinned URL, checksum, and wrapper path (no environment overrides).
 # Keeping gradle-wrapper.jar out of git preserves tests/test_repo_privacy.py's promise P3 rule
 # (no unreviewed tracked binaries).
-#
-# Environment overrides (RAAVU_GRADLE_WRAPPER_URL, RAAVU_GRADLE_WRAPPER_SHA256) are ONLY accepted
-# together with RAAVU_GRADLE_WRAPPER_OUT_PATH pointing to a non-default location, so a real build
-# cannot be given a different jar or checksum.
 set -euo pipefail
 
 QUIET=0
@@ -23,44 +20,9 @@ log() {
 
 ANDROID_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 GRADLE_VERSION="9.9.4"
-DEFAULT_URL="https://raw.githubusercontent.com/gradle/gradle/v9.9.4/gradle/wrapper/gradle-wrapper.jar"
-DEFAULT_SHA256="621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8"
-DEFAULT_OUT_PATH="$ANDROID_DIR/gradle/wrapper/gradle-wrapper.jar"
-
-canonical_path() {
-    local target="$1"
-    local dir base
-    dir="$(dirname "$target")"
-    base="$(basename "$target")"
-    if [ -d "$dir" ]; then
-        printf '%s/%s\n' "$(cd "$dir" && pwd -P)" "$base"
-    else
-        printf '%s\n' "$target"
-    fi
-}
-
-HAS_OVERRIDE=0
-if [ -n "${RAAVU_GRADLE_WRAPPER_URL+x}" ] || [ -n "${RAAVU_GRADLE_WRAPPER_SHA256+x}" ]; then
-    HAS_OVERRIDE=1
-fi
-
-if [ "$HAS_OVERRIDE" -eq 1 ]; then
-    if [ -z "${RAAVU_GRADLE_WRAPPER_OUT_PATH:-}" ]; then
-        echo "ERROR: RAAVU_GRADLE_WRAPPER_URL/SHA256 overrides require RAAVU_GRADLE_WRAPPER_OUT_PATH." >&2
-        exit 1
-    fi
-    if [ "$(canonical_path "$RAAVU_GRADLE_WRAPPER_OUT_PATH")" = "$(canonical_path "$DEFAULT_OUT_PATH")" ]; then
-        echo "ERROR: RAAVU_GRADLE_WRAPPER_URL/SHA256 overrides cannot target the default wrapper path." >&2
-        exit 1
-    fi
-    WRAPPER_URL="${RAAVU_GRADLE_WRAPPER_URL:-$DEFAULT_URL}"
-    WRAPPER_SHA256="${RAAVU_GRADLE_WRAPPER_SHA256:-$DEFAULT_SHA256}"
-    OUT_PATH="$RAAVU_GRADLE_WRAPPER_OUT_PATH"
-else
-    WRAPPER_URL="$DEFAULT_URL"
-    WRAPPER_SHA256="$DEFAULT_SHA256"
-    OUT_PATH="${RAAVU_GRADLE_WRAPPER_OUT_PATH:-$DEFAULT_OUT_PATH}"
-fi
+WRAPPER_URL="https://raw.githubusercontent.com/gradle/gradle/v9.9.4/gradle/wrapper/gradle-wrapper.jar"
+WRAPPER_SHA256="621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8"
+OUT_PATH="$ANDROID_DIR/gradle/wrapper/gradle-wrapper.jar"
 
 sha256_of() {
     local file="$1"

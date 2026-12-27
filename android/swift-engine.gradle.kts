@@ -6,6 +6,7 @@
 // - Built .so outputs are staged under build/generated/swiftJniLibs/<buildType>/<abi>/
 //   so src/ never holds build artifacts.
 
+import local.example.raavu.build.NdkToolLocator
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.Copy
@@ -92,20 +93,15 @@ val pinnedNdkVersion = project.extensions
     .orElseThrow { GradleException("Missing 'ndk' version in gradle/libs.versions.toml") }
     .requiredVersion
 
-fun resolveReadelfExecutable(): File? {
-    val sdkPinnedNdk = resolveAndroidSdkDir()?.let { sdk ->
-        File(sdk, "ndk/$pinnedNdkVersion").takeIf { it.isDirectory }
-    }
-    val ndkHome = sdkPinnedNdk
-        ?: System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
-    if (ndkHome == null || !ndkHome.isDirectory) {
-        throw GradleException(
-            "Pinned Android NDK $pinnedNdkVersion not found under Android SDK ndk/ (and ANDROID_NDK_HOME is unset)."
-        )
-    }
-    val prebuilt = File(ndkHome, "toolchains/llvm/prebuilt")
-    val hostDir = prebuilt.listFiles()?.firstOrNull { it.isDirectory } ?: return null
-    return File(hostDir, "bin/llvm-readelf").takeIf { it.canExecute() }
+fun resolveReadelfExecutable(): File = try {
+    val ndkDir = NdkToolLocator.resolvePinnedNdkDir(
+        resolveAndroidSdkDir(),
+        System.getenv("ANDROID_NDK_HOME"),
+        pinnedNdkVersion
+    )
+    NdkToolLocator.resolveTool(ndkDir, "llvm-readelf")
+} catch (e: IllegalStateException) {
+    throw GradleException(e.message ?: "Failed to locate pinned NDK llvm-readelf", e)
 }
 
 val engineDir = rootProject.file("engine")
@@ -199,7 +195,6 @@ fun registerSwiftVariantTasks(buildTypeName: String, isDebug: Boolean, abis: Set
         dependsOn(copyTasks)
         doLast {
             val readelf = resolveReadelfExecutable()
-                ?: throw GradleException("llvm-readelf not found under Android NDK; cannot verify 16 KB alignment.")
             val rootDir = outRoot.get().asFile
             val soFiles = rootDir.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
             if (soFiles.isEmpty()) {

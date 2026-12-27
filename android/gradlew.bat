@@ -98,8 +98,17 @@ goto exitWithErrorLevel
 
 :execute
 @rem Setup the command line
-if not exist "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" (
+set WRAPPER_JAR=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
+set EXPECTED_WRAPPER_SHA256=621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8
+if not exist "%WRAPPER_JAR%" (
     1>&2 echo ERROR: gradle-wrapper.jar is not tracked in git. Run "bash scripts/fetch-gradle-wrapper.sh" first to download and verify the pinned jar.
+    "%COMSPEC%" /c exit 1
+    goto exitWithErrorLevel
+)
+set ACTUAL_WRAPPER_SHA256=
+for /f "usebackq delims=" %%h in (`powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:WRAPPER_JAR).Hash.ToLowerInvariant()" 2^>NUL`) do set ACTUAL_WRAPPER_SHA256=%%h
+if /i not "%ACTUAL_WRAPPER_SHA256%"=="%EXPECTED_WRAPPER_SHA256%" (
+    1>&2 echo ERROR: gradle-wrapper.jar SHA-256 verification failed ^(expected %EXPECTED_WRAPPER_SHA256%, got %ACTUAL_WRAPPER_SHA256%^). Run "bash scripts/fetch-gradle-wrapper.sh" to re-download the pinned jar.
     "%COMSPEC%" /c exit 1
     goto exitWithErrorLevel
 )

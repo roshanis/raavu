@@ -35,13 +35,25 @@ object NativeEngine {
     /**
      * Points `TMPDIR` at the app's own cache directory so Foundation's
      * `FileManager.default.temporaryDirectory` resolves to a writable path on Android.
+     * Returns `null` on success or an [EngineError] if the directory is invalid or `setenv` fails.
      */
-    fun configureTempDirectory(cacheDir: File, overwrite: Boolean = false): Boolean {
+    @Synchronized
+    fun configureTempDirectory(cacheDir: File, overwrite: Boolean = false): EngineError? {
+        val path = cacheDir.absolutePath
+        if (path.isBlank() || path.indexOf('\u0000') >= 0) {
+            return EngineError("temp_dir_failed", "Cache directory path is invalid.")
+        }
+        if (!cacheDir.isDirectory) {
+            return EngineError("temp_dir_failed", "Cache directory does not exist.")
+        }
+        if (!overwrite && Os.getenv("TMPDIR") == path) {
+            return null
+        }
         return try {
-            Os.setenv("TMPDIR", cacheDir.absolutePath, overwrite)
-            true
-        } catch (_: ErrnoException) {
-            false
+            Os.setenv("TMPDIR", path, overwrite)
+            null
+        } catch (e: ErrnoException) {
+            EngineError("temp_dir_failed", e.message ?: "Failed to set TMPDIR.")
         }
     }
 

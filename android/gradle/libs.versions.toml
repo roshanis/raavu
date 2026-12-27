@@ -1,7 +1,8 @@
 # Pinned exact versions for the Android build and test-only dependencies.
 # Runtime app dependencies are intentionally empty in Part 1: the bare app uses only
 # the Android framework (minSdk 31) and the local Swift engine (android/engine).
-# AGP 9.5.3 provides built-in Kotlin support on Gradle 9.9.4 and Android Studio's JBR (Java 25).
+# AGP 9.5.3 provides built-in Kotlin compilation (kotlin-gradle-plugin 2.2.10) on Gradle 9.9.4
+# (which embeds Kotlin 2.4.21 for evaluating .gradle.kts scripts) and Android Studio's JBR (Java 25).
 
 [versions]
 agp = "9.5.3"

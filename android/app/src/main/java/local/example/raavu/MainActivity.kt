@@ -60,18 +60,21 @@ class MainActivity : Activity() {
         activityInsight = findViewById(R.id.activity_insight)
 
         val startMs = SystemClock.elapsedRealtime()
-        NativeEngine.configureTempDirectory(cacheDir)
-
+        val appCacheDir = cacheDir
         executor.execute {
-            val launchDb = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)
-            val result: EngineResult<DayScores> = when (launchDb) {
-                is EngineResult.Success -> engineClient.dayScores(
-                    launchDb.data.path,
-                    launchDb.data.dayIso,
-                    TimeZone.getDefault().id
-                )
-                is EngineResult.Failure -> launchDb
-            }
+            val result = loadScoresAfterConfiguringTempDir(
+                configureTempDir = { NativeEngine.configureTempDirectory(appCacheDir) },
+                loadScores = {
+                    when (val launchDb = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)) {
+                        is EngineResult.Success -> engineClient.dayScores(
+                            launchDb.data.path,
+                            launchDb.data.dayIso,
+                            TimeZone.getDefault().id
+                        )
+                        is EngineResult.Failure -> launchDb
+                    }
+                }
+            )
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
 
             runOnUiThread {
@@ -87,6 +90,19 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    internal companion object {
+        fun loadScoresAfterConfiguringTempDir(
+            configureTempDir: () -> EngineError?,
+            loadScores: () -> EngineResult<DayScores>
+        ): EngineResult<DayScores> {
+            val tempDirError = configureTempDir()
+            if (tempDirError != null) {
+                return EngineResult.Failure(tempDirError)
+            }
+            return loadScores()
+        }
     }
 
     private fun renderResult(result: EngineResult<DayScores>) {

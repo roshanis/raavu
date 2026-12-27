@@ -91,12 +91,35 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertFalse(emptyZoneForToday.ok)
         XCTAssertEqual(emptyZoneForToday.error?.code, "invalid_timezone")
 
+        // Blank zone is also rejected when an explicit date is supplied (consistent contract).
+        let emptyZoneWithExplicitDay = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "   ")
+        )
+        XCTAssertFalse(emptyZoneWithExplicitDay.ok)
+        XCTAssertEqual(emptyZoneWithExplicitDay.error?.code, "invalid_timezone")
+
         let directoryAsDB = try decodeEnvelope(
             DayScoresPayload.self,
             from: EngineJNIDispatch.dayScores(dbPath: tempDir.path, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
         )
         XCTAssertFalse(directoryAsDB.ok)
         XCTAssertEqual(directoryAsDB.error?.code, "database_error")
+    }
+
+    func testDayScoresRejectsEmbeddedNulWithoutTouchingTargetFile() throws {
+        let protectedFile = tempDir.appendingPathComponent("test-only.db")
+        let sentinel = Data("sentinel-must-survive".utf8)
+        try sentinel.write(to: protectedFile)
+
+        let nulPath = protectedFile.path + "\u{0}/sample-one.db"
+        let response = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: nulPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, "invalid_path")
+        XCTAssertEqual(try Data(contentsOf: protectedFile), sentinel)
     }
 
     func testDayScoresReportsNewerSchemaFormatWithoutCrashing() throws {
@@ -208,8 +231,165 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertEqual(liveResponse.data?.day, expectedNow)
     }
 
+    /// Verifies JNIBridgeCore distinguishes failed string reads from empty strings, leaves pending
+    /// JNI exceptions untouched, and returns nil immediately with zero subsequent JNI or engine calls.
+    func testJNIBridgeStopsImmediatelyOnStringReadFailureWithPendingException() {
+        final class FakeJString {
+            let units: [UInt16]
+            let failChars: Bool
+            var released = 0
+            init(_ text: String, failChars: Bool = false) {
+                self.units = Array(text.utf16)
+                self.failChars = failChars
+            }
+        }
+
+        final class MockJNI {
+            var exceptionPending = false
+            var calls: [String] = []
+            var createdStrings: [String] = []
+            private var retained: [FakeJString] = []
+
+            func handle(_ text: String, failChars: Bool = false) -> OpaquePointer {
+                let box = FakeJString(text, failChars: failChars)
+                retained.append(box)
+                return OpaquePointer(Unmanaged.passUnretained(box).toOpaque())
+            }
+
+            func makeEnv() -> JNIBridgeEnv {
+                JNIBridgeEnv(
+                    exceptionCheck: { [self] in exceptionPending },
+                    getStringLength: { [self] ptr in
+                        calls.append("getStringLength")
+                        let box = Unmanaged<FakeJString>.fromOpaque(UnsafeRawPointer(ptr)).takeUnretainedValue()
+                        return Int32(box.units.count)
+                    },
+                    getStringChars: { [self] ptr in
+                        calls.append("getStringChars")
+                        let box = Unmanaged<FakeJString>.fromOpaque(UnsafeRawPointer(ptr)).takeUnretainedValue()
+                        if box.failChars {
+                            exceptionPending = true
+                            return nil
+                        }
+                        let copy = UnsafeMutablePointer<UInt16>.allocate(capacity: max(1, box.units.count))
+                        for i in 0..<box.units.count { copy[i] = box.units[i] }
+                        return UnsafePointer(copy)
+                    },
+                    releaseStringChars: { [self] ptr, chars in
+                        calls.append("releaseStringChars")
+                        let box = Unmanaged<FakeJString>.fromOpaque(UnsafeRawPointer(ptr)).takeUnretainedValue()
+                        box.released += 1
+                        UnsafeMutablePointer(mutating: chars).deallocate()
+                    },
+                    newString: { [self] ptr, len in
+                        calls.append("newString")
+                        let str: String
+                        if let ptr, len > 0 {
+                            str = String(decoding: UnsafeBufferPointer(start: ptr, count: Int(len)), as: UTF16.self)
+                        } else {
+                            str = ""
+                        }
+                        createdStrings.append(str)
+                        return handle(str)
+                    }
+                )
+            }
+        }
+
+        // Case 1: GetStringChars fails on dbPath -> return nil immediately, no further JNI or dispatch calls.
+        do {
+            let jni = MockJNI()
+            let badPath = jni.handle("ignored-path", failChars: true)
+            let day = jni.handle("2026-11-16")
+            let zone = jni.handle("America/Chicago")
+            var dispatched = false
+            let result = JNIBridgeCore.handleDayScores(
+                env: jni.makeEnv(),
+                dbPath: badPath,
+                dayIso: day,
+                timeZoneId: zone
+            ) { _, _, _ in
+                dispatched = true
+                return "{}"
+            }
+            XCTAssertNil(result)
+            XCTAssertTrue(jni.exceptionPending, "pending JNI exception must remain set")
+            XCTAssertFalse(dispatched, "engine must not be dispatched after JNI string read failure")
+            XCTAssertEqual(jni.calls, ["getStringLength", "getStringChars"])
+            XCTAssertTrue(jni.createdStrings.isEmpty)
+        }
+
+        // Case 2: GetStringChars fails on timeZoneId (3rd arg) -> 1st & 2nd released cleanly, no NewString/dispatch.
+        do {
+            let jni = MockJNI()
+            let path = jni.handle("/tmp/a.db")
+            let day = jni.handle("2026-11-16")
+            let badZone = jni.handle("America/Chicago", failChars: true)
+            var dispatched = false
+            let result = JNIBridgeCore.handleDayScores(
+                env: jni.makeEnv(),
+                dbPath: path,
+                dayIso: day,
+                timeZoneId: badZone
+            ) { _, _, _ in
+                dispatched = true
+                return "{}"
+            }
+            XCTAssertNil(result)
+            XCTAssertTrue(jni.exceptionPending)
+            XCTAssertFalse(dispatched)
+            XCTAssertFalse(jni.calls.contains("newString"))
+            XCTAssertEqual(jni.calls.filter { $0 == "releaseStringChars" }.count, 2)
+        }
+
+        // Case 3: null jstring and empty jstring return "" without failure; UTF-16 NBSP & emoji round-trip cleanly.
+        do {
+            let jni = MockJNI()
+            let empty = jni.handle("")
+            let nbspAndEmoji = jni.handle("6\u{00A0}h\u{00A0}50\u{00A0}m \u{1F4A4}")
+            var seen: (String, String, String)?
+            let out = JNIBridgeCore.handleDayScores(
+                env: jni.makeEnv(),
+                dbPath: nil,
+                dayIso: empty,
+                timeZoneId: nbspAndEmoji
+            ) { p, d, z in
+                seen = (p, d, z)
+                return #"{"ok":true}"#
+            }
+            XCTAssertNotNil(out)
+            XCTAssertFalse(jni.exceptionPending)
+            XCTAssertEqual(seen?.0, "")
+            XCTAssertEqual(seen?.1, "")
+            XCTAssertEqual(seen?.2, "6\u{00A0}h\u{00A0}50\u{00A0}m \u{1F4A4}")
+            XCTAssertEqual(jni.createdStrings, [#"{"ok":true}"#])
+        }
+
+        #if DEBUG
+        // Case 4: GetStringChars fails on seedSampleDatabase's dayIso -> must NOT run destructive default-day seed.
+        do {
+            let jni = MockJNI()
+            let existing = tempDir.appendingPathComponent("sample-keep.db")
+            let sentinel = Data("do-not-overwrite".utf8)
+            XCTAssertNoThrow(try sentinel.write(to: existing))
+
+            let path = jni.handle(existing.path)
+            let badDay = jni.handle("2026-11-16", failChars: true)
+            let out = JNIBridgeCore.handleSeedSampleDatabase(
+                env: jni.makeEnv(),
+                dbPath: path,
+                dayIso: badDay
+            )
+            XCTAssertNil(out)
+            XCTAssertTrue(jni.exceptionPending)
+            XCTAssertFalse(jni.calls.contains("newString"))
+            XCTAssertEqual(try? Data(contentsOf: existing), sentinel)
+        }
+        #endif
+    }
+
     #if DEBUG
-    func testSampleDatabaseRejectsUnsafeFileNames() throws {
+    func testSampleDatabaseRejectsUnsafeFileNamesAndInsufficientDateRange() throws {
         let realName = tempDir.appendingPathComponent("ring.db").path
         let refused = try decodeEnvelope(
             SampleSeedPayload.self,
@@ -219,15 +399,100 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertEqual(refused.error?.code, "unsafe_sample_name")
         XCTAssertFalse(FileManager.default.fileExists(atPath: realName))
 
+        let badDayPath = tempDir.appendingPathComponent("sample-bad.db").path
         let badDay = try decodeEnvelope(
             SampleSeedPayload.self,
-            from: EngineJNIDispatch.seedSampleDatabase(
-                dbPath: tempDir.appendingPathComponent("sample-bad.db").path,
-                dayISO: "2026-99-99"
-            )
+            from: EngineJNIDispatch.seedSampleDatabase(dbPath: badDayPath, dayISO: "2026-99-99")
         )
         XCTAssertFalse(badDay.ok)
         XCTAssertEqual(badDay.error?.code, "invalid_day")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: badDayPath))
+
+        // Insufficient date range: 0001-01-01 and 0001-01-30 cannot fit 30 full days with pre-midnight sleep.
+        for earlyDay in ["0001-01-01", "0001-01-30"] {
+            let earlyPath = tempDir.appendingPathComponent("sample-\(earlyDay).db").path
+            let res = try decodeEnvelope(
+                SampleSeedPayload.self,
+                from: EngineJNIDispatch.seedSampleDatabase(dbPath: earlyPath, dayISO: earlyDay)
+            )
+            XCTAssertFalse(res.ok, "expected \(earlyDay) to be refused")
+            XCTAssertEqual(res.error?.code, "invalid_day")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: earlyPath))
+        }
+    }
+
+    func testSampleDatabaseRejectsEmbeddedNulDirectoriesAndSymlinksWithoutDestroyingExistingData() throws {
+        let fm = FileManager.default
+
+        // 1. Embedded NUL byte: "test-only.db\0/sample-one.db" must fail and leave test-only.db untouched.
+        let protectedFile = tempDir.appendingPathComponent("test-only.db")
+        let sentinel = Data("sentinel-bytes-preserved".utf8)
+        try sentinel.write(to: protectedFile)
+        let nulRes = try decodeEnvelope(
+            SampleSeedPayload.self,
+            from: EngineJNIDispatch.seedSampleDatabase(
+                dbPath: protectedFile.path + "\u{0}/sample-one.db",
+                dayISO: "2026-11-16"
+            )
+        )
+        XCTAssertFalse(nulRes.ok)
+        XCTAssertEqual(nulRes.error?.code, "invalid_path")
+        XCTAssertEqual(try Data(contentsOf: protectedFile), sentinel)
+
+        // 2. Directory at main sample path: must refuse and preserve folder and its contents.
+        let sampleDir = tempDir.appendingPathComponent("sample-folder.db", isDirectory: true)
+        try fm.createDirectory(at: sampleDir, withIntermediateDirectories: true)
+        let insideDirFile = sampleDir.appendingPathComponent("keep.txt")
+        try sentinel.write(to: insideDirFile)
+        let dirRes = try decodeEnvelope(
+            SampleSeedPayload.self,
+            from: EngineJNIDispatch.seedSampleDatabase(dbPath: sampleDir.path, dayISO: "2026-11-16")
+        )
+        XCTAssertFalse(dirRes.ok)
+        XCTAssertEqual(dirRes.error?.code, "unsafe_sample_path")
+        XCTAssertEqual(try Data(contentsOf: insideDirFile), sentinel)
+
+        // 3. Regular file at main path + directory at -wal side path: pre-check must refuse BEFORE deleting main file.
+        let mainFile = tempDir.appendingPathComponent("sample-with-wal-dir.db")
+        try sentinel.write(to: mainFile)
+        let walDir = URL(fileURLWithPath: mainFile.path + "-wal", isDirectory: true)
+        try fm.createDirectory(at: walDir, withIntermediateDirectories: true)
+        let walInner = walDir.appendingPathComponent("keep.txt")
+        try sentinel.write(to: walInner)
+        let walDirRes = try decodeEnvelope(
+            SampleSeedPayload.self,
+            from: EngineJNIDispatch.seedSampleDatabase(dbPath: mainFile.path, dayISO: "2026-11-16")
+        )
+        XCTAssertFalse(walDirRes.ok)
+        XCTAssertEqual(walDirRes.error?.code, "unsafe_sample_path")
+        XCTAssertEqual(try Data(contentsOf: mainFile), sentinel, "main file must survive when side path is a directory")
+        XCTAssertEqual(try Data(contentsOf: walInner), sentinel)
+
+        // 4. Symlink at main sample path: must refuse and preserve both symlink and target file.
+        let symlinkPath = tempDir.appendingPathComponent("sample-link.db")
+        try fm.createSymbolicLink(atPath: symlinkPath.path, withDestinationPath: protectedFile.path)
+        let symRes = try decodeEnvelope(
+            SampleSeedPayload.self,
+            from: EngineJNIDispatch.seedSampleDatabase(dbPath: symlinkPath.path, dayISO: "2026-11-16")
+        )
+        XCTAssertFalse(symRes.ok)
+        XCTAssertEqual(symRes.error?.code, "unsafe_sample_path")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: symlinkPath.path), protectedFile.path)
+        XCTAssertEqual(try Data(contentsOf: protectedFile), sentinel)
+
+        // 5. Regular file at main path + dangling symlink at -shm side path: must refuse and preserve both.
+        let mainFile2 = tempDir.appendingPathComponent("sample-with-shm-link.db")
+        try sentinel.write(to: mainFile2)
+        let danglingShm = mainFile2.path + "-shm"
+        try fm.createSymbolicLink(atPath: danglingShm, withDestinationPath: "/nonexistent/raavu/target")
+        let shmLinkRes = try decodeEnvelope(
+            SampleSeedPayload.self,
+            from: EngineJNIDispatch.seedSampleDatabase(dbPath: mainFile2.path, dayISO: "2026-11-16")
+        )
+        XCTAssertFalse(shmLinkRes.ok)
+        XCTAssertEqual(shmLinkRes.error?.code, "unsafe_sample_path")
+        XCTAssertEqual(try Data(contentsOf: mainFile2), sentinel)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: danglingShm), "/nonexistent/raavu/target")
     }
 
     func testSampleDatabaseScoresMatchDirectRingHistoryAndDashboardDataRules() throws {

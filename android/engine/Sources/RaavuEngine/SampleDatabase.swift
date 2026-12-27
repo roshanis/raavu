@@ -1,4 +1,11 @@
 #if DEBUG
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Android)
+import Android
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import RingKit
 import RingStore
@@ -7,15 +14,48 @@ import RingTime
 /// Deterministic synthetic 30-day sample database generator for Debug builds and emulator tests only.
 /// Completely excluded from Release builds (`#if DEBUG`). Never reads or writes real ring data.
 ///
-/// Safety rule (mirrors `tools/make_screenshot_data.py`): only accepts filenames matching `sample-*.db`
-/// so it can never overwrite a real `ring.db` or backup database.
+/// Safety rules (mirroring `tools/make_screenshot_data.py`):
+/// - Rejects any path containing an embedded NUL byte (U+0000) before any path or filesystem call.
+/// - Only accepts filenames matching `sample-*.db` so it can never overwrite a real `ring.db`.
+/// - Pre-validates the target path and all three SQLite side files (`-wal`, `-shm`, `-journal`)
+///   via `lstat` before deleting anything, refusing directories, symlinks (including dangling ones),
+///   and non-regular files, and removing only regular files via `unlink`.
 public enum SampleDatabase {
     public static let defaultDayISO = "2026-11-16"
     public static let sampleDays = 30
 
-    /// Creates (replacing any prior sample file at `path`) a deterministic 30-day synthetic database
-    /// ending on `throughDay` (`YYYY-MM-DD`).
+    private static let maxPreMidnightBedMinutes = 65 + 34
+
+    /// Validates that `path` either does not exist or is a plain regular file (never a directory,
+    /// symbolic link, or special file). Returns an error message on refusal, or `nil` if safe.
+    private static func validateDisposableFile(_ path: String) -> String? {
+        var st = stat()
+        if lstat(path, &st) == 0 {
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFDIR {
+                return "Refusing to replace a directory at sample database path."
+            }
+            if fileType == S_IFLNK {
+                return "Refusing to replace a symbolic link at sample database path."
+            }
+            if fileType != S_IFREG {
+                return "Refusing to replace a non-regular file at sample database path."
+            }
+            return nil
+        }
+        let err = errno
+        if err == ENOENT || err == ENOTDIR {
+            return nil
+        }
+        return "Could not inspect sample database path (errno \(err))."
+    }
+
+    /// Creates (replacing any prior regular sample file at `path`) a deterministic 30-day synthetic
+    /// database ending on `throughDay` (`YYYY-MM-DD`).
     public static func seed(atPath path: String, throughDay dayISO: String = defaultDayISO) -> EngineEnvelope<SampleSeedPayload> {
+        guard !path.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Sample database path contains an embedded NUL byte.")
+        }
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else {
             return .failure(code: "invalid_path", message: "Sample database path is empty.")
@@ -28,11 +68,18 @@ public enum SampleDatabase {
                 message: "Refusing to write sample data unless file name matches sample-*.db."
             )
         }
-        let resolvedDayISO = dayISO.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? defaultDayISO
-            : dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDay = dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDayISO = trimmedDay.isEmpty ? defaultDayISO : trimmedDay
         guard let endDay = RingDay(iso: resolvedDayISO) else {
             return .failure(code: "invalid_day", message: "Sample day must use YYYY-MM-DD format.")
+        }
+        // Require the full 30-day window (including the earliest pre-midnight bedtime) to be representable.
+        guard let firstDay = endDay.adding(days: -(sampleDays - 1)),
+              firstDay.midnight.adding(minutes: -maxPreMidnightBedMinutes) != nil else {
+            return .failure(
+                code: "invalid_day",
+                message: "Sample day must allow \(sampleDays) full days of synthetic history."
+            )
         }
 
         EngineBridge.dbLock.lock()
@@ -41,17 +88,52 @@ public enum SampleDatabase {
         do {
             let fm = FileManager.default
             let parent = url.deletingLastPathComponent()
+
+            // Inspect the parent path (if present) and every target/side path BEFORE deleting anything.
+            var parentStat = stat()
+            if stat(parent.path, &parentStat) == 0 {
+                if (parentStat.st_mode & S_IFMT) != S_IFDIR {
+                    return .failure(
+                        code: "unsafe_sample_path",
+                        message: "Sample database parent path exists and is not a directory."
+                    )
+                }
+            }
+
+            let sidePaths = [trimmedPath, trimmedPath + "-wal", trimmedPath + "-shm", trimmedPath + "-journal"]
+            for candidate in sidePaths {
+                if let refusal = validateDisposableFile(candidate) {
+                    return .failure(code: "unsafe_sample_path", message: refusal)
+                }
+            }
+
             if !fm.fileExists(atPath: parent.path) {
                 try fm.createDirectory(at: parent, withIntermediateDirectories: true)
             }
-            for side in [trimmedPath, trimmedPath + "-wal", trimmedPath + "-shm", trimmedPath + "-journal"] {
-                if fm.fileExists(atPath: side) {
-                    try fm.removeItem(atPath: side)
+
+            // Re-verify and remove only regular files via unlink (never recursive directory removal).
+            for candidate in sidePaths {
+                var st = stat()
+                if lstat(candidate, &st) == 0 {
+                    guard (st.st_mode & S_IFMT) == S_IFREG else {
+                        return .failure(
+                            code: "unsafe_sample_path",
+                            message: "Refusing to delete non-regular entry at sample database path."
+                        )
+                    }
+                    if unlink(candidate) != 0 {
+                        let err = errno
+                        return .failure(
+                            code: "seed_error",
+                            message: "Could not remove existing sample file (errno \(err))."
+                        )
+                    }
                 }
             }
 
             let history = try RingHistory(path: trimmedPath)
             let db = history.database
+            var populatedDays = 0
 
             try db.connection.transaction {
                 for offset in 0..<sampleDays {
@@ -136,10 +218,11 @@ public enum SampleDatabase {
                             source: "sync"
                         )
                     }
+                    populatedDays += 1
                 }
             }
 
-            return .success(SampleSeedPayload(day: endDay.iso, daysPopulated: sampleDays))
+            return .success(SampleSeedPayload(day: endDay.iso, daysPopulated: populatedDays))
         } catch let sqliteError as SQLiteError {
             return .failure(code: "database_error", message: sqliteError.description)
         } catch {

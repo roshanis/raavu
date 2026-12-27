@@ -44,8 +44,8 @@ public enum EngineBridge {
     /// for `dayISO` (or wall-clock today in `timeZoneID` when `dayISO` is empty).
     ///
     /// On Android, `TimeZone.current` defaults to a fixed offset abbreviation when `TZ` is unset,
-    /// so callers pass the IANA identifier (e.g. `java.util.TimeZone.getDefault().id`). Unknown or
-    /// missing identifiers return an `invalid_timezone` error value instead of guessing.
+    /// so callers always pass an explicit IANA identifier (e.g. `java.util.TimeZone.getDefault().id`).
+    /// Empty or unknown identifiers always return an `invalid_timezone` error value instead of guessing.
     ///
     /// Mirrors `PhoneRingStore.open()` / `PhoneRingStore.dayPage(_:)` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`)
     /// and `DayPage.init` / `ScoreBlock.init` (`ios/RingDiary/RingDiary/DashboardData.swift`).
@@ -55,28 +55,22 @@ public enum EngineBridge {
         timeZoneID: String,
         now: Date = Date()
     ) -> EngineEnvelope<DayScoresPayload> {
+        guard !dbPath.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Database path contains an embedded NUL byte.")
+        }
         let trimmedPath = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else {
             return .failure(code: "invalid_path", message: "Database path is empty.")
         }
 
         let trimmedTZ = timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedZone: TimeZone?
-        if trimmedTZ.isEmpty {
-            resolvedZone = nil
-        } else {
-            guard let zone = TimeZone(identifier: trimmedTZ) else {
-                return .failure(code: "invalid_timezone", message: "Unknown time zone identifier.")
-            }
-            resolvedZone = zone
+        guard !trimmedTZ.isEmpty, let zone = TimeZone(identifier: trimmedTZ) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA time zone identifier is required.")
         }
 
         let targetDay: RingDay
         let trimmedDay = dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedDay.isEmpty {
-            guard let zone = resolvedZone else {
-                return .failure(code: "invalid_timezone", message: "Time zone identifier is required when day is empty.")
-            }
             guard let today = WallMinute(instant: now, timeZone: zone)?.ringDay else {
                 return .failure(code: "invalid_clock", message: "Could not resolve current local day.")
             }
@@ -145,7 +139,7 @@ public enum EngineBridge {
         let tempWritable = probeWritableDirectory(FileManager.default.temporaryDirectory)
         let storageWritable: Bool
         let trimmedDir = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedDir.isEmpty {
+        if storageDir.utf8.contains(0) || trimmedDir.isEmpty {
             storageWritable = false
         } else {
             storageWritable = probeWritableDirectory(URL(fileURLWithPath: trimmedDir, isDirectory: true))
