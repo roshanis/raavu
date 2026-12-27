@@ -766,6 +766,7 @@ def test_ci_runs_the_python_tests_on_a_mac_and_asks_github_for_one():
     assert run["run"].splitlines() == ["python -m pip install -r requirements-dev.txt", "python -m pytest -q"]
     for step in (setup, run):
         assert step["if"] == "${{ !cancelled() }}" and not step.get("continue-on-error") and "shell" not in step
+    assert "working-directory" not in run
 
 
 def test_a_ci_build_split_by_a_missing_backslash_fails():

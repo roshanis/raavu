@@ -566,6 +566,14 @@ final class UsualComparisonTests: XCTestCase {
         XCTAssertTrue(try note(whole, new: temperature).contains(either))
         XCTAssertTrue(try note(whole, before: [temperature], new: sleep).contains(hours))
         XCTAssertTrue(try note(whole, before: [sleep], new: temperature).contains(swing))
+        // Today alone fell back to a fixed swing, and a day that isn't compared used fixed hours.
+        let owned = own(91, hours: 89, temperature: 91, neither: 89)
+        let back = ScoreBasis(parts: all, own: [sleep], scoreWithOnly: [[sleep]: 89, []: 89])
+        let other = ScoreBasis(parts: ["hrv"], scoreWithOnly: [[]: 91])
+        let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 89, basis: back,
+                                                      points: days([(91, other)] + Array(repeating: (91, owned), count: 7))))
+        XCTAssertTrue(u.couldBeTheYardstick)
+        XCTAssertTrue(u.detail.contains(swing), u.detail)
         // Nothing is kept where there is no note, so two comparisons that read the same are equal.
         let same = ScoreBasis(parts: ["sleep", "hrv"]), seven = days(Array(repeating: (80, same), count: 7))
         XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 85, basis: same, points: seven),
