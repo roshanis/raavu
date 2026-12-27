@@ -40,23 +40,6 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q
 
-  # macOS runs on every pull request too: the repository is public, so its
-  # minutes are free, and a fault that shows only on macOS is caught before merge.
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
-      - run: python -m pip install -r requirements-dev.txt
-      - run: python -m pytest -q
-
   # The iPhone app's core (reading today.json, the refresh date, the wording) and RingKit (the
   # phone's ring toolkit), on Linux. RingKit needs SQLite's headers for its CSQLite target.
   swift:
@@ -72,10 +55,12 @@ jobs:
   # Build the Raavu app for the iOS Simulator, unsigned, in Debug and in Release (the configuration
   # TestFlight uses), and build and test RingKit for iOS (`swift test` on the runner covers macOS
   # only). Runs on every pull request too, so an app that doesn't build never reaches main.
+  # The Python tests run here too, for faults that show only on macOS. One job for both, because GitHub
+  # often has no free Mac and then cancels a job that waits too long.
   ios:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - run: xcodebuild -version
@@ -132,6 +117,20 @@ jobs:
           test "$(id RingWidget Debug iphonesimulator)" = "local.example.ringdiary.pretend.widget group local.example.ringdiary.pretend "
           test "$(id RingDiary Release iphonesimulator)" = "local.example.ringdiary group local.example.ringdiary "
           test "$(id RingWidget Release iphonesimulator)" = "local.example.ringdiary.widget group local.example.ringdiary "
+      # Also when a step above failed, so that one run shows both.
+      - uses: actions/setup-python@v7
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Python tests on macOS
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
 
   # Screenshots of the iPhone app in the Simulator, with sample data only (never a real ring).
   # Manual only: start the workflow by hand with "screenshots" ticked. The pictures go to a new

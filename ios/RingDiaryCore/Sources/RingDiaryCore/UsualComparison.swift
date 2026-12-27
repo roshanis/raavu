@@ -30,6 +30,8 @@ public struct UsualComparison: Equatable, Sendable {
     public private(set) var leftOut: String?
     /// Changing how sleep or temperature counts makes the direction uncertain.
     public private(set) var couldBeTheYardstick = false
+    /// The fixed values that can have done so. Sleep has no temperature part, and in Readiness a part can be missing.
+    private(set) var fixedValues = "fixed sleep hours or a fixed temperature swing"
 
     public var standing: Standing {
         couldBeTheYardstick ? .atUsual : Self.standing(delta: delta)
@@ -64,7 +66,7 @@ public struct UsualComparison: Equatable, Sendable {
     }
 
     private var yardstickNote: String {
-        couldBeTheYardstick ? " Some days used fixed sleep hours or a fixed temperature swing. "
+        couldBeTheYardstick ? " Some days used \(fixedValues). "
             + "That makes the comparison less certain, so this one counts as about your usual." : ""
     }
 
@@ -91,6 +93,11 @@ public struct UsualComparison: Equatable, Sendable {
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
         if let basis, out.delta != 0 {
             out.couldBeTheYardstick = out.uncertain(basis, same)
+            if basis.part("temperature") == nil {
+                out.fixedValues = "fixed sleep hours"
+            } else if basis.part("sleep") == nil {
+                out.fixedValues = "a fixed temperature swing"
+            }
         }
         if let basis, same.count < earlier.count {
             out.scoredDays = earlier.count

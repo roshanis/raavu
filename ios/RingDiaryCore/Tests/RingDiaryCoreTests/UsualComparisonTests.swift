@@ -544,6 +544,23 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
+    /// Sleep has no temperature part, so its note doesn't name the temperature swing (issue 252).
+    func testTheNoteNamesOnlyTheFixedValuesThatCount() throws {
+        func note(_ parts: Set<String>) throws -> String {
+            let fixed = ScoreBasis(parts: parts, scoreWithOnly: [[]: 89])
+            let now = ScoreBasis(parts: parts, own: ["sleep_hours"], scoreWithOnly: [["sleep_hours"]: 91, []: 89])
+            let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 91, basis: now,
+                                                          points: days(Array(repeating: (89, fixed), count: 7))))
+            XCTAssertTrue(u.couldBeTheYardstick, "\(parts)")
+            return u.detail
+        }
+        XCTAssertTrue(try note(["total", "timing"]).contains("Some days used fixed sleep hours. "))
+        XCTAssertTrue(try note(["sleep", "hrv", "temperature"])
+            .contains("Some days used fixed sleep hours or a fixed temperature swing. "))
+        XCTAssertTrue(try note(["hrv", "temperature"]).contains("Some days used a fixed temperature swing. "))
+        XCTAssertTrue(try note(["sleep", "hrv"]).contains("Some days used fixed sleep hours. "))
+    }
+
     func testAnUncertainComparisonNeverGetsAFourWeekHigh() throws {
         let fixed = ScoreBasis(parts: all, scoreWithOnly: [[]: 89])
         let recent = own(89, hours: 89, temperature: 89, neither: 89)

@@ -12,6 +12,8 @@ The first part of 0.7.5, the fitness release.
 
 ### Changed
 
+- "Check in before the score" asks "How did you feel this morning?", the same question as the check-in card. It said "How do you feel this morning?".
+- Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
 - Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, and only on GitHub, with an approving review or a comment on the pull request that approves it. Claude checks for it before merging, and every agent comment says which agent wrote it. `tests/test_pr_rules_docs.py` checks that the rule is written down. Nothing in the app changed.
 
 ### Fixed
@@ -20,6 +22,7 @@ The first part of 0.7.5, the fitness release.
 - **The same the other way round, for Sleep and Readiness.** When your own hours or your own temperature swing stop being used, because readings are missing or your sleep times vary too much, a score can drop by itself. That is no longer called "below your usual", and "Why this score?" counts every day that used your own. Readiness too now says "about your usual" when a difference of a point or two comes only from such a change, and such a change alone is never "Your highest Readiness in 4 weeks".
 - **"Before you go to bed" with "Same order all day" on.** That order has no Tonight card, so nothing opened the page. The Last night card opens it there, under "Tonight's bedtime".
 - **`tools/unpair_ring.py` and a new R09.** The tool didn't know the name "COLMI Ring 2" and said that the Mac held no ring. As every new R09 has that name, it never tells the pinned ring from another one: only the Mac's own number for the ring does. Without that number it refuses to choose between two rings whose names end the same ([#213](https://github.com/roshanis/raavu/issues/213)).
+- The note under Sleep's "about your usual" no longer names the temperature swing, which Sleep doesn't use. Readiness names it only when skin temperature counted ([#252](https://github.com/roshanis/raavu/issues/252)).
 
 ## 0.7.1 - 2026-12-26
 

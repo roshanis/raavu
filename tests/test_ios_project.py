@@ -1163,6 +1163,9 @@ def test_a_damaged_check_in_file_is_said_on_its_card():
     today = " ".join(_code(APP / "TodayView.swift").split())
     assert ("if let notice = contents.notice { ChartCaption(notice) } "
             'ChartCaption("How did you feel this morning?")') in today
+    # "Check in before the score" asks the same question.
+    first = (HERE / "ios/RingDiaryCore/Sources/RingDiaryCore/CheckInFirst.swift").read_text(encoding="utf-8")
+    assert 'prompt = "How did you feel this morning?"' in first
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():

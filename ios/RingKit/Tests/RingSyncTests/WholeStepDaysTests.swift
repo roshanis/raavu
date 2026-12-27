@@ -125,6 +125,52 @@ final class WholeStepDaysTests: XCTestCase {
         XCTAssertEqual(try whole(twoRings), [])
     }
 
+    /// The packet with a damaged date or slot is an extra one here, so that the packets counted alone look complete.
+    func testAPacketWithADamagedDateOrSlotLeavesTheDayOut() throws {
+        for (byte, value) in [(2, UInt8(0x13)), (3, 0x32), (4, 96)] {
+            let history = try RingHistory.inMemory()
+            var packets = reply(yesterday)
+            var bad = packets[2]
+            bad[byte] = value
+            bad[15] = UInt8(bad[0..<15].reduce(0) { $0 + Int($1) } & 0xFF)
+            packets.append(bad)
+            try record(packets, ago: 1, in: history)
+            XCTAssertEqual(try whole(history), [], "byte \(byte)")
+            try record(reply(yesterday), ago: 1, in: history)
+            XCTAssertEqual(try whole(history), [1], "byte \(byte), after a good reply")
+        }
+    }
+
+    /// The first ring's whole day stays whole when the next ring has nothing for it. When the next one was worn that day
+    /// too, the day holds steps of both, and neither reply is all of it.
+    func testAChangeOfRing() throws {
+        let history = try RingHistory.inMemory()
+        try record(reply(yesterday, slots: 5), ago: 1, at: 450, in: history)
+        XCTAssertEqual(try whole(history), [1])
+        try record([SyntheticRing.packet(0x43, [0xFF])], ago: 1, at: 600, in: history)
+        XCTAssertEqual(try whole(history), [1])
+
+        var next = reply(yesterday, slots: 1)
+        next[1][4] = 80   // 20:00, which the first ring's reply doesn't have
+        next[1][15] = UInt8(next[1][0..<15].reduce(0) { $0 + Int($1) } & 0xFF)
+        try record(next, ago: 1, at: 700, in: history)
+        XCTAssertEqual(try whole(history), [])
+    }
+
+    /// A day of 0 steps has nothing stored, so nothing says that the ring was worn.
+    func testADayWithoutStepsIsNotWhole() throws {
+        let history = try RingHistory.inMemory()
+        var packets = reply(yesterday)
+        for i in 1..<packets.count {
+            packets[i][9] = 0; packets[i][10] = 0
+            packets[i][15] = UInt8(packets[i][0..<15].reduce(0) { $0 + Int($1) } & 0xFF)
+        }
+        try record(packets, ago: 1, in: history)
+        XCTAssertEqual(try whole(history), [])
+        try record(reply(yesterday), ago: 1, at: 600, in: history)
+        XCTAssertEqual(try whole(history), [1])
+    }
+
     /// The replies come along with an import, also those of the Mac's older rows (hex text, no batch number). Where this
     /// phone keeps a slot of its own that says something else, the day isn't whole.
     func testAnImportBringsItsWholeDays() throws {

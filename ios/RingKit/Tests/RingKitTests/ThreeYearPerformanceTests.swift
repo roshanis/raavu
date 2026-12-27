@@ -259,6 +259,35 @@ final class ThreeYearPerformanceTests: XCTestCase {
                    "365-day Trends on 3-year DB took \(String(format: "%.3f", t365))s")
     }
 
+    /// Finding a month's own step replies among three years of raw replies (`rawActivityOfEarlierDays`). There is no
+    /// index for it, so it reads the whole table. A database of its own, so that the backup's size above stays as it is.
+    func testStepRepliesOfOneMonthAreFoundFastInThreeYearsOfReplies() throws {
+        let history = try RingHistory.inMemory()
+        let db = history.database
+        let perSync = 60
+        try db.connection.transaction {
+            for offset in 0..<Self.totalDays {
+                let day = Self.endDay.adding(days: -offset)!
+                for label in ["steps:0", "steps:1", "hr:\(day.iso)", "big:sleep"] {
+                    try db.connection.execute("""
+                        INSERT INTO raw_packets (synced_at, label, hex, batch)
+                        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+                        SELECT ?, ?, x'43000000000000000000000000000043', ? FROM n
+                        """, [.integer(Int64(perSync)), .text("\(day.iso)T07:30"), .text(label), .integer(Int64(offset))])
+                }
+            }
+        }
+        let first = Self.endDay.adding(days: -700)!
+        var found: [RawPacketRow] = []
+        let seconds = try elapsedSeconds {
+            found = try db.rawActivityOfEarlierDays(since: first, before: first.adding(days: 32)!)
+        }
+        XCTAssertEqual(found.count, 32 * perSync)
+        XCTAssertEqual(Set(found.map(\.label)), ["steps:1"])
+        assertFast(seconds, under: 1.0,
+                   "One month's step replies in 3 years of raw replies took \(String(format: "%.3f", seconds))s")
+    }
+
     func testBackupGzipAndLockOnThreeYearHistoryStaysFastAndCompact() throws {
         let history = try RingHistory(path: Self.dbPath)
         let backupPath = Self.fixtureDir.appendingPathComponent(PhoneBackupName(day: Self.endDay).fileName).path
