@@ -17,6 +17,8 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
+    @State private var news: [Feature] = []
+    @State private var showingNews = false
     @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @Environment(\.scenePhase) private var scenePhase
 
@@ -52,18 +54,19 @@ struct MainTabs: View {
             dash.reload(store: ring.dashboardStore)
         }
         .task {
-            // Just set up with the ring and none chosen yet: open where Choose my ring lists the rings, unless a
-            // notification tap has already chosen the tab.
-            if !model.isDemo, tab == .today, ring.startedWithRing, !ring.hasRing, !model.hasFolder { tab = .ring }
+            // "New in Raavu", once after an update that brought something; new people have had the tour.
+            news = model.demoScreen == "whats-new" ? FeatureTour.unseen(seen: nil) : model.isDemo ? [] : ring.newFeatures
+            showingNews = !news.isEmpty
             // Sample mode only (screenshots): open the tab the screenshot shows.
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low", "dream-diary": tab = .trends
-            case "battery", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "ring-section", "settings", "settings-display", "settings-about", "features", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
+        .sheet(isPresented: $showingNews, onDismiss: { ring.noteFeaturesSeen() }) { FeatureNewsSheet(features: news) }
         // A tap on the Monday notification (NotificationRouter): open the tab it asked for, also when the
         // tap came before the tabs appeared (a tap that launched the app), and clear the request.
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
@@ -117,6 +120,8 @@ struct TodayView: View {
     @State var picking = false
     /// Ask Raavu's sheet, from the toolbar.
     @State var asking = false
+    /// The made-up morning, while no ring is set up.
+    @State var showingExample = false
     @State var scrolled = false
     @State var scrubClock = ScrubClock()
     /// Score revision detail sheet when the user taps a "score changed" notice.
@@ -854,10 +859,15 @@ struct TodayView: View {
             // The banner says it: nothing loads and a sync can't start, so no other advice.
             EmptyView()
         } else if !model.hasFolder {
-            // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync.
-            dayNotice(ring.hasRing ? "No ring data yet. Keep the ring close to the phone and pull down to sync."
-                                   : "No ring chosen yet. Open the Ring tab and tap Choose my ring.",
-                      spinning: ring.isSyncing)
+            // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync, or the first night to wait for.
+            dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, synced: ring.firstSync.readInWhole), spinning: ring.isSyncing)
+            if !ring.hasRing {
+                Button(FirstSetup.haveRing) { ring.startWithRing() }
+                    .buttonStyle(.bordered)
+                Button(ExampleMorning.open) { showingExample = true }
+                    .buttonStyle(.bordered)
+                    .sheet(isPresented: $showingExample) { ExampleMorningSheet() }
+            }
         } else if case .problem(let text) = model.state {
             Banner(text: text, symbol: "exclamationmark.triangle")
             Button("Choose the folder again") { picking = true }

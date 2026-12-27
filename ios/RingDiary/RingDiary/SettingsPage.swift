@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 struct SettingsPage: View {
     /// Sample mode's screens that show this page or something on it.
     static let demoScreens: Set<String> = ["settings", "settings-display", "ring-mac", "ring-backups", "ring-delete",
-                                           "settings-about",
+                                           "settings-about", "features",
                                            "doctor-report"]
 
     @EnvironmentObject var model: SummaryModel
@@ -25,6 +25,8 @@ struct SettingsPage: View {
     @State var pickerIsForRestore = false
     /// Sample mode only: opens the Delete all my data page for a screenshot.
     @State private var demoDelete = false
+    /// Sample mode only: opens What Raavu can do.
+    @State private var demoFeatures = false
     @Environment(\.units) private var unitSystem
     @AppStorage(UnitSystem.storageKey) private var pickedUnits: String?
     @AppStorage(DisplayPreferences.compactDashboardKey) private var compactDashboard = false
@@ -128,6 +130,7 @@ struct SettingsPage: View {
 
                 Section {
                     ReleaseRows()
+                    NavigationLink(FeatureTour.title) { FeatureListPage() }
                     if let line = AppExpiry.message(AppExpiry.status(expiration: model.appExpiryDate)) {
                         Label {
                             Text(line)
@@ -156,11 +159,13 @@ struct SettingsPage: View {
                 case "ring-backups": proxy.scrollTo("backups", anchor: .top)
                 case "doctor-report": proxy.scrollTo("doctor", anchor: .top)
                 case "ring-delete": demoDelete = true
+                case "features": demoFeatures = true
                 default: break
                 }
             }
         }
         .navigationDestination(isPresented: $demoDelete) { DeleteAllPage() }
+        .navigationDestination(isPresented: $demoFeatures) { FeatureListPage() }
         .navigationTitle(SettingsLayout.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Surface.page, for: .navigationBar)

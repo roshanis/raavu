@@ -6,19 +6,91 @@ final class FirstSetupTests: XCTestCase {
         XCTAssertTrue(FirstSetup.isShown(step: nil, inUse: false, newerDatabase: false))
         // A phone that used Raavu before this version stored no step.
         XCTAssertFalse(FirstSetup.isShown(step: nil, inUse: true, newerDatabase: false))
-        // Once the ring is saved the phone is in use, and the last screen is still to come.
-        for step in [FirstSetup.Step.ring, .next] {
+        // Once the ring is saved the phone is in use, and the tour is still to come.
+        for step in [FirstSetup.Step.ring, .example, .tour] {
             XCTAssertTrue(FirstSetup.isShown(step: step, inUse: true, newerDatabase: false))
             XCTAssertFalse(FirstSetup.isShown(step: step, inUse: true, newerDatabase: true))
         }
         XCTAssertFalse(FirstSetup.isShown(step: nil, inUse: false, newerDatabase: true))
     }
 
-    func testTheMainButtonGoesOnOnlyWithARingSaved() {
-        XCTAssertEqual(FirstSetup.action(ringSaved: false, searched: false), .look)
-        XCTAssertEqual(FirstSetup.action(ringSaved: false, searched: true), .lookAgain)
-        XCTAssertEqual(FirstSetup.action(ringSaved: true, searched: false), .goOn)
-        XCTAssertEqual(FirstSetup.action(ringSaved: true, searched: true), .goOn)
+    func testAnInterruptedSetupGoesOnWhereItWas() {
+        for step in [FirstSetup.Step.ring, .example, .tour] { XCTAssertEqual(FirstSetup.Step(stored: step.rawValue), step) }
+        // Updated in the middle of a setup: 0.7.1's last screen is the ring's screen now.
+        XCTAssertEqual(FirstSetup.Step(stored: "next"), .ring)
+        for other in [nil, "", "later"] { XCTAssertNil(FirstSetup.Step(stored: other)) }
+    }
+
+    /// One thing at a time: get it ready, look, tap it, pair it, and the ring that is saved.
+    func testTheRingsScreenFollowsTheSearchAndTheTap() {
+        func phase(_ saved: Bool = false, finding: Bool = false, connecting: Bool = false, searched: Bool = false, found: Int = 0) -> FirstSetup.RingPhase {
+            FirstSetup.phase(ringSaved: saved, finding: finding, connecting: connecting, searched: searched, found: found)
+        }
+        XCTAssertEqual(phase(), .ready)
+        XCTAssertEqual(phase(finding: true), .looking)
+        XCTAssertEqual(phase(searched: true), .nothingFound)
+        XCTAssertEqual(phase(searched: true, found: 1), .found)
+        // The tap keeps the list, and the model searches or connects under one flag.
+        XCTAssertEqual(phase(finding: true, connecting: true, searched: true, found: 2), .connecting)
+        XCTAssertEqual(phase(true), .saved)
+        // After a tap on the wrong ring: the list shows again while the search runs and after it.
+        XCTAssertEqual(phase(true, finding: true), .looking)
+        XCTAssertEqual(phase(true, searched: true, found: 1), .found)
+        XCTAssertEqual(phase(true, searched: true), .nothingFound)
+    }
+
+    func testTheSearchStartsWithAButtonAndSaysTheChangesBeforeATap() {
+        XCTAssertEqual(FirstSetup.RingPhase.ready.search, "Look for my ring")
+        XCTAssertTrue(FirstSetup.steps[2].contains("Tap Look for my ring."), "the step names the button")
+        for phase in FirstSetup.RingPhase.allCases {
+            XCTAssertFalse(phase.title.isEmpty)
+            // A ring can be tapped in one phase only, and what that changes is said there and on the screen before it.
+            XCTAssertEqual(phase.saysChanges, phase == .ready || phase == .found, "\(phase)")
+        }
+        for phase in [FirstSetup.RingPhase.looking, .connecting, .saved] { XCTAssertNil(phase.search) }
+        for phase in [FirstSetup.RingPhase.nothingFound, .found] { XCTAssertEqual(phase.search, "Look again") }
+    }
+
+    /// The short words name everything the ring is set to record, and nothing that is turned off.
+    func testTheChangesNameWhatTheRingWillRecord() {
+        for stress in [true, false] {
+            for oxygen in [true, false] {
+                var prefs = RingLoggingPreferences.standard
+                prefs.stressEnabled = stress
+                prefs.spo2Enabled = oxygen
+                let changes = FirstSetup.changes(prefs)
+                XCTAssertEqual(changes.count, RingWording.firstSyncChanges(prefs).count)
+                for always in ["heart rate", "HRV", "skin temperature", "overnight", "earlier settings are replaced"] {
+                    XCTAssertTrue(changes[0].contains(always), changes[0])
+                }
+                XCTAssertEqual(changes[0].contains("stress"), stress)
+                XCTAssertEqual(changes[0].contains("blood oxygen"), oxygen)
+                for word in ["as your readings", "time"] { XCTAssertTrue(changes[1].contains(word), changes[1]) }
+            }
+        }
+    }
+
+    func testTheRingIsCalledReadyOnlyWhenEverythingIsDone() {
+        XCTAssertEqual(FirstSetup.savedTitle(sync(whole: true, logging: true, time: true)), "Your ring is ready")
+        XCTAssertEqual(FirstSetup.savedTitle(sync(running: true, whole: false, logging: nil, time: false)), "Getting your ring ready")
+        for state in [sync(whole: false, logging: true, time: true), sync(whole: true, logging: false, time: true), sync(whole: true, logging: true, time: false)] {
+            XCTAssertEqual(FirstSetup.savedTitle(state), "Your ring is saved")
+            XCTAssertTrue(state.offersSync)
+        }
+        XCTAssertTrue(FirstSetup.FirstSync.unfinished.contains(FirstSetup.syncAgain))
+    }
+
+    func testTheTourComesOnce() {
+        XCTAssertEqual(FirstSetup.goOn(tourSeen: false), "See what Raavu can do")
+        XCTAssertEqual(FirstSetup.goOn(tourSeen: true), FirstSetup.done)
+    }
+
+    /// Today before the first night: nothing sends a person to pull down once there is nothing more to fetch.
+    func testTheFirstDayIsNotAnError() {
+        XCTAssertTrue(FirstSetup.firstDay(hasRing: true, synced: true).contains("Wear it tonight"))
+        XCTAssertFalse(FirstSetup.firstDay(hasRing: true, synced: true).contains("pull down"))
+        XCTAssertTrue(FirstSetup.firstDay(hasRing: true, synced: false).contains("pull down to sync"))
+        for synced in [true, false] { XCTAssertTrue(FirstSetup.firstDay(hasRing: false, synced: synced).contains("set up a ring")) }
     }
 
     private func sync(running: Bool = false, stepsOnly: Bool = false, whole: Bool, logging: Bool?, time: Bool) -> FirstSetup.FirstSync {
@@ -60,7 +132,7 @@ final class FirstSetupTests: XCTestCase {
         func relaunched(_ log: PhoneSyncLog) throws -> PhoneSyncLog {
             try JSONDecoder().decode(PhoneSyncLog.self, from: JSONEncoder().encode(log))
         }
-        XCTAssertEqual(FirstSetup.Step(rawValue: FirstSetup.Step.next.rawValue), .next)
+        XCTAssertEqual(FirstSetup.Step(stored: FirstSetup.Step.ring.rawValue), .ring)
         for outcome in [PhoneSyncLog.Outcome.failed, .partial] {
             let log = try relaunched(PhoneSyncLog().recording(outcome, full: true, startedAt: start, heldBySystem: false, stepsRead: true))
             let stopped = sync(whole: log.lastFullSync != nil, logging: true, time: true)
@@ -112,36 +184,24 @@ final class FirstSetupTests: XCTestCase {
         }
     }
 
-    /// After a tap on the wrong ring: the list shows again while the search runs and after it, and goes once a ring answers.
-    func testASavedRingCanBeChosenAgain() {
-        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: false, finding: false, searched: false))
-        XCTAssertFalse(FirstSetup.isChoosing(ringSaved: true, finding: false, searched: false))
-        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: true, finding: true, searched: false))
-        XCTAssertTrue(FirstSetup.isChoosing(ringSaved: true, finding: false, searched: true))
-        // The saved ring stays until then, so Continue does too.
-        XCTAssertEqual(FirstSetup.action(ringSaved: true, searched: true), .goOn)
-    }
-
-    /// Choose my ring is on the Ring tab, so a problem that names it says what to tap here, or the way there.
-    func testAProblemThatNeedsTheRingTabSaysHowToGetThere() throws {
+    /// Choose my ring is on the Ring tab, so a problem that names it says what to tap here.
+    func testAProblemThatNeedsTheRingTabNamesTheButtonHere() throws {
         for problem in [SyncProblem.anotherRingPaired, .ringNotRecognised] {
             let usual = try XCTUnwrap(RingWording.text(for: problem))
-            // On the setup screen only its own button is named, once.
-            let here = try XCTUnwrap(FirstSetup.problemText(problem, step: .ring))
+            let here = try XCTUnwrap(FirstSetup.problemText(problem))
             XCTAssertTrue(here.contains(", tap Choose another ring and ") || here.contains(", then tap Choose another ring and "), here)
             for word in ["Choose my ring", "Ring tab"] { XCTAssertFalse(here.contains(word), here) }
             XCTAssertEqual(here.prefix(100), usual.prefix(100))
-            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), usual + " To get there from here, tap Start using Raavu. Then open the Ring tab and tap Choose my ring again.")
         }
         // Somebody else's ring may have been read already: its readings don't go by themselves.
         for words in ["stays on this iPhone and counts as yours", "someone else's", "Ring tab > Settings > Delete all my data"] {
             XCTAssertTrue(FirstSetup.chooseAnotherNote.contains(words), words)
         }
         // An answer is missing, but not necessarily one with history.
-        let partial = try XCTUnwrap(FirstSetup.problemText(.partial, step: .next))
+        let partial = try XCTUnwrap(FirstSetup.problemText(.partial))
         for word in ["gap", "data didn't come"] { XCTAssertFalse(partial.contains(word), word) }
         for problem in [nil, .notFound, .interrupted, .bluetoothOff] as [SyncProblem?] {
-            XCTAssertEqual(FirstSetup.problemText(problem, step: .next), RingWording.text(for: problem))
+            XCTAssertEqual(FirstSetup.problemText(problem), RingWording.text(for: problem))
         }
     }
 
@@ -162,9 +222,11 @@ final class FirstSetupTests: XCTestCase {
 
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
-                     FirstSetup.syncRunning, FirstSetup.laterSyncRunning, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
+                     FirstSetup.keepSaved, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
-        texts += RingWording.firstSyncChanges(.standard)
+        texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
+        texts += FirstSetup.RingPhase.allCases.map(\.title)
         for logging in [Bool?.none, false, true] {
             let state = sync(whole: logging == true, logging: logging, time: logging == true)
             texts += state.result

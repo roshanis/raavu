@@ -1,12 +1,19 @@
-// RingDiaryCore: the first setup's three screens (Welcome, your ring, what happens next): when they show,
-// what the second one offers, and their words.
+// RingDiaryCore: the first setup. It asks whether the person has a ring. With one: get it ready, look for it, tap it, pair
+// it, and its first sync. Without one: an example morning. Both end with the feature tour. Here is when each screen shows,
+// what it offers, and its words.
 import Foundation
 
 public enum FirstSetup {
-    /// Where a person is once they tapped "Set up with my ring". Kept in the app's settings, so a setup that is
-    /// interrupted goes on where it was. No step is stored before that tap and after the last screen.
+    /// Where a person is once they answered "Do you have a ring?". Kept in the app's settings, so a setup that is
+    /// interrupted goes on where it was. No step is stored before the answer and after the tour.
     public enum Step: String, Sendable, Equatable {
-        case ring, next
+        case ring, example, tour
+
+        /// The step from the app's settings. Up to 0.7.1 the ring's first sync had a second screen, "next"; both are one now.
+        public init?(stored: String?) {
+            guard let stored else { return nil }
+            self.init(rawValue: stored == "next" ? Step.ring.rawValue : stored)
+        }
     }
 
     /// Whether the app shows setup instead of its tabs. `inUse`: the phone has a ring, ring data or a Mac
@@ -16,34 +23,66 @@ public enum FirstSetup {
         return step != nil || !inUse
     }
 
-    /// The one main button on the second screen.
-    public enum RingAction: Equatable, Sendable {
-        case look, lookAgain, goOn
+    /// The ring's screen, one thing at a time.
+    public enum RingPhase: Equatable, Sendable, CaseIterable {
+        /// Before the search: get the ring ready, and what a tap on it will change.
+        case ready
+        case looking, nothingFound, found
+        /// A ring was tapped: iOS may ask to pair it now.
+        case connecting
+        /// The ring answered and is saved; its first sync runs or has ended.
+        case saved
 
         public var title: String {
             switch self {
-            case .look: return "Look for my ring"
-            case .lookAgain: return "Look again"
-            case .goOn: return "Continue"
+            case .ready: return "Get your ring ready"
+            case .looking: return "Looking for your ring"
+            case .nothingFound: return "No ring found yet"
+            case .found: return "Tap your ring"
+            case .connecting: return "Connecting to your ring"
+            case .saved: return "Your ring is saved"   // `savedTitle` says more
             }
         }
+        /// The button that starts the search; nil while it runs, and once a ring is saved.
+        public var search: String? {
+            switch self {
+            case .ready: return "Look for my ring"
+            case .nothingFound, .found: return "Look again"
+            case .looking, .connecting, .saved: return nil
+            }
+        }
+        /// Whether what a tap changes on the ring is said: before the search, and beside the rings that were found.
+        public var saysChanges: Bool { self == .ready || self == .found }
     }
 
-    /// With a ring saved the person can go on, also while its first sync runs; the sync goes on too.
-    public static func action(ringSaved: Bool, searched: Bool) -> RingAction {
-        if ringSaved { return .goOn }
-        return searched ? .lookAgain : .look
+    /// `searched`: a search has ended and its list is still open, also when a ring is saved ("Choose another ring").
+    public static func phase(ringSaved: Bool, finding: Bool, connecting: Bool, searched: Bool, found: Int) -> RingPhase {
+        if connecting { return .connecting }
+        if finding { return .looking }
+        if searched { return found > 0 ? .found : .nothingFound }
+        return ringSaved ? .saved : .ready
     }
 
-    /// Whether the second screen shows the rings to choose from, not the saved ring: before one is saved, and after
-    /// "Choose another ring" until one is tapped and answers.
-    public static func isChoosing(ringSaved: Bool, finding: Bool, searched: Bool) -> Bool {
-        !ringSaved || finding || searched
+    /// The title over a saved ring: "ready" only once everything the first sync does is known to be done.
+    public static func savedTitle(_ sync: FirstSync) -> String {
+        if sync.isDone { return "Your ring is ready" }
+        return sync.isRunning ? "Getting your ring ready" : RingPhase.saved.title
     }
+
+    // MARK: the first question
+
+    public static let promise = "See how you slept and get a daily Readiness estimate. No account. No ads. Your scores are worked out on this iPhone."
+    public static let question = "Do you have a ring?"
+    public static let supported = "Raavu is made for the Colmi R09. Other rings haven't been tested yet."
+    public static let yes = "Yes, set up my ring"
+    public static let no = "Not yet, show me the app"
+    public static let back = "Back"
 
     public static let later = "Do this later"
     /// Under a saved ring, for a tap on the wrong one.
     public static let chooseAnother = "Choose another ring"
+    /// Back from the list to the ring that is saved.
+    public static let keepSaved = "Keep the saved ring"
     /// Before the search: what the ring saved now has sent stays, which is right for a new ring and wrong for somebody
     /// else's.
     public static let chooseAnotherTitle = "Choose another ring?"
@@ -56,18 +95,30 @@ public enum FirstSetup {
 
     // MARK: words
 
-    public static let promise = "Raavu reads your ring over Bluetooth and works out your scores on this phone."
-    public static let supported = "Raavu is made for the Colmi R09. Other rings haven't been tested yet."
     public static let steps = [
-        "Wear your ring and keep it close to this phone.",
+        "Charge your ring, then wear it or keep it next to this iPhone.",
         "Make sure no other phone or computer is connected to it.",
-        "Tap Set up with my ring. If iOS asks, allow Bluetooth.",
+        "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    public static let ringTitle = "Choose your ring"
-    /// Said before the ring is tapped, above `RingWording.firstSyncChanges`: also for a ring that records already.
-    public static let changesTitle = "When you tap your ring, Raavu connects to it and changes two things on it:"
-    public static let pairing = RingWording.firstConnection + " If iOS asks to pair the ring, tap Pair."
+    /// Said before the search and again beside the rings that were found, also for a ring that records already.
+    public static let changesTitle = "When you tap your ring, Raavu:"
+    public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
+        let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
+        return [
+            "sets what it records, also overnight: \(records.joined(separator: ", ")), HRV and skin temperature. Its earlier settings are replaced.",
+            "reads what it has stored, as your readings, and then sends it this iPhone's time when its clock needs it.",
+        ]
+    }
+    /// Opens `RingWording.firstSyncChanges`, with the values.
+    public static let exactChanges = "See the exact settings"
+    /// Over the rings that were found, also when it is only one.
+    public static let onlyYours = "Tap only your own ring."
+
+    /// While the tapped ring is connected to, and while its first sync runs on a ring iOS hasn't paired yet.
+    public static let pairing = "If your iPhone asks to pair the ring, tap Pair."
+    /// iPhone Settings, on Raavu's own page, where Bluetooth can be allowed.
+    public static let openSettings = "Open iPhone Settings"
 
     // MARK: the first sync
 
@@ -119,7 +170,11 @@ public enum FirstSetup {
             return lines
         }
 
-        /// The last screen's first paragraph: tonight. It says the same about the settings as `result`.
+        /// The one line while something is missing and no sync runs; what exactly is in `result`, behind `details`.
+        public static let unfinished = "Something is still missing. Keep the ring close to the phone and tap \(FirstSetup.syncAgain)."
+        public static let details = "Details"
+
+        /// The first paragraph under it: tonight. It says the same about the settings as `result`.
         public var tonight: String {
             guard loggingIsOn == true else {
                 return "Your ring may not record the whole night until it has confirmed its settings."
@@ -132,7 +187,6 @@ public enum FirstSetup {
     public static func ringSaved(_ name: String?) -> String { "Ring saved: \(RingWording.candidateName(name))" }
     /// Instead of the next line, once a full sync has finished and another one runs, whatever is still open.
     public static let laterSyncRunning = "Raavu is syncing with your ring."
-    public static let syncRunning = "The first sync is still running. Keep Raavu open and the ring close to the phone."
     public static let canContinue = "You can continue. The sync goes on while Raavu is open."
     public static let syncAgain = "Sync again"
 
@@ -140,25 +194,23 @@ public enum FirstSetup {
     /// history, isn't known here.
     public static let partial = "Raavu couldn't complete every request to the ring. What arrived is saved."
 
-    /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring
-    /// tab: the second screen has a button of its own for it, and the last one says how to get there.
-    public static func problemText(_ problem: SyncProblem?, step: Step) -> String? {
-        guard let text = RingWording.text(for: problem) else { return nil }
+    /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring tab: here
+    /// the screen has a button of its own for it.
+    public static func problemText(_ problem: SyncProblem?) -> String? {
         switch problem {
-        case .anotherRingPaired? where step == .ring:
+        case .anotherRingPaired?:
             return RingWording.anotherRingPaired(then: "tap \(chooseAnother) and choose it again.")
-        case .ringNotRecognised? where step == .ring:
+        case .ringNotRecognised?:
             return RingWording.ringNotRecognised(then: "tap \(chooseAnother) and pick yours.")
-        case .anotherRingPaired?, .ringNotRecognised?:
-            return text + " To get there from here, tap \(done). Then open the Ring tab and tap Choose my ring again."
         case .partial?:
             return partial
         default:
-            return text
+            return RingWording.text(for: problem)
         }
     }
 
-    public static let nextTitle = "What happens next"
+    // MARK: what comes next
+
     public struct Line: Equatable, Sendable, Identifiable {
         public let title: String
         public let detail: String
@@ -172,11 +224,21 @@ public enum FirstSetup {
                  detail: "Keep the ring close to the phone. Your Sleep score shows once the night has been read."),
             Line(title: "Give it a few nights",
                  detail: "Readiness is a rough estimate for the first 3 nights. Your own usual range takes about 4 weeks."),
-            Line(title: "Keep a backup",
-                 detail: "Deleting the app removes the readings stored on this iPhone. An iPhone backup or a copy you made can still hold them. To keep your own copy, choose a backup folder in Ring tab > Settings > Your backups."),
         ]
     }
+    /// The button under a saved ring and under the example: the tour, or the app for someone who has seen it.
+    public static func goOn(tourSeen: Bool) -> String { tourSeen ? done : "See what Raavu can do" }
     public static let done = "Start using Raavu"
+    /// The tour's last button without a ring, and the one under it.
+    public static let openWithoutRing = "Open Raavu without a ring"
+    public static let haveRing = "Set up my ring"
+
+    /// Today before there is anything to show. `synced`: a whole sync has ended, so there is nothing more to fetch.
+    public static func firstDay(hasRing: Bool, synced: Bool) -> String {
+        guard hasRing else { return "Your scores show here once you have set up a ring." }
+        return synced ? "Your ring is set up. Wear it tonight, and open Raavu in the morning with the ring close to the phone."
+            : "No ring data yet. Keep the ring close to the phone and pull down to sync."
+    }
 
     /// Under a listed ring that isn't known to be an R09.
     public static let otherModel = "Not tested with Raavu yet"

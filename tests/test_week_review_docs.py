@@ -293,8 +293,8 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
             "            tab = requested\n"
             "            ring.requestedTab = nil\n"
             "        }\n" in main)
-    assert ("if !model.isDemo, tab == .today, ring.startedWithRing, !ring.hasRing, !model.hasFolder { tab = .ring }"
-            in main)
+    # Without a ring the app opens on Today as well, which has the way to set one up (0.7.2), so nothing competes with it.
+    assert "tab = .ring" not in main.replace('"doctor-report": tab = .ring', "")
     root = _code(APP / "RingDiaryApp.swift")
     setup = root[root.index("} else {", root.index("struct RootView: View {")):]
     setup = setup[:setup.index("\n            }\n")]

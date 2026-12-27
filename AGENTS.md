@@ -42,6 +42,13 @@ and to every pull request, however small:
   changes something a person can see or use. Add a `CHANGELOG.md` entry
   under "Unreleased", and update the page in `docs/` that describes the
   feature.
+- **Feature tour.** When the change adds something a person can see or
+  use, add its entry to `FeatureTour.swift` in `RingDiaryCore`, with
+  `since` set to the version it will be released in. End its line under
+  "Added" in `CHANGELOG.md` with `<!-- tour: its-id -->`. When nobody
+  using the app can see it, or it is only a part of setup, write
+  `<!-- tour: none, the reason -->`. New people then see it in the tour
+  at the end of setup, and everyone else once, after the update.
 
 A pull request without these is sent back or reworked before it merges.
 

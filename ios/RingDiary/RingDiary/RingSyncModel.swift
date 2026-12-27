@@ -240,6 +240,9 @@ final class RingSyncModel: ObservableObject {
         static let wakeMinute = "ringsync.wake-minute"
         static let startedWithRing = "ringsync.started-with-ring"
         static let setupStep = "ringsync.setup-step"
+        /// The ids of the features the person was shown (`FeatureTour`), as a list. Missing: neither the tour nor "New in
+        /// Raavu" was shown on this phone yet.
+        static let seenFeatures = "features.seen"
         static let loggingSummary = "ringsync.logging-summary"
         static let loggingIsOn = "ringsync.logging-is-on"
         static let loggingUnread = "ringsync.logging-unread"
@@ -312,7 +315,7 @@ final class RingSyncModel: ObservableObject {
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
         startedWithRing = defaults.bool(forKey: Key.startedWithRing)
-        setupStep = defaults.string(forKey: Key.setupStep).flatMap(FirstSetup.Step.init)
+        setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }
         loggingSummary = defaults.string(forKey: Key.loggingSummary)
         loggingIsOn = defaults.object(forKey: Key.loggingIsOn) as? Bool
         if let data = defaults.data(forKey: Key.loggingPrefs),
@@ -437,6 +440,8 @@ final class RingSyncModel: ObservableObject {
         }
         start()
         recheckNotifications()
+        // Allowed in iPhone Settings meanwhile: the line that asks for it goes.
+        if choiceMessage == RingWording.bluetoothNotAllowed, !PhoneLink.bluetoothNotAllowed { choiceMessage = nil }
         refreshWidgetClock(foreground: true)
         Task {
             await refreshPhoneSummary()
@@ -498,23 +503,61 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: first start and wake time
 
-    /// "Set up with my ring" on the first screen: the second screen, with the search for rings running. No Mac
-    /// folder is asked for, so a phone set up for someone else never sees the Mac's backups.
+    /// "Yes, set up my ring", in the first setup or from Today: the ring's screen, from its beginning. Nothing is searched for
+    /// until "Look for my ring", so the Bluetooth question comes only after the screen has said why. No Mac folder is asked
+    /// for, so a phone set up for someone else never sees the Mac's backups.
     func startWithRing() {
+        if setupStep == .tour { noteFeaturesSeen() }   // its last page: not again after the ring
+        clearRingList()
         setSetupStep(.ring)
-        findRing()
     }
 
-    /// The ring is saved: on to what happens next. Its first sync goes on if it still runs.
-    func finishRingStep() {
-        setSetupStep(.next)
+    /// "Not yet, show me the app": the example morning. Setup stays unfinished.
+    func showExample() { setSetupStep(.example) }
+
+    /// Back to "Do you have a ring?", or to the tabs for someone who came from Today.
+    func backToQuestion() {
+        clearRingList()
+        setSetupStep(nil)
     }
 
-    /// The last screen's button, or "Do this later": the tabs, from now on.
+    /// "Keep the saved ring": closes the list that "Choose another ring" opened.
+    func keepSavedRing() {
+        guard hasRing, !isFinding else { return }
+        clearRingList()
+    }
+
+    private func clearRingList() {
+        candidates = []
+        searched = false
+        choiceMessage = nil
+    }
+
+    /// On from the ring's screen or the example, also with "Do this later": the feature tour, once, then the tabs. A first
+    /// sync that still runs goes on.
+    func leaveSetup() {
+        if tourSeen { finishSetup() } else { setSetupStep(.tour) }
+    }
+
+    /// The end of the tour, or "Skip": the tabs, from now on.
     func finishSetup() {
         startedWithRing = true
         if !isDemo { defaults.set(true, forKey: Key.startedWithRing) }
+        noteFeaturesSeen()
         setSetupStep(nil)
+    }
+
+    /// Whether the tour or "New in Raavu" was shown on this phone.
+    var tourSeen: Bool { !isDemo && defaults.object(forKey: Key.seenFeatures) != nil }
+
+    /// What an update brought and this person hasn't been shown yet ("New in Raavu").
+    var newFeatures: [Feature] {
+        isDemo || DeleteAllRun.shared.blocksWork ? [] : FeatureTour.unseen(seen: defaults.stringArray(forKey: Key.seenFeatures))
+    }
+
+    func noteFeaturesSeen() {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        defaults.set(FeatureTour.noted(seen: defaults.stringArray(forKey: Key.seenFeatures)), forKey: Key.seenFeatures)
     }
 
     private func setSetupStep(_ step: FirstSetup.Step?) {
@@ -522,13 +565,15 @@ final class RingSyncModel: ObservableObject {
         if !isDemo { defaults.set(step?.rawValue, forKey: Key.setupStep) }
     }
 
-    /// What is known about the first sync (`FirstSetup.FirstSync`), for the setup's last two screens.
+    /// What is known about the first sync (`FirstSetup.FirstSync`), for the setup's screen of a saved ring.
     var firstSync: FirstSetup.FirstSync {
         if let demoFirstSync { return demoFirstSync }
         return FirstSetup.FirstSync(running: isSyncing, stepsOnly: syncIsStepsOnly, readInWhole: log.lastFullSync != nil,
                                     loggingIsOn: loggingIsOn, timeSent: timeSent)
     }
     private var demoFirstSync: FirstSetup.FirstSync?
+    /// Sample mode only: the page of the tour a screenshot shows.
+    private(set) var demoTourPage: Int?
     /// The sync that runs, or ran last, reads the steps only (opening the app between the automatic syncs).
     private var syncIsStepsOnly = false
 
@@ -2133,8 +2178,26 @@ final class RingSyncModel: ObservableObject {
     /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
     private func loadDemoSetup(_ screen: String) {
         let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
-        setupStep = screen.hasPrefix("next") ? .next : .ring
+        setupStep = .ring
         switch screen {
+        case "ready": break
+        case "example": setupStep = .example
+        case "tour", "tour-2", "tour-3", "tour-4":
+            setupStep = .tour
+            demoTourPage = (Int(screen.suffix(1)) ?? 1) - 1
+        case "today-no-ring":   // the tabs, after "Open Raavu without a ring"
+            setupStep = nil
+            startedWithRing = true
+        case "today-first-day":   // the tabs, on the day the ring was set up
+            setupStep = nil
+            ringName = sample.name
+            demoFirstSync = .init(running: false, readInWhole: true, loggingIsOn: true, timeSent: true)
+        case "looking":
+            isFinding = true
+        case "nothing":
+            searched = true
+        case "refused":
+            choiceMessage = RingWording.bluetoothNotAllowed
         case "ring":
             searched = true
             candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
@@ -2154,15 +2217,15 @@ final class RingSyncModel: ObservableObject {
             searched = true
             candidates = [RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: 0, pairedToThisPhone: true),
                           sample]
-        case "unfinished", "next-unfinished":
+        case "unfinished":
             ringName = sample.name
             syncProblem = .interrupted
             demoFirstSync = .init(running: false, readInWhole: false, loggingIsOn: nil, timeSent: false)
-        case "clock-pending", "next-clock-pending":   // the settings are confirmed, the time is not sent
+        case "clock-pending":   // the settings are confirmed, the time is not sent
             ringName = sample.name
             syncProblem = .partial
             demoFirstSync = .init(running: false, readInWhole: false, loggingIsOn: true, timeSent: false)
-        case "settings-pending", "next-settings-pending":   // the time is sent, a setting is not confirmed
+        case "settings-pending":   // the time is sent, a setting is not confirmed
             ringName = sample.name
             demoFirstSync = .init(running: false, readInWhole: true, loggingIsOn: false, timeSent: true)
         case "syncing":

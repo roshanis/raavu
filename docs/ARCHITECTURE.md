@@ -20,6 +20,8 @@ Raavu is an iPhone app. It asks the ring for what it recorded, keeps every reply
 |---|---|
 | The Today page | `TodayView.swift`, with its cards in `DashboardCards.swift` and the order of the day in `TodayMoment.swift` |
 | Trends | `TrendsScreen.swift` |
+| The first setup | `SetupView.swift`, with its steps and words in `FirstSetup.swift` |
+| The feature tour and "New in Raavu" | `FeatureTour.swift` (the features, one entry each), `FeatureTourViews.swift` |
 | The Ring tab and Settings | `RingScreen.swift`, `SettingsPage.swift` |
 | How a score is worked out | `Scores.swift`, explained in [SCORES.md](SCORES.md) |
 | "Compared with you" | `UsualComparison.swift` |
@@ -88,6 +90,7 @@ The iPhone app is the product and works without a Mac. The Python side is kept a
 5. **Single source of truth via golden files.** Python is the executable reference for packet decoding, database rules, history import, scores, body drift, dashboard day metrics, and plain morning-note wording. Swift modules mirror those rules and are checked against generated JSON fixtures on every CI run.
 6. **Protect human autonomy and psychological well-being.** Raavu must never exploit anxiety, create dependency, encourage compulsive checking or manipulate users into spending more time in the app.
 7. **Ask first.** Raavu asks before it looks for patterns in someone's tags and nights by itself, and before it repeats an experiment. Until they say yes, it does neither. This holds with and without AI. Comparing the tags a person tapped, or an experiment they opened, is not such a search. Neither feature exists yet ([#251](https://github.com/roshanis/raavu/issues/251)).
+8. **Show what's new, once.** A change that adds something a person can see or use shows it to new people and to people who use Raavu already. It adds an entry to `FeatureTour.swift`, and its line under "Added" in `CHANGELOG.md` names that entry; `tests/test_feature_tour.py` fails without it. New people see the whole tour once, at the end of setup. Others see what an update brought once, under "New in Raavu". The list stays in Settings. It is never repeated, never a notification or a badge, and it turns nothing on.
 
 ### On-device AI principles
 

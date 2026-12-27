@@ -505,8 +505,8 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
 - Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `experiments`, `experiments-numbers`,
-  `experiments-past` and `experiments-start` open Experiments and habits from Today, `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
-  (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page)
+  `experiments-past` and `experiments-start` open Experiments and habits from Today, `battery`, `settings`, `ring-mac`, `ring-backups`, `ring-delete` (the Delete all my data page) and `features` (What Raavu can do) select the Ring tab
+  (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page), `whats-new` opens "New in Raavu" over Today,
   and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
 ### P3. Today, above the fold (02)
@@ -658,6 +658,7 @@ PointMarks on every day go; only the ringed endpoint stays. The scrub crosshair 
 - WeekStrip: `.dashCard()`, lines per 3.7, no legend dots (it uses direct labels in the title row, as in Trends Scores).
 
 ### P10. Setup (01)
+**Since 0.7.2** setup is `SetupView` with the steps in `FirstSetup`: "Do you have a ring?", then the ring's screen, one thing at a time, or the example morning, then the feature tour ([IPHONE.md](IPHONE.md), "First setup"). The brand mark, the pinned button and the page background below are still as described; the numbered steps moved to the ring's screen, and "Find my ring" came with 0.6.0. One prominent button per screen; the second answer to the question and "Look again" beside the found rings are `.bordered`, the ways out are plain. The found rings come first under the title, so one is in view at the largest text size.
 - Background `Surface.page`. Content is centred vertically in a `VStack(spacing: 24)`:
   - The **brand mark**: three concentric trimmed arcs (Readiness, Sleep, Activity mark colours, 96pt outer, 8pt strokes, 5pt gaps (diameters 96, 70, 44, so the inner arc reads as a ring), trims 0.9 /
     0.75 / 0.6, round caps). It animates once on appear and is static with Reduce Motion. Reuse `ScoreRing`'s drawing. Use the same mark at 16pt
@@ -727,7 +728,7 @@ which the home screen widget compiles too (together they replace `DashboardStyle
   there is another series' minute, not a gap. Every other Mac line breaks at gaps.
 - **Day swipe and the crosshair:** a horizontal drag that moved the Through-the-day crosshair in the last 0.6 s does not
   also change the day.
-- **Hero and buttons:** the prominent buttons (Sync now, Set up with my ring) are tinted `Surface.prominent`
+- **Hero and buttons:** the prominent buttons (Sync now, the main button of each setup screen) are tinted `Surface.prominent`
   (deep green in light mode, a raised green in dark mode, so the button is never a near-white slab on a dark page)
   with the label in `Ink.onProminent`. Sync now does this only while it is enabled; disabled (during a sync, or with no
   ring chosen) its label is `Ink.secondary` on the system's grey fill.

@@ -58,8 +58,11 @@ def test_the_list_says_what_a_tap_changes_on_the_ring():
 
 
 def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_ring():
-    # Every sync clears `message`; the choice has its own line, cleared only by a new search or tap.
-    assert MODEL.count("choiceMessage = nil") == 2
+    # Every sync clears `message`; the choice has its own line, cleared only by a new search or tap, by leaving the
+    # setup's list, and, when it asked for Bluetooth, once that is allowed.
+    assert MODEL.count("choiceMessage = nil") == 4
+    assert "choiceMessage = nil" in _func("private func clearRingList()")
+    assert "if choiceMessage == RingWording.bluetoothNotAllowed, !PhoneLink.bluetoothNotAllowed { choiceMessage = nil }" in MODEL
     assert "\n        message = nil" in MODEL[MODEL.index("private func runSync("):]
     assert "choiceMessage = Self.tryoutMessage(" in _func("func choose(_ candidate: RingCandidate")
     assert "ring.choiceMessage" in (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
