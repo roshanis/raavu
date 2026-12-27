@@ -96,7 +96,8 @@ final class FirstSetupTests: XCTestCase {
                         let state = sync(running: running, whole: whole, logging: logging, time: time)
                         let line = FirstSetup.firstDay(hasRing: true, sync: state)
                         XCTAssertEqual(line.contains("is set up"), whole && logging == true && time, line)
-                        XCTAssertEqual(line.contains("pull down to sync"), !state.isDone, line)
+                        XCTAssertEqual(line.contains("pull down to sync"), state.offersSync, line)
+                        XCTAssertEqual(line.contains("is reading your ring"), running && !state.isDone, line)
                         XCTAssertEqual(line.contains("needs another sync"), whole && !running && !state.isDone, line)
                         XCTAssertTrue(FirstSetup.firstDay(hasRing: false, sync: state).contains("set up a ring"))
                     }

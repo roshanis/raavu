@@ -34,12 +34,12 @@ def _entries() -> dict[str, str | None]:
 
 
 def _items(text: str) -> list[str]:
-    """The list's items. `-`, `*` and `+` all begin one, and so does a paragraph without any."""
+    """The list's items. `-`, `*`, `+` and `1.` all begin one, however far they are indented, and so does a paragraph."""
     items, open_item = [], False
     for line in text.splitlines():
         if not line.strip():
             open_item = False
-        elif open_item and not re.match(r"[-*+] ", line):
+        elif open_item and not re.match(r"\s*([-*+]|\d+[.)])\s", line):
             items[-1] += "\n" + line
         else:
             items.append(line)
@@ -102,6 +102,9 @@ def test_what_the_check_finds():
                  good + "\n- A check. <!-- tour: none, CI only -->"):
         assert _problems(log(fine), entries) == [], fine
     assert _problems(log(good, "### Fixed\n\n- A fix needs nothing.\n\n"), entries) == []
+    # Two lines, the first without a mark: the second one's reason doesn't cover it.
+    for first in ("- One more filter.\n- ", "  - One more filter.\n  - ", "- One more filter.\n  - ", "1. One more filter.\n2. "):
+        assert len(_problems(log(f"{good}\n\n{first}A check. <!-- tour: none, CI only -->"), entries)) == 1, first
     for bad in ("- One more filter.", "* One more filter.", "+ One more filter.", "One more filter.", "  - One more filter.",
                 "- One more filter. <!-- tour: history -->", "- One more filter. <!-- tour: old -->", "- One more filter. <!-- tour: typo -->"):
         assert len(_problems(log(good + "\n\n" + bad), entries)) == 1, bad

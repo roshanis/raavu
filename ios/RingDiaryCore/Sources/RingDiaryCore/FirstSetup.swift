@@ -247,7 +247,8 @@ public enum FirstSetup {
     public static func firstDay(hasRing: Bool, sync: FirstSync) -> String {
         guard hasRing else { return "Your scores show here once you have set up a ring." }
         if sync.isDone { return "Your ring is set up. Wear it tonight, and open Raavu in the morning with the ring close to the phone." }
-        return sync.readInWhole && sync.offersSync ? "Your ring needs another sync. Keep it close to the phone and pull down to sync."
+        if sync.isRunning { return "Raavu is reading your ring. Keep it close to the phone." }
+        return sync.readInWhole ? "Your ring needs another sync. Keep it close to the phone and pull down to sync."
             : "No ring data yet. Keep the ring close to the phone and pull down to sync."
     }
 

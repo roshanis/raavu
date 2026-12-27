@@ -110,6 +110,7 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var candidates: [RingCandidate] = []
     /// A Choose my ring search finished (so an empty list means nothing was found).
     @Published private(set) var searched = false
+    private var search = RingSearch()
     /// The chosen ring's advertised name, for display only.
     @Published private(set) var ringName: String? = nil
     /// iOS has the chosen ring paired to this phone ("Paired to this iPhone"): the normal state once the
@@ -449,7 +450,10 @@ final class RingSyncModel: ObservableObject {
         start()
         recheckNotifications()
         // Allowed in iPhone Settings meanwhile: the line that asks for it goes.
-        if choiceMessage == RingWording.bluetoothNotAllowed, !PhoneLink.bluetoothNotAllowed { choiceMessage = nil }
+        if !PhoneLink.bluetoothNotAllowed {
+            if choiceMessage == RingWording.bluetoothNotAllowed { choiceMessage = nil }
+            if syncProblem == .bluetoothNotAllowed { syncProblem = nil }
+        }
         refreshWidgetClock(foreground: true)
         Task {
             await refreshPhoneSummary()
@@ -536,6 +540,7 @@ final class RingSyncModel: ObservableObject {
     }
 
     private func clearRingList() {
+        search.leave()
         candidates = []
         searched = false
         choiceMessage = nil
@@ -657,27 +662,35 @@ final class RingSyncModel: ObservableObject {
         searched = false
         message = nil
         choiceMessage = nil
+        let asked = search.begin()
         Task {
             do {
                 let found = try await link.scanForCandidates(duration: .seconds(8))
-                candidates = found
-                searched = true
-                // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
-                // be tapped yet: the line above the list then says what to do.
-                if let pin = link.pinnedRing, case .several(let rings) = pin.match(in: found), !rings.contains(where: { mustBeAlone($0) }) {
-                    choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
-                }
-            } catch RingLinkError.bluetoothNotAllowed {
-                if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
-                choiceMessage = RingWording.bluetoothNotAllowed
+                if search.isAwaited(asked) { showFound(found, pin: link.pinnedRing) }
             } catch {
-                if syncProblem == .notFound { syncProblem = nil }
-                choiceMessage = PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+                if search.isAwaited(asked) { showNotSearched(error) }
             }
             isFinding = false
             refreshPairing()
             planAutomaticSync()
         }
+    }
+
+    private func showFound(_ found: [RingCandidate], pin: RingPin?) {
+        candidates = found
+        searched = true
+        // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
+        // be tapped yet: the line above the list then says what to do.
+        if let pin, case .several(let rings) = pin.match(in: found), !rings.contains(where: { mustBeAlone($0) }) {
+            choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
+        }
+    }
+
+    /// The search couldn't run: Bluetooth is off, or Raavu may not use it.
+    private func showNotSearched(_ error: Error) {
+        if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
+        choiceMessage = (error as? RingLinkError) == .bluetoothNotAllowed || PhoneLink.bluetoothNotAllowed
+            ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
     }
 
     /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and

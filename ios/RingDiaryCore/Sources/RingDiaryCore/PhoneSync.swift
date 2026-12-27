@@ -841,7 +841,7 @@ extension RingWording {
 
     /// The Ring tab's text above the rings that were found.
     public static func tapYourRing(_ prefs: RingLoggingPreferences) -> String {
-        (["When you tap your ring, Raavu connects to it."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
+        (["Tap only your own ring. Raavu connects to it and adds its readings to yours."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
     }
 
     /// While the ring that was tapped is being connected to.

@@ -1564,7 +1564,8 @@ final class TodaySourceTests: XCTestCase {
 
     func testChoosingARingSaysWhatItChangesAndWhatStayed() {
         let usual = RingWording.tapYourRing(.standard)
-        for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
+        for words in ["Tap only your own ring.", "adds its readings to yours",
+                      "heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
                       "If the ring was set differently before, that changes.",
                       "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.", "40 seconds"] {
             XCTAssertTrue(usual.contains(words), words)

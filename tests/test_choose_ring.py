@@ -62,7 +62,10 @@ def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_rin
     # setup's list, and, when it asked for Bluetooth, once that is allowed.
     assert MODEL.count("choiceMessage = nil") == 4
     assert "choiceMessage = nil" in _func("private func clearRingList()")
-    assert "if choiceMessage == RingWording.bluetoothNotAllowed, !PhoneLink.bluetoothNotAllowed { choiceMessage = nil }" in MODEL
+    allowed = MODEL[MODEL.index("        if !PhoneLink.bluetoothNotAllowed {"):]
+    allowed = allowed[:allowed.index("\n        }\n")]
+    assert "if choiceMessage == RingWording.bluetoothNotAllowed { choiceMessage = nil }" in allowed
+    assert "if syncProblem == .bluetoothNotAllowed { syncProblem = nil }" in allowed
     assert "\n        message = nil" in MODEL[MODEL.index("private func runSync("):]
     assert "choiceMessage = Self.tryoutMessage(" in _func("func choose(_ candidate: RingCandidate")
     assert "ring.choiceMessage" in (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")

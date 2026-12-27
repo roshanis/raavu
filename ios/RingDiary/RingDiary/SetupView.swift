@@ -109,9 +109,8 @@ private struct SetupRing: View {
         let saved = ring.hasRing
         let phase = FirstSetup.phase(ringSaved: saved, finding: ring.isFinding, connecting: ring.connectingTo != nil,
                                      searched: ring.searched, found: ring.candidates.count)
-        // Without Bluetooth neither a search nor a sync can work, so the way to allow it is there.
-        let notAllowed = ring.choiceMessage == RingWording.bluetoothNotAllowed || (phase == .saved && ring.syncProblem == .bluetoothNotAllowed)
-        let settings = notAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
+        // Without Bluetooth no search can work, so the way to allow it is there (after a sync: `SetupFirstSync`).
+        let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         let refused = phase == .ready && settings != nil
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
             SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
@@ -305,6 +304,10 @@ private struct SetupFirstSync: View {
             if !sync.isRunning {
                 let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem)
                 if let problem { SetupProblem(problem) }
+                if ring.syncProblem == .bluetoothNotAllowed, ring.choiceMessage != RingWording.bluetoothNotAllowed,
+                   let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) }
+                }
                 if problem != nil, !sync.offersSync {   // a later sync's; a missing first one has the main button
                     SetupSecondButton(FirstSetup.syncAgain) { ring.syncNow() }
                         .disabled(ring.isSyncing)

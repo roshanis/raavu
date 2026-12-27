@@ -18,7 +18,7 @@ public struct ReleaseNotes: Equatable, Sendable {
             "No ring yet? You can look at an example morning with made-up numbers and open Raavu without one.",
             "What Raavu can do is a list under About. After an update, Raavu shows what's new once.",
             "Sparkles fall over the Activity card on a day well past its step target.",
-            "Sleep is compared only with nights that were scored alike, as Readiness already is.",
+            "\"Compared with you\" for Sleep uses only nights that were scored alike, as it does for Readiness.",
         ])
 
     public static let versionLabel = "Version"

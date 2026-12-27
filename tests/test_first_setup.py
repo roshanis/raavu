@@ -64,10 +64,11 @@ def test_the_pairing_request_is_announced_while_ios_may_ask():
 
 def test_bluetooth_refused_has_a_way_to_iphone_settings():
     ring = _view("SetupRing")
-    assert ("let notAllowed = ring.choiceMessage == RingWording.bluetoothNotAllowed || (phase == .saved && ring.syncProblem == .bluetoothNotAllowed)"
-            in ring)
-    assert "let settings = notAllowed ? URL(string: UIApplication.openSettingsURLString) : nil" in ring
+    assert "let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil" in ring
     assert "if phase == .saved, let settings { Button(FirstSetup.openSettings)" in ring
+    # After a sync it stands under the line that says so.
+    first = _view("SetupFirstSync")
+    assert first.index("SetupProblem(problem)") < first.index("if ring.syncProblem == .bluetoothNotAllowed,") < first.index("FirstSetup.openSettings")
     # The screen says only that, in one short line.
     assert "SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem)" in ring and "case .ready where refused: EmptyView()" in ring
     # The main button then; the search, which can't work without Bluetooth, is the second one.
@@ -89,7 +90,12 @@ def test_a_setup_is_done_only_at_the_end_of_the_tour():
     # Nothing but the tour's own buttons ends it; "Do this later" and the example go to the tour first, once.
     assert SETUP.count("ring.finishSetup()") == _view("SetupTour").count("ring.finishSetup()") == 3
     assert "if tourSeen { finishSetup() } else { setSetupStep(.tour) }" in _func("func leaveSetup()")
-    assert "clearRingList()" in _func("func leaveSetup()")   # no rings of an old search on the Ring tab
+    # No rings of this search on the Ring tab, also when it is still running and ends later (RingSearchTests).
+    assert "clearRingList()" in _func("func leaveSetup()") and "search.leave()" in _func("private func clearRingList()")
+    find = _func("func findRing()")
+    assert "if search.isAwaited(asked) { showFound(found, pin: link.pinnedRing) }" in find
+    assert "if search.isAwaited(asked) { showNotSearched(error) }" in find
+    assert "candidates = found" not in find and "choiceMessage = RingWording" not in find
     assert "Button(FirstSetup.later) { ring.leaveSetup() }" in _view("SetupRing")
     assert "setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }" in MODEL
 
