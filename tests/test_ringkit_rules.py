@@ -65,7 +65,15 @@ CB_LINK = RINGSYNC / "CoreBluetoothLink.swift"
 
 def _all_swift(*roots: Path):
     for root in roots:
-        yield from sorted(root.rglob("*.swift"))
+        # `swift test` writes files of its own into .build, with the path of the machine in them.
+        yield from sorted(p for p in root.rglob("*.swift") if ".build" not in p.relative_to(root).parts)
+
+
+def test_the_swift_files_read_here_are_the_projects_own(tmp_path):
+    for name in ("Sources/A.swift", ".build/debug/runner.swift"):
+        (tmp_path / name).parent.mkdir(parents=True)
+        (tmp_path / name).write_text("// made up\n")
+    assert [p.name for p in _all_swift(tmp_path)] == ["A.swift"]
 
 
 def test_ringsync_writes_only_guarded_requests_through_one_call():
