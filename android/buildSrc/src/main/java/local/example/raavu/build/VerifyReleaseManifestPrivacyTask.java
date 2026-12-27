@@ -10,17 +10,17 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 public abstract class VerifyReleaseManifestPrivacyTask extends DefaultTask {
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
-    private static final Set<String> FORBIDDEN_PERMISSIONS = Set.of(
-        "android.permission.INTERNET",
-        "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_COARSE_LOCATION"
-    );
+
+    // Explicit allowlist of permissions the Release app may declare. Empty in Part 1 so no
+    // library or manifest merger can introduce an unexpected permission unnoticed.
+    private static final Set<String> ALLOWED_PERMISSIONS = Set.of();
 
     @InputFile
     public abstract RegularFileProperty getMergedManifest();
@@ -35,17 +35,27 @@ public abstract class VerifyReleaseManifestPrivacyTask extends DefaultTask {
         factory.setNamespaceAware(true);
         Document doc = factory.newDocumentBuilder().parse(manifest);
 
-        NodeList permissions = doc.getElementsByTagName("uses-permission");
-        for (int i = 0; i < permissions.getLength(); i++) {
-            Node item = permissions.item(i);
-            Node attr = item.getAttributes() != null
-                ? item.getAttributes().getNamedItemNS(ANDROID_NS, "name")
-                : null;
-            String perm = attr != null ? attr.getNodeValue() : null;
-            if (perm != null && FORBIDDEN_PERMISSIONS.contains(perm)) {
-                throw new GradleException("Forbidden permission in merged release manifest: " + perm);
+        List<String> unexpectedPermissions = new ArrayList<>();
+        for (String tag : List.of("uses-permission", "uses-permission-sdk-23")) {
+            NodeList permissions = doc.getElementsByTagName(tag);
+            for (int i = 0; i < permissions.getLength(); i++) {
+                Node item = permissions.item(i);
+                Node attr = item.getAttributes() != null
+                    ? item.getAttributes().getNamedItemNS(ANDROID_NS, "name")
+                    : null;
+                String perm = attr != null ? attr.getNodeValue() : "<unnamed>";
+                if (!ALLOWED_PERMISSIONS.contains(perm)) {
+                    unexpectedPermissions.add(perm);
+                }
             }
         }
+        if (!unexpectedPermissions.isEmpty()) {
+            throw new GradleException(
+                "Unexpected permission(s) in merged release manifest (allowed: "
+                    + ALLOWED_PERMISSIONS + "): " + unexpectedPermissions
+            );
+        }
+
         Node appNode = doc.getElementsByTagName("application").item(0);
         if (appNode == null) {
             throw new GradleException("No <application> element in merged release manifest");
@@ -67,7 +77,8 @@ public abstract class VerifyReleaseManifestPrivacyTask extends DefaultTask {
             throw new GradleException("Merged release manifest must declare android:dataExtractionRules");
         }
         getLogger().lifecycle(
-            "Verified merged release manifest privacy rules: 0 forbidden permissions, allowBackup=false."
+            "Verified merged release manifest privacy rules: 0 unapproved permissions (allowed="
+                + ALLOWED_PERMISSIONS + "), allowBackup=false."
         );
     }
 }

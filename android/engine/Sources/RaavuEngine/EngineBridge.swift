@@ -41,20 +41,43 @@ public enum EngineBridge {
     }
 
     /// Opens the Raavu SQLite database at `dbPath` and computes Sleep, Readiness, and Activity scores
-    /// for `dayISO` (or local wall-clock today when `dayISO` is empty).
+    /// for `dayISO` (or wall-clock today in `timeZoneID` when `dayISO` is empty).
+    ///
+    /// On Android, `TimeZone.current` defaults to a fixed offset abbreviation when `TZ` is unset,
+    /// so callers pass the IANA identifier (e.g. `java.util.TimeZone.getDefault().id`). Unknown or
+    /// missing identifiers return an `invalid_timezone` error value instead of guessing.
     ///
     /// Mirrors `PhoneRingStore.open()` / `PhoneRingStore.dayPage(_:)` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`)
     /// and `DayPage.init` / `ScoreBlock.init` (`ios/RingDiary/RingDiary/DashboardData.swift`).
-    public static func dayScores(dbPath: String, dayISO: String) -> EngineEnvelope<DayScoresPayload> {
+    public static func dayScores(
+        dbPath: String,
+        dayISO: String,
+        timeZoneID: String,
+        now: Date = Date()
+    ) -> EngineEnvelope<DayScoresPayload> {
         let trimmedPath = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else {
             return .failure(code: "invalid_path", message: "Database path is empty.")
         }
 
+        let trimmedTZ = timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedZone: TimeZone?
+        if trimmedTZ.isEmpty {
+            resolvedZone = nil
+        } else {
+            guard let zone = TimeZone(identifier: trimmedTZ) else {
+                return .failure(code: "invalid_timezone", message: "Unknown time zone identifier.")
+            }
+            resolvedZone = zone
+        }
+
         let targetDay: RingDay
         let trimmedDay = dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedDay.isEmpty {
-            guard let today = WallMinute(instant: Date(), timeZone: .current)?.ringDay else {
+            guard let zone = resolvedZone else {
+                return .failure(code: "invalid_timezone", message: "Time zone identifier is required when day is empty.")
+            }
+            guard let today = WallMinute(instant: now, timeZone: zone)?.ringDay else {
                 return .failure(code: "invalid_clock", message: "Could not resolve current local day.")
             }
             targetDay = today
@@ -188,8 +211,8 @@ public enum EngineBridge {
         encodeEnvelope(EngineEnvelope.success(engineInfo()))
     }
 
-    public static func dayScoresJSON(dbPath: String, dayISO: String) -> String {
-        encodeEnvelope(dayScores(dbPath: dbPath, dayISO: dayISO))
+    public static func dayScoresJSON(dbPath: String, dayISO: String, timeZoneID: String, now: Date = Date()) -> String {
+        encodeEnvelope(dayScores(dbPath: dbPath, dayISO: dayISO, timeZoneID: timeZoneID, now: now))
     }
 
     #if DEBUG

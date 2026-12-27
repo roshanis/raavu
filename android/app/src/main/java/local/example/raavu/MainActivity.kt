@@ -10,6 +10,7 @@ import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
 import local.example.raavu.engine.SampleDataSupport
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
@@ -64,7 +65,11 @@ class MainActivity : Activity() {
         executor.execute {
             val launchDb = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)
             val result: EngineResult<DayScores> = when (launchDb) {
-                is EngineResult.Success -> engineClient.dayScores(launchDb.data.path, launchDb.data.dayIso)
+                is EngineResult.Success -> engineClient.dayScores(
+                    launchDb.data.path,
+                    launchDb.data.dayIso,
+                    TimeZone.getDefault().id
+                )
                 is EngineResult.Failure -> launchDb
             }
             val elapsedMs = SystemClock.elapsedRealtime() - startMs

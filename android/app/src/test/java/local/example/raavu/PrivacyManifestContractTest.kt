@@ -10,12 +10,10 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 class PrivacyManifestContractTest {
     private val androidNs = "http://schemas.android.com/apk/res/android"
-    private val forbiddenPermissions = setOf(
-        "android.permission.INTERNET",
-        "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_COARSE_LOCATION"
-    )
+
+    // Explicit allowlist of permissions the app may declare in Part 1 (empty today).
+    // Any permission not on this list fails the test so no dependency can add one unnoticed.
+    private val allowedPermissions: Set<String> = emptySet()
 
     private fun appSrcDir(): File {
         val prop = System.getProperty("raavu.appSrcDir")
@@ -30,14 +28,22 @@ class PrivacyManifestContractTest {
             isNamespaceAware = true
         }.newDocumentBuilder().parse(manifestFile)
 
-        val permissions = doc.getElementsByTagName("uses-permission")
-        for (i in 0 until permissions.length) {
-            val name = permissions.item(i).attributes?.getNamedItemNS(androidNs, "name")?.nodeValue
-            assertFalse(
-                "Manifest ${manifestFile.name} must not request $name",
-                name in forbiddenPermissions
-            )
+        val unexpected = mutableListOf<String>()
+        for (tag in listOf("uses-permission", "uses-permission-sdk-23")) {
+            val permissions = doc.getElementsByTagName(tag)
+            for (i in 0 until permissions.length) {
+                val name = permissions.item(i).attributes?.getNamedItemNS(androidNs, "name")?.nodeValue
+                    ?: "<unnamed>"
+                if (name !in allowedPermissions) {
+                    unexpected.add(name)
+                }
+            }
         }
+        assertEquals(
+            "Manifest ${manifestFile.name} declared unapproved permission(s): $unexpected (allowed: $allowedPermissions)",
+            emptyList<String>(),
+            unexpected
+        )
 
         val app = doc.getElementsByTagName("application").item(0)
         assertNotNull("Expected <application> in ${manifestFile.name}", app)
@@ -75,7 +81,7 @@ class PrivacyManifestContractTest {
     }
 
     @Test
-    fun mergedReleaseManifestHasNoInternetPermission() {
+    fun mergedReleaseManifestHasNoUnapprovedPermissions() {
         val mergedPath = System.getProperty("raavu.mergedReleaseManifest")
         assertNotNull("Expected raavu.mergedReleaseManifest system property from Gradle", mergedPath)
         val merged = File(mergedPath!!)
@@ -97,9 +103,13 @@ class PrivacyManifestContractTest {
         }
 
         val mainNativeEngine = File(appSrcDir(), "main/java/local/example/raavu/engine/NativeEngine.kt").readText()
-        assertFalse("NativeEngine.kt (main/release) must not declare nativeSeedSampleDatabase",
-            mainNativeEngine.contains("nativeSeedSampleDatabase"))
-        assertFalse("NativeEngine.kt (main/release) must not declare nativeProbeRuntime",
-            mainNativeEngine.contains("nativeProbeRuntime"))
+        assertFalse(
+            "NativeEngine.kt (main/release) must not declare nativeSeedSampleDatabase",
+            mainNativeEngine.contains("nativeSeedSampleDatabase")
+        )
+        assertFalse(
+            "NativeEngine.kt (main/release) must not declare nativeProbeRuntime",
+            mainNativeEngine.contains("nativeProbeRuntime")
+        )
     }
 }

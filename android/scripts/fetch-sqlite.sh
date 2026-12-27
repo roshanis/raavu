@@ -4,15 +4,64 @@
 # fails loudly on any mismatch, and places the unmodified files in the gitignored vendor folder.
 #
 # iPhone, Mac, and Linux builds do not need this script.
+#
+# Environment overrides (RAAVU_SQLITE_URL, RAAVU_SQLITE_*_SHA256) are ONLY accepted together with
+# RAAVU_SQLITE_OUT_DIR pointing to a non-default folder, so a real build cannot be given another file.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 SQLITE_VERSION="3.55.0"
-SQLITE_URL="${RAAVU_SQLITE_URL:-https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip}"
-SQLITE_ZIP_SHA256="${RAAVU_SQLITE_ZIP_SHA256:-c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782}"
-SQLITE_C_SHA256="${RAAVU_SQLITE_C_SHA256:-d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a}"
-SQLITE_H_SHA256="${RAAVU_SQLITE_H_SHA256:-40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6}"
-OUT_DIR="${RAAVU_SQLITE_OUT_DIR:-$REPO_ROOT/ios/RingKit/Sources/CSQLiteAndroid/vendor}"
+DEFAULT_URL="https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+DEFAULT_ZIP_SHA256="c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+DEFAULT_C_SHA256="d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a"
+DEFAULT_H_SHA256="40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6"
+DEFAULT_OUT_DIR="$REPO_ROOT/ios/RingKit/Sources/CSQLiteAndroid/vendor"
+
+canonical_dir() {
+    local target="$1"
+    if [ -d "$target" ]; then
+        (cd "$target" && pwd -P)
+    else
+        local parent base
+        parent="$(dirname "$target")"
+        base="$(basename "$target")"
+        if [ -d "$parent" ]; then
+            printf '%s/%s\n' "$(cd "$parent" && pwd -P)" "$base"
+        else
+            printf '%s\n' "$target"
+        fi
+    fi
+}
+
+HAS_OVERRIDE=0
+if [ -n "${RAAVU_SQLITE_URL+x}" ] \
+    || [ -n "${RAAVU_SQLITE_ZIP_SHA256+x}" ] \
+    || [ -n "${RAAVU_SQLITE_C_SHA256+x}" ] \
+    || [ -n "${RAAVU_SQLITE_H_SHA256+x}" ]; then
+    HAS_OVERRIDE=1
+fi
+
+if [ "$HAS_OVERRIDE" -eq 1 ]; then
+    if [ -z "${RAAVU_SQLITE_OUT_DIR:-}" ]; then
+        echo "ERROR: RAAVU_SQLITE_URL/SHA256 overrides require RAAVU_SQLITE_OUT_DIR." >&2
+        exit 1
+    fi
+    if [ "$(canonical_dir "$RAAVU_SQLITE_OUT_DIR")" = "$(canonical_dir "$DEFAULT_OUT_DIR")" ]; then
+        echo "ERROR: RAAVU_SQLITE_URL/SHA256 overrides cannot target the default vendor directory." >&2
+        exit 1
+    fi
+    SQLITE_URL="${RAAVU_SQLITE_URL:-$DEFAULT_URL}"
+    SQLITE_ZIP_SHA256="${RAAVU_SQLITE_ZIP_SHA256:-$DEFAULT_ZIP_SHA256}"
+    SQLITE_C_SHA256="${RAAVU_SQLITE_C_SHA256:-$DEFAULT_C_SHA256}"
+    SQLITE_H_SHA256="${RAAVU_SQLITE_H_SHA256:-$DEFAULT_H_SHA256}"
+    OUT_DIR="$RAAVU_SQLITE_OUT_DIR"
+else
+    SQLITE_URL="$DEFAULT_URL"
+    SQLITE_ZIP_SHA256="$DEFAULT_ZIP_SHA256"
+    SQLITE_C_SHA256="$DEFAULT_C_SHA256"
+    SQLITE_H_SHA256="$DEFAULT_H_SHA256"
+    OUT_DIR="${RAAVU_SQLITE_OUT_DIR:-$DEFAULT_OUT_DIR}"
+fi
 
 sha256_of() {
     local file="$1"

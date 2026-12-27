@@ -7,6 +7,7 @@
 //   so src/ never holds build artifacts.
 
 import org.gradle.api.GradleException
+import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Exec
 import java.io.File
@@ -84,12 +85,24 @@ fun resolveAndroidSdkDir(): File? {
     return defaultMacSdk.takeIf { it.isDirectory }
 }
 
+val pinnedNdkVersion = project.extensions
+    .getByType(VersionCatalogsExtension::class.java)
+    .named("libs")
+    .findVersion("ndk")
+    .orElseThrow { GradleException("Missing 'ndk' version in gradle/libs.versions.toml") }
+    .requiredVersion
+
 fun resolveReadelfExecutable(): File? {
-    val ndkHome = System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
-        ?: resolveAndroidSdkDir()?.let { sdk ->
-            File(sdk, "ndk").listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.lastOrNull()
-        }
-    if (ndkHome == null || !ndkHome.isDirectory) return null
+    val sdkPinnedNdk = resolveAndroidSdkDir()?.let { sdk ->
+        File(sdk, "ndk/$pinnedNdkVersion").takeIf { it.isDirectory }
+    }
+    val ndkHome = sdkPinnedNdk
+        ?: System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+    if (ndkHome == null || !ndkHome.isDirectory) {
+        throw GradleException(
+            "Pinned Android NDK $pinnedNdkVersion not found under Android SDK ndk/ (and ANDROID_NDK_HOME is unset)."
+        )
+    }
     val prebuilt = File(ndkHome, "toolchains/llvm/prebuilt")
     val hostDir = prebuilt.listFiles()?.firstOrNull { it.isDirectory } ?: return null
     return File(hostDir, "bin/llvm-readelf").takeIf { it.canExecute() }

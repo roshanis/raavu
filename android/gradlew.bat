@@ -98,6 +98,11 @@ goto exitWithErrorLevel
 
 :execute
 @rem Setup the command line
+if not exist "%APP_HOME%\gradle\wrapper\gradle-wrapper.jar" (
+    1>&2 echo ERROR: gradle-wrapper.jar is not tracked in git. Run "bash scripts/fetch-gradle-wrapper.sh" first to download and verify the pinned jar.
+    "%COMSPEC%" /c exit 1
+    goto exitWithErrorLevel
+)
 
 
 

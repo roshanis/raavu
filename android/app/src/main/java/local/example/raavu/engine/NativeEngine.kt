@@ -3,6 +3,7 @@ package local.example.raavu.engine
 import android.system.ErrnoException
 import android.system.Os
 import java.io.File
+import java.util.TimeZone
 
 /**
  * Low-level JNI declarations bound to `libRaavuEngineJNI.so` (`android/engine/Sources/RaavuEngineJNI`).
@@ -45,12 +46,12 @@ object NativeEngine {
     }
 
     external fun nativeEngineInfo(): String?
-    external fun nativeDayScores(dbPath: String, dayIso: String): String?
+    external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
 }
 
 /**
- * Safe typed client around [NativeEngine]. Never throws across the engine boundary:
- * native load failures, null returns, and Swift errors all surface as [EngineResult.Failure].
+ * Safe typed client around [NativeEngine]. Errors return as [EngineResult.Failure] values
+ * rather than throwing across the JNI boundary.
  */
 class NativeEngineClient {
     fun engineInfo(): EngineResult<EngineInfo> = callNative(
@@ -58,8 +59,12 @@ class NativeEngineClient {
         parse = EngineJsonParser::parseEngineInfo
     )
 
-    fun dayScores(dbPath: String, dayIso: String): EngineResult<DayScores> = callNative(
-        invoke = { NativeEngine.nativeDayScores(dbPath, dayIso) },
+    fun dayScores(
+        dbPath: String,
+        dayIso: String,
+        timeZoneId: String = TimeZone.getDefault().id
+    ): EngineResult<DayScores> = callNative(
+        invoke = { NativeEngine.nativeDayScores(dbPath, dayIso, timeZoneId) },
         parse = EngineJsonParser::parseDayScores
     )
 

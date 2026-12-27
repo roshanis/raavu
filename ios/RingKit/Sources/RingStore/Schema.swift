@@ -4,7 +4,7 @@
 // schema golden (tools/make_schema_golden.py) checks that both hosts end with the same dump.
 #if canImport(SQLite3)
 import SQLite3
-#elseif canImport(CSQLiteAndroid)
+#elseif os(Android)
 import CSQLiteAndroid
 #else
 import CSQLite

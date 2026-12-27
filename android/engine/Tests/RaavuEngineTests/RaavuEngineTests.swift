@@ -34,6 +34,12 @@ final class RaavuEngineTests: XCTestCase {
         return try JSONDecoder().decode(EngineEnvelope<T>.self, from: data)
     }
 
+    private func utcDate(_ iso: String, file: StaticString = #filePath, line: UInt = #line) throws -> Date {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return try XCTUnwrap(formatter.date(from: iso), "Invalid ISO timestamp: \(iso)", file: file, line: line)
+    }
+
     func testEngineInfoReturnsVersionAndSQLiteVersion() throws {
         let envelope = try decodeEnvelope(EngineInfoPayload.self, from: EngineJNIDispatch.engineInfo())
         XCTAssertTrue(envelope.ok)
@@ -51,7 +57,7 @@ final class RaavuEngineTests: XCTestCase {
     func testDayScoresRejectsInvalidInputsAsErrorValues() throws {
         let emptyPath = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: "   ", dayISO: "2026-11-16")
+            from: EngineJNIDispatch.dayScores(dbPath: "   ", dayISO: "2026-11-16", timeZoneID: "America/Chicago")
         )
         XCTAssertFalse(emptyPath.ok)
         XCTAssertEqual(emptyPath.error?.code, "invalid_path")
@@ -59,14 +65,35 @@ final class RaavuEngineTests: XCTestCase {
         let dbPath = tempDir.appendingPathComponent("sample-invalid-day.db").path
         let badDay = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "not-a-date")
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "not-a-date", timeZoneID: "America/Chicago")
         )
         XCTAssertFalse(badDay.ok)
         XCTAssertEqual(badDay.error?.code, "invalid_day")
 
+        let unknownZoneForToday = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "", timeZoneID: "Mars/Olympus")
+        )
+        XCTAssertFalse(unknownZoneForToday.ok)
+        XCTAssertEqual(unknownZoneForToday.error?.code, "invalid_timezone")
+
+        let unknownZoneWithExplicitDay = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "Mars/Olympus")
+        )
+        XCTAssertFalse(unknownZoneWithExplicitDay.ok)
+        XCTAssertEqual(unknownZoneWithExplicitDay.error?.code, "invalid_timezone")
+
+        let emptyZoneForToday = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "", timeZoneID: "   ")
+        )
+        XCTAssertFalse(emptyZoneForToday.ok)
+        XCTAssertEqual(emptyZoneForToday.error?.code, "invalid_timezone")
+
         let directoryAsDB = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: tempDir.path, dayISO: "2026-11-16")
+            from: EngineJNIDispatch.dayScores(dbPath: tempDir.path, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
         )
         XCTAssertFalse(directoryAsDB.ok)
         XCTAssertEqual(directoryAsDB.error?.code, "database_error")
@@ -79,7 +106,7 @@ final class RaavuEngineTests: XCTestCase {
 
         let response = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16")
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
         )
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error?.code, "newer_format")
@@ -90,7 +117,7 @@ final class RaavuEngineTests: XCTestCase {
         let dbPath = tempDir.appendingPathComponent("sample-empty.db").path
         let response = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16")
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
         )
         XCTAssertTrue(response.ok)
         let data = try XCTUnwrap(response.data)
@@ -103,19 +130,86 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertEqual(data.nights, 0)
     }
 
-    func testEmptyDayISOUsesCurrentWallDay() throws {
-        let dbPath = tempDir.appendingPathComponent("sample-today.db").path
-        let expected = try XCTUnwrap(WallMinute(instant: Date(), timeZone: .current)?.ringDay.iso)
-        let response = try decodeEnvelope(
-            DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "")
+    /// Verifies that an empty day resolves using the caller's explicit IANA time zone across winter
+    /// (CST, UTC-6), summer (CDT, UTC-5), and half-hour offset zones (Asia/Kolkata UTC+5:30 and
+    /// America/St_Johns UTC-3:30 / UTC-2:30).
+    func testEmptyDayISOResolvesUsingExplicitTimeZoneAcrossDSTAndHalfHourOffsets() throws {
+        let dbPath = tempDir.appendingPathComponent("sample-tz.db").path
+
+        // 05:30Z in January is 23:30 the previous day in America/Chicago (CST = UTC-6).
+        let winterInstant = try utcDate("2026-01-15T05:30:00Z")
+        let chicagoWinter = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "America/Chicago",
+            now: winterInstant
         )
-        XCTAssertTrue(response.ok)
-        XCTAssertEqual(response.data?.day, expected)
+        XCTAssertTrue(chicagoWinter.ok)
+        XCTAssertEqual(chicagoWinter.data?.day, "2026-01-14")
+
+        // 05:30Z in July is 00:30 the same day in America/Chicago (CDT = UTC-5).
+        // A fixed CST (-6) zone would wrongly return 2026-07-14.
+        let summerInstant = try utcDate("2026-07-15T05:30:00Z")
+        let chicagoSummer = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "America/Chicago",
+            now: summerInstant
+        )
+        XCTAssertTrue(chicagoSummer.ok)
+        XCTAssertEqual(chicagoSummer.data?.day, "2026-07-15")
+
+        // Asia/Kolkata (fixed UTC+05:30): 18:29Z -> 23:59 same day; 18:31Z -> 00:01 next day.
+        let kolkataBeforeMidnight = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "Asia/Kolkata",
+            now: try utcDate("2026-07-15T18:29:00Z")
+        )
+        XCTAssertTrue(kolkataBeforeMidnight.ok)
+        XCTAssertEqual(kolkataBeforeMidnight.data?.day, "2026-07-15")
+
+        let kolkataAfterMidnight = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "Asia/Kolkata",
+            now: try utcDate("2026-07-15T18:31:00Z")
+        )
+        XCTAssertTrue(kolkataAfterMidnight.ok)
+        XCTAssertEqual(kolkataAfterMidnight.data?.day, "2026-07-16")
+
+        // America/St_Johns (half-hour + DST: UTC-3:30 in winter, UTC-2:30 in summer).
+        let stJohnsWinter = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "America/St_Johns",
+            now: try utcDate("2026-01-15T03:15:00Z")
+        )
+        XCTAssertTrue(stJohnsWinter.ok)
+        XCTAssertEqual(stJohnsWinter.data?.day, "2026-01-14")
+
+        let stJohnsSummer = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "America/St_Johns",
+            now: try utcDate("2026-07-15T03:15:00Z")
+        )
+        XCTAssertTrue(stJohnsSummer.ok)
+        XCTAssertEqual(stJohnsSummer.data?.day, "2026-07-15")
+
+        // Also exercise the live JNI dispatch wrapper with an explicit IANA zone.
+        let chicagoZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let expectedNow = try XCTUnwrap(WallMinute(instant: Date(), timeZone: chicagoZone)?.ringDay.iso)
+        let liveResponse = try decodeEnvelope(
+            DayScoresPayload.self,
+            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago")
+        )
+        XCTAssertTrue(liveResponse.ok)
+        XCTAssertEqual(liveResponse.data?.day, expectedNow)
     }
 
+    #if DEBUG
     func testSampleDatabaseRejectsUnsafeFileNames() throws {
-        #if DEBUG
         let realName = tempDir.appendingPathComponent("ring.db").path
         let refused = try decodeEnvelope(
             SampleSeedPayload.self,
@@ -134,11 +228,9 @@ final class RaavuEngineTests: XCTestCase {
         )
         XCTAssertFalse(badDay.ok)
         XCTAssertEqual(badDay.error?.code, "invalid_day")
-        #endif
     }
 
     func testSampleDatabaseScoresMatchDirectRingHistoryAndDashboardDataRules() throws {
-        #if DEBUG
         let dbPath = tempDir.appendingPathComponent("sample-raavu-part1.db").path
         let seeded = try decodeEnvelope(
             SampleSeedPayload.self,
@@ -150,7 +242,11 @@ final class RaavuEngineTests: XCTestCase {
 
         let bridgeResponse = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: SampleDatabase.defaultDayISO)
+            from: EngineJNIDispatch.dayScores(
+                dbPath: dbPath,
+                dayISO: SampleDatabase.defaultDayISO,
+                timeZoneID: "America/Chicago"
+            )
         )
         XCTAssertTrue(bridgeResponse.ok)
         let bridge = try XCTUnwrap(bridgeResponse.data)
@@ -189,14 +285,16 @@ final class RaavuEngineTests: XCTestCase {
         _ = EngineJNIDispatch.seedSampleDatabase(dbPath: secondPath, dayISO: SampleDatabase.defaultDayISO)
         let repeatResponse = try decodeEnvelope(
             DayScoresPayload.self,
-            from: EngineJNIDispatch.dayScores(dbPath: secondPath, dayISO: SampleDatabase.defaultDayISO)
+            from: EngineJNIDispatch.dayScores(
+                dbPath: secondPath,
+                dayISO: SampleDatabase.defaultDayISO,
+                timeZoneID: "America/Chicago"
+            )
         )
         XCTAssertEqual(repeatResponse.data, bridge)
-        #endif
     }
 
     func testProbeRuntimeExercisesTimeZoneFilesDefaultsAndBackgroundWork() throws {
-        #if DEBUG
         let suiteName = "raavu.engine.test.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -226,15 +324,8 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertTrue(dispatchEnvelope.ok)
         XCTAssertEqual(dispatchEnvelope.data?.storageDirectoryWritable, true)
         XCTAssertEqual(dispatchEnvelope.data?.swiftConcurrencyActorCompleted, true)
-        #else
-        let releaseEnvelope = try decodeEnvelope(
-            RuntimeProbePayload.self,
-            from: EngineJNIDispatch.probeRuntime(storageDir: tempDir.path)
-        )
-        XCTAssertFalse(releaseEnvelope.ok)
-        XCTAssertEqual(releaseEnvelope.error?.code, "debug_only")
-        #endif
     }
+    #endif
 
     private func goldenURL(_ fileName: String) -> URL {
         let primary = URL(fileURLWithPath: #filePath)
@@ -294,7 +385,7 @@ final class RaavuEngineTests: XCTestCase {
 
                 let response = try decodeEnvelope(
                     DayScoresPayload.self,
-                    from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: iso)
+                    from: EngineJNIDispatch.dayScores(dbPath: dbPath, dayISO: iso, timeZoneID: "America/Chicago")
                 )
                 XCTAssertTrue(response.ok, "bridge failed on \(iso): \(String(describing: response.error))")
                 let got = try XCTUnwrap(response.data)

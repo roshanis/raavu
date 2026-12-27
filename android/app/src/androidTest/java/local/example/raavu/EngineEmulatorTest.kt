@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
@@ -29,16 +30,25 @@ class EngineEmulatorTest {
         private const val EXPECTED_SLEEP = 97
         private const val EXPECTED_READINESS = 99
         private const val EXPECTED_ACTIVITY = 92
+
+        // Explicit allowlist of permissions the app may request in Part 1 (empty today).
+        private val ALLOWED_PERMISSIONS: Set<String> = emptySet()
     }
 
     @Test
     fun displayedScoresMatchMacEngineExactly() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            var loaded = false
+            // Capture the latch on the main thread, then wait on the instrumentation thread so
+            // MainActivity's runOnUiThread completion block is never blocked by our wait.
+            var latch: CountDownLatch? = null
             scenario.onActivity { activity ->
-                loaded = activity.loadLatch.await(15, TimeUnit.SECONDS)
+                latch = activity.loadLatch
             }
-            assertTrue("MainActivity did not finish loading scores within 15s", loaded)
+            assertNotNull("Expected MainActivity loadLatch", latch)
+            assertTrue(
+                "MainActivity did not finish loading scores within 15s",
+                latch!!.await(15, TimeUnit.SECONDS)
+            )
 
             scenario.onActivity { activity ->
                 assertNull("Unexpected engine error: ${activity.lastError}", activity.lastError)
@@ -52,8 +62,10 @@ class EngineEmulatorTest {
                 assertEquals(EXPECTED_SLEEP, scores.sleep)
                 assertEquals(EXPECTED_READINESS, scores.readiness)
                 assertEquals(EXPECTED_ACTIVITY, scores.activity)
-                assertTrue("Expected bundled SQLite 3.55.x, got ${scores.sqliteVersion}",
-                    scores.sqliteVersion.startsWith("3.55."))
+                assertTrue(
+                    "Expected bundled SQLite 3.55.x, got ${scores.sqliteVersion}",
+                    scores.sqliteVersion.startsWith("3.55.")
+                )
 
                 assertEquals(EXPECTED_DAY, activity.findViewById<TextView>(R.id.day_label).text.toString())
                 assertEquals(EXPECTED_SLEEP.toString(), activity.findViewById<TextView>(R.id.sleep_score).text.toString())
@@ -62,8 +74,10 @@ class EngineEmulatorTest {
 
                 // Verify UTF-16 JNI preserves non-breaking spaces from RingDiaryCore.Wording.spacedDurations.
                 val sleepInsight = activity.findViewById<TextView>(R.id.sleep_insight).text.toString()
-                assertTrue("Expected spaced duration in sleep insight: $sleepInsight",
-                    sleepInsight.contains("6\u00A0h\u00A050\u00A0m"))
+                assertTrue(
+                    "Expected spaced duration in sleep insight: $sleepInsight",
+                    sleepInsight.contains("6\u00A0h\u00A050\u00A0m")
+                )
                 assertTrue("Expected loadDurationMs >= 0", activity.loadDurationMs >= 0L)
             }
         }
@@ -74,15 +88,27 @@ class EngineEmulatorTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val client = NativeEngineClient()
 
-        val emptyPath = client.dayScores("   ", EXPECTED_DAY)
+        val emptyPath = client.dayScores("   ", EXPECTED_DAY, "America/Chicago")
         assertTrue(emptyPath is EngineResult.Failure)
         assertEquals("invalid_path", (emptyPath as EngineResult.Failure).error.code)
 
-        val badDay = client.dayScores(context.filesDir.resolve("sample-check.db").absolutePath, "not-a-date")
+        val samplePath = context.filesDir.resolve("sample-check.db").absolutePath
+        val badDay = client.dayScores(samplePath, "not-a-date", "America/Chicago")
         assertTrue(badDay is EngineResult.Failure)
         assertEquals("invalid_day", (badDay as EngineResult.Failure).error.code)
 
-        val dirAsDb = client.dayScores(context.filesDir.absolutePath, EXPECTED_DAY)
+        val badZone = client.dayScores(samplePath, "", "Mars/Olympus")
+        assertTrue(badZone is EngineResult.Failure)
+        assertEquals("invalid_timezone", (badZone as EngineResult.Failure).error.code)
+
+        val emptyZone = client.dayScores(samplePath, "", "")
+        assertTrue(emptyZone is EngineResult.Failure)
+        assertEquals("invalid_timezone", (emptyZone as EngineResult.Failure).error.code)
+
+        val validZoneToday = client.dayScores(samplePath, "", "Asia/Kolkata")
+        assertTrue("Expected valid IANA timeZoneId to succeed: $validZoneToday", validZoneToday is EngineResult.Success)
+
+        val dirAsDb = client.dayScores(context.filesDir.absolutePath, EXPECTED_DAY, "America/Chicago")
         assertTrue(dirAsDb is EngineResult.Failure)
         assertEquals("database_error", (dirAsDb as EngineResult.Failure).error.code)
 
@@ -101,8 +127,10 @@ class EngineEmulatorTest {
         val first = client.probeRuntime(context.filesDir.absolutePath)
         assertTrue("Runtime probe failed: $first", first is EngineResult.Success)
         val probe = (first as EngineResult.Success).data
-        assertTrue("Expected bundled SQLite 3.55.x, got ${probe.sqliteVersion}",
-            probe.sqliteVersion.startsWith("3.55."))
+        assertTrue(
+            "Expected bundled SQLite 3.55.x, got ${probe.sqliteVersion}",
+            probe.sqliteVersion.startsWith("3.55.")
+        )
         assertTrue("Expected non-empty timeZoneIdentifier", probe.timeZoneIdentifier.isNotBlank())
         assertTrue("Expected temporaryDirectoryWritable after setting TMPDIR", probe.temporaryDirectoryWritable)
         assertTrue("Expected storageDirectoryWritable", probe.storageDirectoryWritable)
@@ -118,17 +146,18 @@ class EngineEmulatorTest {
     }
 
     @Test
-    fun installedAppHasNoInternetPermissionAndBackupDisabled() {
+    fun installedAppRequestsOnlyAllowedPermissionsAndDisablesBackup() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
             PackageManager.GET_PERMISSIONS
         )
         val requested = pkgInfo.requestedPermissions?.toSet() ?: emptySet()
-        assertFalse("Installed app must not request INTERNET", requested.contains("android.permission.INTERNET"))
-        assertFalse(
-            "Installed app must not request ACCESS_NETWORK_STATE",
-            requested.contains("android.permission.ACCESS_NETWORK_STATE")
+        val unexpected = requested - ALLOWED_PERMISSIONS
+        assertEquals(
+            "Installed app requested unapproved permission(s): $unexpected (allowed: $ALLOWED_PERMISSIONS)",
+            emptySet<String>(),
+            unexpected
         )
         assertEquals(
             "allowBackup must be disabled",

@@ -61,6 +61,7 @@ android/build/
 android/buildSrc/.gradle/
 android/buildSrc/build/
 android/app/build/
+android/gradle/wrapper/gradle-wrapper.jar
 android/local.properties
 android/local-app-id.properties
 android/engine/.build/

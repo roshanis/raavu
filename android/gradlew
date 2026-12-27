@@ -208,6 +208,11 @@ DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
 #   * For example: A user cannot expect ${Hostname} to be expanded, as it is an environment variable and will be
 #     treated as '${Hostname}' itself on the command line.
 
+# Fetch and SHA-256-verify gradle-wrapper.jar on demand into the gitignored wrapper path
+# (keeps tracked binaries out of git per tests/test_repo_privacy.py).
+bash "$APP_HOME/scripts/fetch-gradle-wrapper.sh" --quiet ||
+    die "ERROR: Could not fetch or verify gradle-wrapper.jar."
+
 set -- \
         "-Dorg.gradle.appname=$APP_BASE_NAME" \
         -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" \

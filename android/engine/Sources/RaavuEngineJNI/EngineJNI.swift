@@ -8,8 +8,8 @@ public enum EngineJNIDispatch {
         EngineBridge.engineInfoJSON()
     }
 
-    public static func dayScores(dbPath: String, dayISO: String) -> String {
-        EngineBridge.dayScoresJSON(dbPath: dbPath, dayISO: dayISO)
+    public static func dayScores(dbPath: String, dayISO: String, timeZoneID: String) -> String {
+        EngineBridge.dayScoresJSON(dbPath: dbPath, dayISO: dayISO, timeZoneID: timeZoneID)
     }
 
     #if DEBUG
@@ -27,7 +27,7 @@ public enum EngineJNIDispatch {
 import Android
 
 /// Safe UTF-16 JNI string extraction (avoids JNI Modified-UTF-8 bugs on non-BMP Unicode / NBSP).
-/// Returns an empty string if `env` or `jstr` is null; never traps.
+/// Returns an empty string if `env` or `jstr` is null; avoids force-unwraps or unchecked pointer dereferences.
 private func swiftString(from env: UnsafeMutablePointer<JNIEnv?>?, jstr: jstring?) -> String {
     guard let env, let table = env.pointee?.pointee, let jstr else { return "" }
     let length = Int(table.GetStringLength(env, jstr))
@@ -61,11 +61,13 @@ public func raavu_nativeDayScores(
     env: UnsafeMutablePointer<JNIEnv?>?,
     clazz: jclass?,
     dbPath: jstring?,
-    dayIso: jstring?
+    dayIso: jstring?,
+    timeZoneId: jstring?
 ) -> jstring? {
     let path = swiftString(from: env, jstr: dbPath)
     let day = swiftString(from: env, jstr: dayIso)
-    let json = EngineJNIDispatch.dayScores(dbPath: path, dayISO: day)
+    let zone = swiftString(from: env, jstr: timeZoneId)
+    let json = EngineJNIDispatch.dayScores(dbPath: path, dayISO: day, timeZoneID: zone)
     return javaString(from: env, string: json)
 }
 
