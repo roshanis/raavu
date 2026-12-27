@@ -82,6 +82,8 @@ def test_the_usual_line_comes_from_the_core_rules_and_never_from_a_score_in_prog
     assert "own: Set(ownYardsticks.map(" in basis and "scoreWithOnly: Self.byName(readinessWithOnly)" in basis
     # Sleep: only the person's own sleep hours set its nights apart (issue 234).
     assert "ownYardsticks.intersection([.sleepHours])" in basis and "scoreWithOnly: Self.byName(sleepWithOnly)" in basis
+    # Without what each day could have scored, a real "1 above usual" would read "about usual".
+    assert "couldBe: Self.byName(readinessCouldBe)" in basis and "couldBe: Self.byName(sleepCouldBe)" in basis
     # The names the sentences look for are the scorer's.
     scorer = (HERE / "ios" / "RingKit" / "Sources" / "RingScores" / "Scores.swift").read_text()
     assert 'case sleepHours = "sleep_hours"' in scorer and 'own == "sleep_hours"' in USUAL

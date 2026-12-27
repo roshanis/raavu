@@ -48,6 +48,11 @@ public enum WeekReviewWording {
             guard scoreKinds.contains(where: { fact(r, $0).before != nil }) else {
                 return "Not enough days in the 4 weeks before to compare with. Each number is last week's average."
             }
+            if fact(r, .readiness).unlike, fact(r, .sleep).unlike {
+                return "Readiness and Sleep can't be compared this week, because other readings counted on some days, and "
+                    + "Raavu scored some nights against your own usual hours and some against fixed ones. "
+                    + "Each number is last week's average."
+            }
             if fact(r, .readiness).unlike {
                 return "Readiness can't be compared this week, because other readings counted on some days. "
                     + "Each number is last week's average."

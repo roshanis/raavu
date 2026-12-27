@@ -4,6 +4,13 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+For 0.7.5, the fitness release.
+
+### Fixed
+
+- **Last week's headline when neither Readiness nor Sleep can be compared.** It named Readiness only. It now names both, with both reasons ([#252](https://github.com/roshanis/raavu/issues/252)).
+- **The spare Mac sync after a flight.** It counted back to sleep, HRV, stress, SpO2 and temperature from the Mac's date, so a ring that was still on another date had them saved a day off. It now takes the date from the ring's own activity, and keeps the readings raw and asks for one more sync when that doesn't tell. It also names both gaps when an older day is missing too. The commands to the ring and their order are the same ([#219](https://github.com/roshanis/raavu/issues/219)).
+
 ## 0.7.2 - 2026-12-27
 
 The thirteenth tagged release: a simpler first setup. It starts with one question, "Do you have a ring?". With a ring it goes one step at a time, up to the pairing request and the first sync. Without one it shows an example morning with made-up numbers. New people see what Raavu can do once, on four short pages, and people who use Raavu already see what an update brought once, under "New in Raavu". Sparkles fall over the Activity card on a day well past its step target. "Compared with you" for Sleep uses only nights that were scored alike. No new request is sent to the ring, and nothing about its sync changed.
@@ -36,7 +43,6 @@ The thirteenth tagged release: a simpler first setup. It starts with one questio
 - **The same the other way round, for Sleep and Readiness.** When your own hours or your own temperature swing stop being used, because readings are missing or your sleep times vary too much, a score can drop by itself. That is no longer called "below your usual", and "Why this score?" counts every day that used your own. Readiness too now says "about your usual" when a difference of a point or two comes only from such a change, and such a change alone is never "Your highest Readiness in 4 weeks".
 - **"Before you go to bed" with "Same order all day" on.** That order has no Tonight card, so nothing opened the page. The Last night card opens it there, under "Tonight's bedtime".
 - **`tools/unpair_ring.py` and a new R09.** The tool didn't know the name "COLMI Ring 2" and said that the Mac held no ring. As every new R09 has that name, it never tells the pinned ring from another one: only the Mac's own number for the ring does. Without that number it refuses to choose between two rings whose names end the same ([#213](https://github.com/roshanis/raavu/issues/213)).
-- **The spare Mac sync after a flight.** It counted back to sleep, HRV, stress, SpO2 and temperature from the Mac's date, so a ring that was still on another date had them saved a day off. It now takes the date from the ring's own activity, and keeps the readings raw and asks for one more sync when that doesn't tell. It also names both gaps when an older day is missing too. The commands to the ring and their order are the same ([#219](https://github.com/roshanis/raavu/issues/219)).
 
 ## 0.7.1 - 2026-12-26
 
