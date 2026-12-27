@@ -174,6 +174,8 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var startedWithRing: Bool
     /// The screen of the first setup the person is on (`FirstSetup`); nil before it and once it is done.
     @Published private(set) var setupStep: FirstSetup.Step?
+    /// The page of the feature tour, from 0.
+    @Published private(set) var tourPage = 0
     /// What the ring's logging settings were at the last whole sync ("Heart rate every 30 min · SpO2 on …"),
     /// and whether they match "Turn on overnight logging". Nil before a sync has read them.
     @Published private(set) var loggingSummary: String?
@@ -240,6 +242,8 @@ final class RingSyncModel: ObservableObject {
         static let wakeMinute = "ringsync.wake-minute"
         static let startedWithRing = "ringsync.started-with-ring"
         static let setupStep = "ringsync.setup-step"
+        /// The page of the feature tour, while `setupStep` is the tour.
+        static let tourPage = "ringsync.setup-tour-page"
         /// The ids of the features the person was shown (`FeatureTour`), as a list. Missing: neither the tour nor "New in
         /// Raavu" was shown on this phone yet.
         static let seenFeatures = "features.seen"
@@ -316,6 +320,7 @@ final class RingSyncModel: ObservableObject {
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
         startedWithRing = defaults.bool(forKey: Key.startedWithRing)
         setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }
+        tourPage = FeatureTour.page(stored: defaults.integer(forKey: Key.tourPage))
         loggingSummary = defaults.string(forKey: Key.loggingSummary)
         loggingIsOn = defaults.object(forKey: Key.loggingIsOn) as? Bool
         if let data = defaults.data(forKey: Key.loggingPrefs),
@@ -536,6 +541,7 @@ final class RingSyncModel: ObservableObject {
     /// On from the ring's screen or the example, also with "Do this later": the feature tour, once, then the tabs. A first
     /// sync that still runs goes on.
     func leaveSetup() {
+        clearRingList()   // the Ring tab begins without the rings of this search
         if tourSeen { finishSetup() } else { setSetupStep(.tour) }
     }
 
@@ -543,8 +549,15 @@ final class RingSyncModel: ObservableObject {
     func finishSetup() {
         startedWithRing = true
         if !isDemo { defaults.set(true, forKey: Key.startedWithRing) }
-        noteFeaturesSeen()
+        // Only after the tour: someone who had it before may still have an update's news waiting on Today.
+        if setupStep == .tour { noteFeaturesSeen() }
         setSetupStep(nil)
+    }
+
+    /// Next and Back in the tour. Kept, so a tour that is interrupted goes on at its page.
+    func turnTour(to page: Int) {
+        tourPage = FeatureTour.page(stored: page)
+        if !isDemo { defaults.set(tourPage, forKey: Key.tourPage) }
     }
 
     /// Whether the tour or "New in Raavu" was shown on this phone.
@@ -562,7 +575,10 @@ final class RingSyncModel: ObservableObject {
 
     private func setSetupStep(_ step: FirstSetup.Step?) {
         setupStep = step
-        if !isDemo { defaults.set(step?.rawValue, forKey: Key.setupStep) }
+        tourPage = 0
+        guard !isDemo else { return }
+        defaults.set(step?.rawValue, forKey: Key.setupStep)
+        defaults.removeObject(forKey: Key.tourPage)
     }
 
     /// What is known about the first sync (`FirstSetup.FirstSync`), for the setup's screen of a saved ring.
@@ -572,8 +588,6 @@ final class RingSyncModel: ObservableObject {
                                     loggingIsOn: loggingIsOn, timeSent: timeSent)
     }
     private var demoFirstSync: FirstSetup.FirstSync?
-    /// Sample mode only: the page of the tour a screenshot shows.
-    private(set) var demoTourPage: Int?
     /// The sync that runs, or ran last, reads the steps only (opening the app between the automatic syncs).
     private var syncIsStepsOnly = false
 
@@ -2184,7 +2198,7 @@ final class RingSyncModel: ObservableObject {
         case "example": setupStep = .example
         case "tour", "tour-2", "tour-3", "tour-4":
             setupStep = .tour
-            demoTourPage = (Int(screen.suffix(1)) ?? 1) - 1
+            tourPage = (Int(screen.suffix(1)) ?? 1) - 1
         case "today-no-ring":   // the tabs, after "Open Raavu without a ring"
             setupStep = nil
             startedWithRing = true

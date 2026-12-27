@@ -54,9 +54,12 @@ struct MainTabs: View {
             dash.reload(store: ring.dashboardStore)
         }
         .task {
-            // "New in Raavu", once after an update that brought something; new people have had the tour.
-            news = model.demoScreen == "whats-new" ? FeatureTour.unseen(seen: nil) : model.isDemo ? [] : ring.newFeatures
-            showingNews = !news.isEmpty
+            // "New in Raavu", once after an update that brought something; new people have had the tour. A page that is
+            // open already stays: its features count as shown by then.
+            if !showingNews {
+                news = model.demoScreen == "whats-new" ? FeatureTour.unseen(seen: nil) : model.isDemo ? [] : ring.newFeatures
+                showingNews = !news.isEmpty
+            }
             // Sample mode only (screenshots): open the tab the screenshot shows.
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
@@ -66,7 +69,7 @@ struct MainTabs: View {
             default: break
             }
         }
-        .sheet(isPresented: $showingNews, onDismiss: { ring.noteFeaturesSeen() }) { FeatureNewsSheet(features: news) }
+        .sheet(isPresented: $showingNews) { FeatureNewsSheet(features: news) { ring.noteFeaturesSeen() } }
         // A tap on the Monday notification (NotificationRouter): open the tab it asked for, also when the
         // tap came before the tabs appeared (a tap that launched the app), and clear the request.
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
@@ -860,7 +863,7 @@ struct TodayView: View {
             EmptyView()
         } else if !model.hasFolder {
             // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync, or the first night to wait for.
-            dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, synced: ring.firstSync.readInWhole), spinning: ring.isSyncing)
+            dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, sync: ring.firstSync), spinning: ring.isSyncing)
             if !ring.hasRing {
                 SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
                 SetupSecondButton(ExampleMorning.open) { showingExample = true }

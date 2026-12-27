@@ -38,16 +38,18 @@ def test_it_starts_with_the_question_and_searches_only_when_asked():
 
 def test_the_changes_on_the_ring_are_said_before_a_ring_can_be_tapped():
     ring = _view("SetupRing")
-    # The screen with the search button says in short that a tap changes something. The one with the rings says all of it,
-    # under them, so that a ring is in view at the largest text size.
-    assert "SetupNote(FirstSetup.changesInShort)" in ring[ring.index("case .ready:"):ring.index("case .looking:")]
+    # One line with all three effects (FirstSetupTests), before the search and above the first ring, so it is read before a
+    # ring can be tapped, by eye and with VoiceOver, also on the way from "Choose another ring", which searches at once.
+    assert "SetupNote(FirstSetup.beforeTheSearch)" in ring[ring.index("case .ready:"):ring.index("case .looking:")]
     found = ring[ring.index("private var found: some View"):]
+    assert found.index("SetupText(FirstSetup.onlyYours)") < found.index("ring.choose(candidate)")
+    # The details come under the rings, so that a ring isn't far down at the largest text size.
     assert found.index("ring.choose(candidate)") < found.index("        SetupChanges()\n")
     changes = _view("SetupChanges")
     assert "FirstSetup.changes(ring.loggingPrefs)" in changes
     assert changes.index("FirstSetup.changes(ring.loggingPrefs)") < changes.index("DisclosureGroup(FirstSetup.exactChanges)") \
         < changes.index("RingWording.firstSyncChanges(ring.loggingPrefs)")
-    assert ring.count("ring.choose(candidate)") == 1 and ring.index("FirstSetup.onlyYours") < ring.index("ring.choose(candidate)")
+    assert ring.count("ring.choose(candidate)") == 1
     # No second tap for them: the owner chose "change it automatically, but say so" (2026-12-21).
     assert "turnOnLogging" not in SETUP and "confirmationDialog" not in SETUP
 
@@ -62,8 +64,10 @@ def test_the_pairing_request_is_announced_while_ios_may_ask():
 
 def test_bluetooth_refused_has_a_way_to_iphone_settings():
     ring = _view("SetupRing")
-    assert ("let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil"
+    assert ("let notAllowed = ring.choiceMessage == RingWording.bluetoothNotAllowed || (phase == .saved && ring.syncProblem == .bluetoothNotAllowed)"
             in ring)
+    assert "let settings = notAllowed ? URL(string: UIApplication.openSettingsURLString) : nil" in ring
+    assert "if phase == .saved, let settings { Button(FirstSetup.openSettings)" in ring
     # The screen says only that, in one short line.
     assert "SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem)" in ring and "case .ready where refused: EmptyView()" in ring
     # The main button then; the search, which can't work without Bluetooth, is the second one.
@@ -85,8 +89,20 @@ def test_a_setup_is_done_only_at_the_end_of_the_tour():
     # Nothing but the tour's own buttons ends it; "Do this later" and the example go to the tour first, once.
     assert SETUP.count("ring.finishSetup()") == _view("SetupTour").count("ring.finishSetup()") == 3
     assert "if tourSeen { finishSetup() } else { setSetupStep(.tour) }" in _func("func leaveSetup()")
+    assert "clearRingList()" in _func("func leaveSetup()")   # no rings of an old search on the Ring tab
     assert "Button(FirstSetup.later) { ring.leaveSetup() }" in _view("SetupRing")
     assert "setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }" in MODEL
+
+
+def test_a_tour_that_is_interrupted_goes_on_at_its_page():
+    """Codex on PR 259: only the step was kept, so closing the app on the third page started the tour again."""
+    tour = _view("SetupTour")
+    assert "let page = ring.tourPage" in tour and "ring.turnTour(to: next)" in tour and "@State" not in tour
+    assert "tourPage = FeatureTour.page(stored: defaults.integer(forKey: Key.tourPage))" in MODEL
+    assert "if !isDemo { defaults.set(tourPage, forKey: Key.tourPage) }" in _func("func turnTour(to page: Int)")
+    # A new step begins at its first page.
+    step = _func("private func setSetupStep(")
+    assert "tourPage = 0" in step and "defaults.removeObject(forKey: Key.tourPage)" in step
 
 
 def test_what_the_first_sync_left_undone_is_said_and_never_blocks():
@@ -127,6 +143,8 @@ def test_today_without_a_ring_offers_both_ways():
     none = today[today.index("var noneContent"):]
     none = none[none.index("if !ring.hasRing {"):][:500]
     assert "SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }" in none and "ExampleMorningSheet()" in none
+    # And with a ring, "set up" needs all three facts of the first sync (FirstSetupTests), not only that it ended.
+    assert "FirstSetup.firstDay(hasRing: ring.hasRing, sync: ring.firstSync)" in today
 
 
 def test_another_ring_is_searched_for_only_after_the_note_about_the_readings():

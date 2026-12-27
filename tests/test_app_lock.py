@@ -34,7 +34,10 @@ def test_everything_is_covered_in_the_first_frame_and_sheets_too():
 
 def test_syncs_and_reminders_do_not_ask_about_the_lock():
     users = sorted(p.name for p in APP.glob("*.swift") if "AppLock.shared" in p.read_text(encoding="utf-8"))
-    assert users == ["AppLock.swift", "RingDiaryApp.swift"]
+    # "New in Raavu" only looks whether the cover is off, so it doesn't count as shown while nobody can read it.
+    assert users == ["AppLock.swift", "FeatureTourViews.swift", "RingDiaryApp.swift"]
+    news = (APP / "FeatureTourViews.swift").read_text(encoding="utf-8")
+    assert news.count("lock.") == news.count("lock.cover == .none") == 1
     def calls(what: str) -> dict:
         counts = {p.name: p.read_text(encoding="utf-8").count(what) for p in APP.glob("*.swift")}
         return {name: count for name, count in counts.items() if count}

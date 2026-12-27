@@ -21,8 +21,8 @@ struct FeatureRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(feature.title).font(DashFont.body.weight(.semibold)).foregroundStyle(Ink.primary)
                 Text(feature.line).font(DashFont.body).foregroundStyle(Ink.secondary)
-                if showsPlace, let place = feature.place {
-                    Text(place).font(.footnote).foregroundStyle(Ink.secondary).padding(.top, 2)
+                if showsPlace {
+                    Text(feature.place).font(.footnote).foregroundStyle(Ink.secondary).padding(.top, 2)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -54,7 +54,11 @@ struct FeatureListPage: View {
 /// "New in Raavu": what an update brought, once, for people who use Raavu already.
 struct FeatureNewsSheet: View {
     let features: [Feature]
+    /// Called once the page can be read, not when it is closed: an app that ends while it is open doesn't show it again.
+    let shown: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var lock = AppLock.shared
 
     var body: some View {
         NavigationStack {
@@ -65,6 +69,8 @@ struct FeatureNewsSheet: View {
                 .listRowBackground(Surface.card)
                 Section {
                     NavigationLink(FeatureTour.seeAll) { FeatureListPage() }
+                } footer: {
+                    Text(FeatureTour.staysIn).foregroundStyle(Ink.secondary)
                 }
                 .listRowBackground(Surface.card)
             }
@@ -72,6 +78,10 @@ struct FeatureNewsSheet: View {
             .navigationTitle(FeatureTour.newsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        // Not behind App lock's cover, and not while the app is in the background.
+        .onChange(of: scenePhase == .active && lock.cover == .none, initial: true) { _, canBeRead in
+            if canBeRead { shown() }
         }
     }
 }

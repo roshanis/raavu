@@ -109,8 +109,9 @@ private struct SetupRing: View {
         let saved = ring.hasRing
         let phase = FirstSetup.phase(ringSaved: saved, finding: ring.isFinding, connecting: ring.connectingTo != nil,
                                      searched: ring.searched, found: ring.candidates.count)
-        // Without Bluetooth a search can't find anything, so the way to allow it comes first.
-        let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
+        // Without Bluetooth neither a search nor a sync can work, so the way to allow it is there.
+        let notAllowed = ring.choiceMessage == RingWording.bluetoothNotAllowed || (phase == .saved && ring.syncProblem == .bluetoothNotAllowed)
+        let settings = notAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         let refused = phase == .ready && settings != nil
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
             SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
@@ -123,7 +124,7 @@ private struct SetupRing: View {
                     ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
                 }
                 .dashCard()
-                SetupNote(FirstSetup.changesInShort)
+                SetupNote(FirstSetup.beforeTheSearch)
             case .looking:
                 SetupWaiting(text: "Looking for rings…")
                 SetupText(FirstSetup.keepClose)
@@ -172,8 +173,8 @@ private struct SetupRing: View {
         }
     }
 
-    /// The rings in reach, and what a tap on one changes. The rings come first, so one can be seen at once at the largest
-    /// text size too; the screen before the search has said in short that a tap changes something.
+    /// The rings in reach. What a tap on one does stands in one line above the first, so it is read before one can be tapped,
+    /// by eye and with VoiceOver; the details come under them, so a ring isn't far down at the largest text size.
     @ViewBuilder private var found: some View {
         SetupText(FirstSetup.onlyYours)
         VStack(alignment: .leading, spacing: Space.l) {
@@ -357,10 +358,10 @@ private struct SetupExample: View {
 /// Everything Raavu can do (`FeatureTour`), a few at a time, once. "Skip" leaves it at any page.
 private struct SetupTour: View {
     @EnvironmentObject var ring: RingSyncModel
-    @State private var page = 0
     @AccessibilityFocusState private var titleIsRead: Bool
 
     var body: some View {
+        let page = ring.tourPage
         let last = page == FeatureTour.pages.count - 1
         SetupPage(back: page == 0 ? nil : { turn(to: page - 1) }) {
             VStack(alignment: .leading, spacing: Space.s) {
@@ -372,6 +373,7 @@ private struct SetupTour: View {
                 ForEach(FeatureTour.pages[page].features) { FeatureRow(feature: $0) }
             }
             .dashCard()
+            if last { SetupNote(FeatureTour.staysIn) }
         } buttons: {
             if !last {
                 SetupMainButton(FeatureTour.next) { turn(to: page + 1) }
@@ -384,13 +386,10 @@ private struct SetupTour: View {
             }
         }
         .id(page)   // a new page starts at its top
-#if DEBUG && targetEnvironment(simulator)
-        .onAppear { if let demo = ring.demoTourPage, page == 0 { page = demo } }
-#endif
     }
 
     private func turn(to next: Int) {
-        page = next
+        ring.turnTour(to: next)
         titleIsRead = true
     }
 }

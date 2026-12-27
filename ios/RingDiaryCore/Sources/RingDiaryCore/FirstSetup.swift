@@ -99,10 +99,10 @@ public enum FirstSetup {
         "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    /// Said in short before the search, and in full under the rings that were found, also for a ring that records already.
-    /// At the largest text size the rings alone fill the screen, so the line over them says that there is more below.
-    public static let changesInShort =
-        "Tapping your ring changes what it records and replaces its earlier settings. You'll see the details with the list of rings."
+    /// What a tap does, before the search and right above the rings that were found, on every way to them. In full it stands
+    /// under the rings (`changes`), also for a ring that records already.
+    public static let changesInShort = "Raavu then adds its readings to yours, changes what it records and can set its clock."
+    public static let beforeTheSearch = "Next you tap your ring in a list. " + changesInShort
     public static let changesTitle = "When you tap your ring, Raavu:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
         let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
@@ -114,7 +114,7 @@ public enum FirstSetup {
     /// Opens `RingWording.firstSyncChanges`, with the values.
     public static let exactChanges = "See the exact settings"
     /// Over the rings that were found, also when it is only one.
-    public static let onlyYours = "Tap only your own ring. See below what this changes."
+    public static let onlyYours = "Tap only your own ring. " + changesInShort
     /// While the search runs.
     public static let keepClose = "Keep your ring close to this iPhone. This takes a few seconds."
 
@@ -242,10 +242,12 @@ public enum FirstSetup {
     public static let openWithoutRing = "Open Raavu without a ring"
     public static let haveRing = "Set up my ring"
 
-    /// Today before there is anything to show. `synced`: a whole sync has ended, so there is nothing more to fetch.
-    public static func firstDay(hasRing: Bool, synced: Bool) -> String {
+    /// Today before there is anything to show. "Set up" only when everything the first sync does is known to be done: a ring
+    /// that gave all it had may still not have confirmed that it records overnight.
+    public static func firstDay(hasRing: Bool, sync: FirstSync) -> String {
         guard hasRing else { return "Your scores show here once you have set up a ring." }
-        return synced ? "Your ring is set up. Wear it tonight, and open Raavu in the morning with the ring close to the phone."
+        if sync.isDone { return "Your ring is set up. Wear it tonight, and open Raavu in the morning with the ring close to the phone." }
+        return sync.readInWhole && sync.offersSync ? "Your ring needs another sync. Keep it close to the phone and pull down to sync."
             : "No ring data yet. Keep the ring close to the phone and pull down to sync."
     }
 

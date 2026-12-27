@@ -46,9 +46,13 @@ and to every pull request, however small:
   use, add its entry to `FeatureTour.swift` in `RingDiaryCore`, with
   `since` set to the version it will be released in. End its line under
   "Added" in `CHANGELOG.md` with `<!-- tour: its-id -->`. When nobody
-  using the app can see it, or it is only a part of setup, write
-  `<!-- tour: none, the reason -->`. New people then see it in the tour
-  at the end of setup, and everyone else once, after the update.
+  using the app can see it, or it is a part of setup, of the tour or of
+  "New in Raavu", write `<!-- tour: none, the reason -->`. New people
+  then see it in the tour at the end of setup, and everyone else once,
+  after the update. `tests/test_feature_tour.py` reads the lines under
+  "Added" only. The review checks what it can't see: that a new feature
+  has a line there, not under "Changed" or nowhere, that a reason holds,
+  and that the entry is true.
 
 A pull request without these is sent back or reworked before it merges.
 

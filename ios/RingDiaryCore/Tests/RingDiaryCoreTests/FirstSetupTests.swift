@@ -86,12 +86,33 @@ final class FirstSetupTests: XCTestCase {
         XCTAssertEqual(FirstSetup.goOn(tourSeen: true), FirstSetup.done)
     }
 
-    /// Today before the first night: nothing sends a person to pull down once there is nothing more to fetch.
+    /// Today before the first night. "Set up" is said only when all three facts are known: a ring with nothing stored can end a
+    /// whole sync without confirming that it records overnight (Codex on PR 259). Then nothing sends a person to pull down.
     func testTheFirstDayIsNotAnError() {
-        XCTAssertTrue(FirstSetup.firstDay(hasRing: true, synced: true).contains("Wear it tonight"))
-        XCTAssertFalse(FirstSetup.firstDay(hasRing: true, synced: true).contains("pull down"))
-        XCTAssertTrue(FirstSetup.firstDay(hasRing: true, synced: false).contains("pull down to sync"))
-        for synced in [true, false] { XCTAssertTrue(FirstSetup.firstDay(hasRing: false, synced: synced).contains("set up a ring")) }
+        for running in [true, false] {
+            for whole in [true, false] {
+                for logging in [Bool?.none, false, true] {
+                    for time in [true, false] {
+                        let state = sync(running: running, whole: whole, logging: logging, time: time)
+                        let line = FirstSetup.firstDay(hasRing: true, sync: state)
+                        XCTAssertEqual(line.contains("is set up"), whole && logging == true && time, line)
+                        XCTAssertEqual(line.contains("pull down to sync"), !state.isDone, line)
+                        XCTAssertEqual(line.contains("needs another sync"), whole && !running && !state.isDone, line)
+                        XCTAssertTrue(FirstSetup.firstDay(hasRing: false, sync: state).contains("set up a ring"))
+                    }
+                }
+            }
+        }
+    }
+
+    /// All three things a tap does are said before one is possible, in the same words before the search and above the rings.
+    func testWhatATapDoesIsSaidInOneLine() {
+        for words in ["its readings to yours", "what it records", "its clock"] {
+            XCTAssertTrue(FirstSetup.changesInShort.contains(words), words)
+        }
+        XCTAssertTrue(FirstSetup.beforeTheSearch.hasSuffix(FirstSetup.changesInShort))
+        XCTAssertTrue(FirstSetup.onlyYours.hasSuffix(FirstSetup.changesInShort))
+        XCTAssertLessThanOrEqual(FirstSetup.onlyYours.count, 115)   // a ring is near it at the largest text size
     }
 
     private func sync(running: Bool = false, stepsOnly: Bool = false, whole: Bool, logging: Bool?, time: Bool) -> FirstSetup.FirstSync {
@@ -224,7 +245,7 @@ final class FirstSetupTests: XCTestCase {
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
                      FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
-                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.keepSaved, FirstSetup.beforeTheSearch, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
         texts += FirstSetup.RingPhase.allCases.map(\.title)

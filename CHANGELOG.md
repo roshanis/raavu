@@ -4,28 +4,28 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
-The first part of 0.7.5, the fitness release.
+Becomes 0.7.2: a simpler first setup.
 
 ### Added
 
 - **A small sparkle on a day with many steps.** From 120% of the day's step target up, the Activity card shows a sparkle and "Well past the day's target" under the bar, today and on earlier days. Nothing counts these days, nothing is sent, and it appears without any movement when a sync brings the steps for it. It stays away on a day when Raavu suggests taking it easy, and promise S12's test now checks that too ([#168](https://github.com/roshanis/raavu/issues/168)). <!-- tour: step-sparkle -->
-- **A tour of what Raavu can do, shown once at the end of setup.** Four short pages with 18 things, each in a sentence. Skip leaves it at any page. The whole list, with where to find each thing, stays in Ring tab > Settings > About > What Raavu can do. <!-- tour: this-list -->
+- **A tour of what Raavu can do, shown once at the end of setup.** Four short pages with 18 things, each in a line or two. Skip leaves it before the last page, and a tour that is interrupted goes on at its page. The whole list, with where to find each thing, stays in Ring tab > Settings > About > What Raavu can do. <!-- tour: none, it is the tour itself -->
 - **"New in Raavu", shown once after an update** that brought something. It names what is new and where it is. This first time it also has Experiments and habits from 0.7.1. Nothing is sent, nothing gets a badge, and nothing is turned on by it. <!-- tour: none, this is the page that shows the others -->
-- **An example morning for people without a ring.** Fixed, made-up numbers that say so before the first one. It asks for nothing, saves nothing and reads nothing from the phone. Today offers it too for as long as no ring is set up. <!-- tour: none, it is part of setup and goes away with a ring -->
+- **An example morning for people without a ring.** Fixed, made-up numbers that say so before the first one. It asks for nothing, saves nothing and reads nothing from the phone. Today offers it too while it is empty and no ring is set up. <!-- tour: none, it is part of setup and goes away with a ring -->
 
 ### Changed
 
 - **Setup starts with one question: "Do you have a ring?"** ([#230](https://github.com/roshanis/raavu/issues/230)). "Yes" shows one step at a time: get the ring ready, look for it, tap it, pair it, its first sync. While the tapped ring connects, the screen says "If your iPhone asks to pair the ring, tap Pair." "Not yet" opens the example morning and then the app.
 - **The search for rings starts with its own button**, "Look for my ring", so iOS asks about Bluetooth only after the screen has said why. What Raavu sends to the ring, and when, is the same as before.
-- **What a tap on the ring changes is said in two lines** under the rings that were found, and in short before the search. The exact settings are one tap away.
+- **What a tap on the ring changes is said in one line** before the search and again above the rings that were found: it adds the ring's readings to yours, changes what the ring records and can set its clock. The details stand under the rings, and the exact settings one tap further.
 - When part of the first sync is missing, the title says "Your ring needs another sync", with "Sync again" as the main button; what exactly is missing is under "Details".
-- Without a ring, Raavu opens on Today with "Set up my ring" instead of on the Ring tab ([#232](https://github.com/roshanis/raavu/issues/232)). On the day a ring was set up, Today says to wear it tonight instead of "No ring data yet".
+- Without a ring, Raavu opens on Today with "Set up my ring" instead of on the Ring tab ([#232](https://github.com/roshanis/raavu/issues/232)). On the day a ring was set up, Today says to wear it tonight, or that the ring needs another sync, instead of "No ring data yet".
 - A new [design principle](docs/ARCHITECTURE.md#core-design-principles): what a change adds is shown once to new people and once to people who use Raavu already. A test fails when a line under "Added" here names no entry of the tour.
 - Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, and only on GitHub, with an approving review or a comment on the pull request that approves it. Claude checks for it before merging, and every agent comment says which agent wrote it. `tests/test_pr_rules_docs.py` checks that the rule is written down. Nothing in the app changed.
 
 ### Fixed
 
-- **Setup at the largest text size.** The rings that were found were below the screen; now they come right after the title. The buttons took up to half of the screen; at those sizes they come after the text.
+- **Setup at the largest text size.** The rings that were found were far below the screen; now they come right after one line on what a tap does. The buttons took up to half of the screen; at those sizes they come after the text.
 - **Bluetooth not allowed during setup.** The main button is "Open iPhone Settings" then, and the line goes once Bluetooth is allowed.
 - **Sleep's "above usual".** In the third week Raavu starts to score a night's timing against your own usual hours in place of fixed ones. For someone who sleeps far outside the fixed hours, the same night then scored about 10 points more, and Today said "10 above usual" although nothing had changed. Sleep is now compared only with nights that were scored alike, as Readiness has been since 0.7.0, and the line is left out until there are 7 of them. A difference that doesn't also show with one way of scoring for all of those nights reads "about usual", so for a few weeks a real difference of a few points can read that way too. Last week no longer calls Sleep higher or lower when that comes only from the change. Promise S13 names Sleep now. No score changes ([#234](https://github.com/roshanis/raavu/issues/234)).
 - **The same the other way round, for Sleep and Readiness.** When your own hours or your own temperature swing stop being used, because readings are missing or your sleep times vary too much, a score can drop by itself. That is no longer called "below your usual", and "Why this score?" counts every day that used your own. Readiness too now says "about your usual" when a difference of a point or two comes only from such a change, and such a change alone is never "Your highest Readiness in 4 weeks".
