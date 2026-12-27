@@ -44,10 +44,14 @@ def test_the_sparkle_line_and_its_shower_once_a_day():
     assert "wellPast: isWellPast, reduceMotion: reduceMotion," in card
     assert "inSight: lineInSight && scenePhase == .active && !appCovered, complete: showerMayStart)" in card
     steps = card[card.index(".onChange(of: showerMoment, initial: true)"):card.index("private var isWellPast")]
-    order = ["if !now.goesOn(playedDay: showerDay) { showerStart = nil }",
-             "guard now.starts(playedDay: showerDay) else { return }", "showerDay = now.day", "showerStart = Date()"]
+    order = ["if !now.goesOn(playedDay: showerDay) { showerStart = nil }", ".task(id: showerMoment) {",
+             "guard now.starts(playedDay: showerDay) else { return }",
+             "try? await Task.sleep(for: .seconds(SparkleShower.settles))", "guard !Task.isCancelled else { return }",
+             "showerDay = now.day", "showerStart = Date()"]
     assert [steps.index(step) for step in order] == sorted(steps.index(step) for step in order)
     assert ".overlay { shower }" in card and card.count("showerStart = Date()") == 1
+    assert "if !now.wellPast { lineInSight = false }" in steps
+    assert ".task(id: showerStart) {" in card and "if !Task.isCancelled { self.showerStart = nil }" in card
     assert "else if let showerStart, showerMoment.goesOn(playedDay: showerDay) {" in card
     # A picture's held moment is for sample mode only.
     today = (CARDS.parent / "TodayView.swift").read_text(encoding="utf-8")
@@ -68,6 +72,7 @@ def test_the_shower_waits_for_the_whole_sync_and_for_someone_to_see_it():
     # The page's version is that of the data it was read from, not of the data when the read ends.
     assert "dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)" in today
     dash = (app / "DashboardModel.swift").read_text(encoding="utf-8")
+    assert "if let version { dataVersion = version }\n        guard let store else { return }" in dash
     show = dash[dash.index("private func show(_ day: String?"):dash.index("var shownPage: DayPage?")]
     assert show.index("let version = dataVersion") < show.index("await store.dayPage(day)") < show.index("pageVersion = version")
     # False from a sync's start until the read after its end, so also for the early look at today (S12: without the
@@ -79,6 +84,8 @@ def test_the_shower_waits_for_the_whole_sync_and_for_someone_to_see_it():
     refresh = ring[ring.index("func refreshPhoneSummary() async"):ring.index("// MARK: the home screen widget")]
     assert refresh.count("if afterSync, syncFraction == nil { phoneDataIsWhole = true }") == 2
     assert refresh.index("let afterSync = syncFraction == nil") < refresh.index("await store.snapshot(")
+    finish = ring[ring.index("private func finish(_ result: SyncResult?"):ring.index("func refreshPhoneSummary() async")]
+    assert finish.index("syncFraction = nil") < finish.index("await refreshPhoneSummary()")
     # Nothing starts behind App lock's cover or the deletion's screen.
     start = (app / "RingDiaryApp.swift").read_text(encoding="utf-8")
     assert ".environment(\\.appCovered, deletion.blocksWork || lock.cover != .none)" in start

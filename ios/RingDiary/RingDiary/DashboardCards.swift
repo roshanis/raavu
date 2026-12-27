@@ -1645,7 +1645,12 @@ struct ActivityCard: View {
         .onChange(of: showerMoment, initial: true) { _, now in
             if !now.wellPast { lineInSight = false }   // the line is gone, and says so itself only while it is there
             if !now.goesOn(playedDay: showerDay) { showerStart = nil }
+        }
+        .task(id: showerMoment) {
+            let now = showerMoment
             guard now.starts(playedDay: showerDay) else { return }
+            try? await Task.sleep(for: .seconds(SparkleShower.settles))
+            guard !Task.isCancelled else { return }   // the moment has changed, or the card is gone
             showerDay = now.day
             showerStart = Date()
         }
@@ -1669,7 +1674,7 @@ struct ActivityCard: View {
             SparkleShowerView(start: showerStart)
                 .task(id: showerStart) {
                     try? await Task.sleep(for: .seconds(SparkleShower.seconds))
-                    self.showerStart = nil
+                    if !Task.isCancelled { self.showerStart = nil }   // cancelled, it may be another shower's
                 }
         }
     }

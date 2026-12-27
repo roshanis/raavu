@@ -11,6 +11,10 @@ public enum SparkleShower {
     public static let seconds = 2.5
     public static let count = 60
 
+    /// A shower starts once its `Moment` has stayed the same this long, in seconds: the page that a sync brings can
+    /// push the line out of sight in the same update, and the day's one shower would fall unseen.
+    public static let settles = 0.3
+
     /// What the card shows at one moment, and whether anyone sees it.
     public struct Moment: Equatable, Sendable {
         /// The card's day, "2026-12-27".
@@ -43,7 +47,8 @@ public enum SparkleShower {
         }
 
         /// Whether a shower that started on `playedDay` goes on. It ends at once when the page turns to another day,
-        /// a sync brings advice to take it easy or a higher target, or Reduce Motion is turned on.
+        /// a sync brings advice to take it easy or a target that the steps aren't well past, or Reduce Motion is
+        /// turned on.
         public func goesOn(playedDay: String) -> Bool { allowed && day == playedDay }
     }
 

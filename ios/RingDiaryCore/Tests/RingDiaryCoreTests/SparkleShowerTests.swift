@@ -12,12 +12,13 @@ final class SparkleShowerTests: XCTestCase {
     }
 
     /// The card as it changes, one moment after the other: how often a shower starts, and whether one is in the air
-    /// after each. The same two steps as the Activity card's.
-    private func follow(_ moments: [Moment], playedDay: String = "") -> (starts: Int, inTheAir: [Bool]) {
+    /// at the end of each. The same steps as the Activity card's. Each moment lasts a second, or as long as `lasting` says.
+    private func follow(_ moments: [Moment], lasting: [Double] = [], playedDay: String = "")
+        -> (starts: Int, inTheAir: [Bool]) {
         var played = playedDay, running = false, starts = 0, air: [Bool] = []
-        for now in moments {
+        for (i, now) in moments.enumerated() {
             if !now.goesOn(playedDay: played) { running = false }
-            if now.starts(playedDay: played) {
+            if now.starts(playedDay: played), (i < lasting.count ? lasting[i] : 1) >= SparkleShower.settles {
                 played = now.day
                 running = true
                 starts += 1
@@ -86,7 +87,17 @@ final class SparkleShowerTests: XCTestCase {
         XCTAssertEqual(follow([moment(), moment(inSight: false)]).inTheAir, [true, true], "scrolling on doesn't cut it off")
     }
 
+    /// A sync's last page can bring a line of its own above the card, and push the sparkle's line off the screen in the
+    /// same update: the card hears of the whole page a frame before it hears that the line is gone.
+    func testItWaitsWhenTheNewPagePushesTheLineAway() {
+        let day = follow([moment(complete: false), moment(), moment(inSight: false), moment()], lasting: [1, 0.02, 5, 1])
+        XCTAssertEqual(day.inTheAir, [false, false, false, true])
+        XCTAssertEqual(day.starts, 1)
+        XCTAssert((0.1...0.5).contains(SparkleShower.settles), "longer than a few frames, too short to notice")
+    }
+
     func testAnotherDayOrReduceMotionEndsIt() {
+        XCTAssertFalse(moment(day: "2026-12-28").goesOn(playedDay: "2026-12-27"), "today itself has turned")
         let yesterday = moment(day: "2026-12-26", isToday: false)
         XCTAssertEqual(follow([moment(), yesterday, moment()]).inTheAir, [true, false, false])
         XCTAssertEqual(follow([yesterday, moment()]).inTheAir, [false, true], "from yesterday's card to today's")
