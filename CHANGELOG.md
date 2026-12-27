@@ -4,15 +4,15 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
-### Changed
-
-- Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, with a review or a comment on the pull request on GitHub. `tests/test_pr_rules_docs.py` checks that the rule is there. Nothing in the app changed.
-
 The first part of 0.7.5, the fitness release.
 
 ### Added
 
 - **A small sparkle on a day with many steps.** From 120% of the day's step target up, the Activity card shows a sparkle and "Well past the day's target" under the bar, today and on earlier days. Nothing counts these days, nothing is sent, and it appears without any movement when a sync brings the steps for it. It stays away on a day when Raavu suggests taking it easy, and promise S12's test now checks that too ([#168](https://github.com/roshanis/raavu/issues/168)).
+
+### Changed
+
+- Repository: `AGENTS.md` says that only the repository owner can approve a change to a `.md` file, and only on GitHub, with an approving review or a comment on the pull request that approves it. Claude checks for it before merging, and every agent comment says which agent wrote it. `tests/test_pr_rules_docs.py` checks that the rule is written down. Nothing in the app changed.
 
 ### Fixed
 

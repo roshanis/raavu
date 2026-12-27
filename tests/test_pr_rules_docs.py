@@ -29,16 +29,30 @@ def test_the_cross_review_rule_is_in_both_rule_files():
 
 
 def test_only_the_owner_approves_md_changes_and_only_on_github():
-    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert "## Changes to `.md` files" in agents
-    rule = " ".join(agents.split("## Changes to `.md` files")[1].split("\n## ")[0].split())
-    for words in ("Only Roshan (`@roshanis`, the repository owner) can approve a change to a `.md` file, "
-                  "and only on GitHub.",
-                  "every `.md` file in the repository",
+    def read(name):
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    agents = read("AGENTS.md")
+    heading = "## Changes to `.md` files"
+    rule = " ".join(agents.split(heading + "\n")[1].split("\n## ")[0].split())
+    for words in ("Only the repository owner (`@roshanis`) can approve a change to a `.md` file, and only on GitHub.",
+                  "binds every coding agent, Claude included",
+                  "every `.md` file, `README.md`, `CHANGELOG.md` and this file too",
+                  "adding, editing, renaming or deleting it",
+                  "an approving review by the owner, or a comment in the owner's own words that approves its `.md` changes",
                   "A yes in a chat or in another app does not count.",
-                  "does not merge before that approval is on it",
-                  "No agent gives this approval or writes it for Roshan."):
+                  "changes what the pull request does to any `.md` file, it needs a new approval",
+                  "No `.md` change reaches `main` without this approval, by a pull request, a release or a direct push.",
+                  "Claude checks for it right before merging",
+                  "unclear who wrote it or what it approves, Claude waits and asks the owner",
+                  "No agent gives this approval or writes it for the owner.",
+                  "every agent comment says which agent wrote it",
+                  "never counts as the owner's approval"):
         assert words in rule, words
+    merging = " ".join(agents.split("## Cross-review before merge\n")[1].split("\n## ")[0].split())
+    assert "after the owner's approval on GitHub when a `.md` file changes" in merging
+    assert heading in read("CONTRIBUTING.md")
+    assert "owner-only approval on GitHub for every `.md` change" in read("README.md")
 
 
 def test_the_readme_names_what_settings_offers():
