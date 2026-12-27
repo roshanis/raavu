@@ -114,7 +114,7 @@ public enum FirstSetup {
     /// Opens `RingWording.firstSyncChanges`, with the values.
     public static let exactChanges = "See the exact settings"
     /// Over the rings that were found, also when it is only one.
-    public static let onlyYours = "Tap only your own ring. What a tap changes on it is listed below."
+    public static let onlyYours = "Tap only your own ring. See below what this changes."
     /// While the search runs.
     public static let keepClose = "Keep your ring close to this iPhone. This takes a few seconds."
 
@@ -122,6 +122,8 @@ public enum FirstSetup {
     public static let pairing = "If your iPhone asks to pair the ring, tap Pair."
     /// The title in place of "Get your ring ready" while Raavu isn't allowed to use Bluetooth.
     public static let allowBluetooth = "Allow Bluetooth first"
+    /// Under that title, over the button that opens Raavu's page there. Short, so the button is near at the largest text size.
+    public static let allowBluetoothHow = "Turn on Bluetooth for Raavu in iPhone Settings."
     /// iPhone Settings, on Raavu's own page, where Bluetooth can be allowed.
     public static let openSettings = "Open iPhone Settings"
 

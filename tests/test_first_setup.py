@@ -64,6 +64,8 @@ def test_bluetooth_refused_has_a_way_to_iphone_settings():
     ring = _view("SetupRing")
     assert ("let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil"
             in ring)
+    # The screen says only that, in one short line.
+    assert "SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem)" in ring and "case .ready where refused: EmptyView()" in ring
     # The main button then; the search, which can't work without Bluetooth, is the second one.
     buttons = ring[ring.index("} buttons: {"):]
     assert buttons.index("if let settings { SetupMainButton(FirstSetup.openSettings)") < buttons.index("SetupSecondButton(search)")

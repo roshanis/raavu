@@ -111,13 +111,13 @@ private struct SetupRing: View {
                                      searched: ring.searched, found: ring.candidates.count)
         // Without Bluetooth a search can't find anything, so the way to allow it comes first.
         let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
+        let refused = phase == .ready && settings != nil
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
-            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync)
-                       : phase == .ready && settings != nil ? FirstSetup.allowBluetooth : phase.title)
-            if let problem = ring.choiceMessage { SetupProblem(problem) }
+            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
+            if let problem = ring.choiceMessage { SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem) }
             if phase == .saved, let settings { Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
             switch phase {
-            case .ready where settings != nil: EmptyView()   // the problem above says it all
+            case .ready where refused: EmptyView()   // the line above says it all
             case .ready:
                 VStack(alignment: .leading, spacing: Space.l) {
                     ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }

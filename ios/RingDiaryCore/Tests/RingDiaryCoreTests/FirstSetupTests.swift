@@ -224,7 +224,7 @@ final class FirstSetupTests: XCTestCase {
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
                      FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
-                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
         texts += FirstSetup.RingPhase.allCases.map(\.title)
