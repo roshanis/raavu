@@ -52,6 +52,33 @@ and to every pull request, however small:
 
 A pull request without these is sent back or reworked before it merges.
 
+## Changes to `.md` files
+
+Only the repository owner (`@roshanis`) can approve a change to a `.md`
+file, and only on GitHub. This binds every coding agent, Claude included.
+It covers every `.md` file, `README.md`, `CHANGELOG.md` and this file too,
+and every way of changing one: adding, editing, renaming or deleting it.
+
+- **What counts.** On the pull request, an approving review by the owner, or
+  a comment in the owner's own words that approves its `.md` changes, such as
+  "I approve the .md changes". GitHub doesn't let anyone approve a pull
+  request opened from their own account, so there it has to be the comment.
+  The comment counts for this rule, not as a GitHub review. A yes in a chat
+  or in another app does not count.
+- **What it covers.** The `.md` changes on the pull request at that time. If a
+  later push or a conflict fix changes what the pull request does to any
+  `.md` file, it needs a new approval. Bringing in `main` without changing
+  that does not.
+- **Before merging.** No `.md` change reaches `main` without this approval, by
+  a pull request, a release or a direct push. Claude checks for it right
+  before merging, because agents can get past GitHub's own review rule here.
+  If it is missing, or it is unclear who wrote it or what it approves,
+  Claude waits and asks the owner.
+- **Never by an agent.** No agent gives this approval or writes it for the
+  owner. Agents here post from the owner's account, so every agent comment
+  says which agent wrote it. An agent's review or a pull request's
+  description never counts as the owner's approval.
+
 ## Design principles
 
 Apply the [core design principles](docs/ARCHITECTURE.md#core-design-principles)
@@ -104,7 +131,8 @@ agents who did not author it:
   repeat it, and say so, with the reason, when you disagree.
 - Only Claude merges into `main`, after both peer reviews are on the
   pull request (and any blocking findings are resolved or explicitly
-  waived by the repository owner).
+  waived by the repository owner), and after the owner's approval on
+  GitHub when a `.md` file changes (see "Changes to `.md` files").
 - When a reviewer agent does not answer, the pull request waits; only
   the repository owner may waive a missing review, in a comment of
   their own.

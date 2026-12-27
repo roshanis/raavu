@@ -84,6 +84,10 @@ Every pull request adds or updates tests for what it changes, so each new functi
 
 Pull requests written by a coding agent (Google Antigravity, Codex, or Claude) are reviewed by the other two coding agents before Claude merges them into `main`, using `[Antigravity review]`, `[Codex review]`, and `[Claude review]` comments on the pull request. See [AGENTS.md](AGENTS.md).
 
+## Changes to `.md` files
+
+Only the repository owner can approve a change to a `.md` file, and only on GitHub, on the pull request. [AGENTS.md](AGENTS.md) says what counts.
+
 ## The Mac code is frozen
 
 The iPhone app is the product. The Python in `reference/` is kept as the
