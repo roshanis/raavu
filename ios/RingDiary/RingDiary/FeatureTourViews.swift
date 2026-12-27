@@ -58,7 +58,7 @@ struct FeatureNewsSheet: View {
     let shown: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject private var lock = AppLock.shared
+    @Environment(\.appCovered) private var appCovered
 
     var body: some View {
         NavigationStack {
@@ -80,7 +80,7 @@ struct FeatureNewsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         // Not behind App lock's cover, and not while the app is in the background.
-        .onChange(of: scenePhase == .active && lock.cover == .none, initial: true) { _, canBeRead in
+        .onChange(of: scenePhase == .active && !appCovered, initial: true) { _, canBeRead in
             if canBeRead { shown() }
         }
     }

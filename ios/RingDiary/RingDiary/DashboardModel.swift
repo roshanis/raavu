@@ -12,6 +12,9 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var selected: String?
     /// The cards for the chosen day; nil while it is read.
     @Published private(set) var page: DayPage?
+    /// The phone's data version (`RingSyncModel.phoneDataVersion`) that `page` was read from.
+    @Published private(set) var pageVersion = 0
+    private var dataVersion = 0
     /// A sync is running, so the ring data can't be read just now (the app reads again when it ends).
     @Published private(set) var busy = false
     /// The read failed for another reason (not a sync): the screen says so calmly and offers a retry.
@@ -38,7 +41,8 @@ final class DashboardModel: ObservableObject {
     /// Reads the day list again (after a sync, an import, or when the screen opens). A day a tap on the widget
     /// asked for (and the person has not moved away from) is chosen first; otherwise the chosen day stays chosen while it is still
     /// in the list, and the newest day (today) is chosen when it is not.
-    func reload(store: PhoneRingStore?) {
+    func reload(store: PhoneRingStore?, version: Int? = nil) {
+        if let version { dataVersion = version }
         guard let store else { return }
         loadTask?.cancel()
         loadTask = Task {
@@ -102,11 +106,13 @@ final class DashboardModel: ObservableObject {
         selected = day
         failed = false
         pageTask?.cancel()
+        let version = dataVersion
         pageTask = Task {
             do {
                 let p = try await store.dayPage(day)
                 guard !Task.isCancelled, selected == day else { return }
                 page = p
+                pageVersion = version
                 busy = false
                 failed = false
                 if let p { recordRevision(for: p) }

@@ -64,8 +64,8 @@ public enum FeatureTour {
             Feature(id: "trends", title: "Trends",
                     line: "The last 7 or 30 days with readings, and a short summary of last week.",
                     place: "Trends", symbol: "chart.line.uptrend.xyaxis"),
-            Feature(id: "step-sparkle", title: "A sparkle for a big step day",
-                    line: "It shows when you go well past the day's step target, except on an easy day.",
+            Feature(id: "step-sparkle", title: "Sparkles for a big step day",
+                    line: "They fall when you go well past the day's step target, except on an easy day.",
                     place: "The Activity card on Today", symbol: "figure.walk", since: "0.7.2"),
         ]),
         Page(title: "Turn on what you like", features: [

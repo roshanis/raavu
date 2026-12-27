@@ -136,8 +136,10 @@ def test_new_people_get_the_tour_and_others_the_news_once():
     # Noted once it can be read, so an app that ends while the page is open doesn't show it again.
     assert ".sheet(isPresented: $showingNews) { FeatureNewsSheet(features: news) { ring.noteFeaturesSeen() } }" in main
     sheet = (APP / "FeatureTourViews.swift").read_text(encoding="utf-8")
-    assert ".onChange(of: scenePhase == .active && lock.cover == .none, initial: true)" in sheet and "if canBeRead { shown() }" in sheet
+    assert ".onChange(of: scenePhase == .active && !appCovered, initial: true)" in sheet and "if canBeRead { shown() }" in sheet
     assert "showingNews = !news.isEmpty" in main
+    # The day's one shower of sparkles waits until that page is closed.
+    assert "inFront: tab == .today && !showingNews)" in main
 
 
 def test_the_list_stays_in_settings_and_nothing_marks_it_as_new():

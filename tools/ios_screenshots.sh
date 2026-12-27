@@ -232,6 +232,7 @@ for look in light dark; do
   DEMO_DB="$DATA/sample-late-night.db" shot "04d-same-order-night-$look" sleep-need -display.same-order-all-day YES
   shot "05-vitals-$look" vitals             # vitals against the 14-day baseline
   shot "06-activity-$look" activity         # yesterday (a whole day): the sparkle, steps per hour, calories estimate
+  shot "06c-activity-shower-$look" activity-shower   # the same, 1.1 s into the shower of sparkles (held still)
   # Today so far at 10:15 (the app's sample "now" for this screen too): "As of 07:42", and 07:42 to 10:15
   # shaded as not synced yet, wide enough to see.
   xcrun simctl status_bar "$UDID" override --time "10:15"

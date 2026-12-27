@@ -143,6 +143,9 @@ final class RingSyncModel: ObservableObject {
     /// Goes up each time the phone's summary is read again (after a sync or an import), so the
     /// dashboard reloads.
     @Published private(set) var phoneDataVersion = 0
+    /// That read came after the last sync's end: false from the start of a sync until its readings are read, so also
+    /// for the early look at today (`show`), when the older days are not in yet.
+    @Published private(set) var phoneDataIsWhole = true
     /// Goes up when a restored backup brought tags, check-ins or experiments, and when an experiment was started or
     /// changed, so the cards that show them read again.
     @Published private(set) var entriesVersion = 0
@@ -994,6 +997,7 @@ final class RingSyncModel: ObservableObject {
         let writeProfile: SettingsProfile? = stepsOnly ? nil
             : (profile ?? loggingKnown.toPass(desiredLoggingProfile))
         syncIsStepsOnly = stepsOnly
+        phoneDataIsWhole = false
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -1589,9 +1593,12 @@ final class RingSyncModel: ObservableObject {
 
     func refreshPhoneSummary() async {
         guard let store, !isDemo || demoDatabase else { return }
+        // A read begun while a sync runs can end after it, still without the older days.
+        let afterSync = syncFraction == nil
         guard let snap = try? await store.snapshot(now: Date(), lastSync: lastSync?.at, battery: lastSync?.battery) else {
             // The screens still read the data again (after a sync, the data has changed): the dashboard's
             // own read has its own retry and failure line, so Today never stays on the numbers from before.
+            if afterSync, syncFraction == nil { phoneDataIsWhole = true }
             phoneDataVersion += 1
             return
         }
@@ -1605,6 +1612,7 @@ final class RingSyncModel: ObservableObject {
         // Never from the early look at today during the morning's full pull: the older days are not in
         // yet, so the drift could be judged on part of the history. The read when the sync ends decides.
         if !isSyncing { postDriftNoticeIfDue(snap) }
+        if afterSync, syncFraction == nil { phoneDataIsWhole = true }
         lastPhoneSnapshot = snap
         phoneDataVersion += 1
         publishWidget()
