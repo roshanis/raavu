@@ -288,8 +288,9 @@ final class ThreeYearPerformanceTests: XCTestCase {
     }
 
     func testReparseOverSyntheticGoldenBatchesStaysFast() throws {
-        let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Golden").appendingPathComponent("e2e.json")
+        let golden = TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/RingKitTests/Golden/e2e.json")
         let g = try GoldenJSON.parse(try Data(contentsOf: golden))
         let history = try RingHistory.inMemory()
         for batch in g["batches"].array {

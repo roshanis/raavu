@@ -8,6 +8,8 @@
 // - Errors come back as `SQLiteError`; nothing traps.
 #if canImport(SQLite3)
 import SQLite3
+#elseif canImport(CSQLiteAndroid)
+import CSQLiteAndroid
 #else
 import CSQLite
 #endif

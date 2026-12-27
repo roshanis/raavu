@@ -11,7 +11,10 @@ import XCTest
 @testable import RingTestSupport
 
 final class RingScoresGoldenTests: XCTestCase {
-    static let goldenDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+    static var goldenDir: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+        return TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/RingScoresTests/Golden")
+    }
 
     func testDemoGolden() throws { try checkScenario("demo.json", minDays: 20) }
 

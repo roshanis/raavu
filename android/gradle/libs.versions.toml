@@ -1,0 +1,26 @@
+# Pinned exact versions for the Android build and test-only dependencies.
+# Runtime app dependencies are intentionally empty in Part 1: the bare app uses only
+# the Android framework (minSdk 31) and the local Swift engine (android/engine).
+# AGP 9.5.3 provides built-in Kotlin support on Gradle 9.9.4 and Android Studio's JBR (Java 25).
+
+[versions]
+agp = "9.5.3"
+ndk = "30.0.16248370"
+junit = "4.13.2"
+orgJson = "20240303"
+androidxTestRunner = "1.6.2"
+androidxTestExtJunit = "1.2.1"
+androidxTestCore = "1.6.1"
+
+[libraries]
+# JVM unit tests only (never packaged into the app)
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
+
+# Android instrumentation tests only (never packaged into the app)
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
+androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }

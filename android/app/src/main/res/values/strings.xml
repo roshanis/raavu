@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Raavu</string>
+    <string name="score_sleep">Sleep</string>
+    <string name="score_readiness">Readiness</string>
+    <string name="score_activity">Activity</string>
+    <string name="score_placeholder">--</string>
+    <string name="status_loading">Loading scores…</string>
+    <string name="status_no_data">No ring readings stored yet.</string>
+</resources>
