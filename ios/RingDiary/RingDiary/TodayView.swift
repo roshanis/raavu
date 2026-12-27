@@ -38,7 +38,7 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
-            TodayView(dash: dash, showExperiments: $showExperiments)
+            TodayView(dash: dash, showExperiments: $showExperiments, inFront: tab == .today)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
             TrendsScreen(dash: dash)
@@ -49,7 +49,7 @@ struct MainTabs: View {
                 .tag(AppTab.ring)
         }
         .task(id: ring.phoneDataVersion) {
-            dash.reload(store: ring.dashboardStore)
+            dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)
         }
         .task {
             // Just set up with the ring and none chosen yet: open where Choose my ring lists the rings, unless a
@@ -114,6 +114,8 @@ struct TodayView: View {
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
     @Binding var showExperiments: Bool
+    /// This tab is the one on screen.
+    var inFront = true
     @State var picking = false
     /// Ask Raavu's sheet, from the toolbar.
     @State var asking = false
@@ -540,6 +542,13 @@ struct TodayView: View {
         momentNeed = dash.shownPage?.balance?.needMinutes
     }
 
+    /// Whether today's shower of sparkles may start: this page is in front, and it was read after the last sync's end.
+    /// The card asks for the rest (`SparkleShower.Moment`). In sample mode it would use up the real day's shower.
+    private var showerMayStart: Bool {
+        inFront && !ring.isDemo && !showExperiments && !asking && !picking && shownRevision == nil && newDream == nil
+            && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+    }
+
     /// The day's cards in the order of today's moment (TodayMoment.order).
     /// `live` is false for the previous day's dimmed copy while the chosen day is read: that copy never
     /// opens a sample-mode card.
@@ -692,6 +701,7 @@ struct TodayView: View {
             case .activity:
                 FoldCard(key: "activity", summary: CardFolding.stepsSummary(page.steps), alwaysOpen: open) {
                     ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf,
+                                 showerMayStart: live && showerMayStart,
                                  showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil)
                 }
                 .id("activity")

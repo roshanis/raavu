@@ -8,7 +8,7 @@ The first part of 0.7.5, the fitness release.
 
 ### Added
 
-- **A shower of sparkles on a day with many steps.** From 120% of the day's step target up, sparkles fall over the Activity card for about 2 seconds, once a day, when you first see today's card. After that, and on earlier days, a small sparkle and "Well past the day's target" stand under the bar. With Reduce Motion on, only these show. Nothing counts these days, and there is no sound and no notice. All of it stays away on a day when Raavu suggests taking it easy, and promise S12's tests check that too ([#168](https://github.com/roshanis/raavu/issues/168)).
+- **A shower of sparkles on a day with many steps.** From 120% of the day's step target up, sparkles fall over the Activity card for 2.5 seconds, once a day, when you see today's card and no sync is running. A small sparkle and "Well past the day's target" stand under the bar, also on earlier days. With Reduce Motion on, nothing falls. Nothing counts these days, and there is no sound and no notice. All of it stays away on a day when Raavu suggests taking it easy, a sync that brings this advice ends the shower at once, and promise S12's tests check both ([#168](https://github.com/roshanis/raavu/issues/168)).
 
 ### Fixed
 

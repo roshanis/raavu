@@ -11,10 +11,40 @@ public enum SparkleShower {
     public static let seconds = 2.5
     public static let count = 60
 
-    /// Whether it plays now, with the sparkle's line in sight: once a day, for today only, and not with Reduce Motion
-    /// on. `wellPast` is never true on a day the app says to take it easy (promise S12).
-    public static func plays(wellPast: Bool, isToday: Bool, day: String, playedDay: String, reduceMotion: Bool) -> Bool {
-        wellPast && isToday && !reduceMotion && !day.isEmpty && day != playedDay
+    /// What the card shows at one moment, and whether anyone sees it.
+    public struct Moment: Equatable, Sendable {
+        /// The card's day, "2026-12-27".
+        public var day: String
+        public var isToday: Bool
+        /// The small sparkle's line stands under the bar: never on a day the app says to take it easy (promise S12).
+        public var wellPast: Bool
+        public var reduceMotion: Bool
+        /// The line is in sight, with nothing in front of it (App lock, another tab, a sheet).
+        public var inSight: Bool
+        /// The page holds all of the last sync. Part way through a sync it can lack the older days, and with them
+        /// the advice to take it easy.
+        public var complete: Bool
+
+        public init(day: String, isToday: Bool, wellPast: Bool, reduceMotion: Bool, inSight: Bool, complete: Bool) {
+            self.day = day
+            self.isToday = isToday
+            self.wellPast = wellPast
+            self.reduceMotion = reduceMotion
+            self.inSight = inSight
+            self.complete = complete
+        }
+
+        private var allowed: Bool { wellPast && isToday && !reduceMotion && !day.isEmpty }
+
+        /// Whether it starts now: once a day, when someone sees it. A day that comes again after a flight west has
+        /// had its shower (`CheckInFirst.noted`).
+        public func starts(playedDay: String) -> Bool {
+            allowed && inSight && complete && CheckInFirst.noted(day, was: playedDay) != playedDay
+        }
+
+        /// Whether a shower that started on `playedDay` goes on. It ends at once when the page turns to another day,
+        /// a sync brings advice to take it easy or a higher target, or Reduce Motion is turned on.
+        public func goesOn(playedDay: String) -> Bool { allowed && day == playedDay }
     }
 
     /// One sparkle at one moment. `x` and `y` are shares of the card's width and height (`y` 0 at the top).

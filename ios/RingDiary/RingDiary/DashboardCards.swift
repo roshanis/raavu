@@ -1560,12 +1560,18 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
-    /// Sample mode only: this moment of the shower of sparkles, held still for a picture.
+    /// The page holds all of the last sync, and no other tab, page or sheet is in front of it: the shower of
+    /// sparkles may start.
+    var showerMayStart = false
+    /// Sample mode only: this moment of the shower, held still for a picture.
     var showerHeldAt: Double? = nil
     @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
     @AppStorage(SparkleShower.playedDayKey) private var showerDay = ""
     @State private var showerStart: Date?
+    @State private var lineInSight = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1602,7 +1608,7 @@ struct ActivityCard: View {
                     }
                     if let target {
                         PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
-                        if target.isWellPast(steps: steps), !redactionReasons.contains(.placeholder) { wellPastLine }
+                        if isWellPast { wellPastLine }
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
@@ -1636,27 +1642,36 @@ struct ActivityCard: View {
             }
         }
         .overlay { shower }
+        .onChange(of: showerMoment, initial: true) { _, now in
+            if !now.wellPast { lineInSight = false }   // the line is gone, and says so itself only while it is there
+            if !now.goesOn(playedDay: showerDay) { showerStart = nil }
+            guard now.starts(playedDay: showerDay) else { return }
+            showerDay = now.day
+            showerStart = Date()
+        }
+    }
+
+    private var isWellPast: Bool {
+        !redactionReasons.contains(.placeholder) && dailyTarget?.isWellPast(steps: page.steps) == true
+    }
+
+    /// What `SparkleShower` decides on, read again with every change of the card.
+    private var showerMoment: SparkleShower.Moment {
+        SparkleShower.Moment(day: page.iso, isToday: isToday, wellPast: isWellPast, reduceMotion: reduceMotion,
+                             inSight: lineInSight && scenePhase == .active && !appCovered, complete: showerMayStart)
     }
 
     /// Falls over the card and takes no tap from it. VoiceOver has the words under the bar.
     @ViewBuilder private var shower: some View {
         if let showerHeldAt {
             SparkleShowerView(start: .now, heldAt: showerHeldAt)
-        } else if let showerStart {
+        } else if let showerStart, showerMoment.goesOn(playedDay: showerDay) {
             SparkleShowerView(start: showerStart)
                 .task(id: showerStart) {
                     try? await Task.sleep(for: .seconds(SparkleShower.seconds))
                     self.showerStart = nil
                 }
         }
-    }
-
-    /// Once a day, when today's line under the bar is first in sight (`SparkleShower.plays`).
-    private func playShower() {
-        guard SparkleShower.plays(wellPast: dailyTarget?.isWellPast(steps: page.steps) ?? false, isToday: isToday,
-                                  day: page.iso, playedDay: showerDay, reduceMotion: reduceMotion) else { return }
-        showerDay = page.iso
-        showerStart = Date()
     }
 
     /// What stays on a day well past its target, today's and any earlier day's (issue 168): a small sparkle that
@@ -1668,9 +1683,7 @@ struct ActivityCard: View {
         }
         .font(.footnote).foregroundStyle(Metric.activityInk)
         .transition(.identity)
-        .onScrollVisibilityChange(threshold: 0.9) { inSight in
-            if inSight { playShower() }
-        }
+        .onScrollVisibilityChange(threshold: 0.9) { lineInSight = $0 }
     }
 
     /// Today's steps against the same hours of the 14 days before (`StepPaceComparison`), through the last

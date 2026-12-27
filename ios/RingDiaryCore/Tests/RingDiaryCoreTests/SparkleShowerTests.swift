@@ -3,23 +3,46 @@ import XCTest
 
 /// The shower of sparkles over the Activity card on a day well past its step target (issue 168).
 final class SparkleShowerTests: XCTestCase {
-    private func plays(wellPast: Bool = true, isToday: Bool = true, day: String = "2026-12-27", playedDay: String = "",
-                       reduceMotion: Bool = false) -> Bool {
-        SparkleShower.plays(wellPast: wellPast, isToday: isToday, day: day, playedDay: playedDay,
-                            reduceMotion: reduceMotion)
+    private typealias Moment = SparkleShower.Moment
+
+    private func moment(day: String = "2026-12-27", isToday: Bool = true, wellPast: Bool = true,
+                        reduceMotion: Bool = false, inSight: Bool = true, complete: Bool = true) -> Moment {
+        Moment(day: day, isToday: isToday, wellPast: wellPast, reduceMotion: reduceMotion, inSight: inSight,
+               complete: complete)
+    }
+
+    /// The card as it changes, one moment after the other: how often a shower starts, and whether one is in the air
+    /// after each. The same two steps as the Activity card's.
+    private func follow(_ moments: [Moment], playedDay: String = "") -> (starts: Int, inTheAir: [Bool]) {
+        var played = playedDay, running = false, starts = 0, air: [Bool] = []
+        for now in moments {
+            if !now.goesOn(playedDay: played) { running = false }
+            if now.starts(playedDay: played) {
+                played = now.day
+                running = true
+                starts += 1
+            }
+            air.append(running)
+        }
+        return (starts, air)
     }
 
     func testItPlaysOnceADay() {
-        XCTAssertTrue(plays())
-        XCTAssertTrue(plays(playedDay: "2026-12-26"), "a new day")
-        XCTAssertFalse(plays(playedDay: "2026-12-27"), "a second look on the same day")
+        XCTAssertTrue(moment().starts(playedDay: ""))
+        XCTAssertTrue(moment().starts(playedDay: "2026-12-26"), "a new day")
+        XCTAssertFalse(moment().starts(playedDay: "2026-12-27"), "a second look on the same day")
+        XCTAssertEqual(follow([moment(), moment(inSight: false), moment()]).starts, 1)
+        // A flight west over midnight: the 27th comes again, and the 26th too. A wrongly set clock left a day in June.
+        XCTAssertFalse(moment(day: "2026-12-27").starts(playedDay: "2026-12-28"))
+        XCTAssertFalse(moment(day: "2026-12-26").starts(playedDay: "2026-12-28"))
+        XCTAssertTrue(moment().starts(playedDay: "2027-06-01"))
     }
 
     func testItStaysAwayOnEarlierDaysBelowTheTargetAndWithReduceMotion() {
-        XCTAssertFalse(plays(isToday: false))
-        XCTAssertFalse(plays(wellPast: false))
-        XCTAssertFalse(plays(reduceMotion: true))
-        XCTAssertFalse(plays(day: ""))
+        for quiet in [moment(isToday: false), moment(wellPast: false), moment(reduceMotion: true), moment(day: "")] {
+            XCTAssertFalse(quiet.starts(playedDay: ""), "\(quiet)")
+            XCTAssertFalse(quiet.goesOn(playedDay: quiet.day), "\(quiet)")
+        }
     }
 
     /// Promise S12: no shower for walking more on a day the app says to take it easy, however many steps.
@@ -27,9 +50,62 @@ final class SparkleShowerTests: XCTestCase {
         let easy = [DynamicDailyTarget.forDay(readiness: 60), .forDay(readiness: 90, flagged: true),
                     .forDay(readiness: 90, earlyWarning: true)]
         for target in easy {
-            XCTAssertFalse(plays(wellPast: target.isWellPast(steps: 40_000)), target.title)
+            XCTAssertFalse(moment(wellPast: target.isWellPast(steps: 40_000)).starts(playedDay: ""), target.title)
         }
-        XCTAssertTrue(plays(wellPast: DynamicDailyTarget.forDay(readiness: 90).isWellPast(steps: 40_000)))
+        let push = DynamicDailyTarget.forDay(readiness: 90)
+        XCTAssertTrue(moment(wellPast: push.isWellPast(steps: 40_000)).starts(playedDay: ""))
+    }
+
+    /// Promise S12: a sync that brings the advice to take it easy, or a higher target, ends a running shower at once,
+    /// and it doesn't come back that day.
+    func testASyncThatChangesTheAdviceEndsIt() {
+        let before = DynamicDailyTarget.forDay(readiness: 84), steps = 10_800
+        XCTAssertTrue(before.isWellPast(steps: steps))
+        for after in [DynamicDailyTarget.forDay(readiness: 85, earlyWarning: true), .forDay(readiness: 84, flagged: true),
+                      .forDay(readiness: 60), .forDay(readiness: 85)] {
+            XCTAssertFalse(after.isWellPast(steps: steps), after.title)
+            let day = follow([moment(), moment(wellPast: after.isWellPast(steps: steps)), moment()])
+            XCTAssertEqual(day.inTheAir, [true, false, false], after.title)
+            XCTAssertEqual(day.starts, 1)
+        }
+    }
+
+    /// Part way through a sync the older days can be missing, and with them that advice: the shower waits.
+    func testItWaitsForTheEndOfASync() {
+        let quiet = follow([moment(complete: false), moment(wellPast: false)])
+        XCTAssertEqual(quiet.starts, 0, "the whole read says to take it easy")
+        XCTAssertEqual(follow([moment(complete: false), moment()]).inTheAir, [false, true])
+        XCTAssertEqual(follow([moment(), moment(complete: false)]).inTheAir, [true, true], "a later sync doesn't cut it off")
+    }
+
+    /// Behind App lock, on another tab or scrolled away, the day's one shower isn't used up.
+    func testItWaitsUntilSomeoneSeesIt() {
+        let day = follow([moment(wellPast: false, inSight: false), moment(inSight: false), moment(inSight: false), moment()])
+        XCTAssertEqual(day.inTheAir, [false, false, false, true])
+        XCTAssertEqual(day.starts, 1)
+        XCTAssertEqual(follow([moment(), moment(inSight: false)]).inTheAir, [true, true], "scrolling on doesn't cut it off")
+    }
+
+    func testAnotherDayOrReduceMotionEndsIt() {
+        let yesterday = moment(day: "2026-12-26", isToday: false)
+        XCTAssertEqual(follow([moment(), yesterday, moment()]).inTheAir, [true, false, false])
+        XCTAssertEqual(follow([yesterday, moment()]).inTheAir, [false, true], "from yesterday's card to today's")
+        XCTAssertEqual(follow([moment(), moment(reduceMotion: true)]).inTheAir, [true, false])
+    }
+
+    /// Two and a half seconds, and in the middle all 60 are there to see, each somewhere else.
+    func testAllOfThemAreThereInTheMiddle() {
+        XCTAssertEqual(SparkleShower.seconds, 2.5)
+        let middle = SparkleShower.sparkles(at: 1.1)
+        XCTAssertEqual(middle.count, 60)
+        XCTAssertEqual(Set(middle.map { "\($0.x) \($0.y)" }).count, 60)
+        XCTAssertEqual(Set(middle.map(\.tint)), [0, 1])
+        for sparkle in middle {
+            XCTAssertGreaterThan(sparkle.size, 5)
+            XCTAssertGreaterThan(sparkle.opacity, 0)
+        }
+        XCTAssertGreaterThan(middle.filter { $0.opacity > 0.5 }.count, 40)
+        XCTAssertGreaterThan(SparkleShower.sparkles(at: 2.0).count, 5, "still falling near the end")
     }
 
     func testItStartsAndEndsWithAnEmptyCard() {
@@ -37,10 +113,20 @@ final class SparkleShowerTests: XCTestCase {
         XCTAssertTrue(SparkleShower.sparkles(at: SparkleShower.seconds).isEmpty)
         XCTAssertTrue(SparkleShower.sparkles(at: .nan).isEmpty)
         XCTAssertTrue(SparkleShower.sparkles(at: .infinity).isEmpty)
-        // Nothing vanishes at once: what is left just before the end has almost faded.
-        let last = SparkleShower.sparkles(at: SparkleShower.seconds - 0.02).map(\.opacity).max() ?? 0
-        XCTAssertLessThan(last, 0.1)
-        XCTAssertGreaterThan(SparkleShower.sparkles(at: 1).count, SparkleShower.count / 2, "a shower, not a few")
+    }
+
+    /// None pops up or vanishes at once: each is almost clear in its first and last frame, and full in between.
+    func testEachFadesInAndOut() {
+        var seen: [Int: [Double]] = [:]
+        for frame in 0...1_000 {
+            for s in SparkleShower.sparkles(at: Double(frame) / 400) { seen[s.number, default: []].append(s.opacity) }
+        }
+        XCTAssertEqual(seen.count, 60)
+        for (number, opacity) in seen {
+            XCTAssertLessThan(opacity.first ?? 1, 0.05, "\(number)")
+            XCTAssertLessThan(opacity.last ?? 1, 0.05, "\(number)")
+            XCTAssertEqual(opacity.max() ?? 0, 1, accuracy: 0.001, "\(number)")
+        }
     }
 
     func testEverySparkleStaysOnTheCardAndOnlyFalls() {
