@@ -4,7 +4,11 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
-Becomes 0.7.2: a simpler first setup.
+## 0.7.2 - 2026-12-27
+
+The thirteenth tagged release: a simpler first setup. It starts with one question, "Do you have a ring?". With a ring it goes one step at a time, up to the pairing request and the first sync. Without one it shows an example morning with made-up numbers. New people see what Raavu can do once, on four short pages, and people who use Raavu already see what an update brought once, under "New in Raavu". Sparkles fall over the Activity card on a day well past its step target. Sleep is compared only with nights that were scored alike. No new request is sent to the ring, and nothing about its sync changed.
+
+- App version 0.7.2 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
 
 ### Added
 

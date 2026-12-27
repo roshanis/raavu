@@ -11,15 +11,14 @@ public struct ReleaseNotes: Equatable, Sendable {
     public let changes: [String]
 
     public static let current = ReleaseNotes(
-        version: "0.7.1",
-        day: "2026-12-26",
+        version: "0.7.2",
+        day: "2026-12-27",
         changes: [
-            "Experiments and habits has a line of its own near the top of Today. Tap it to see them or start one.",
-            "An experiment answers in up to three steps, and counts on until you finish it. Its answer stays.",
-            "Test your steps or bedtime with nothing to tag, or use \"Try a habit\" for something you do every day.",
-            "While one on a tag runs, Daily tags asks how much or how late. There are four new tags, too.",
-            "Your backups hold your tags, morning check-ins and experiments too. Tap Back up now once to add them.",
-            "The tree ring picture is gone from Trends. Your nights and tags are as they were.",
+            "Setup is simpler. It asks if you have a ring, then goes one step at a time, up to pairing it.",
+            "No ring yet? You can look at an example morning with made-up numbers and open Raavu without one.",
+            "What Raavu can do is a list under About. After an update, Raavu shows what's new once.",
+            "Sparkles fall over the Activity card on a day well past its step target.",
+            "Sleep is compared only with nights that were scored alike, as Readiness already is.",
         ])
 
     public static let versionLabel = "Version"
