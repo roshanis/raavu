@@ -25,7 +25,7 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert "if let target {\n                        PercentBar(" in card
 
 
-def test_the_sparkle_is_a_quiet_line_that_never_moves_in():
+def test_the_sparkle_line_and_its_shower_once_a_day():
     src = CARDS.read_text(encoding="utf-8")
     card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
     # Issue 168: under the bar, so only with a target, and never while the check-in covers the numbers.
@@ -34,6 +34,26 @@ def test_the_sparkle_is_a_quiet_line_that_never_moves_in():
     assert 'Image(systemName: "sparkles").accessibilityHidden(true)' in line
     assert "Text(CardioStrainWording.wellPastLine)" in line
     assert ".transition(.identity)" in line and "symbolEffect" not in line
+    # The shower starts from the line that is in sight, so never where the line isn't: with no target, on a day to
+    # take it easy (S12), or while the check-in covers the numbers.
+    assert card.count("playShower()") == 2 and "if inSight { playShower() }" in line
+    play = card[card.index("private func playShower()"):card.index("private var wellPastLine")]
+    assert "SparkleShower.plays(wellPast: dailyTarget?.isWellPast(steps: page.steps) ?? false, isToday: isToday," in play
+    assert "day: page.iso, playedDay: showerDay, reduceMotion: reduceMotion) else { return }" in play
+    assert play.index("showerDay = page.iso") < play.index("showerStart = Date()")
+    # A picture's held moment is for sample mode only.
+    today = (CARDS.parent / "TodayView.swift").read_text(encoding="utf-8")
+    assert 'showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil' in today
+    assert src.count("showerHeldAt") + today.count("showerHeldAt") == 4
+
+
+def test_the_shower_takes_no_tap_and_makes_no_sound():
+    view = (CARDS.parent / "SparkleShowerView.swift").read_text(encoding="utf-8")
+    assert ".allowsHitTesting(false)" in view and ".accessibilityHidden(true)" in view
+    assert "SparkleShower.sparkles(at: elapsed)" in view
+    core = (CARDIO.parent / "SparkleShower.swift").read_text(encoding="utf-8")
+    for word in ("sensoryFeedback", "UINotification", "AVFoundation", "AudioServices", "UserNotifications"):
+        assert word not in view and word not in core, word
 
 
 def test_trends_calls_10000_the_activity_reference_not_a_goal():

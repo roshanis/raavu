@@ -691,7 +691,8 @@ struct TodayView: View {
                 FoldCard(key: "vitals", alwaysOpen: open) { VitalsCard(page: page, isToday: isToday) }.id("vitals")
             case .activity:
                 FoldCard(key: "activity", summary: CardFolding.stepsSummary(page.steps), alwaysOpen: open) {
-                    ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf)
+                    ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf,
+                                 showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil)
                 }
                 .id("activity")
             case .day:
@@ -912,14 +913,14 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-shower", "day", "end", "evening-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if screen == "activity" || screen == "day" || screen == "chart-steps" {
+        if ["activity", "activity-shower", "day", "chart-steps"].contains(screen) {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -937,7 +938,7 @@ struct TodayView: View {
         case "note": proxy.scrollTo("Sleep", anchor: .top)
         // Today so far: the steps "As of 07:42" (the sample sync) and 07:42 to 10:15 (this screen's sample
         // "now") shaded as not synced yet.
-        case "activity-today": proxy.scrollTo("activity", anchor: .top)
+        case "activity-today", "activity-shower": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
         default: proxy.scrollTo(screen, anchor: .top)

@@ -8,7 +8,7 @@ The first part of 0.7.5, the fitness release.
 
 ### Added
 
-- **A small sparkle on a day with many steps.** From 120% of the day's step target up, the Activity card shows a sparkle and "Well past the day's target" under the bar, today and on earlier days. Nothing counts these days, nothing is sent, and it appears without any movement when a sync brings the steps for it. It stays away on a day when Raavu suggests taking it easy, and promise S12's test now checks that too ([#168](https://github.com/roshanis/raavu/issues/168)).
+- **A shower of sparkles on a day with many steps.** From 120% of the day's step target up, sparkles fall over the Activity card for about 2 seconds, once a day, when you first see today's card. After that, and on earlier days, a small sparkle and "Well past the day's target" stand under the bar. With Reduce Motion on, only these show. Nothing counts these days, and there is no sound and no notice. All of it stays away on a day when Raavu suggests taking it easy, and promise S12's tests check that too ([#168](https://github.com/roshanis/raavu/issues/168)).
 
 ### Fixed
 

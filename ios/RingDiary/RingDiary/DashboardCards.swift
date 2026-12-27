@@ -1560,8 +1560,12 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
+    /// Sample mode only: this moment of the shower of sparkles, held still for a picture.
+    var showerHeldAt: Double? = nil
     @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
+    @AppStorage(SparkleShower.playedDayKey) private var showerDay = ""
+    @State private var showerStart: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1631,10 +1635,32 @@ struct ActivityCard: View {
                 if let asOf { asOfLine(asOf) }
             }
         }
+        .overlay { shower }
     }
 
-    /// The quiet "nice" on a day well past its target, today's and any earlier day's (issue 168). A record, not a
-    /// prompt: it never moves in when a sync brings more steps, and nothing counts it. VoiceOver reads the words.
+    /// Falls over the card and takes no tap from it. VoiceOver has the words under the bar.
+    @ViewBuilder private var shower: some View {
+        if let showerHeldAt {
+            SparkleShowerView(start: .now, heldAt: showerHeldAt)
+        } else if let showerStart {
+            SparkleShowerView(start: showerStart)
+                .task(id: showerStart) {
+                    try? await Task.sleep(for: .seconds(SparkleShower.seconds))
+                    self.showerStart = nil
+                }
+        }
+    }
+
+    /// Once a day, when today's line under the bar is first in sight (`SparkleShower.plays`).
+    private func playShower() {
+        guard SparkleShower.plays(wellPast: dailyTarget?.isWellPast(steps: page.steps) ?? false, isToday: isToday,
+                                  day: page.iso, playedDay: showerDay, reduceMotion: reduceMotion) else { return }
+        showerDay = page.iso
+        showerStart = Date()
+    }
+
+    /// What stays on a day well past its target, today's and any earlier day's (issue 168): a small sparkle that
+    /// doesn't move, and the words, which VoiceOver reads. Nothing counts these days.
     private var wellPastLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: "sparkles").accessibilityHidden(true)
@@ -1642,6 +1668,9 @@ struct ActivityCard: View {
         }
         .font(.footnote).foregroundStyle(Metric.activityInk)
         .transition(.identity)
+        .onScrollVisibilityChange(threshold: 0.9) { inSight in
+            if inSight { playShower() }
+        }
     }
 
     /// Today's steps against the same hours of the 14 days before (`StepPaceComparison`), through the last
