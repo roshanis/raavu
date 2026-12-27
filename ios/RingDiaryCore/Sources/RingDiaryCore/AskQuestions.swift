@@ -68,6 +68,7 @@ public enum AskQuestions {
         (.workout, ["a workout", "workouts", "exercise", "exercising", "working out", "the gym", "going to the gym",
                     "a run", "running"]),
         (.morningWalk, ["a morning walk", "morning walks", "walking in the morning"]),
+        (.morningSunlight, ["morning sunlight", "sunlight in the morning", "morning light"]),
         (.magnesium, ["magnesium", "taking magnesium"]),
         (.coldShower, ["a cold shower", "cold showers"]),
         (.travel, ["travel", "traveling", "travelling", "a trip", "trips", "flying", "a flight", "flights",
@@ -76,6 +77,9 @@ public enum AskQuestions {
         (.restDay, ["a rest day", "rest days", "a day off", "days off"]),
         (.lateScreen, ["late screen time", "screen time", "screens", "screens late at night",
                        "using my phone in bed", "my phone in bed", "watching tv late"]),
+        (.eveningWalk, ["an evening walk", "evening walks", "walking in the evening"]),
+        (.readingBeforeBed, ["reading before bed", "reading in bed", "reading a book before bed"]),
+        (.eveningMeditation, ["evening meditation", "meditation", "meditating", "meditating before bed"]),
     ]
 
     /// "Does ___ change my sleep?" and the like: the answer compares the nights after tagged days with the others.

@@ -207,12 +207,21 @@ def test_the_docs_say_where_dreams_are_and_that_they_are_not_backed_up():
 def test_sample_mode_opens_trends_for_every_screen_trends_shows():
     """Sample mode opens a screen by its name, and Trends' own screens need the Trends tab first. The diary's name was
     missing there, so its sample picture showed Today."""
-    names = set()
-    for page in ["TrendsScreen.swift", "TreeRingPage.swift"]:
-        names |= set(re.findall(r'\b(?:demoScreen|screen) == "([a-z0-9-]+)"', _code(APP / page)))
-    assert {"tree-ring", "dream-diary", "trends-day"} <= names
+    names = set(re.findall(r'\b(?:demoScreen|screen) == "([a-z0-9-]+)"', _code(APP / "TrendsScreen.swift")))
+    assert {"dream-diary", "trends-day"} <= names
     tabs = re.search(r"switch screen \{(.*?): tab = \.trends", _body(TODAY, "struct MainTabs"), re.S)
     assert names <= set(re.findall(r'"([a-z0-9-]+)"', tabs[1])), names
     shots = (ROOT / "tools/ios_screenshots.sh").read_text()
-    for name in ["tree-ring", "dream-diary", "dream-question"]:
+    for name in ["dream-diary", "dream-question"]:
         assert re.search(r'shot "[^"]*-\$look" %s\b' % name, shots), name
+
+
+def test_the_diary_does_not_depend_on_the_last_days():
+    """It is about older nights: a week without the ring must not take the way to it off Trends."""
+    trends = (APP / "TrendsScreen.swift").read_text()
+    cards = trends[trends.index("func content("):trends.index("// MARK: - Weekend vs weekday sleep")]
+    body = trends[trends.index("var body: some View"):trends.index("func content(")]
+    assert "DreamDiaryCard(" in body and "DreamDiaryCard(" not in cards
+    assert "DreamDiaryModel.shared.load(sample: model.isDemo)" in body, "read by the page: an empty card has no onAppear"
+    # With a database of a newer version, Trends shows only that line (docs/IPHONE.md).
+    assert body.index("if ring.syncProblem != .dataFromNewerVersion {") < body.index("DreamDiaryCard(")

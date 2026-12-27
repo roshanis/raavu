@@ -162,7 +162,6 @@ public enum AppLockWording {
     public static let turnOnReason = "Confirm that you want to turn on App lock."
     public static let turnOffReason = "Confirm that you want to turn off App lock."
     public static let shareReason = "Confirm that you want to share your readings."
-    public static let sharePictureReason = "Confirm that you want to share your tree ring picture."
     public static let restoreReason = "Confirm that you want to add a backup's history to this iPhone."
     public static let notShared = "Not confirmed, so nothing was made or shared."
     public static let notRestored = "Not confirmed, so nothing was restored."
@@ -177,7 +176,7 @@ public enum AppLockWording {
     }
 
     public static let all = [switchTitle, switchNote, title, button, refused, noPasscodeLocked, noPasscode, staysOff, staysOn,
-                             unlockReason, turnOnReason, turnOffReason, shareReason, sharePictureReason, restoreReason, notShared, notRestored, notImported]
+                             unlockReason, turnOnReason, turnOffReason, shareReason, restoreReason, notShared, notRestored, notImported]
 }
 
 extension DisplayPreferences {

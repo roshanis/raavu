@@ -60,10 +60,12 @@ final class SummaryModel: ObservableObject {
     /// folder, and never save anything. Phone builds don't contain this code.
     private(set) var isDemo = false
     /// "end" scrolls the Today tab to the bottom, "note" to the Sleep card; "sleep-need" to Sleep debt and the last 14 nights; "drift" to the early-warning card (when the sample data has one); "scores", "night", "vitals", "activity" and "day" scroll it
-    /// to that card ("activity" and "day" on yesterday, a whole day); "activity-today" scrolls to today's
+    /// to that card ("activity" and "day" on yesterday, a whole day); "evening-tags" is "end" at 20:30, when a running experiment asks how much; "activity-today" scrolls to today's
     /// Activity card at 10:15 ("As of 07:42", the hours since then shaded as not synced yet); "chart-stages",
     /// "chart-overnight-hr", "chart-steps" (yesterday) and "chart-sleep-need" (the last 14 nights against the need) scroll to that chart's top, for the
-    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more", "trends-scores" and "trends-scores-low" open the Trends tab ("trends-scores-low" at the Activity row with made-up low days, "trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery; "tree-ring" opens the Tree Ring page there), "battery", "ring-section" (the ring's own section), "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab or its Settings page
+    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more", "trends-scores", and "trends-scores-low" open the Trends tab ("trends-scores-low" at the Activity row with made-up low days, "trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "ring-section" (the ring's own section), "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab or its Settings page
+    /// "experiments" opens Experiments and habits from Today, "experiments-numbers" with "Show the numbers" open, "experiments-past"
+    /// at its end with "Past experiments" open, "experiments-start" with nothing started and one tag's first look open;
     /// "mac" shows the Mac's summary; "moment-morning", "moment-day", "moment-evening" and "moment-night" show
     /// today's page at 08:15, 14:10, 20:30 and 03:00 in the order of that moment of the day (TodayMoment); "ask" opens Ask Raavu and "ask-declined" also shows a question it doesn't answer, with a made-up suggestion, "ask-numbers" asks about steps and sleep and opens the numbers; "card-readiness" and "card-hrv" open that explainer card over the
     /// top of Today (sample mode only).
@@ -89,6 +91,7 @@ final class SummaryModel: ObservableObject {
             case "activity-today": (10, 15)
             case "moment-day": (14, 10)
             case "moment-evening": (20, 30)
+            case "evening-tags": (20, 30)
             case "moment-night": (3, 0)
             default: (8, 15)
             }

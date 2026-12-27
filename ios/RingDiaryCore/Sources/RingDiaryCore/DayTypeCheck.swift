@@ -37,6 +37,8 @@ public struct DayTypeCheck: Equatable, Sendable {
     public var verdict: Verdict
     var weekdays: Nights
     var weekends: Nights
+    /// How the nights on the tagged side are named: "3 weekday nights after and 19 others".
+    var side = "after"
     /// Pairs of like nights over both kinds of day.
     var pairs: Int { weekdays.pairs + weekends.pairs }
 
@@ -45,10 +47,12 @@ public struct DayTypeCheck: Equatable, Sendable {
         var weekend: Bool
     }
 
-    /// `difference` is the one shown (tagged minus other). `floor` and `noiseFactor` are those of the comparison
-    /// it comes from. Each day type counts by the nights it has on both sides, n1 x n2 / (n1 + n2), and the
-    /// allowance for chance uses the other nights' spread within the day types compared.
-    static func of(difference: Int, tagged: [Reading], other: [Reading], floor: Int, noiseFactor: Double) -> DayTypeCheck {
+    /// `difference` is tagged minus other: as shown for Daily tags, and unrounded for an experiment, whose averages are
+    /// compared as they are (`rounds` false). `floor` and `noiseFactor` are those of the comparison it comes from. Each day type counts by the nights it has on both sides, n1 x n2 / (n1 + n2), and the
+    /// allowance for chance uses the other nights' spread within the day types compared. `minPairs` is one less when an
+    /// experiment tries its answer without one of the nights.
+    static func of(difference: Double, tagged: [Reading], other: [Reading], floor: Int, noiseFactor: Double,
+                   rounds: Bool = true, minPairs: Int = DayTypeCheck.minPairs) -> DayTypeCheck {
         var sum = 0.0, weight = 0.0, squares = 0.0, free = 0
         var check = DayTypeCheck(verdict: .noOverlap, weekdays: Nights(), weekends: Nights())
         for weekend in [false, true] {
@@ -66,17 +70,20 @@ public struct DayTypeCheck: Equatable, Sendable {
             weight += w
         }
         guard check.pairs >= minPairs, free > 0 else { return check }
-        let matched = (sum / weight).rounded()   // whole minutes or bpm, as the averages shown
+        let matched = rounds ? (sum / weight).rounded() : sum / weight
         let limit = max(Double(floor), noiseFactor * (squares / Double(free) / weight).squareRoot())
-        if abs(matched) < limit {
+        if abs(matched) < limit - hair {
             check.verdict = .unclear
         } else if difference != 0, (matched > 0) != (difference > 0) {
             check.verdict = .reversed
         } else {
-            check.verdict = 2 * abs(matched) >= Double(abs(difference)) ? .holds : .unclear
+            check.verdict = 2 * abs(matched) >= abs(difference) - hair ? .holds : .unclear
         }
         return check
     }
+
+    /// Averages that are 2 bpm apart can come out as 1.9999999999999.
+    static let hair = 1e-9
 
     /// Whether the two averages can be put next to each other at all.
     var canCompare: Bool { verdict != .tooFew && verdict != .noOverlap }
@@ -91,7 +98,7 @@ public struct DayTypeCheck: Equatable, Sendable {
     /// "1 weekday night after and 19 others".
     private var counts: String {
         [(weekdays, "weekday"), (weekends, "weekend")].filter { verdict == .tooFew ? $0.0.meet : $0.0.pairs > 0 }.map { nights, kind in
-            "\(nights.tagged) \(kind) \(nights.tagged == 1 ? "night" : "nights") after and "
+            "\(nights.tagged) \(kind) \(nights.tagged == 1 ? "night" : "nights") \(side) and "
                 + "\(nights.other) \(nights.other == 1 ? "other" : "others")"
         }.joined(separator: ", ")
     }

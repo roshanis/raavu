@@ -17,12 +17,16 @@ public enum TagKind: String, CaseIterable, Sendable {
     case alcohol = "alcohol"
     case workout = "workout"
     case morningWalk = "morning_walk"
+    case morningSunlight = "morning_sunlight"
     case magnesium = "magnesium"
     case coldShower = "cold_shower"
     case travel = "travel"
     case highStress = "high_stress"
     case restDay = "rest_day"
     case lateScreen = "late_screen"
+    case eveningWalk = "evening_walk"
+    case readingBeforeBed = "reading_before_bed"
+    case eveningMeditation = "evening_meditation"
 
     public var label: String {
         switch self {
@@ -31,12 +35,16 @@ public enum TagKind: String, CaseIterable, Sendable {
         case .alcohol: return "Alcohol"
         case .workout: return "Workout"
         case .morningWalk: return "Morning walk"
+        case .morningSunlight: return "Morning sunlight"
         case .magnesium: return "Magnesium"
         case .coldShower: return "Cold shower"
         case .travel: return "Travel"
         case .highStress: return "High stress"
         case .restDay: return "Rest day"
         case .lateScreen: return "Late screen"
+        case .eveningWalk: return "Evening walk"
+        case .readingBeforeBed: return "Reading before bed"
+        case .eveningMeditation: return "Evening meditation"
         }
     }
 
@@ -48,19 +56,24 @@ public enum TagKind: String, CaseIterable, Sendable {
         case .alcohol: return "wineglass"
         case .workout: return "figure.run"
         case .morningWalk: return "figure.walk"
+        case .morningSunlight: return "sun.max"
         case .magnesium: return "pills"
         case .coldShower: return "snowflake"
         case .travel: return "airplane"
         case .highStress: return "bolt"
         case .restDay: return "leaf"
         case .lateScreen: return "iphone"
+        case .eveningWalk: return "sunset"
+        case .readingBeforeBed: return "book"
+        case .eveningMeditation: return "figure.mind.and.body"
         }
     }
 }
 
 /// What was tapped for each day, as the ids in day-tags.json: a day ("2026-11-19") and its tags in the
-/// order tapped, or `nothing`. An id this build does not know (from another version of the app) is kept as
-/// it is, whatever is tapped on that day, so a changed tag list never loses a day.
+/// order tapped, or `nothing`. An answer about a tag's amount is an id of its own, "alcohol:2" (`TagAnswer`). An id this
+/// build does not know (from another version of the app) is kept as it is, whatever is tapped on that day, so a changed
+/// tag list never loses a day.
 public struct DayTagLog: Equatable, Sendable {
     /// "Nothing to tag": the day was looked at and none of the card's tags happened.
     public static let nothing = "nothing"
@@ -78,14 +91,9 @@ public struct DayTagLog: Equatable, Sendable {
         Set((days[day] ?? []).compactMap(TagKind.init(rawValue:)))
     }
 
-    /// Every day `tag` was tapped for.
-    public func days(with tag: TagKind) -> Set<String> {
-        Set(days.filter { $0.value.contains(tag.rawValue) }.keys)
-    }
-
     /// The ids for `day` that this build does not know, in their order.
     public func unknownIDs(on day: String) -> [String] {
-        (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil }
+        (days[day] ?? []).filter { $0 != Self.nothing && TagKind(rawValue: $0) == nil && Self.isEntry($0) }
     }
 
     /// What was tapped for `day`, by name, in the card's order: "Nothing to tag" too, and ids this build does not know as
@@ -99,35 +107,68 @@ public struct DayTagLog: Equatable, Sendable {
         days[day]?.contains(Self.nothing) ?? false
     }
 
-    /// Whether `day` has an entry: a tag, "Nothing to tag", or an id this build does not know.
+    /// Whether `day` has an entry: a tag, "Nothing to tag", or an id this build does not know. An answer about one tag
+    /// alone (`TagAnswer`) is none.
     public func hasEntry(_ day: String) -> Bool {
-        !(days[day] ?? []).isEmpty
+        (days[day] ?? []).contains(where: Self.isEntry)
     }
 
-    /// Taps `tag` on or off for `day`. Tapping a tag ends "Nothing to tag" for that day.
+    /// Taps `tag` on or off for `day`. Tapping a tag ends "Nothing to tag" for that day, and what was said about its
+    /// amount.
     public mutating func toggle(_ tag: TagKind, on day: String) {
-        var ids = (days[day] ?? []).filter { $0 != Self.nothing }
-        if let k = ids.firstIndex(of: tag.rawValue) {
-            ids.remove(at: k)
-        } else {
-            ids.append(tag.rawValue)
-        }
-        days[day] = ids.isEmpty ? nil : ids
+        let was = days[day] ?? []
+        var ids = was.filter { $0 != Self.nothing && $0 != tag.rawValue && !Self.answerIDs(for: tag).contains($0) }
+        if !was.contains(tag.rawValue) { ids.append(tag.rawValue) }
+        tapped(ids, on: day)
     }
 
-    /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list. Ids this
-    /// build does not know are kept either way.
+    /// Taps "Nothing to tag" on or off for `day`. On, it ends the day's tags from the card's list, and what was said about
+    /// them. Off, a "No" that was said beside it stays. Ids this build does not know are kept either way.
     public mutating func toggleNothing(on day: String) {
         let unknown = unknownIDs(on: day)
-        let ids = isNothing(on: day) ? unknown : unknown + [Self.nothing]
+        let said = TagKind.allCases.compactMap { Self.answerID(.no, for: $0) }.filter { days[day]?.contains($0) == true }
+        tapped(unknown + (isNothing(on: day) ? said : [Self.nothing]), on: day)
+    }
+
+    /// Adds the days of `other` that have nothing here, and changes no day that has.
+    public mutating func add(_ other: DayTagLog) -> AddedEntries { SavedEntries.merge(&days, other.days) }
+
+    /// What a tap on the card's tags leaves of a day. The four new in 0.7.1 were there too, and the day says so (`offers`).
+    mutating func tapped(_ ids: [String], on day: String) {
+        let own = ids.filter { $0 != Self.newTagsShown }
+        setIDs(own.isEmpty ? [] : own + [Self.newTagsShown], on: day)
+    }
+
+    /// The day as given, without adding that mark: for Undo, and for an answer about one tag.
+    mutating func setIDs(_ ids: [String], on day: String) {
         days[day] = ids.isEmpty ? nil : ids
     }
 }
 
-/// day-tags.json: `{"days": {"2026-11-19": ["alcohol"]}, "kind": "ring-diary-tags", "schema": 1}`, in the
-/// folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
-/// written over. A damaged one, or one written by a newer build, is kept in a copy before the next save,
-/// and a copy is never written over.
+/// Undo on the Daily tags card: one day as it was before a tap. It holds only while that day is as the tap left it, so
+/// what a restored backup brought back since is never undone.
+public struct DayTagUndo: Equatable, Sendable {
+    let day: String
+    private let before: [String], after: [String]
+
+    public init(day: String, before: DayTagLog, after: DayTagLog) {
+        self.day = day
+        self.before = before.days[day] ?? []
+        self.after = after.days[day] ?? []
+    }
+
+    public func holds(in log: DayTagLog) -> Bool { log.days[day] ?? [] == after }
+
+    /// Every other day stays, and so does this one once it has changed again.
+    public func apply(to log: inout DayTagLog) {
+        if holds(in: log) { log.setIDs(before, on: day) }
+    }
+}
+
+/// day-tags.json: `{"days": {"2026-12-27": ["alcohol", "alcohol:2", "new_tags_shown"]}, "kind": "ring-diary-tags",
+/// "schema": 1}`, in the folder ring.db is in. Written whole, in one step, after each tap. A file that could not be read is never
+/// written over. One that is damaged, in whole or in one day, or written by a newer build, is kept in a copy before the
+/// next save, and a copy is never written over.
 public enum DayTagFile {
     public static let name = "day-tags.json"
     public static let kind = "ring-diary-tags"
@@ -139,6 +180,8 @@ public enum DayTagFile {
         /// No file yet: nothing was ever tapped.
         case none
         case log(DayTagLog)
+        /// The days that could be read, and the file as it is: the next save would lose the others.
+        case partly(DayTagLog, Data)
         /// The file is there but reading it failed. `save` throws and writes nothing; read again later.
         case unreadable
         /// The file was read but is not a day-tags file this build can read (damaged, or written by a
@@ -150,41 +193,62 @@ public enum DayTagFile {
         public var shownLog: DayTagLog? {
             switch self {
             case .none, .damaged: return DayTagLog()
-            case .log(let log): return log
+            case .log(let log), .partly(let log, _): return log
             case .unreadable: return nil
             }
         }
 
-        /// Whether the file was damaged or written by a newer build (the card's notice).
-        public var isDamaged: Bool {
-            if case .damaged = self { return true }
-            return false
+        /// Whether the file, or a day in it, was damaged or written by a newer build.
+        public var isDamaged: Bool { toKeep != nil }
+
+        /// The bytes to keep in a copy before the file is written again.
+        var toKeep: Data? {
+            switch self {
+            case .damaged(let data), .partly(_, let data): return data
+            case .none, .log, .unreadable: return nil
+            }
+        }
+
+        /// What a card says about the file.
+        public var notice: String? {
+            switch self {
+            case .damaged: return TagComparison.damagedNotice
+            case .partly: return TagComparison.someDamagedNotice
+            case .none, .log, .unreadable: return nil
+            }
         }
     }
 
     public enum SaveError: Error, Equatable {
         /// What was read was `.unreadable`: that file may still be good, so it is not written over.
         case unreadableAtLoad
-        /// A damaged file's bytes had to be kept, and every copy name up to `maxDamagedCopies` holds other
-        /// bytes: nothing is written.
+        /// A damaged file's bytes had to be kept, and every copy name up to `maxDamagedCopies` is taken: nothing
+        /// is written. The check-ins' and experiments' files throw it too.
         case noRoomForCopy
     }
 
     /// The log in `data`, or nil when it is not a day-tags file this build can read. Entries that are not
     /// a day with a list of ids are left out; repeated ids count once.
-    public static func decode(_ data: Data) -> DayTagLog? {
+    public static func decode(_ data: Data) -> DayTagLog? { parse(data)?.log }
+
+    /// `skipped`: the days that could not be read as they were written, in whole or in one id.
+    static func parse(_ data: Data) -> (log: DayTagLog, skipped: Int)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind,
               let version = object["schema"] as? Int, version == schema,
               let raw = object["days"] as? [String: Any] else { return nil }
-        var days: [String: [String]] = [:]
+        var days: [String: [String]] = [:], skipped = 0
         for (day, value) in raw {
-            guard IsoDay.days(day) != nil, let list = value as? [Any] else { continue }
+            guard IsoDay.days(day) != nil, let list = value as? [Any] else {
+                skipped += 1
+                continue
+            }
             var ids: [String] = []
             for case let id as String in list where !id.isEmpty && !ids.contains(id) { ids.append(id) }
             if !ids.isEmpty { days[day] = ids }
+            if !list.allSatisfy({ ($0 as? String)?.isEmpty == false }) { skipped += 1 }
         }
-        return DayTagLog(days: days)
+        return (DayTagLog(days: days), skipped)
     }
 
     public static func encode(_ log: DayTagLog) -> Data {
@@ -200,8 +264,8 @@ public enum DayTagFile {
     static func read(_ url: URL, reading: (URL) throws -> Data) -> Contents {
         guard FileManager.default.fileExists(atPath: url.path) else { return .none }
         guard let data = try? reading(url) else { return .unreadable }
-        guard let log = decode(data) else { return .damaged(data) }
-        return .log(log)
+        guard let (log, skipped) = parse(data) else { return .damaged(data) }
+        return skipped == 0 ? .log(log) : .partly(log, data)
     }
 
     /// Copy `number` of a damaged file, next to it: the file's own name with ".damaged" added for the first,
@@ -212,29 +276,40 @@ public enum DayTagFile {
     }
 
     /// Writes `log` to `url` in one step. `was` is what `read` gave for that file. Throws
-    /// `SaveError.unreadableAtLoad`, before touching anything, when it was `.unreadable`. After `.damaged` it
-    /// first keeps the bytes read (`keepCopy`); when that fails it throws and writes nothing. Any other
+    /// `SaveError.unreadableAtLoad`, before touching anything, when it was `.unreadable`. After `.damaged` or `.partly` it
+    /// first keeps the bytes read (`keeping`); when that fails it throws and writes nothing. Any other
     /// failure to write throws.
     public static func save(_ log: DayTagLog, to url: URL, was: Contents) throws {
         if was == .unreadable { throw SaveError.unreadableAtLoad }
-        if case .damaged(let old) = was { try keepCopy(old, of: url) }
-        try encode(log).write(to: url, options: .atomic)
+        try keeping(was.toKeep, of: url) { try encode(log).write(to: url, options: .atomic) }
     }
 
-    /// Keeps `bytes` in a copy of `url`: nothing to do when a copy already holds them, otherwise the first
-    /// copy name not yet used (`damagedCopyURL(for:number:)`), so an earlier copy is never written over. A
-    /// copy that cannot be read counts as holding other bytes. Throws `SaveError.noRoomForCopy` when no name
-    /// up to `maxDamagedCopies` is free, and any failure to write the copy.
-    static func keepCopy(_ bytes: Data, of url: URL) throws {
-        for number in 1...maxDamagedCopies {
-            let copy = damagedCopyURL(for: url, number: number)
-            guard FileManager.default.fileExists(atPath: copy.path) else {
-                try bytes.write(to: copy, options: .atomic)
-                return
-            }
-            if (try? Data(contentsOf: copy)) == bytes { return }
+    /// Runs `write`, which puts a new file at `url`, once `old`, the bytes of the damaged one there, are in a copy. When
+    /// `write` fails and the damaged file is still there, that copy goes again: the next try makes it anew.
+    static func keeping(_ old: Data?, of url: URL, write: () throws -> Void) throws {
+        let copy = try old.flatMap { try keepCopy($0, of: url) }
+        do { try write() } catch {
+            if let copy, (try? Data(contentsOf: url)) == old { try? FileManager.default.removeItem(at: copy) }
+            throw error
         }
-        throw SaveError.noRoomForCopy
+    }
+
+    /// Keeps `bytes` in the first copy name of `url` not yet used (`damagedCopyURL(for:number:)`), so an earlier copy is
+    /// never written over, and returns it. Each time a file is damaged gets its own copy, also with bytes that an earlier
+    /// one holds, as `SavedEntries.damage` goes by them. Nil when the file is seen to have been written since and a copy holds them.
+    /// Throws `SaveError.noRoomForCopy` when every name up to `maxDamagedCopies` is taken, and any failure to write the copy.
+    private static func keepCopy(_ bytes: Data, of url: URL) throws -> URL? {
+        let copies = damagedCopies(of: url)
+        if let now = try? Data(contentsOf: url), now != bytes, copies.contains(where: { (try? Data(contentsOf: $0)) == bytes }) { return nil }
+        guard copies.count < maxDamagedCopies else { throw SaveError.noRoomForCopy }
+        let copy = damagedCopyURL(for: url, number: copies.count + 1)
+        try bytes.write(to: copy, options: .atomic)
+        return copy
+    }
+
+    /// The copies kept of `url`, the oldest first.
+    static func damagedCopies(of url: URL) -> [URL] {
+        (1...maxDamagedCopies).map { damagedCopyURL(for: url, number: $0) }.prefix { FileManager.default.fileExists(atPath: $0.path) }
     }
 }
 
@@ -247,7 +322,7 @@ public enum TagComparison {
     /// (`DashboardDay.defaultDays` in RingKit; tests/test_daily_tags_docs.py checks that the two agree).
     public static let windowDays = 30
     /// The allowance for chance: larger than the weekly summary's 2, because the card makes many
-    /// comparisons at once (up to two for each of the 11 tags).
+    /// comparisons at once (up to two for each of the 15 tags).
     public static let noiseFactor = 3.5
     /// The smallest difference not called "about the same": 20 minutes in bed, 2 bpm.
     public static let inBedFloor = 20
@@ -362,7 +437,10 @@ public enum TagComparison {
         let all = pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
         return TagKind.allCases.compactMap { tag in
             let with = all.filter { $0.tags.contains(tag) }
-            let without = all.filter { !$0.tags.contains(tag) }
+            guard with.count >= minTagged else { return nil }
+            let since = log.offering(tag)
+            let without = (since == log ? all : pairs(log: since, nights: nights, today: today, lastNightIn: lastNightIn))
+                .filter { !$0.tags.contains(tag) }
             let comparisons = [
                 compareAlike(.inBed, tagged: with.map(\.inBed), other: without.map(\.inBed)),
                 compareAlike(.restingHR, tagged: with.compactMap(\.restingHR), other: without.compactMap(\.restingHR)),
@@ -375,7 +453,7 @@ public enum TagComparison {
     /// between like days (`DayTypeCheck`).
     static func compareAlike(_ measure: Measure, tagged: [DayTypeCheck.Reading], other: [DayTypeCheck.Reading]) -> Comparison? {
         guard var c = compare(measure, tagged: tagged.map(\.value), other: other.map(\.value)) else { return nil }
-        let check = DayTypeCheck.of(difference: c.tagged - c.other, tagged: tagged, other: other,
+        let check = DayTypeCheck.of(difference: Double(c.tagged - c.other), tagged: tagged, other: other,
                                     floor: gapFloor(measure), noiseFactor: noiseFactor)
         // A small difference is said too when like days clearly turn it round.
         guard c.direction == .higher || c.direction == .lower || !check.canCompare || check.verdict == .reversed else { return c }
@@ -414,12 +492,14 @@ public enum TagComparison {
     }
 
     /// For the line shown before any comparison: the days with an entry and a night after them that is
-    /// compared, and how many of those each tag has (tags with none are left out).
+    /// compared, and how many of those each tag has (tags with none are left out). `later`: the tags that some of these
+    /// days are too early for (`DayTagLog.offering`).
     public static func progress(log: DayTagLog, nights: [Night], today: String,
-                                lastNightIn: Bool) -> (days: Int, tags: [(TagKind, Int)]) {
-        let all = pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
-        let counts = TagKind.allCases.map { tag in (tag, all.filter { $0.tags.contains(tag) }.count) }
-        return (all.count, counts.filter { $0.1 > 0 })
+                                lastNightIn: Bool) -> (days: Int, tags: [(TagKind, Int)], later: [TagKind]) {
+        func days(_ log: DayTagLog) -> [Pair] { pairs(log: log, nights: nights, today: today, lastNightIn: lastNightIn) }
+        let all = days(log)
+        let counts = TagKind.allCases.map { tag in (tag, all.filter { $0.tags.contains(tag) }.count) }.filter { $0.1 > 0 }
+        return (all.count, counts, counts.map(\.0).filter { ExperimentFile.newTags.contains($0) && days(log.offering($0)).count < all.count })
     }
 
     // MARK: wording
@@ -436,6 +516,8 @@ public enum TagComparison {
     /// Shown while the file is damaged or from a newer build, before a tap writes a new one.
     public static let damagedNotice = "Your earlier tags could not be read by this version of the app. They are "
         + "kept on this iPhone, and new taps start a new list."
+    public static let someDamagedNotice = "Some of your earlier tags could not be read by this version of the app. "
+        + "They are kept on this iPhone."
 
     public static let unreadable = "Your tags could not be read just now."
     public static let saveFailed = "That tap could not be saved. Try again."
@@ -483,11 +565,14 @@ public enum TagComparison {
         return c.dayType?.basis.map { line + " " + $0 } ?? line
     }
 
+    /// Why there are fewer other days for a tag that 0.7.0 didn't offer.
+    static func laterNote(_ tag: TagKind) -> String { "For \(tag.label), days before you could tag it don't count." }
+
     /// "Comparisons use the nights of the last 30 days. Only days with a tap count (a tag, or Nothing to
     /// tag). They start once a tag has 7 such days with a night after them, and there are 14 other such days.
     /// There are 9 such days now: Late meal 2, Travel 3." A day with nothing tapped has no entry (`pairs`),
     /// so the line says that the other days need a tap too.
-    public static func progressLine(days: Int, tags: [(TagKind, Int)]) -> String {
+    public static func progressLine(days: Int, tags: [(TagKind, Int)], later: [TagKind] = []) -> String {
         let start = "Comparisons use the nights of the last \(windowDays) days. "
             + "Only days with a tap count (a tag, or \(DayTagLog.nothingLabel)). "
             + "They start once a tag has \(minTagged) such days with a night after them, "
@@ -496,5 +581,6 @@ public enum TagComparison {
         let list = tags.map { "\($0.0.label) \($0.1)" }.joined(separator: ", ")
         let now = days == 1 ? "There is 1 such day now" : "There are \(days) such days now"
         return start + " " + now + (list.isEmpty ? "." : ": " + list + ".")
+            + later.map { " " + laterNote($0) }.joined()
     }
 }

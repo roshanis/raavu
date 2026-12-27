@@ -50,6 +50,47 @@ final class PromiseDataTests: XCTestCase {
         }
     }
 
+    /// The first steps experiment turns a list of 0.7.0 into the newer form.
+    func test_D4_theOldExperimentsStayUntilTheNewListReadsBack() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("d4-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(ExperimentFile.name)
+        var log = ExperimentLog()
+        log.start(.tag(.alcohol), today: "2026-12-01")
+        try ExperimentFile.save(log, to: file, was: .none)
+        let old = try Data(contentsOf: file)
+        log.start(.steps, today: "2026-12-20")
+        let new = ExperimentFile.encode(log), was = ExperimentFile.read(file)
+        // The same list, marked as one that 0.7.0 would read and save without its steps.
+        let asOld = Data(String(decoding: new, as: UTF8.self).replacingOccurrences(of: "\"schema\":2", with: "\"schema\":1").utf8)
+        XCTAssertEqual(ExperimentFile.decode(asOld), log)
+        for back in [nil, Data(), new.prefix(new.count - 1), old, asOld] as [Data?] {
+            XCTAssertThrowsError(try ExperimentFile.save(log, to: file, was: was, reading: { _ in
+                guard let back else { throw CocoaError(.fileReadNoSuchFile) }
+                return back
+            })) {
+                XCTAssertEqual($0 as? ExperimentFile.SaveError, .notReadBack)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), old)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [ExperimentFile.name], "nothing half-written is left")
+        }
+        try ExperimentFile.save(log, to: file, was: was)
+        XCTAssertEqual(ExperimentFile.read(file), .log(log))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [ExperimentFile.name])
+    }
+
+    /// A list that was written beside the old one when the app was stopped goes, and only that.
+    func test_D5_aListThatNeverTookTheOldOnesPlaceIsRemoved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("d5-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let names = ["experiments.json", "experiments.json.damaged", "experiments.json.new", "day-tags.json"]
+        for name in names { try Data(name.utf8).write(to: dir.appendingPathComponent(name)) }
+        ExperimentFile.removeStaged(beside: dir.appendingPathComponent(ExperimentFile.name))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)), Set(names).subtracting(["experiments.json.new"]))
+    }
+
     func test_D5_onlyTheAppsOwnLeftoverCopiesAreEverRemoved() {
         let id = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
         let prefixes = ["phone-backup-", "mac-import-"]

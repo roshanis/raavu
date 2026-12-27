@@ -7,7 +7,7 @@ public enum PhoneBackupRestoreWording {
     public static let restoring = "Restoring backup\u{2026}"
     public static let confirmTitle = "Restore from a backup?"
     public static let confirmMessage =
-        "Choose a backup file (its name starts with ring-phone-) to add any history this phone doesn't have yet. A locked backup opens with its key from iCloud Keychain. Nothing already on this phone is overwritten or deleted, and the backup file isn't changed."
+        "Choose a backup file (its name starts with ring-phone-) to add any history, tags, check-ins and experiments this phone doesn't have yet. A locked backup opens with its key from iCloud Keychain. Nothing already on this phone is overwritten or deleted, and the backup file isn't changed."
     public static let confirmChoose = "Choose a backup file"
     public static let confirmCancel = "Cancel"
     public static let stillDownloading =

@@ -1830,7 +1830,8 @@ enum DayTagStore {
 }
 
 /// The Daily tags card (docs/SCORES.md "Daily tags"): the tags for `day`, then each tag with enough nights
-/// next to the other nights, or, before any has enough, how far along it is. The tags are read from
+/// next to the other nights, or, before any has enough, how far along it is. A running experiment on a tag has a row
+/// under the tags that asks how much or how late (docs/SCORES.md "Personal experiments"). The tags are read from
 /// day-tags.json when the card appears (not with `readsFile` false: sample mode) and written after each tap.
 /// With `saves` false (sample mode, and the dimmed copy of the previous day) a tap changes the screen only.
 struct DailyTagsCard: View {
@@ -1846,18 +1847,23 @@ struct DailyTagsCard: View {
     let trends: [TrendDay]
     let saves: Bool
     let readsFile: Bool
+    /// Whether the evening of `day` has come, or is past: a running experiment asks from then on.
+    let evening: Bool
+    /// Goes up when a restored backup added entries, so that the card reads them.
+    let version: Int
     /// Nil until the file is read.
     @State private var contents: DayTagFile.Contents? = nil
+    @State private var experiments = ExperimentLog()
     @State private var saveFailed = false
-    /// The tag log immediately before the last edit on this day, for one-tap undo.
-    @State private var undoLog: DayTagLog? = nil
+    /// This day before the last tap on it, for one-tap undo.
+    @State private var undo: DayTagUndo? = nil
 
     var body: some View {
         DashCard(title: "Daily tags") {
             if let contents, let log = contents.shownLog {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    if contents.isDamaged {
-                        ChartCaption(TagComparison.damagedNotice)
+                    if let notice = contents.notice {
+                        ChartCaption(notice)
                     }
                     ChartCaption(TagComparison.prompt(day: day))
                     if let note {
@@ -1873,6 +1879,12 @@ struct DailyTagsCard: View {
                             change { $0.toggleNothing(on: day) }
                         }
                     }
+                    ForEach(ExperimentAsk.all(experiments, on: day)) { ask in
+                        ExperimentAskRow(ask: ask, answer: log.answer(for: ask.tag, on: day),
+                                         isOpen: ask.isOpen(log, on: day, evening: evening)) { answer in
+                            change { $0.pick(answer, for: ask.tag, on: day) }
+                        }
+                    }
                     let unknown = log.unknownIDs(on: day).count
                     if unknown > 0 {
                         ChartCaption(TagComparison.unknownLine(unknown))
@@ -1880,13 +1892,13 @@ struct DailyTagsCard: View {
                     if saveFailed {
                         ChartCaption(TagComparison.saveFailed)
                     }
-                    if let previous = undoLog {
+                    if let undo {
                         HStack(spacing: Space.s) {
                             Text("Tag updated")
                                 .font(DashFont.caption)
                                 .foregroundStyle(Ink.secondary)
                             Button("Undo") {
-                                change({ $0 = previous }, recordUndo: false)
+                                change({ undo.apply(to: &$0) }, recordUndo: false)
                             }
                             .font(DashFont.caption.weight(.semibold))
                         }
@@ -1896,7 +1908,7 @@ struct DailyTagsCard: View {
             } else if contents == .unreadable {
                 VStack(spacing: Space.s) {
                     EmptyState(TagComparison.unreadable, symbol: "tag", context: "Daily tags")
-                    Button { contents = DayTagStore.read() } label: {
+                    Button { load() } label: {
                         Text("Try again")
                             .font(DashFont.body.weight(.semibold))
                             .frame(minWidth: 44, minHeight: 44)
@@ -1906,14 +1918,28 @@ struct DailyTagsCard: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .onAppear {
-            guard contents == nil || contents == .unreadable else { return }
-            contents = readsFile ? DayTagStore.read() : DayTagFile.Contents.none
-        }
+        .onAppear { load() }
+        .onChange(of: version) { _, _ in load() }
         .onChange(of: day) { _, _ in
             saveFailed = false
-            undoLog = nil
+            undo = nil
         }
+    }
+
+    /// Reads the tags and the experiments. Sample mode reads no file: it starts without tags and keeps what is tapped
+    /// while the card is there.
+    private func load() {
+        guard readsFile else {
+            contents = contents ?? DayTagFile.Contents.none
+            experiments = ExperimentSample(today: today).log
+            return
+        }
+        let read = DayTagStore.read()
+        // Tags that are on the screen stay there when the file can't be read just now; a tap reads it again.
+        if read != .unreadable || contents == nil { contents = read }
+        // A restored backup can have brought back the day that Undo would change.
+        if let log = read.shownLog, undo?.holds(in: log) == false { undo = nil }
+        experiments = ExperimentStore.read().shownLog ?? ExperimentLog()
     }
 
     /// Each tag with enough nights, one sentence for each measure, then the footer; before that, the line
@@ -1925,7 +1951,7 @@ struct DailyTagsCard: View {
         let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
         if rows.isEmpty {
             let progress = TagComparison.progress(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
-            ChartCaption(TagComparison.progressLine(days: progress.days, tags: progress.tags))
+            ChartCaption(TagComparison.progressLine(days: progress.days, tags: progress.tags, later: progress.later))
         } else {
             VStack(alignment: .leading, spacing: Space.l) {
                 ForEach(rows, id: \.tag) { row in
@@ -1946,24 +1972,64 @@ struct DailyTagsCard: View {
     }
 
     /// Changes the tags and saves them. The screen changes only once the save worked, so it never shows a
-    /// tap the file does not have; a failed save is said under the tags and read out by VoiceOver.
+    /// tap the file does not have; a failed save is said under the tags and read out by VoiceOver. The change is made
+    /// to what the file has now, not to what the card read: a backup may have brought back days since.
     private func change(_ edit: (inout DayTagLog) -> Void, recordUndo: Bool = true) {
-        guard let was = contents, var log = was.shownLog else { return }
+        guard let was = saves ? DayTagStore.read() : contents, var log = was.shownLog else { return failed() }
         let previous = log
         edit(&log)
+        // "No" under "Nothing to tag" says what that says already.
+        guard log != previous else {
+            if !recordUndo { undo = nil }
+            return
+        }
+        let next = recordUndo ? DayTagUndo(day: day, before: previous, after: log) : nil
         guard saves else {
-            contents = .log(log)
-            undoLog = recordUndo ? previous : nil
+            (contents, undo) = (.log(log), next)
             return
         }
         do {
             try DayTagFile.save(log, to: try DayTagStore.url(), was: was)
-            contents = .log(log)
-            undoLog = recordUndo ? previous : nil
+            (contents, undo) = (.log(log), next)
             saveFailed = false
         } catch {
-            saveFailed = true
-            AccessibilityNotification.Announcement(TagComparison.saveFailed).post()
+            failed()
+        }
+    }
+
+    private func failed() {
+        saveFailed = true
+        AccessibilityNotification.Announcement(TagComparison.saveFailed).post()
+    }
+}
+
+/// A running experiment under the tags: which day of it this is and, once `isOpen`, how much or how late, with "No"
+/// first. Leaving it open is fine: a tap on the tag alone is a yes.
+private struct ExperimentAskRow: View {
+    let ask: ExperimentAsk
+    let answer: TagAnswer?
+    let isOpen: Bool
+    let pick: (TagAnswer) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text(ask.line)
+                .font(DashFont.caption.weight(.semibold))
+                .foregroundStyle(Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if isOpen {
+                Text(ask.tag.amountQuestion)
+                    .font(DashFont.body)
+                    .foregroundStyle(Ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TagFlow(spacing: Space.s) {
+                    ForEach(ask.tag.amountChoices) { choice in
+                        TagButton(label: choice.label, symbol: "circle", isOn: answer == choice.answer) { pick(choice.answer) }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(ask.tag.label). \(ask.tag.amountQuestion)")
+            }
         }
     }
 }

@@ -504,7 +504,8 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
   `.toolbarBackgroundVisibility(.visible, for: .navigationBar)`. Under `if #available(iOS 26, *)`, add
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
 - Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
-  (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
+  (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `experiments`, `experiments-numbers`,
+  `experiments-past` and `experiments-start` open Experiments and habits from Today, `battery`, `settings`, `ring-mac`, `ring-backups` and `ring-delete` (the Delete all my data page) select the Ring tab
   (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete` and `doctor-report` open its Settings page)
   and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
@@ -540,7 +541,8 @@ saying the card is for yesterday), then the tags as outlined buttons that wrap i
 `DashFont.body`/`Ink.primary`, `Radius.inner` continuous corners, a 1pt `Surface.hairline` edge, at least 44pt tall with `Space.xs` above and
 below the text. A tag that is on shows `checkmark` in place of its symbol (both are laid out, one hidden, so a tap never changes the button's
 width or moves a tag to another row) and a 1.5pt `Ink.primary` edge, and VoiceOver says "Selected", so on and off never differ by colour
-alone. No fills: nothing in a card has a fill of its own. "Nothing to tag" is the last button. Under the buttons, in `caption`, a line when
+alone. No fills: nothing in a card has a fill of its own. "Nothing to tag" is the last button. A running experiment on a tag has a row under
+them (`ExperimentAskRow`): "Alcohol experiment · day 6 of 14" in `caption` and, once it asks, its question and four of the same buttons. Under the buttons, in `caption`, a line when
 the day has tags from another version of the app, and a line when a tap could not be saved (VoiceOver also reads it out). Above the prompt, in
 `caption`, a notice while the file is damaged or from a newer version. Then each tag with enough nights: its name in `moduleTitle`, then one
 sentence for each measure in `DashFont.body`, one VoiceOver element, then the footer in `caption`/`Ink.secondary`. Before any tag has enough

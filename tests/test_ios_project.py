@@ -133,16 +133,12 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
     assert set(info) == {"NSBluetoothAlwaysUsageDescription", "UIBackgroundModes",
                          "BGTaskSchedulerPermittedIdentifiers", "UILaunchScreen",
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
-                         "NSFaceIDUsageDescription", "NSPhotoLibraryAddUsageDescription",
-                         "NSMicrophoneUsageDescription"}
+                         "NSFaceIDUsageDescription", "NSMicrophoneUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
     assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
         "only after you turn this on in Raavu's settings.")
-    # Save Image in the share sheet of the tree ring's picture: iOS stops an app that has no text for it. Adding only.
-    assert info["NSPhotoLibraryAddUsageDescription"] == (
-        "Raavu adds a picture to your photos only when you share your tree ring and choose Save Image.")
 
 
 def test_app_entitlements_hold_healthkit():
@@ -255,7 +251,7 @@ def test_widget_target_is_an_embedded_app_extension():
                                                                 ("7A000000000000000000002A", "RingWidget")]
     # The versions match the app's, or Xcode warns that they differ.
     for config in [*_configurations(text, "RingDiary").values(), *_configurations(text, "RingWidget").values()]:
-        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.7.0;" in config
+        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.7.1;" in config
     for config in _configurations(text, "RingWidget").values():
         assert "APPLICATION_EXTENSION_API_ONLY = YES;" in config and "SKIP_INSTALL = YES;" in config
         assert 'INFOPLIST_FILE = "Config/RingWidget-Info.plist";' in config
@@ -622,6 +618,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     main = tabs[tabs.index("struct MainTabs: View {"):tabs.index("final class ScrubClock")]
     assert (".onOpenURL { url in\n"
             "            guard WidgetShare.opensToday(url) else { return }\n"
+            "            showExperiments = false\n"
             "            tab = .today\n"
             "            if ring.phoneHasData { ring.preferredSource = .ring }\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
@@ -1095,6 +1092,7 @@ def test_worded_texts_are_shown_with_the_gap():
               "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
               "TodayView.swift": {"note", "activityLabel"},
+              "ExperimentsPage.swift": {"line?"},   # what runs, no numbers from the nights (ExperimentsLine)
               "SetupView.swift": {"self"},
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []
@@ -1163,7 +1161,7 @@ def test_trends_says_why_a_sync_did_not_finish():
 def test_a_damaged_check_in_file_is_said_on_its_card():
     # As Daily tags and Personal experiments do: the old answers are kept aside, and the card says so.
     today = " ".join(_code(APP / "TodayView.swift").split())
-    assert ("if contents.isDamaged { ChartCaption(MorningCheckInFile.damagedNotice) } "
+    assert ("if let notice = contents.notice { ChartCaption(notice) } "
             'ChartCaption("How did you feel this morning?")') in today
 
 
@@ -1712,14 +1710,17 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert "TempCopies.leftovers(in: names, prefixes: prefixes)" in code
     assert "allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]" in code
     assert "+ TempCopies.restorePrefixes\n" in code
-    assert "DoctorReportFiles.removeAll()" in _body(code, "static func removeAtLaunch()")
+    launch = _body(code, "static func removeAtLaunch()")
+    assert "DoctorReportFiles.removeAll()" in launch
+    # A list of experiments that a save was stopped with goes at launch too, before anything can save a new one.
+    assert "if let list = try? ExperimentStore.url() { ExperimentFile.removeStaged(beside: list) }" in launch
     page = _code(APP / "DoctorReportPage.swift")
     assert page.count("DoctorReportFiles.removeAll()") == 0
     model = _code(APP / "PhoneBackupModel.swift")
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
     backup = _function(model, "backUpNow")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
-            < backup.index("store.writeBackup(day: day)"))
+            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))"))
     mac = _code(APP / "MacBackupCopy.swift")
     assert 'static let folderPrefix = "mac-import-"' in mac
     assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")
@@ -1751,7 +1752,7 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
     made = folder[folder.index("static func url() throws"):]
     assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
     users = {"HealthExportRunner.swift", "SummaryModel.swift", "PhoneRingStore.swift",
-             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "TrendsScreen.swift"}
+             "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "ExperimentsCard.swift"}
     for path in APP.rglob("*.swift"):
         code = _code(path)
         if path.name in users:

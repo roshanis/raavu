@@ -59,14 +59,18 @@ public struct HistoryImportReport: Hashable, Sendable {
     public var tables: [String: ImportCounts]
     /// Optional tables the backup does not have (an older backup), in `HistoryImport.optionalTables` order.
     public var missingTables: [String]
+    /// The app's own files in a phone backup, by name (`BackupFiles`). They are only read here, also from a backup that
+    /// was imported before: the app brings them back.
+    public var files: [String: Data]
 
     public init(sourceName: String, sha256: String, alreadyImported: Bool, tables: [String: ImportCounts],
-                missingTables: [String]) {
+                missingTables: [String], files: [String: Data] = [:]) {
         self.sourceName = sourceName
         self.sha256 = sha256
         self.alreadyImported = alreadyImported
         self.tables = tables
         self.missingTables = missingTables
+        self.files = files
     }
 
     /// Rows written into the phone's database, all tables together.
@@ -281,6 +285,12 @@ extension RingDatabase {
         }
         let columns = try HistoryImport.checkSource(src)
         let missing = HistoryImport.optionalTables.map { $0.table }.filter { (columns[$0] ?? nil) == nil }
+        let files: [String: Data]
+        do {
+            files = kind == HistoryImport.phoneBackupKind ? try BackupFiles.read(src) : [:]
+        } catch let error as SQLiteError {
+            throw HistoryImport.sourceError(error)
+        }
 
         typealias Outcome = (counts: [String: ImportCounts], again: Bool)
         let result: Outcome = try withNoDeletes { () throws -> Outcome in
@@ -296,7 +306,7 @@ extension RingDatabase {
             }
         }
         return HistoryImportReport(sourceName: name, sha256: digest, alreadyImported: result.again,
-                                   tables: result.counts, missingTables: result.again ? [] : missing)
+                                   tables: result.counts, missingTables: result.again ? [] : missing, files: files)
     }
 
     /// The import ledger, oldest first (empty before the first import).

@@ -80,13 +80,14 @@ public final class RingHistory {
     /// replies are kept for good and come along with a backup and an import, so this holds for days read by an earlier
     /// version too. A day that got more steps since (a flight west over midnight), or has some of another ring, isn't whole.
     public func wholeStepDays(from first: RingDay, through last: RingDay) throws -> Set<RingDay> {
-        guard let end = last.midnight.adding(days: 1) else { return [] }
+        // A ring sends a day's steps for less than a month after it.
+        guard let end = last.midnight.adding(days: 1), let lastReply = last.adding(days: 32) else { return [] }
         var stored: [RingDay: [WallMinute: Double]] = [:]
         for slot in try database.series(kind: "steps", start: first.midnight, end: end) where slot.value != 0 {
             stored[slot.ts.ringDay, default: [:]][slot.ts] = slot.value
         }
         var out: Set<RingDay> = []
-        for batch in RingIngestor.batches(try database.rawActivityOfEarlierDays(since: first)) {
+        for batch in RingIngestor.batches(try database.rawActivityOfEarlierDays(since: first, before: lastReply)) {
             guard let packets = batch.packets else { continue }
             let reply = ActivityReply(packets)
             guard reply.whole, let day = reply.day, !out.contains(day), String(batch.syncedAt.prefix(10)) > day.iso,
@@ -170,9 +171,9 @@ public final class RingHistory {
     }
 
     /// A checked copy of the whole history in the new file `path`, made through SQLite's own backup
-    /// (`RingDatabase.writeBackup`). It only reads: no row changes.
-    public func writeBackup(toPath path: String) throws -> PhoneBackupCopy {
-        try database.writeBackup(toPath: path)
+    /// (`RingDatabase.writeBackup`), with the app's own `files` beside it. It only reads: no row changes.
+    public func writeBackup(toPath path: String, files: [String: Data] = [:]) throws -> PhoneBackupCopy {
+        try database.writeBackup(toPath: path, files: files)
     }
 
     /// Rebuilds all derived rows from the stored replies (`ingest.reparse`). Like the live path, V2

@@ -78,6 +78,7 @@ The columns `date` to `steps` that are also in the plain data export above have 
 | `sleep_score`, `readiness_score`, `activity_score` | Raavu's scores (`docs/SCORES.md`), worked out again by the version that makes the file |
 | `tags` | The Daily tags tapped for the day, with `; ` between them ("Late meal; Alcohol"); "Nothing to tag" when that was tapped; a tag this Raavu doesn't know by its stored name |
 | `felt` | The answer to the Morning check-in |
+| `tag_amounts` | Since 0.7.1: how much or how late, for a tag that a personal experiment asked about, with `; ` between them ("Alcohol: 3 or more; Late meal: No") |
 
 ## What is not in it
 

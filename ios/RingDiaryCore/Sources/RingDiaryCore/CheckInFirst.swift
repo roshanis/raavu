@@ -10,6 +10,8 @@ public enum CheckInFirst {
     public static let enabledKey = "display.checkin-first"
     /// The day (YYYY-MM-DD) whose check-in was skipped; any other day asks again.
     public static let skippedDayKey = "display.checkin-skipped-day"
+    /// The last day (YYYY-MM-DD) that a page which can show its scores was open; nothing before 0.7.1 (`order`).
+    public static let openDayKey = "checkin.scores-open-day"
 
     /// What is known about today's answer.
     public enum Answer: Equatable, Sendable {
@@ -45,6 +47,41 @@ public enum CheckInFirst {
     /// ("Change", then the chosen face again). The numbers were already seen, so they stay shown.
     public static func clearedAfterAnswer(was: Answer, now: Answer) -> Bool {
         was == .answered && now == .notYet
+    }
+
+    /// Whether an answer for `day` comes before or after Raavu showed that morning's score. Nil when that can't be told.
+    /// - Parameters:
+    ///   - covered: the numbers are covered while the person answers.
+    ///   - scoreShown: the page that asks also shows the day's Readiness.
+    ///   - openDay: what `openDayKey` holds, "" when nothing was noted yet.
+    ///   - widget: a Raavu widget on this iPhone may show the score, or iOS didn't say.
+    public static func order(day: String, covered: Bool, scoreShown: Bool, openDay: String, widget: Bool) -> CheckInOrder? {
+        guard covered else { return scoreShown ? .after : nil }
+        // Later than `day` when the clock went back, as after a flight west.
+        return openDay.isEmpty || openDay >= day || widget ? nil : .before
+    }
+
+    /// The day whose scores Today has open: nil while they are covered or nothing is read yet. Another day's page and Ask
+    /// Raavu count as today's, since both can show them.
+    /// - Parameters:
+    ///   - today: the newest day of the day list, nil until it is read. `summary`: the short page is there before it.
+    ///   - waits: whether today's page is covered.
+    public static func openDay(source: TodaySource, clockDay: String?, today: String?, selected: String?, asking: Bool,
+                               summary: Bool, waits: (String) -> Bool) -> String? {
+        switch source {
+        case .none: return nil
+        case .mac: return clockDay
+        case .ring:
+            guard let day = today ?? (summary ? clockDay : nil) else { return nil }
+            return (selected ?? day) == day && !asking && waits(day) ? nil : day
+        }
+    }
+
+    /// What `openDayKey` holds once a page with scores was open on `day`: the later of the two, as after a flight west a
+    /// day can come again (at most two). Not one further ahead, which a wrongly set clock left there.
+    public static func noted(_ day: String, was: String) -> String {
+        guard let now = IsoDay.days(day), let then = IsoDay.days(was), now...now + 2 ~= then else { return day }
+        return was
     }
 
     public static let prompt = "How do you feel this morning?"

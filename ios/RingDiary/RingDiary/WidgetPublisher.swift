@@ -79,3 +79,15 @@ enum WidgetPublisher {
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 }
+
+/// The widget on the Home Screen, the Lock Screen or in Today View.
+enum PlacedWidget {
+    /// Whether a Raavu widget is on this iPhone. Also true when iOS doesn't say.
+    static func exists() async -> Bool {
+        await withCheckedContinuation { done in
+            WidgetCenter.shared.getCurrentConfigurations { found in
+                done.resume(returning: (try? found.get())?.isEmpty != true)
+            }
+        }
+    }
+}

@@ -17,6 +17,49 @@ The first part of 0.7.5, the fitness release.
 - **"Before you go to bed" with "Same order all day" on.** That order has no Tonight card, so nothing opened the page. The Last night card opens it there, under "Tonight's bedtime".
 - **`tools/unpair_ring.py` and a new R09.** The tool didn't know the name "COLMI Ring 2" and said that the Mac held no ring. As every new R09 has that name, it never tells the pinned ring from another one: only the Mac's own number for the ring does. Without that number it refuses to choose between two rings whose names end the same ([#213](https://github.com/roshanis/raavu/issues/213)).
 
+## 0.7.1 - 2026-12-26
+
+The twelfth tagged release: Experiments and habits, with a line of its own near the top of Today. An experiment is a question now. It shows a first look at your last 28 days before you start, asks how much or how late, answers in up to three steps and says where a change begins. Steps and bedtime can be tested with nothing to tag, and "Try a habit" puts what you do every day next to the days before. An experiment counts on until you finish it, and its answer no longer fades after 30 days. Your backups hold your tags, morning check-ins and experiments too. The tree ring picture is gone. No new request is sent to the ring, and nothing about its sync changed.
+
+- App version 0.7.1 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
+
+### Added
+
+- **Experiments and habits on Today.** One line near the top of Today says what runs ("Late meal · day 6 of 28") and opens a page of its own, with the running ones, the list to start from and the past ones. It took the place of the Personal experiments card at the bottom of Trends, which keeps the same line.
+- **Experiments with more than yes or no.** An answer now goes in up to three steps and says where the change begins, such as "After your usual days, your nights are about as long as after lighter ones. After your bigger days, they run 30 min longer." With too few nights in one of the steps it puts two of them together ([#246](https://github.com/roshanis/raavu/issues/246)).
+- **Steps and bedtime as experiments.** The ring reads both, so there is nothing to tag: Raavu sorts your last 28 days into lighter, usual and bigger days, or earlier, usual and later bedtimes, and answers at once.
+- **More to judge a night on.** How you felt in the morning check-in, time asleep, bedtime and HRV join time in bed and resting heart rate. The card says one thing, about the first reading with enough nights in an order that is fixed for each habit; everything else is under "Show the numbers", with a dot for every night (a count for how you felt).
+- **Every daily tag can be tested**, not only six of them, and there are four new tags: Morning sunlight, Evening walk, Reading before bed and Evening meditation. Days from before this update don't count as days without a new one.
+- **Experiments are questions**, such as "Does eating late make a difference for me?" or "How late can I have coffee?". Tapping one shows a first look at your last 28 days before you start, and suggests 14 or 28 days from how often you tagged it.
+- **One odd night can't decide an answer.** A difference is named only when it holds with any single night left out, also between weekday nights and between weekend nights.
+- **How much, and how late.** While an experiment on a tag runs, Daily tags on Today shows which day of it this is and asks one question: how many drinks, when you ate, how long the screen was on. "No" is an answer too. It asks from 18:00 on, or as soon as you tap the tag, only on the card and never with a notification. A tap on the tag alone still means yes. With amounts on most nights, the answer goes in steps, such as "1 drink" and "2 or more". The file with all your days has them in a new last column, `tag_amounts`.
+- **Try a habit** ([#248](https://github.com/roshanis/raavu/issues/248)). For what you do every day, such as magnesium or a month without alcohol, there are no days without it to compare. "Try a habit" puts its 14 or 28 days next to as many days before them, says how many days you kept it, and says that these are different weeks, with the nights of travel or an early warning in each.
+- **Mixed days are counted.** When most nights with the habit also had another tag or a late bedtime, the card says so with the numbers, such as "Late meal was also tagged on 5 of the 7 nights after alcohol, so the two can't be told apart." It also counts nights tagged Travel and nights with an early warning.
+- **Nothing expires.** The 14 or 28 days are a plan: an experiment counts on after them until you finish it, and its answer is worked out again from all of its nights. "Keep going" takes a finished one up again within a week. Older ones fold away under "Past experiments" and keep their answers.
+- **Your backups hold your tags, morning check-ins and experiments too**, inside the same locked file. Restoring one adds what this phone doesn't have and changes nothing that is there. Copies from before 0.7.1 don't have them, so tap Back up now once after the update.
+- **A check-in remembers whether you had seen your score** (first part of [#150](https://github.com/roshanis/raavu/issues/150)). It is "before" only when the numbers were covered and nothing of Raavu's on the iPhone can have shown them that day, a widget included. Earlier answers are "not known". It is kept with your check-ins and in your backups, for later; nothing on screen or in a score uses it.
+
+### Changed
+
+- Experiments run 28 days unless you pick 14, because three steps need more nights than two.
+- A difference must also stand out from how much the nights with the habit vary, not only the nights without it, so some differences 0.7.0 named are "no clear change" now. Averages are compared before rounding.
+- A new [design principle](docs/ARCHITECTURE.md#core-design-principles): Raavu asks before it looks for patterns in your tags and nights by itself, and before it repeats an experiment. It does neither today, so nothing in the app changes.
+- "Gathering nights", "Moderate" and "Clear sample" are now "Collecting nights", "Early answer" and "Enough nights".
+
+### Removed
+
+- **Your tree ring.** The picture at the bottom of Trends, its share buttons and all its code are gone. Your nights, scores and Travel tags are untouched: the picture was drawn from them and never saved. Raavu no longer has a text for adding pictures to your photos, because nothing in it does that now.
+
+### Fixed
+
+- **"Check in before the score" covers everything.** The covered page still drew the rings at the largest text sizes, the bars and charts of cards that were open, and a small mark for a low score. It now shows an empty card that is the same every day.
+- **An experiment keeps its answer.** It was worked out from the last 30 days only, so a finished one faded back to "Gathering nights". It now reads its own days from the ring's history, old experiments get their answers back, also when the last weeks have no readings.
+- An experiment was "Finished" on the morning of its last day, before that day and its night. It now waits for the last night.
+- Starting the same experiment again counted that day in both runs.
+- One damaged entry in the list of experiments was dropped for good at the next change. The file is now kept in a copy first, and a new list takes the old one's place only after it was read back.
+- One damaged day in the file of your tags or check-ins was dropped for good at the next tap. That file is now kept in a copy first too, and the card says that something is missing.
+- "Use Nothing to tag when it did not happen" was wrong advice, because that tap clears the day's other tags. Any other tag counts as a day without the habit, and the card now says so.
+
 ## 0.7.0 - 2026-12-25
 
 The eleventh tagged release: fixes, less code, guides that match the code, and new parts for sleep, Ask Raavu and your own data. New: your nights as a tree ring, corrected sleep times, "Before you go to bed", App lock, a dream diary, four more questions in Ask Raavu, and one file with all your days. Raavu now checks whether a difference in tags or Readiness still holds between days that are alike, so some lines that claimed a difference no longer do. With a passcode set on the iPhone, Raavu now checks that it's you before sharing or restoring ring data, also with App lock off. The code for AI-worded notes, the ring gesture test page and the Ring tab's battery chart are gone. No new request is sent to the ring. What changed around the ring's sync was tested in simulated syncs only.

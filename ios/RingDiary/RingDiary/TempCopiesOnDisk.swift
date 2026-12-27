@@ -9,11 +9,13 @@ enum TempCopiesOnDisk {
     static let allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]
         + TempCopies.restorePrefixes
 
-    /// Once per launch: every leftover copy, and the report for your doctor's share files (each share removes
-    /// its own; this catches those of an app stopped while sharing).
+    /// Once per launch: every leftover copy, the report for your doctor's share files (each share removes
+    /// its own; this catches those of an app stopped while sharing), and a list of experiments that never took the old
+    /// one's place because the app was stopped while saving it.
     static func removeAtLaunch() {
         removeLeftovers(prefixes: allPrefixes)
         DoctorReportFiles.removeAll()
+        if let list = try? ExperimentStore.url() { ExperimentFile.removeStaged(beside: list) }
     }
 
     /// A name in the temporary folder that holds the person's data: a leftover copy, or the doctor report's

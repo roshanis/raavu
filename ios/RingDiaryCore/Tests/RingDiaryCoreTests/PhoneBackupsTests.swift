@@ -22,7 +22,9 @@ final class PhoneBackupsTests: XCTestCase {
         let old = Data(#"{"written":[{"folder":"f","day":"2026-11-19","bytes":42}]}"#.utf8)
         var state = PhoneBackupState.decode(old)
         XCTAssertNil(try XCTUnwrap(state.written.first).fileSHA256)
+        XCTAssertNil(state.written[0].damage)
         state.written[0].fileSHA256 = "sealed"
+        state.written[0].damage = "5f"
         XCTAssertEqual(PhoneBackupState.decode(state.encoded()), state)
     }
 
@@ -206,18 +208,21 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.sectionHeader, "Your backups")
         XCTAssertEqual(PhoneBackupWording.chooseFolder, "Choose a folder for backups")
         XCTAssertEqual(PhoneBackupWording.footerOff,
-                       "Raavu can keep a copy of this phone's ring history in a folder you choose. Make a new folder in "
+                       "Raavu can keep a copy of this phone's ring history, with your tags, morning check-ins and "
+                       + "experiments, in a folder you choose. Make a new folder in "
                        + "iCloud Drive for it, so the copies are safe if this phone is lost. Each copy is locked first, so "
                        + "only your Apple devices can open it. Nothing is copied until you choose a folder.")
         XCTAssertEqual(PhoneBackupWording.alertTitle, "Keep backups in a folder?")
-        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000),
-                       "Raavu will save a copy of this phone's ring history in the folder you choose: once when you "
-                       + "choose it, and again each time you tap Back up now. Each copy is about 5 MB. Each copy is locked on "
-                       + "this phone before it is saved, with a key kept in your iCloud Keychain, which Apple can't read. A "
-                       + "new iPhone signed in to the same Apple account can open the copies. If iCloud Keychain is off, the "
-                       + "key stays on this phone only, and the copies can't be opened without it. In iCloud Drive, iCloud "
-                       + "uploads the copies to your Apple account, and may use mobile data for it. Make a new folder that "
-                       + "only you use: anyone you share the folder with can see the copies.")
+        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000), """
+            Raavu will save a copy of this phone's ring history, with your tags, morning check-ins and \
+            experiments, in the folder you choose: once when you choose it, and again each time you tap Back up \
+            now. Each copy is about 5 MB. Each copy is locked on this phone before it is saved, with a key kept \
+            in your iCloud Keychain, which Apple can't read. A new iPhone signed in to the same Apple account \
+            can open the copies. If iCloud Keychain is off, the key stays on this phone only, and the copies \
+            can't be opened without it. In iCloud Drive, iCloud uploads the copies to your Apple account, and \
+            may use mobile data for it. Make a new folder that only you use: anyone you share the folder with \
+            can see the copies.
+            """)
         XCTAssertEqual(PhoneBackupWording.alertChoose, "Choose a folder")
         XCTAssertEqual(PhoneBackupWording.alertCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.folderLabel, "Folder")
@@ -232,7 +237,8 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.stopConfirm, "Stop backups")
         XCTAssertEqual(PhoneBackupWording.stopCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.footerOn,
-                       "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, "
+                       "Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and "
+                       + "experiments, in this folder each time you tap Back up now, "
                        + "one file per day. Another backup on the same day takes the place of that day's copy, and only if "
                        + "this phone made it. Raavu never deletes anything in this folder. The copies are locked: only "
                        + "Raavu, with the key in your iCloud Keychain, can open them.")
@@ -264,6 +270,9 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.problem(.busy), "A ring sync is running. Try again when it's done.")
         XCTAssertEqual(PhoneBackupWording.problem(.noKey),
                        "Raavu couldn't read the key that locks your backups, so nothing was saved. Unlock this "
+                       + "iPhone and tap Back up now again.")
+        XCTAssertEqual(PhoneBackupWording.problem(.noEntries),
+                       "Raavu couldn't read your tags, check-ins or experiments, so nothing was saved. Restart this "
                        + "iPhone and tap Back up now again.")
         XCTAssertEqual(PhoneBackupWording.aboutInternet,
                        "It never sends anything over the internet itself. If you keep backups in iCloud Drive, iCloud "

@@ -83,6 +83,17 @@ final class WholeStepDaysTests: XCTestCase {
         XCTAssertEqual(try history.wholeStepDays(from: today, through: today), [], "only the days asked for")
     }
 
+    /// An old month reads its own replies, not all that came since.
+    func testOldDaysAreReadWithoutTheRepliesOfLaterMonths() throws {
+        let history = try RingHistory.inMemory()
+        let old = today.adding(days: -100)!
+        try record(reply(old), ago: 1, at: (1 - 100) * 1_440 + 450, in: history)
+        try record(reply(yesterday), ago: 1, in: history)
+        XCTAssertEqual(try history.wholeStepDays(from: old, through: old), [old])
+        XCTAssertEqual(try history.database.rawActivityOfEarlierDays(since: old, before: old.adding(days: 32)!).count, 4)
+        XCTAssertEqual(try history.database.rawActivityOfEarlierDays(since: old, before: today.adding(days: 1)!).count, 8)
+    }
+
     /// The ring's clock went back over midnight (a flight west), and the day that was over got more steps.
     func testADayThatOpensAgainWaitsForItsNewEnd() throws {
         let history = try RingHistory.inMemory()

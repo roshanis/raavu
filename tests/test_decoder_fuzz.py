@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("hypothesis")
 
-from hypothesis import given, settings  # noqa: E402
+from hypothesis import example, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
 
 import parsers as p  # noqa: E402
@@ -58,12 +58,13 @@ def gen(seq):
 
 @FAST
 @given(st.lists(cmd_pkt(0x43), max_size=30))
+@example([b"\x00\xf0", b"\x43\x00\x01\x01" + bytes(9)])  # 0xF0 in a reply to another command is no header
 def test_steps_fuzz(pkts):
     rows = p.parse_steps(gen(pkts))
     check_rows(rows)
     for r in rows:
         assert len(r) == 4 and type(r[1]) is int and type(r[3]) is int
-        has_header = any(len(pk) > 1 and pk[1] == 0xF0 for pk in pkts)
+        has_header = any(len(pk) > 1 and pk[0] == 0x43 and pk[1] == 0xF0 for pk in pkts)
         assert (type(r[2]) is int) if has_header else (r[2] is None)
         assert r[0].minute % 15 == 0
     assert len({r[0] for r in rows}) == len(rows)

@@ -36,7 +36,7 @@ def test_a_closed_page_or_privacy_mode_shows_and_keeps_nothing():
 
 def test_the_guide_names_every_column():
     names = re.findall(r'Column\(name: "(\w+)"', EXPORT)
-    assert len(names) == 22
+    assert len(names) == 23
     guide = (ROOT / "docs" / "EXPORT.md").read_text(encoding="utf-8")
     for name in names:
         assert f"`{name}`" in guide, name

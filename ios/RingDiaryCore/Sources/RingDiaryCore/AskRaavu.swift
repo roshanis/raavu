@@ -200,7 +200,8 @@ public enum AskRaavu {
         let angles = minutes.map { Double($0) / 1440 * 2 * Double.pi }
         let s = angles.map(sin).reduce(0, +) / Double(angles.count)
         let c = angles.map(cos).reduce(0, +) / Double(angles.count)
-        guard (s * s + c * c).squareRoot() >= 0.3 else { return nil }
+        // Times right at the limit have an average, whichever way the last digit of the sum falls.
+        guard (s * s + c * c).squareRoot() >= 0.3 - DayTypeCheck.hair else { return nil }
         let m = Int((atan2(s, c) / (2 * Double.pi) * 1440).rounded())
         return ((m % 1440) + 1440) % 1440
     }
@@ -326,7 +327,8 @@ public enum AskRaavu {
             lines.append(TagComparison.footer)
             return AskFacts(title: title, lines: lines)
         }
-        let progress = TagComparison.progress(log: tags, nights: tagNights, today: today, lastNightIn: lastNightIn)
+        let progress = TagComparison.progress(log: tags.offering(tag), nights: tagNights, today: today, lastNightIn: lastNightIn)
+        let tappedDays = TagComparison.progress(log: tags, nights: tagNights, today: today, lastNightIn: lastNightIn).days
         let have = progress.tags.first(where: { $0.0 == tag })?.1 ?? 0
         let other = progress.days - have
         var lines: [String] = []
@@ -343,7 +345,8 @@ public enum AskRaavu {
                      : "You have tagged \(tag.label) on \(have) \(have == 1 ? "day" : "days") with a night after "
                         + "it in the last \(windowDays) days.")
         lines.append("A comparison starts once \(tag.label) has \(TagComparison.minTagged) such days and there are "
-                     + "\(TagComparison.minOther) other days with a tap; there \(other == 1 ? "is" : "are") \(other) now.")
+                     + "\(TagComparison.minOther) other days with a tap; there \(other == 1 ? "is" : "are") \(other) now."
+                     + (tappedDays == progress.days ? "" : " " + TagComparison.laterNote(tag)))
         lines.append("Tap Daily tags on Today each evening, including Nothing to tag, and this answer fills in.")
         return AskFacts(title: title, lines: lines)
     }
@@ -479,7 +482,8 @@ public enum AskRaavu {
 
     /// Instructions for sorting a typed question. No example facts (the morning note's first trial showed the
     /// model copies them), and no health topic is named. Each line ends with its label: when the label came first, the
-    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings.
+    /// model often copied the whole line, and the wrong one (#183). Tried on a Mac against four other wordings, before
+    /// 0.7.1 added four tags; those are not in it, so they have only the fixed questions.
     public static let sortInstructions = "You sort one question about a person's own sleep tracker into exactly one "
         + "label. Reply with the label and nothing else. If the question is not clearly about one of these, reply "
         + "none.\n\n"

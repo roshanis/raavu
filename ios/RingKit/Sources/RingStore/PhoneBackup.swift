@@ -13,6 +13,8 @@
 //   a deterministic RFC 1952 gzip file at `path` and verified by streaming inflate + SHA-256 check.
 // - The copy must pass the same check a restore runs (`HistoryImport.checkSource`: PRAGMA
 //   integrity_check, then the ring tables and columns), so a copy that is kept can be brought back.
+// - The app's small files (`BackupFiles`) are added to the finished copy, never to this database, and read
+//   back before the copy is kept.
 // - On any failure after the destination file exists, that file is removed (this code made it).
 import Foundation
 
@@ -51,8 +53,8 @@ public enum PhoneBackupError: Error, Hashable, Sendable {
 extension RingDatabase {
     /// Writes a checked copy of this database to the new file `path` (see the rules above).
     /// When `path` ends with ".gz", writes a verified gzip-compressed copy; otherwise writes an
-    /// uncompressed SQLite file.
-    public func writeBackup(toPath path: String) throws -> PhoneBackupCopy {
+    /// uncompressed SQLite file. `files` go with it, by name.
+    public func writeBackup(toPath path: String, files: [String: Data] = [:]) throws -> PhoneBackupCopy {
         guard !deletesBlocked else { throw PhoneBackupError.storeBusy }
         guard !connection.inTransaction else { throw PhoneBackupError.insideTransaction }
         let fm = FileManager.default
@@ -70,6 +72,7 @@ extension RingDatabase {
 
         do {
             try connection.backup(intoNewFileAt: sqlitePath)
+            try BackupFiles.add(files, toCopyAt: sqlitePath)
         } catch {
             // The file did not exist before this call, so whatever is there now was made by it.
             Self.removeMadeFile(sqlitePath)
@@ -79,6 +82,7 @@ extension RingDatabase {
             do {
                 let copy = try SQLiteConnection.openReadOnly(path: sqlitePath)
                 _ = try HistoryImport.checkSource(copy)
+                guard try BackupFiles.read(copy) == files else { throw PhoneBackupError.copyDamaged("the app's files") }
             }
             let rawSize = (try fm.attributesOfItem(atPath: sqlitePath)[.size] as? NSNumber)?.int64Value ?? -1
             guard rawSize > 0 else { throw PhoneBackupError.copyFailed("the copy is empty") }

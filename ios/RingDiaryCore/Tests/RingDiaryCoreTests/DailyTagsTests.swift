@@ -13,17 +13,17 @@ final class DailyTagsTests: XCTestCase {
         log.toggle(.lateMeal, on: "2026-11-20")
         log.toggle(.workout, on: "2026-11-20")
         XCTAssertEqual(log.tags(on: "2026-11-20"), [.lateMeal, .workout])
-        XCTAssertEqual(log.days["2026-11-20"], ["late_meal", "workout"])   // in the order tapped
+        XCTAssertEqual(log.taps["2026-11-20"], ["late_meal", "workout"])   // in the order tapped
         XCTAssertTrue(log.hasEntry("2026-11-20"))
         XCTAssertFalse(log.hasEntry("2026-11-19"))
         // "Nothing to tag" ends the day's tags from the card's list; a tag tapped after it ends it.
         log.toggleNothing(on: "2026-11-20")
-        XCTAssertEqual(log.days["2026-11-20"], ["nothing"])
+        XCTAssertEqual(log.taps["2026-11-20"], ["nothing"])
         XCTAssertTrue(log.isNothing(on: "2026-11-20"))
         XCTAssertTrue(log.tags(on: "2026-11-20").isEmpty)
         XCTAssertTrue(log.hasEntry("2026-11-20"))
         log.toggle(.travel, on: "2026-11-20")
-        XCTAssertEqual(log.days["2026-11-20"], ["travel"])
+        XCTAssertEqual(log.taps["2026-11-20"], ["travel"])
         // Tapping everything off leaves no entry for the day.
         log.toggle(.travel, on: "2026-11-20")
         XCTAssertNil(log.days["2026-11-20"])
@@ -41,18 +41,18 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertTrue(log.tags(on: "2026-11-19").isEmpty)
         XCTAssertEqual(log.unknownIDs(on: "2026-11-19"), ["sauna"])
         log.toggle(.alcohol, on: "2026-11-19")
-        XCTAssertEqual(log.days["2026-11-19"], ["sauna", "alcohol"])
+        XCTAssertEqual(log.taps["2026-11-19"], ["sauna", "alcohol"])
         XCTAssertEqual(log.unknownIDs(on: "2026-11-19"), ["sauna"])
         // "Nothing to tag" on and off: the known tag goes, the unknown id stays.
         log.toggleNothing(on: "2026-11-19")
-        XCTAssertEqual(log.days["2026-11-19"], ["sauna", "nothing"])
+        XCTAssertEqual(log.taps["2026-11-19"], ["sauna", "nothing"])
         XCTAssertTrue(log.isNothing(on: "2026-11-19"))
         XCTAssertTrue(log.tags(on: "2026-11-19").isEmpty)
         log.toggleNothing(on: "2026-11-19")
-        XCTAssertEqual(log.days["2026-11-19"], ["sauna"])
+        XCTAssertEqual(log.taps["2026-11-19"], ["sauna"])
         log.toggle(.alcohol, on: "2026-11-19")
         log.toggle(.alcohol, on: "2026-11-19")
-        XCTAssertEqual(log.days["2026-11-19"], ["sauna"])
+        XCTAssertEqual(log.taps["2026-11-19"], ["sauna"])
         XCTAssertEqual(DayTagLog().unknownIDs(on: "2026-11-19"), [])
     }
 
@@ -141,15 +141,47 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy(2)), newer)
         XCTAssertEqual(DayTagFile.read(url), .log(log))
 
-        // Bytes a copy already holds are not copied again.
-        try broken.write(to: url)
-        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
+        // A file that was written since is not damaged any more: bytes a copy already holds are not copied again.
         try DayTagFile.save(log, to: url, was: fromNewer)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy(3).path))
+        // Damaged once more has a copy of its own, also with the same bytes. A save that fails leaves none behind.
+        try broken.write(to: url)
+        XCTAssertThrowsError(try DayTagFile.keeping(broken, of: url) {
+            XCTAssertEqual(try Data(contentsOf: copy(3)), broken)
+            throw ReadFailed()
+        })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy(3).path))
+        try DayTagFile.save(log, to: url, was: DayTagFile.read(url))
+        XCTAssertEqual(try Data(contentsOf: copy(3)), broken)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy(4).path))
         XCTAssertEqual(DayTagFile.read(url), .log(log))
+        // When the damaged file is gone after a save that failed, its copy is all there is, and stays.
+        try broken.write(to: url)
+        XCTAssertThrowsError(try DayTagFile.keeping(broken, of: url) {
+            try newer.write(to: url)
+            throw ReadFailed()
+        })
+        XCTAssertEqual(try Data(contentsOf: copy(4)), broken)
+        // When the file can't be read again just before it is replaced, its bytes get a copy once more too.
+        try FileManager.default.removeItem(at: url)
+        try DayTagFile.keeping(broken, of: url) {}
+        XCTAssertEqual(try Data(contentsOf: copy(5)), broken)
     }
 
-    /// With every copy name taken by other bytes, nothing is written: the damaged file stays as it was.
+    /// A day that lost one of its ids is said, and so is one that lost its only one.
+    func testADayThatCantBeReadWholeIsSaid() throws {
+        let days = #"{"days":{"2026-11-18":["alcohol",2],"2026-11-19":[""],"2026-11-20":["travel","travel"]},"kind":"ring-diary-tags","schema":1}"#
+        let read = try XCTUnwrap(DayTagFile.parse(Data(days.utf8)))
+        XCTAssertEqual(read.log, DayTagLog(days: ["2026-11-18": ["alcohol"], "2026-11-20": ["travel"]]))
+        XCTAssertEqual(read.skipped, 2)
+        // All your days in one file isn't made from it (`isDamaged`).
+        XCTAssertEqual(DayTagFile.Contents.partly(read.log, Data(days.utf8)).notice, TagComparison.someDamagedNotice)
+        XCTAssertTrue(DayTagFile.Contents.partly(read.log, Data(days.utf8)).isDamaged)
+        XCTAssertNil(DayTagFile.Contents.log(read.log).notice)
+        XCTAssertFalse(DayTagFile.Contents.log(read.log).isDamaged)
+    }
+
+    /// With every copy name taken, nothing is written: the damaged file stays as it was, also when one copy holds its bytes.
     func testNoRoomForADamagedCopy() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -157,14 +189,15 @@ final class DailyTagsTests: XCTestCase {
         for number in 1...DayTagFile.maxDamagedCopies {
             try Data("copy \(number)".utf8).write(to: DayTagFile.damagedCopyURL(for: url, number: number))
         }
-        let broken = Data("not json".utf8)
-        try broken.write(to: url)
         var log = DayTagLog()
         log.toggle(.travel, on: "2026-11-20")
-        XCTAssertThrowsError(try DayTagFile.save(log, to: url, was: DayTagFile.read(url))) { error in
-            XCTAssertEqual(error as? DayTagFile.SaveError, .noRoomForCopy)
+        for broken in ["not json", "copy 7"].map({ Data($0.utf8) }) {
+            try broken.write(to: url)
+            XCTAssertThrowsError(try DayTagFile.save(log, to: url, was: DayTagFile.read(url))) { error in
+                XCTAssertEqual(error as? DayTagFile.SaveError, .noRoomForCopy)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), broken)
         }
-        XCTAssertEqual(try Data(contentsOf: url), broken)
         XCTAssertEqual(try Data(contentsOf: DayTagFile.damagedCopyURL(for: url)), Data("copy 1".utf8))
     }
 
@@ -374,6 +407,117 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(progress.tags.map(\.1), [6])
     }
 
+    /// 0.7.0 had no Evening walk, so a day it saved can't be one without it. Alcohol was there all along.
+    func testANewTagIsComparedFromTheUpdateOn() throws {
+        func days(_ id: String, _ count: Int, _ minutes: Int, by070: Bool = false) -> [(ids: [String], inBed: Int?, rhr: Double?)] {
+            Array(repeating: (ids: by070 ? [id] : [id, DayTagLog.newTagsShown], inBed: minutes, rhr: 55), count: count)
+        }
+        for tag in Array(ExperimentFile.newTags) + [.alcohol] {
+            let compared = tag == .alcohol
+            let d = diary(days(DayTagLog.nothing, 21, 420, by070: true) + days(tag.rawValue, 7, 480))
+            XCTAssertEqual(rows(d).map(\.tag), compared ? [tag] : [])
+            let progress = TagComparison.progress(log: d.0, nights: d.1, today: d.2, lastNightIn: true)
+            XCTAssertEqual(progress.later, compared ? [] : [tag])
+            XCTAssertEqual(TagComparison.progressLine(days: 28, tags: progress.tags, later: progress.later).hasSuffix(
+                "now: \(tag.label) 7. For \(tag.label), days before you could tag it don't count."), !compared)
+            // The tag put on one past day says nothing about the days after it.
+            var edited = d
+            edited.0.toggle(tag, on: "2026-10-03")
+            XCTAssertEqual(rows(edited).map(\.tag), compared ? [tag] : [], "a past day")
+            // Ask Raavu counts the same days.
+            let nights = d.1.map { AskNight(day: $0.day, asleepMinutes: nil, inBedMinutes: $0.inBedMinutes, bedtimeMinute: nil,
+                                            wakeMinute: nil, restingHR: $0.restingHR) }
+            let asked = AskRaavu.facts(for: .tag(tag), nights: nights, tags: edited.0, today: d.2, lastNightIn: true).plain
+            XCTAssertEqual(asked.contains("8 days with a night after it") && asked.contains("there are 0 now. For \(tag.label), days before"),
+                           !compared, asked)
+            // Not any more once those days are out of the 30 it looks at.
+            let later = AskRaavu.facts(for: .tag(tag), nights: nights, tags: edited.0, today: "2026-11-21", lastNightIn: true).plain
+            XCTAssertTrue(later.contains("other days with a tap") && !later.contains("days before you could"), later)
+        }
+        // The days since the update are compared: 14 without, and not the 8 before it.
+        let d = diary(days(DayTagLog.nothing, 8, 300, by070: true) + days("evening_walk", 1, 480) + days(DayTagLog.nothing, 14, 420) + days("evening_walk", 6, 480))
+        let row = try XCTUnwrap(rows(d).first?.comparisons.first)
+        XCTAssertEqual([row.taggedNights, row.otherNights, row.tagged, row.other], [7, 14, 480, 420])
+    }
+
+    /// An answer in one experiment's row on a day that 0.7.0 saved says nothing about the new tags it doesn't name.
+    func testAnAnswerAboutOneTagSaysNothingAboutTheOthers() {
+        for tag in ExperimentFile.newTags {
+            for old in [["workout"], ["nothing"]] {
+                typealias Day = (ids: [String], inBed: Int?, rhr: Double?)
+                let first: Day = (ids: old, inBed: 420, rhr: 55)
+                let without: Day = (ids: [DayTagLog.nothing, DayTagLog.newTagsShown], inBed: 420, rhr: 55)
+                let with: Day = (ids: [tag.rawValue, DayTagLog.newTagsShown], inBed: 480, rhr: 55)
+                var d = diary([first] + Array(repeating: without, count: 13) + Array(repeating: with, count: 7))
+                let saved = d.0, day = saved.days.keys.min()!
+                func others() -> [Int] { [rows(d).count, TagComparison.progress(log: d.0.offering(tag), nights: d.1, today: d.2, lastNightIn: true).days] }
+                XCTAssertEqual(others(), [0, 20])
+                for (answer, ids) in [(TagAnswer.no, ["alcohol:no"]), (.yes(1), ["alcohol", "alcohol:2"])] where old == ["workout"] {
+                    d.0.pick(answer, for: .alcohol, on: day)
+                    XCTAssertEqual(d.0.days[day], old + ids)
+                    XCTAssertEqual(others(), [0, 20])
+                    XCTAssertNil(d.0.answer(for: tag, on: day))
+                }
+                d.0.pick(.no, for: .alcohol, on: day)
+                d.0.pick(.no, for: .alcohol, on: day)
+                XCTAssertEqual(d.0, saved, "taken back")
+                // "No" for one of the new ones is about that one, through a save, and stays when another tag is tapped on and off.
+                for other in ExperimentFile.newTags where other != tag {
+                    var log = saved
+                    log.pick(.no, for: other, on: day)
+                    XCTAssertEqual(log.days[day], old + [other.rawValue + ":no"])
+                    log = DayTagFile.decode(DayTagFile.encode(log)) ?? DayTagLog()
+                    XCTAssertEqual(ExperimentFile.newTags.filter { log.counts(for: $0, on: day) }, [other])
+                    XCTAssertEqual(log.amounts(on: day), ["\(other.label): No"])
+                    var tapped = log
+                    tapped.toggle(tag, on: day)
+                    tapped.toggle(tag, on: day)
+                    XCTAssertEqual(tapped.answer(for: other, on: day), .no)
+                    XCTAssertNil(tapped.answer(for: tag, on: day))
+                    if old == ["nothing"] {
+                        tapped = log
+                        tapped.toggleNothing(on: day)
+                        XCTAssertEqual(tapped.answer(for: other, on: day), .no)
+                        XCTAssertNil(tapped.answer(for: tag, on: day))
+                    }
+                    log.pick(.no, for: other, on: day)
+                    XCTAssertEqual(log, saved, "taken back")
+                }
+            }
+        }
+    }
+
+    /// Every tap leaves with its day that the four tags new in 0.7.1 were there to tap. It is no tag, and no entry.
+    func testATapSaysWhichTagsWereOnTheCard() {
+        let old = DayTagLog(days: ["2026-12-01": ["travel"], "2026-12-02": ["nothing"], "2026-12-03": ["alcohol:no"]])
+        for tag in TagKind.allCases {
+            let new = ExperimentFile.newTags.contains(tag)
+            XCTAssertEqual(old.offering(tag), new ? DayTagLog() : old)
+            XCTAssertEqual(old.counts(for: tag, on: "2026-12-01"), !new)
+            XCTAssertEqual(old.answer(for: tag, on: "2026-12-02"), new ? nil : .no)
+        }
+        var log = old
+        log.toggle(.workout, on: "2026-12-01")
+        XCTAssertEqual(log.days["2026-12-01"], ["travel", "workout", "new_tags_shown"])
+        XCTAssertEqual(log.offering(.eveningWalk).days.keys.sorted(), ["2026-12-01"])
+        XCTAssertEqual(log.names(on: "2026-12-01"), ["Workout", "Travel"])
+        XCTAssertEqual(log.unknownIDs(on: "2026-12-01"), [])
+        // Once "Nothing to tag" was tapped with them on the card, it answers for all.
+        log.toggleNothing(on: "2026-12-01")
+        XCTAssertEqual(log.days["2026-12-01"], ["nothing", "new_tags_shown"])
+        let answered = log
+        log.pick(.no, for: .eveningWalk, on: "2026-12-01")
+        XCTAssertEqual(log, answered)
+        // An answer alone is no entry, with or without it.
+        log.pick(.no, for: .eveningWalk, on: "2026-12-03")
+        XCTAssertEqual(log.days["2026-12-03"], ["alcohol:no", "evening_walk:no"])
+        XCTAssertFalse(log.hasEntry("2026-12-03"))
+        log.pick(.no, for: .eveningWalk, on: "2026-12-04")
+        XCTAssertEqual(log.days["2026-12-04"], ["evening_walk:no", "new_tags_shown"])
+        XCTAssertFalse(log.hasEntry("2026-12-04"))
+        XCTAssertEqual(DayTagFile.decode(DayTagFile.encode(log)), log)
+    }
+
     /// Rows and the progress line keep the card's own order (TagKind), never the size of a gap or a count
     /// ("No ranking" in docs/SCORES.md): here Travel has more days and the larger gap, and Late meal still
     /// comes first.
@@ -471,5 +615,15 @@ final class DailyTagsTests: XCTestCase {
         }
         // The footer is the one place that says what the card does not show.
         XCTAssertTrue(TagComparison.footer.contains("does not show what a tag does"))
+    }
+}
+
+extension DayTagLog {
+    /// The days without what a tap adds to each (`newTagsShown`).
+    var taps: [String: [String]] { days.mapValues { $0.filter { $0 != Self.newTagsShown } } }
+
+    /// The same taps as if 0.7.0 had saved the days before `day`.
+    func savedBy070(before day: String) -> DayTagLog {
+        DayTagLog(days: days.merging(taps.filter { $0.key < day }) { $1 })
     }
 }

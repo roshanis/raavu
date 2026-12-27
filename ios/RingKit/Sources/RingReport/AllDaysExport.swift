@@ -18,10 +18,12 @@ public struct AllDaysRow: Equatable, Sendable {
     public var activity: Int?
     public var tags: [String]
     public var felt: String?
+    /// How much or how late, for a tag that an experiment asked about: "Alcohol: 2".
+    public var tagAmounts: [String]
 
     public init(numbers: ReportDay, stages: [String: Int] = [:], stress: Double? = nil, distanceM: Int? = nil,
                 activeHours: Int? = nil, sleep: Int? = nil, readiness: Int? = nil, activity: Int? = nil,
-                tags: [String] = [], felt: String? = nil) {
+                tags: [String] = [], felt: String? = nil, tagAmounts: [String] = []) {
         self.numbers = numbers
         self.stages = stages
         self.stress = stress
@@ -32,6 +34,7 @@ public struct AllDaysRow: Equatable, Sendable {
         self.activity = activity
         self.tags = tags
         self.felt = felt
+        self.tagAmounts = tagAmounts
     }
 
     /// The row of a day the dashboard has; a day without any reading is `AllDaysRow(numbers: ReportDay(date:))`.
@@ -86,6 +89,9 @@ public enum AllDaysExport {
             $0.tags.isEmpty ? nil : $0.tags.joined(separator: "; ")
         },
         Column(name: "felt", meaning: "Your answer to the Morning check-in.") { $0.felt },
+        Column(name: "tag_amounts", meaning: "How much or how late, for a tag that a personal experiment asked about, or No when it did not happen.") {
+            $0.tagAmounts.isEmpty ? nil : $0.tagAmounts.joined(separator: "; ")
+        },
     ]
 
     /// A night's numbers go with its sleep record: no stages for a record that is left out (`ReportNight.validMinutes`).

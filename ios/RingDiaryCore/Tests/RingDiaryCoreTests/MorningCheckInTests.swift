@@ -28,8 +28,11 @@ final class MorningCheckInTests: XCTestCase {
             }
         }
 
+        XCTAssertEqual(MorningCheckInFile.read(file), .none)
+        XCTAssertFalse(MorningCheckInFile.read(file).isDamaged)
         try MorningCheckInFile.save(log, to: file, was: .none)
         XCTAssertEqual(MorningCheckInFile.read(file), .log(log))
+        XCTAssertFalse(MorningCheckInFile.read(file).isDamaged)
 
         let agreement = try XCTUnwrap(CheckInAgreement.evaluate(log: log, readinessByDay: scores))
         XCTAssertEqual(agreement.matchedDays, 12)
@@ -51,6 +54,78 @@ final class MorningCheckInTests: XCTestCase {
         XCTAssertEqual(damaged, .damaged(bad))
         try MorningCheckInFile.save(MorningCheckInLog(), to: file, was: damaged)
         XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file)), bad)
+    }
+
+    /// One bad answer, of whatever kind, takes no other with it.
+    func testTheOtherAnswersStayWhenSomeCantBeRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = Data(#"{"days":{"2026-12-01":"great","2026-12-02":3,"2026-12-03":"okay","2026-12-04":"fine","2026-12-05":null,"soon":"good"},"kind":"ring-diary-morning-checkins","schema":1}"#.utf8)
+        try bytes.write(to: file)
+        let log = MorningCheckInLog(days: ["2026-12-01": .great, "2026-12-03": .okay])
+        XCTAssertEqual(MorningCheckInFile.read(file), .partly(log, bytes, answers: true))
+        XCTAssertEqual(MorningCheckInFile.read(file).notice, MorningCheckInFile.someDamagedNotice)
+        XCTAssertTrue(MorningCheckInFile.read(file).isDamaged, "All your days in one file isn't made without them")
+        XCTAssertEqual(MorningCheckInFile.parse(bytes)?.skipped, 4)
+        for whole in [#""schema":2"#, #""schema":"1""#] {
+            XCTAssertNil(MorningCheckInFile.parse(Data(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: #""schema":1"#, with: whole).utf8)))
+        }
+    }
+
+    func testTheOrderGoesWithItsAnswer() throws {
+        var log = MorningCheckInLog(days: ["2026-12-01": .good], order: ["2026-12-01": .before, "2026-12-02": .after])
+        XCTAssertEqual(log.order, ["2026-12-01": .before], "none without an answer")
+        log.select(.great, on: "2026-12-01", order: .after)
+        XCTAssertEqual(log.order, ["2026-12-01": .after])
+        log.select(.okay, on: "2026-12-01")
+        XCTAssertEqual(log.order, [:], "a changed answer doesn't keep the old one's")
+        log.select(.good, on: "2026-12-02", order: .before)
+        log.select(.good, on: "2026-12-02", order: .before)
+        XCTAssertEqual(log, MorningCheckInLog(days: ["2026-12-01": .okay]), "a cleared answer has none")
+
+        // Without one the file is what 0.7.0 writes. With one, its answers are where 0.7.0 reads them.
+        let old = #"{"days":{"2026-12-01":"okay"},"kind":"ring-diary-morning-checkins","schema":1}"#
+        XCTAssertEqual(String(decoding: MorningCheckInFile.encode(log), as: UTF8.self), old)
+        XCTAssertEqual(MorningCheckInFile.decode(Data(old.utf8)), log)
+        log.select(.low, on: "2026-12-03", order: .before)
+        let new = #"{"days":{"2026-12-01":"okay","2026-12-03":"low"},"kind":"ring-diary-morning-checkins","order":{"2026-12-03":"before"},"schema":1}"#
+        XCTAssertEqual(String(decoding: MorningCheckInFile.encode(log), as: UTF8.self), new)
+        XCTAssertEqual(MorningCheckInFile.decode(Data(new.utf8)), log)
+    }
+
+    /// Damage there is "not known". No answer is lost with it, so nothing is said, and the file is kept in a copy.
+    func testAnOrderThatCantBeReadIsNotKnown() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(MorningCheckInFile.name)
+        var copies = 0
+        for (order, read) in [(#"{"2026-12-01":"during","2026-12-02":"after","2026-12-09":"before","soon":"before"}"#, ["2026-12-02": CheckInOrder.after]),
+                              (#"{"2026-12-01":1,"2026-12-02":null}"#, [:]), ("3", [:]), ("null", [:]), (#"["before"]"#, [:])] {
+            let bytes = Data(#"{"days":{"2026-12-01":"good","2026-12-02":"low"},"kind":"ring-diary-morning-checkins","order":\#(order),"schema":1}"#.utf8)
+            try bytes.write(to: file)
+            var log = MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .low], order: read)
+            let was = MorningCheckInFile.read(file)
+            XCTAssertEqual(was, .partly(log, bytes, answers: false), order)
+            XCTAssertNil(was.notice)
+            XCTAssertFalse(was.isDamaged, "All your days in one file needs only the answers")
+            log.select(.great, on: "2026-12-03", order: .before)
+            try MorningCheckInFile.save(log, to: file, was: was)
+            copies += 1
+            XCTAssertEqual(try Data(contentsOf: MorningCheckInFile.damagedCopyURL(for: file, number: copies)), bytes, order)
+            XCTAssertEqual(MorningCheckInFile.read(file), .log(log), order)
+        }
+    }
+
+    /// A restore adds the order with the answers it adds, and leaves it alone for an answer that is here.
+    func testARestoredAnswerBringsItsOrder() {
+        var here = MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .low, "2026-12-03": .okay], order: ["2026-12-02": .after])
+        let backup = MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .great, "2026-12-04": .good, "2026-12-05": .low],
+                                       order: ["2026-12-01": .before, "2026-12-02": .before, "2026-12-04": .before])
+        let counts = here.add(backup)
+        XCTAssertEqual([counts.new, counts.same, counts.kept], [2, 1, 1])
+        XCTAssertEqual(here, MorningCheckInLog(days: ["2026-12-01": .good, "2026-12-02": .low, "2026-12-03": .okay, "2026-12-04": .good, "2026-12-05": .low],
+                                               order: ["2026-12-02": .after, "2026-12-04": .before]))
     }
 
     func testPoorIsTheLowestFace() {

@@ -14,14 +14,15 @@ final class AllDaysExportTests: XCTestCase {
         return AllDaysRow(numbers: ReportDay(date: RingDay(iso: "2026-11-20")!, night: night, restingHR: 54.4, hrv: 41.26,
                                              spo2: 96.44, skinTempC: 33.456, steps: 8412),
                           stages: ["light": 240, "deep": 80, "rem": 90, "awake": 52], stress: 31.6, distanceM: 6100,
-                          activeHours: 9, sleep: 82, readiness: 77, activity: 90, tags: ["Alcohol", "Late meal"], felt: "Good")
+                          activeHours: 9, sleep: 82, readiness: 77, activity: 90, tags: ["Alcohol", "Late meal"], felt: "Good",
+                          tagAmounts: ["Alcohol: 3 or more", "Late meal: No"])
     }
 
     /// The columns of layout 1. This list only ever grows at the end: an old file must keep opening the same way.
     func testTheColumnsStayAndOnlyGrowAtTheEnd() {
         let layout1 = ["date", "bed_start", "bed_end", "time_in_bed_min", "asleep_min", "light_min", "deep_min", "rem_min",
                        "awake_min", "resting_hr_bpm", "hrv_ms", "spo2_pct", "skin_temp_c", "stress", "steps", "distance_m",
-                       "active_hours", "sleep_score", "readiness_score", "activity_score", "tags", "felt"]
+                       "active_hours", "sleep_score", "readiness_score", "activity_score", "tags", "felt", "tag_amounts"]
         XCTAssertEqual(Array(AllDaysExport.columns.map(\.name).prefix(layout1.count)), layout1)
         XCTAssertEqual(Set(AllDaysExport.columns.map(\.name)).count, AllDaysExport.columns.count)
         // The same names as the export of the report's days, where both have the number.
@@ -34,7 +35,7 @@ final class AllDaysExportTests: XCTestCase {
         XCTAssertTrue(lines[0].hasPrefix("date,bed_start,"))
         XCTAssertEqual(lines[1], "2026-11-19" + String(repeating: ",", count: AllDaysExport.columns.count - 1))
         XCTAssertEqual(lines[2], "2026-11-20,2026-11-19 23:10,2026-11-20 06:52,462,410,240,80,90,52,54,41.3,96.4,33.46,32,"
-                       + "8412,6100,9,82,77,90,Alcohol; Late meal,Good")
+                       + "8412,6100,9,82,77,90,Alcohol; Late meal,Good,Alcohol: 3 or more; Late meal: No")
         XCTAssertEqual(lines[3], "")
         XCTAssertEqual(lines[4], "About this file")
         XCTAssertTrue(lines[5].contains("2026-11-19 to 2026-11-20") && lines[5].contains("on 2026-11-20 09:00."), lines[5])
@@ -56,7 +57,7 @@ final class AllDaysExportTests: XCTestCase {
         day.stress = 0
         day.stages = ["deep": 80]   // its sleep record is left out (shorter than 3 hours), so its stages are too
         let cells = try XCTUnwrap(AllDaysExport.csv([day], made: made)).components(separatedBy: "\r\n")[1]
-        XCTAssertEqual(cells, "2026-11-20,,,,,,,,,,,,,,0,,,,,,,")
+        XCTAssertEqual(cells, "2026-11-20,,,,,,,,,,,,,,0,,,,,,,,")
     }
 
     func testACellIsQuotedWhenNeededAndNeverAFormula() {

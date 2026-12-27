@@ -129,6 +129,70 @@ final class BackupSnapshotTests: XCTestCase {
         }
     }
 
+    // MARK: - The app's own files
+
+    private let entries = ["day-tags.json": Data(#"{"days":{"2026-11-18":["alcohol"]}}"#.utf8), "empty.json": Data(),
+                           "experiments.json": Data([0, 255, 1, 0, 10])]
+
+    func testTheFilesGoWithTheCopyAndNeverIntoTheDatabase() throws {
+        let db = try Self.makePhoneDatabase(at: path("ring.db"))
+        let rows = try dump(db.connection), before = try sha(path("ring.db"))
+        for name in ["ring-phone-2026-11-18.db", "ring-phone-2026-11-19.db.gz"] {
+            let copy = try db.writeBackup(toPath: path(name), files: entries)
+            var plain = copy.path
+            if name.hasSuffix(".gz") {
+                plain = path("unzipped.db")
+                try BackupGzip.decompress(from: copy.path, to: plain)
+            }
+            XCTAssertEqual(try sha(plain), copy.contentSHA256)
+            let opened = try SQLiteConnection.openReadOnly(path: plain)
+            XCTAssertEqual(try BackupFiles.read(opened), entries)
+            XCTAssertEqual(try opened.scalar("PRAGMA integrity_check")?.string, "ok")
+            XCTAssertNoThrow(try HistoryImport.checkSource(opened))
+            // Every ring table is as it was.
+            var copied = try dump(opened)
+            XCTAssertNotNil(copied.removeValue(forKey: "app_files"))
+            XCTAssertEqual(copied, rows)
+        }
+        XCTAssertEqual(try sha(path("ring.db")), before)
+        XCTAssertEqual(try dump(db.connection), rows)
+        for left in try FileManager.default.contentsOfDirectory(atPath: dir.path) {
+            XCTAssertFalse(left.hasSuffix("-journal") || left.hasSuffix("-wal") || left.hasSuffix("-shm") || left.hasSuffix(".tmp"), left)
+        }
+    }
+
+    /// The same database with the same files is the same backup (it is not saved twice), and a changed file makes another.
+    func testAChangedFileMakesAnotherBackup() throws {
+        let db = try Self.makePhoneDatabase(at: path("ring.db"))
+        var changed = entries
+        changed["day-tags.json"] = Data(#"{"days":{"2026-11-18":["travel"]}}"#.utf8)
+        let shas = try [entries, entries, changed, [:], [:]].enumerated().map {
+            try db.writeBackup(toPath: path("copy-\($0.offset).db.gz"), files: $0.element).contentSHA256
+        }
+        XCTAssertEqual(shas[0], shas[1])
+        XCTAssertEqual(shas[3], shas[4])
+        XCTAssertEqual(Set(shas).count, 3)
+        // Without files the copy is what earlier versions saved: no table is added.
+        try BackupGzip.decompress(from: path("copy-3.db.gz"), to: path("plain.db"))
+        let plain = try SQLiteConnection.openReadOnly(path: path("plain.db"))
+        XCTAssertEqual(try plain.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'app_files'")?.int, 0)
+        XCTAssertEqual(try BackupFiles.read(plain), [:])
+    }
+
+    /// Something else under the table's name, or in it, brings nothing back and stops nothing.
+    func testAStrangeTableOfFilesIsPassedOver() throws {
+        for (n, script) in ["CREATE VIEW app_files AS SELECT 'day-tags.json' AS name, x'00' AS data",
+                            "CREATE TABLE app_files (other TEXT)",
+                            "CREATE TABLE app_files (name, data); INSERT INTO app_files VALUES (1, x'00'), ('a', 'text'), (NULL, NULL)"].enumerated() {
+            let db = try Self.makePhoneDatabase(at: path("ring-\(n).db"))
+            let copy = try db.writeBackup(toPath: path("copy-\(n).db"))
+            try SQLiteConnection(path: copy.path).executeScript(SQL(trusted: script))
+            let opened = try SQLiteConnection.openReadOnly(path: copy.path)
+            XCTAssertEqual(try BackupFiles.read(opened), [:], script)
+            XCTAssertNoThrow(try HistoryImport.checkSource(opened), script)
+        }
+    }
+
     // MARK: - Refusals
 
     func testSnapshotRefusesAnExistingDestination() throws {

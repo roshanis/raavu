@@ -365,7 +365,9 @@ final class AskRaavuTests: XCTestCase {
     func testEveryLabelIsInTheInstructions() {
         let all: [AskQuery] = AskPeriod.allCases.map { .sleep($0) } + TagKind.allCases.map { .tag($0) }
             + [.improveSleep]
-        for q in all { XCTAssertTrue(AskRaavu.sortInstructions.contains(" = " + q.label + "\n"), q.label) }
+        // The tags of 0.7.1 are only on the list of fixed questions: the instructions were tried on a Mac as they are.
+        let new = ["tag morning_sunlight", "tag evening_walk", "tag reading_before_bed", "tag evening_meditation"]
+        XCTAssertEqual(all.map(\.label).filter { !AskRaavu.sortInstructions.contains(" = " + $0 + "\n") }, new)
         XCTAssertTrue(AskRaavu.sortInstructions.contains(" = none\n"))
     }
 
