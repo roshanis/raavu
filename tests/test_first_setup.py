@@ -93,8 +93,10 @@ def test_a_setup_is_done_only_at_the_end_of_the_tour():
     # No rings of this search on the Ring tab, also when it is still running and ends later (RingSearchTests).
     assert "clearRingList()" in _func("func leaveSetup()") and "search.leave()" in _func("private func clearRingList()")
     find = _func("func findRing()")
-    assert "if search.isAwaited(asked) { showFound(found, pin: link.pinnedRing) }" in find
-    assert "if search.isAwaited(asked) { showNotSearched(error) }" in find
+    found = find[find.index("if search.isAwaited(asked) {\n"):find.index("} catch {")]
+    assert "if bluetoothProblem == nil { showFound(found, pin: link.pinnedRing) } else { showNotSearched() }" in found
+    assert find.count("showFound(") == 1 and find.count("showNotSearched(") == 2
+    assert "if search.isAwaited(asked) { showNotSearched() }" in find
     assert "candidates = found" not in find and "choiceMessage = RingWording" not in find
     assert "Button(FirstSetup.later) { ring.leaveSetup() }" in _view("SetupRing")
     assert "setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }" in MODEL

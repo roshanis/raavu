@@ -1562,6 +1562,25 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
     }
 
+    /// What a try leaves on the screen, whatever order its end and Bluetooth coming back have (Codex on PR 259).
+    func testALineAboutBluetoothStandsOnlyWhileItIsTrue() {
+        XCTAssertEqual(SyncProblem.bluetooth(allowed: true, on: false), .bluetoothOff)
+        XCTAssertEqual(SyncProblem.bluetooth(allowed: true, on: nil), .bluetoothOff)
+        XCTAssertNil(SyncProblem.bluetooth(allowed: true, on: true))
+        for on in [true, false, nil] { XCTAssertEqual(SyncProblem.bluetooth(allowed: false, on: on), .bluetoothNotAllowed) }
+
+        for failed in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
+            // Still off, still refused, or allowed meanwhile but off: that is said.
+            XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothOff), .bluetoothOff)
+            XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothNotAllowed), .bluetoothNotAllowed)
+            // Back before the try had ended: it failed all the same, but not because Bluetooth is off now.
+            XCTAssertEqual(failed.atTheEnd(bluetooth: nil), .interrupted)
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            for now in [nil, SyncProblem.bluetoothOff, .bluetoothNotAllowed] { XCTAssertEqual(other.atTheEnd(bluetooth: now), other) }
+        }
+    }
+
     func testChoosingARingSaysWhatItChangesAndWhatStayed() {
         let usual = RingWording.tapYourRing(.standard)
         for words in ["Tap only your own ring.", "adds its readings to yours",

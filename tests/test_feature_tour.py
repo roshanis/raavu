@@ -17,7 +17,6 @@ APP = ROOT / "ios/RingDiary/RingDiary"
 TOUR = (ROOT / "ios/RingDiaryCore/Sources/RingDiaryCore/FeatureTour.swift").read_text(encoding="utf-8")
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 FIRST = (0, 7, 2)
-NUMBER = re.compile(r"\s*\d+[.)]\s")
 MARK = re.compile(r"<!-- tour: (none, \S+ \S.*|(?!none\b)[a-z0-9-]+(?:, [a-z0-9-]+)*) -->$")
 
 
@@ -34,23 +33,9 @@ def _entries() -> dict[str, str | None]:
     return found
 
 
-def _items(text: str) -> list[str]:
-    """The list's items. `-`, `*`, `+` and `1.` all begin one, however far they are indented, and so does a paragraph.
-    `2.` begins one only after a numbered one: elsewhere it can be the wrapped line of a sentence."""
-    items, open_item = [], False
-    for line in text.splitlines():
-        if not line.strip():
-            open_item = False
-        elif open_item and not re.match(r"\s*([-*+]|1[.)])\s", line) and not (NUMBER.match(line) and NUMBER.match(items[-1])):
-            items[-1] += "\n" + line
-        else:
-            items.append(line)
-            open_item = True
-    return items
-
-
 def _added(changelog: str) -> list[tuple[str, str]]:
-    """(heading, item) for each item under "### Added", in "Unreleased" and the releases from 0.7.2 on."""
+    """(heading, item) for each line under "### Added", in "Unreleased" and the releases from 0.7.2 on. The changelog writes an
+    item on one line; taking every line for one, none can hide behind the next one's mark, however it is written."""
     items = []
     for section in re.split(r"^## ", changelog, flags=re.M)[1:]:
         heading = section.split("\n", 1)[0].split(" - ")[0].strip()
@@ -59,7 +44,7 @@ def _added(changelog: str) -> list[tuple[str, str]]:
         for part in re.split(r"^### ", section, flags=re.M)[1:]:
             title, _, text = part.partition("\n")
             if title.strip() == "Added":
-                items += [(heading, item) for item in _items(text)]
+                items += [(heading, line) for line in text.splitlines() if line.strip()]
     return items
 
 
@@ -69,7 +54,7 @@ def _problems(changelog: str, entries: dict[str, str | None]) -> list[str]:
     for heading, item in _added(changelog):
         mark = MARK.search(item)
         if not mark:
-            problems.append(f"no tour entry named at the end of: {item[:90]}")
+            problems.append(f"no tour entry named at the end of the line (an item is one line): {item.strip()[:90]}")
             continue
         if mark.group(1).startswith("none, "):
             continue
@@ -100,13 +85,11 @@ def test_what_the_check_finds():
 
     entries = {"old": None, "history": "0.7.2"}
     good = "- A new history filter. <!-- tour: history -->"
-    for fine in (good, good.replace("- ", "* ", 1), "- A new filter,\n  on two lines. <!-- tour: history -->",
-                 "- A filter for COLMI Ring\n  2. It has two lines. <!-- tour: history -->",
-                 good + "\n- A check. <!-- tour: none, CI only -->"):
+    for fine in (good, good.replace("- ", "* ", 1), good + "\n- A check. <!-- tour: none, CI only -->"):
         assert _problems(log(fine), entries) == [], fine
     assert _problems(log(good, "### Fixed\n\n- A fix needs nothing.\n\n"), entries) == []
     # Two lines, the first without a mark: the second one's reason doesn't cover it.
-    for first in ("- One more filter.\n- ", "  - One more filter.\n  - ", "- One more filter.\n  - ", "1. One more filter.\n2. "):
+    for first in ("- One more filter.\n- ", "  - One more filter.\n  - ", "- One more filter.\n  - ", "1. One more filter.\n2. ", "- One more\n  filter. "):
         assert len(_problems(log(f"{good}\n\n{first}A check. <!-- tour: none, CI only -->"), entries)) == 1, first
     for bad in ("- One more filter.", "* One more filter.", "+ One more filter.", "One more filter.", "  - One more filter.",
                 "- One more filter. <!-- tour: history -->", "- One more filter. <!-- tour: old -->", "- One more filter. <!-- tour: typo -->"):

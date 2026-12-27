@@ -668,6 +668,18 @@ public enum SyncProblem: Equatable, Sendable, CaseIterable {
     /// The phone's ring database was saved by a newer version of the app (an older build was installed
     /// over it). It was left as it is.
     case dataFromNewerVersion
+
+    /// What keeps Raavu from Bluetooth right now, nil when nothing does. `on` is nil while iOS can't tell yet; that reads as off, as
+    /// the link says when it comes on.
+    public static func bluetooth(allowed: Bool, on: Bool?) -> SyncProblem? {
+        allowed ? (on == true ? nil : .bluetoothOff) : .bluetoothNotAllowed
+    }
+
+    /// The reason a try failed, as it is by the time the try has ended. A failed connection is known for up to 5 seconds before that,
+    /// long enough to turn Bluetooth on: then the sync only stopped early.
+    public func atTheEnd(bluetooth now: SyncProblem?) -> SyncProblem {
+        (self == .bluetoothOff || self == .bluetoothNotAllowed) ? (now ?? .interrupted) : self
+    }
 }
 
 /// Short lines for the Ring part of the app. Wellness wording only.
@@ -820,6 +832,8 @@ extension RingWording {
         case .dataFromNewerVersion?: return dataFromNewerVersion
         }
     }
+    /// A search that Bluetooth stopped, when Bluetooth is there again by its end.
+    public static let searchStopped = "The search stopped early. Try again."
     public static let nothingFound =
         "No ring showed up. Keep your ring close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
 

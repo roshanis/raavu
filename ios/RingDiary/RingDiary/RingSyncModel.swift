@@ -381,10 +381,18 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    /// Bluetooth is on again, or allowed: the line that asks for it goes, whether a search or a sync left it.
-    private func clearProblem(_ problem: SyncProblem) {
-        if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
-        if syncProblem == problem { syncProblem = nil }
+    /// What keeps Raavu from Bluetooth right now, from what iOS says; no search or connection is made for it.
+    private var bluetoothProblem: SyncProblem? {
+        SyncProblem.bluetooth(allowed: !PhoneLink.bluetoothNotAllowed, on: link?.bluetoothIsPoweredOn)
+    }
+
+    /// Once Bluetooth is on again, or allowed, the line that asks for it goes, whether a search or a sync left it.
+    private func recheckBluetooth() {
+        let now = bluetoothProblem
+        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem != now {
+            if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
+            if syncProblem == problem { syncProblem = nil }
+        }
     }
 
     /// Asks the link whether iOS has the chosen ring paired to this phone, for the Ring section. While the
@@ -434,7 +442,7 @@ final class RingSyncModel: ObservableObject {
         }
         made.onBluetoothReady = {
             Task { @MainActor in
-                RingSyncModel.shared.clearProblem(.bluetoothOff)
+                RingSyncModel.shared.recheckBluetooth()
                 RingSyncModel.shared.refreshPairing()
             }
         }
@@ -458,7 +466,7 @@ final class RingSyncModel: ObservableObject {
         }
         start()
         recheckNotifications()
-        if !PhoneLink.bluetoothNotAllowed { clearProblem(.bluetoothNotAllowed) }   // allowed in iPhone Settings meanwhile
+        recheckBluetooth()   // it can have been allowed in iPhone Settings meanwhile
         refreshWidgetClock(foreground: true)
         Task {
             await refreshPhoneSummary()
@@ -671,9 +679,12 @@ final class RingSyncModel: ObservableObject {
         Task {
             do {
                 let found = try await link.scanForCandidates(duration: .seconds(8))
-                if search.isAwaited(asked) { showFound(found, pin: link.pinnedRing) }
+                if search.isAwaited(asked) {
+                    // Turned off while it ran: the rings from before can't be reached now, and "no ring" would be the wrong reason.
+                    if bluetoothProblem == nil { showFound(found, pin: link.pinnedRing) } else { showNotSearched() }
+                }
             } catch {
-                if search.isAwaited(asked) { showNotSearched(error) }
+                if search.isAwaited(asked) { showNotSearched() }
             }
             isFinding = false
             refreshPairing()
@@ -691,11 +702,10 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    /// The search couldn't run: Bluetooth is off, or Raavu may not use it.
-    private func showNotSearched(_ error: Error) {
+    /// The search couldn't run or finish: Bluetooth was off, or Raavu may not use it.
+    private func showNotSearched() {
         if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
-        choiceMessage = (error as? RingLinkError) == .bluetoothNotAllowed || PhoneLink.bluetoothNotAllowed
-            ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+        choiceMessage = RingWording.text(for: bluetoothProblem) ?? RingWording.searchStopped
     }
 
     /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and
@@ -735,7 +745,7 @@ final class RingSyncModel: ObservableObject {
             }
             if end != .reached {
                 tryoutEnded()
-                choiceMessage = Self.tryoutMessage(end, name: candidate.name, keeping: ringName)
+                choiceMessage = Self.tryoutMessage(end, bluetooth: bluetoothProblem, name: candidate.name, keeping: ringName)
                 refreshPairing()
                 planAutomaticSync()
             }
@@ -781,12 +791,11 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// Why the tapped ring was not kept.
-    static func tryoutMessage(_ end: RingTryoutEnd, name: String?, keeping current: String?) -> String {
+    static func tryoutMessage(_ end: RingTryoutEnd, bluetooth: SyncProblem?, name: String?, keeping current: String?) -> String {
+        let notConnected = RingWording.couldNotConnect(to: name, keeping: current)
         switch end {
-        case .notReached(.bluetoothNotAllowed): return RingWording.bluetoothNotAllowed
-        case .notReached(.bluetoothUnavailable):
-            return PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
-        case .reached, .notReached, .cancelled: return RingWording.couldNotConnect(to: name, keeping: current)
+        case .notReached(.bluetoothNotAllowed), .notReached(.bluetoothUnavailable): return RingWording.text(for: bluetooth) ?? notConnected
+        case .reached, .notReached, .cancelled: return notConnected
         }
     }
 
@@ -1148,7 +1157,7 @@ final class RingSyncModel: ObservableObject {
         case .partial: outcome = .partial
         case .failed, .cancelled: outcome = .failed
         }
-        let problem = Self.problem(for: result)
+        let problem = Self.problem(for: result)?.atTheEnd(bluetooth: bluetoothProblem)
         let held = problem == .anotherRingPaired
         let full = !stepsOnly && scope == .full
         // A sync that set out to read the night and reached the ring counts as a try, whatever came of it. So
@@ -1230,7 +1239,7 @@ final class RingSyncModel: ObservableObject {
         case .connect(.bluetoothNotAllowed):
             return .bluetoothNotAllowed
         case .connect(.bluetoothUnavailable):
-            return PhoneLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
+            return .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
         case .incomplete, .ringDateChanged:
