@@ -18,7 +18,7 @@ The first part of 0.7.5, the fitness release.
 - **Setup starts with one question: "Do you have a ring?"** ([#230](https://github.com/roshanis/raavu/issues/230)). "Yes" shows one step at a time: get the ring ready, look for it, tap it, pair it, its first sync. While the tapped ring connects, the screen says "If your iPhone asks to pair the ring, tap Pair." "Not yet" opens the example morning and then the app.
 - **The search for rings starts with its own button**, "Look for my ring", so iOS asks about Bluetooth only after the screen has said why. What Raavu sends to the ring, and when, is the same as before.
 - **What a tap on the ring changes is said in two lines** beside the rings that were found, and in short before the search. The exact settings are one tap away.
-- When part of the first sync is missing, the title says "Your ring needs another sync", with "Sync again" as a button; what exactly is missing is under "Details".
+- When part of the first sync is missing, the title says "Your ring needs another sync", with "Sync again" as the main button; what exactly is missing is under "Details".
 - Without a ring, Raavu opens on Today with "Set up my ring" instead of on the Ring tab ([#232](https://github.com/roshanis/raavu/issues/232)). On the day a ring was set up, Today says to wear it tonight instead of "No ring data yet".
 - A new [design principle](docs/ARCHITECTURE.md#core-design-principles): what a change adds is shown once to new people and once to people who use Raavu already. A test fails when a line under "Added" here names no entry of the tour.
 

@@ -75,7 +75,9 @@ final class FirstSetupTests: XCTestCase {
         for state in [sync(whole: false, logging: true, time: true), sync(whole: true, logging: false, time: true), sync(whole: true, logging: true, time: false)] {
             XCTAssertEqual(FirstSetup.savedTitle(state), "Your ring needs another sync")
             XCTAssertTrue(state.offersSync)
+            XCTAssertEqual(FirstSetup.nextLines(state).map(\.title), ["Wear your ring tonight"])
         }
+        XCTAssertEqual(FirstSetup.nextLines(sync(whole: true, logging: true, time: true)).count, 3)
         XCTAssertTrue(FirstSetup.FirstSync.unfinished.contains(FirstSetup.syncAgain))
     }
 
@@ -172,7 +174,7 @@ final class FirstSetupTests: XCTestCase {
                 let confirmed = sync(whole: whole, logging: true, time: time)
                 XCTAssertTrue(confirmed.result[0].contains("It records overnight"))
                 XCTAssertTrue(confirmed.tonight.hasPrefix("It records by itself."))
-                XCTAssertEqual(confirmed.tonight.contains("clock update"), !time)
+                XCTAssertEqual(confirmed.tonight.contains("clock is set"), !time)
                 XCTAssertEqual(FirstSetup.nextLines(confirmed)[0].detail, confirmed.tonight)
                 for logging in [Bool?.none, false] {
                     let open = sync(whole: whole, logging: logging, time: time)
@@ -222,7 +224,7 @@ final class FirstSetupTests: XCTestCase {
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
                      FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
-                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
         texts += FirstSetup.RingPhase.allCases.map(\.title)

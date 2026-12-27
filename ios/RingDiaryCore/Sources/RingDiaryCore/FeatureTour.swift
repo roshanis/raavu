@@ -11,14 +11,14 @@ public struct Feature: Equatable, Sendable, Identifiable {
     public let title: String
     /// One plain sentence or two: what it does for the person.
     public let line: String
-    /// Where to find it, said in the list and in "New in Raavu".
-    public let place: String
+    /// Where to find it, said in the list and in "New in Raavu"; nil when `line` says it.
+    public let place: String?
     /// Its SF Symbol.
     public let symbol: String
     /// The version that brought it; nil for everything from before 0.7.1.
     public let since: String?
 
-    public init(id: String, title: String, line: String, place: String, symbol: String, since: String? = nil) {
+    public init(id: String, title: String, line: String, place: String?, symbol: String, since: String? = nil) {
         self.id = id
         self.title = title
         self.line = line
@@ -95,8 +95,8 @@ public enum FeatureTour {
                     line: "Make a report for your doctor, or one file with all your days.",
                     place: "Ring tab > Settings", symbol: "doc.text"),
             Feature(id: "this-list", title: title,
-                    line: "Every feature in one list, in Settings under About.",
-                    place: "Ring tab > Settings > About", symbol: "list.bullet", since: "0.7.2"),
+                    line: "The list of every feature is in Ring tab > Settings > About.",
+                    place: nil, symbol: "list.bullet", since: "0.7.2"),
         ]),
     ]
 

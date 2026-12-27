@@ -21,8 +21,8 @@ struct FeatureRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(feature.title).font(DashFont.body.weight(.semibold)).foregroundStyle(Ink.primary)
                 Text(feature.line).font(DashFont.body).foregroundStyle(Ink.secondary)
-                if showsPlace {
-                    Text(feature.place).font(.footnote).foregroundStyle(Ink.secondary).padding(.top, 2)
+                if showsPlace, let place = feature.place {
+                    Text(place).font(.footnote).foregroundStyle(Ink.secondary).padding(.top, 2)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

@@ -19,12 +19,13 @@ final class FeatureTourTests: XCTestCase {
         for page in FeatureTour.pages { XCTAssertTrue((1...5).contains(page.features.count), "\(page.title) is too long for one screen") }
         for feature in FeatureTour.all {
             XCTAssertFalse(feature.symbol.isEmpty, feature.id)
-            XCTAssertFalse(feature.place.isEmpty, feature.id)
+            XCTAssertNotEqual(feature.place, "", feature.id)
+            if feature.place == nil { XCTAssertTrue(feature.line.contains("Ring tab >"), feature.id) }
             XCTAssertLessThanOrEqual(feature.title.count, 30, feature.title)
             XCTAssertLessThanOrEqual(feature.line.count, 90, feature.line)
             XCTAssertTrue(feature.line.hasSuffix("."), feature.line)
             for word in ["Mac", "\u{2014}", "diagnos", "Oura"] {
-                XCTAssertFalse([feature.title, feature.line, feature.place].joined(separator: " ").contains(word), "\(word): \(feature.id)")
+                XCTAssertFalse([feature.title, feature.line, feature.place ?? ""].joined(separator: " ").contains(word), "\(word): \(feature.id)")
             }
         }
     }
@@ -33,7 +34,7 @@ final class FeatureTourTests: XCTestCase {
     func testTheNamesAreTheAppsOwn() {
         let titles = FeatureTour.all.map(\.title)
         for name in [ExperimentsLine.title, DreamWording.title] { XCTAssertTrue(titles.contains(name), name) }
-        XCTAssertTrue(FeatureTour.all.contains { $0.place.hasSuffix(DreamWording.switchTitle) })
+        XCTAssertTrue(FeatureTour.all.contains { $0.place?.hasSuffix(DreamWording.switchTitle) == true })
         XCTAssertTrue(titles.contains { $0.contains(AppLockWording.switchTitle) })
     }
 

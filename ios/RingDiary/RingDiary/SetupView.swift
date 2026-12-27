@@ -35,7 +35,7 @@ private struct SetupPage<Content: View, Buttons: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xxl) {
                     content
-                    if !pinned { stack }
+                    if !pinned { stack.padding(.top, Space.s) }
                 }
                 .padding(.horizontal, Space.xxl)
                 .padding(.top, isFirst ? Space.xxl : Space.s)
@@ -112,16 +112,21 @@ private struct SetupRing: View {
         // Without Bluetooth a search can't find anything, so the way to allow it comes first.
         let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
-            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : phase.title)
+            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync)
+                       : phase == .ready && settings != nil ? FirstSetup.allowBluetooth : phase.title)
             if let problem = ring.choiceMessage { SetupProblem(problem) }
+            if phase == .saved, let settings { Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
             switch phase {
+            case .ready where settings != nil: EmptyView()   // the problem above says it all
             case .ready:
                 VStack(alignment: .leading, spacing: Space.l) {
                     ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
                 }
                 .dashCard()
                 SetupNote(FirstSetup.changesInShort)
-            case .looking: SetupWaiting(text: "Looking for rings…")
+            case .looking:
+                SetupWaiting(text: "Looking for rings…")
+                SetupText(FirstSetup.keepClose)
             case .nothingFound: SetupText(RingWording.nothingFound)
             case .found: found
             case .connecting:
@@ -130,7 +135,12 @@ private struct SetupRing: View {
             case .saved: SetupSaved()
             }
         } buttons: {
-            if phase == .saved {
+            if phase == .saved, ring.firstSync.offersSync {
+                // The one thing to do. Going on is still possible: the sync can be finished later.
+                SetupMainButton(FirstSetup.syncAgain) { ring.syncNow() }
+                    .disabled(ring.isSyncing)   // a steps-only read has the ring
+                SetupSecondButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
+            } else if phase == .saved {
                 SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
             } else if let search = phase.search {
                 if let settings { SetupMainButton(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
@@ -294,9 +304,9 @@ private struct SetupFirstSync: View {
             if !sync.isRunning {
                 let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem)
                 if let problem { SetupProblem(problem) }
-                if sync.offersSync || problem != nil {
+                if problem != nil, !sync.offersSync {   // a later sync's; a missing first one has the main button
                     SetupSecondButton(FirstSetup.syncAgain) { ring.syncNow() }
-                        .disabled(ring.isSyncing)   // a steps-only read has the ring
+                        .disabled(ring.isSyncing)
                 }
             }
             if sync.offersSync {
@@ -393,6 +403,7 @@ struct SetupMainButton: View {
     static let radius: CGFloat = 25
     let title: String
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
     init(_ title: String, action: @escaping () -> Void) {
         self.title = title
         self.action = action
@@ -400,7 +411,11 @@ struct SetupMainButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).foregroundStyle(Ink.onProminent).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            Text(title)
+                .fontWeight(.semibold)
+                .foregroundStyle(isEnabled ? Ink.onProminent : Ink.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.roundedRectangle(radius: Self.radius))
@@ -435,7 +450,7 @@ struct SetupSecondButton: View {
                 .padding(.horizontal, Space.l)
                 .padding(.vertical, Space.m)
                 .frame(minHeight: SetupMainButton.radius * 2)
-                .overlay(RoundedRectangle(cornerRadius: SetupMainButton.radius, style: .continuous).strokeBorder(Ink.secondary))
+                .overlay(RoundedRectangle(cornerRadius: SetupMainButton.radius, style: .continuous).strokeBorder(Ink.secondary.opacity(0.4)))
                 .contentShape(Rectangle())
                 .opacity(configuration.isPressed ? 0.6 : 1)
         }

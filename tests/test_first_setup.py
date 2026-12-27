@@ -72,7 +72,7 @@ def test_bluetooth_refused_has_a_way_to_iphone_settings():
 def test_the_buttons_never_cover_the_words():
     page = _view("SetupPage<")
     # At the largest text sizes pinned buttons took up to half the screen: they follow the words there.
-    assert "let pinned = !typeSize.isAccessibilitySize" in page and "if !pinned { stack }" in page
+    assert "let pinned = !typeSize.isAccessibilitySize" in page and "if !pinned { stack.padding(.top, Space.s) }" in page
     # And one narrow button left the words visible beside it: what is pinned is as wide as the screen.
     assert "VStack(spacing: Space.m) { buttons }.frame(maxWidth: .infinity)" in page
 
@@ -91,8 +91,13 @@ def test_what_the_first_sync_left_undone_is_said_and_never_blocks():
     # The states and words are FirstSetupTests'. The screen can be left at any time.
     first = _view("SetupFirstSync")
     assert "SetupFirstSync()" in _view("SetupSaved") and "FirstSetup.nextLines(ring.firstSync)" in _view("SetupSaved")
-    assert "if sync.offersSync {" in first and "FirstSetup.FirstSync.unfinished" in first and "SetupSecondButton(FirstSetup.syncAgain)" in first
+    assert "if sync.offersSync { SetupText(FirstSetup.FirstSync.unfinished) }" in first
+    assert "DisclosureGroup(FirstSetup.FirstSync.details, isExpanded: $showsDetails) { results(sync) }" in first
     main = _view("SetupRing")
+    # The missing sync has the main button, and going on is still there beside it.
+    unfinished = main[main.index("if phase == .saved, ring.firstSync.offersSync {"):main.index("} else if phase == .saved {")]
+    assert "SetupMainButton(FirstSetup.syncAgain) { ring.syncNow() }" in unfinished
+    assert "SetupSecondButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }\n" in unfinished
     assert "SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }\n" in main
     assert "Connected to" not in SETUP
     # Kept on the phone, so they are the same after a relaunch.

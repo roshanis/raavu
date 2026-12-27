@@ -9,14 +9,20 @@ struct RingCandidateLabel: View {
     let candidate: RingCandidate
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Label(RingWording.candidateName(candidate.name), systemImage: "circle.circle")
-                .foregroundStyle(ring.mustBeAlone(candidate) ? Ink.secondary : Ink.primary)
-            if let line = RingWording.candidateNote(paired: candidate.pairedToThisPhone, chosen: ring.isChosenRing(candidate)) { note(line) }
-            if ring.mustBeAlone(candidate) { note(FirstSetup.looksTheSame) }
-            if let line = FirstSetup.modelNote(candidate.name) { note(line) }
+        // The notes stand in the label's title, so they begin under the name and not under the symbol.
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(RingWording.candidateName(candidate.name)).foregroundStyle(color)
+                if let line = RingWording.candidateNote(paired: candidate.pairedToThisPhone, chosen: ring.isChosenRing(candidate)) { note(line) }
+                if ring.mustBeAlone(candidate) { note(FirstSetup.looksTheSame) }
+                if let line = FirstSetup.modelNote(candidate.name) { note(line) }
+            }
+        } icon: {
+            Image(systemName: "circle.circle").foregroundStyle(color)
         }
     }
+
+    private var color: Color { ring.mustBeAlone(candidate) ? Ink.secondary : Ink.primary }
 
     private func note(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(Ink.secondary)

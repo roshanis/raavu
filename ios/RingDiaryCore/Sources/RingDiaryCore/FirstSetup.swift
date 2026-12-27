@@ -99,10 +99,10 @@ public enum FirstSetup {
         "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    /// Said in short before the search, and in full beside the rings that were found, also for a ring that records already.
-    /// At the largest text size the rings alone fill the screen, so the short line is what everyone has seen before a tap.
+    /// Said in short before the search, and in full under the rings that were found, also for a ring that records already.
+    /// At the largest text size the rings alone fill the screen, so the line over them says that there is more below.
     public static let changesInShort =
-        "Tapping your ring changes what it records and replaces its earlier settings. Raavu says how, next to the rings it finds."
+        "Tapping your ring changes what it records and replaces its earlier settings. You'll see the details with the list of rings."
     public static let changesTitle = "When you tap your ring, Raavu:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
         let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
@@ -114,10 +114,14 @@ public enum FirstSetup {
     /// Opens `RingWording.firstSyncChanges`, with the values.
     public static let exactChanges = "See the exact settings"
     /// Over the rings that were found, also when it is only one.
-    public static let onlyYours = "Tap only your own ring."
+    public static let onlyYours = "Tap only your own ring. What a tap changes on it is listed below."
+    /// While the search runs.
+    public static let keepClose = "Keep your ring close to this iPhone. This takes a few seconds."
 
     /// While the tapped ring is connected to, and while its first sync runs on a ring iOS hasn't paired yet.
     public static let pairing = "If your iPhone asks to pair the ring, tap Pair."
+    /// The title in place of "Get your ring ready" while Raavu isn't allowed to use Bluetooth.
+    public static let allowBluetooth = "Allow Bluetooth first"
     /// iPhone Settings, on Raavu's own page, where Bluetooth can be allowed.
     public static let openSettings = "Open iPhone Settings"
 
@@ -181,7 +185,7 @@ public enum FirstSetup {
                 return "Your ring may not record the whole night until it has confirmed its settings."
             }
             let records = "It records by itself. The app doesn't have to be open."
-            return timeSent ? records : records + " Until the clock update is done, a night can show at the wrong time."
+            return timeSent ? records : records + " Until its clock is set, a night can show at the wrong time."
         }
     }
 
@@ -217,10 +221,12 @@ public enum FirstSetup {
         public let detail: String
         public var id: String { title }
     }
+    /// Under a saved ring once no sync runs. While something is missing only tonight, so that the sync stays the thing to do.
     public static func nextLines(_ sync: FirstSync) -> [Line] {
-        [
-            Line(title: "Wear your ring tonight",
-                 detail: sync.tonight),
+        let tonight = Line(title: "Wear your ring tonight", detail: sync.tonight)
+        guard !sync.offersSync else { return [tonight] }
+        return [
+            tonight,
             Line(title: "Open Raavu in the morning",
                  detail: "Keep the ring close to the phone. Your Sleep score shows once the night has been read."),
             Line(title: "Give it a few nights",
