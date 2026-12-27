@@ -25,7 +25,7 @@ public enum FirstSetup {
 
     /// The ring's screen, one thing at a time.
     public enum RingPhase: Equatable, Sendable, CaseIterable {
-        /// Before the search: get the ring ready, and what a tap on it will change.
+        /// Before the search: get the ring ready.
         case ready
         case looking, nothingFound, found
         /// A ring was tapped: iOS may ask to pair it now.
@@ -40,7 +40,7 @@ public enum FirstSetup {
             case .nothingFound: return "No ring found yet"
             case .found: return "Tap your ring"
             case .connecting: return "Connecting to your ring"
-            case .saved: return "Your ring is saved"   // `savedTitle` says more
+            case .saved: return "Your ring is ready"   // only when it is: `savedTitle`
             }
         }
         /// The button that starts the search; nil while it runs, and once a ring is saved.
@@ -51,8 +51,6 @@ public enum FirstSetup {
             case .looking, .connecting, .saved: return nil
             }
         }
-        /// Whether what a tap changes on the ring is said: before the search, and beside the rings that were found.
-        public var saysChanges: Bool { self == .ready || self == .found }
     }
 
     /// `searched`: a search has ended and its list is still open, also when a ring is saved ("Choose another ring").
@@ -65,8 +63,8 @@ public enum FirstSetup {
 
     /// The title over a saved ring: "ready" only once everything the first sync does is known to be done.
     public static func savedTitle(_ sync: FirstSync) -> String {
-        if sync.isDone { return "Your ring is ready" }
-        return sync.isRunning ? "Getting your ring ready" : RingPhase.saved.title
+        if sync.isDone { return RingPhase.saved.title }
+        return sync.isRunning ? "Getting your ring ready" : "Your ring needs another sync"
     }
 
     // MARK: the first question
@@ -91,7 +89,7 @@ public enum FirstSetup {
         + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Ring tab > Settings > Delete all my data. "
         + "Raavu then starts from the beginning, and you can choose your own ring."
     /// Above the list while a ring paired to this iPhone stands first in it, ahead of nearer ones.
-    public static let pairedFirst = "A ring that is already paired to this iPhone comes first, also when another one is closer. Check that it's the ring you want to set up."
+    public static let pairedFirst = "The first ring is already paired to this iPhone. Check that it's yours."
 
     // MARK: words
 
@@ -101,7 +99,10 @@ public enum FirstSetup {
         "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    /// Said before the search and again beside the rings that were found, also for a ring that records already.
+    /// Said in short before the search, and in full beside the rings that were found, also for a ring that records already.
+    /// At the largest text size the rings alone fill the screen, so the short line is what everyone has seen before a tap.
+    public static let changesInShort =
+        "Tapping your ring changes what it records and replaces its earlier settings. Raavu says how, next to the rings it finds."
     public static let changesTitle = "When you tap your ring, Raavu:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
         let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
@@ -171,7 +172,7 @@ public enum FirstSetup {
         }
 
         /// The one line while something is missing and no sync runs; what exactly is in `result`, behind `details`.
-        public static let unfinished = "Something is still missing. Keep the ring close to the phone and tap \(FirstSetup.syncAgain)."
+        public static let unfinished = "Keep the ring close to the phone and tap \(FirstSetup.syncAgain)."
         public static let details = "Details"
 
         /// The first paragraph under it: tonight. It says the same about the settings as `result`.

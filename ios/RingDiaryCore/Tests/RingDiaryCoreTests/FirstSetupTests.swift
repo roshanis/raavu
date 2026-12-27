@@ -45,7 +45,6 @@ final class FirstSetupTests: XCTestCase {
         for phase in FirstSetup.RingPhase.allCases {
             XCTAssertFalse(phase.title.isEmpty)
             // A ring can be tapped in one phase only, and what that changes is said there and on the screen before it.
-            XCTAssertEqual(phase.saysChanges, phase == .ready || phase == .found, "\(phase)")
         }
         for phase in [FirstSetup.RingPhase.looking, .connecting, .saved] { XCTAssertNil(phase.search) }
         for phase in [FirstSetup.RingPhase.nothingFound, .found] { XCTAssertEqual(phase.search, "Look again") }
@@ -74,7 +73,7 @@ final class FirstSetupTests: XCTestCase {
         XCTAssertEqual(FirstSetup.savedTitle(sync(whole: true, logging: true, time: true)), "Your ring is ready")
         XCTAssertEqual(FirstSetup.savedTitle(sync(running: true, whole: false, logging: nil, time: false)), "Getting your ring ready")
         for state in [sync(whole: false, logging: true, time: true), sync(whole: true, logging: false, time: true), sync(whole: true, logging: true, time: false)] {
-            XCTAssertEqual(FirstSetup.savedTitle(state), "Your ring is saved")
+            XCTAssertEqual(FirstSetup.savedTitle(state), "Your ring needs another sync")
             XCTAssertTrue(state.offersSync)
         }
         XCTAssertTrue(FirstSetup.FirstSync.unfinished.contains(FirstSetup.syncAgain))
@@ -223,7 +222,7 @@ final class FirstSetupTests: XCTestCase {
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
                      FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
-                     FirstSetup.keepSaved, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.keepSaved, FirstSetup.changesInShort, FirstSetup.pairedFirst, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
         texts += FirstSetup.RingPhase.allCases.map(\.title)

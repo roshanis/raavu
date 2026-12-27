@@ -45,7 +45,7 @@ public enum FeatureTour {
                     place: "Today", symbol: "info.circle"),
             Feature(id: "check-in", title: "Morning check-in",
                     line: "Say how you feel in one tap, before or after you see your scores.",
-                    place: "Today", symbol: "face.smiling"),
+                    place: "Today", symbol: "text.bubble"),
             Feature(id: "bedtime", title: "Tonight's bedtime",
                     line: "In the evening, Raavu suggests a bedtime from your own sleep need.",
                     place: "Today, in the evening", symbol: "bed.double"),
@@ -95,7 +95,7 @@ public enum FeatureTour {
                     line: "Make a report for your doctor, or one file with all your days.",
                     place: "Ring tab > Settings", symbol: "doc.text"),
             Feature(id: "this-list", title: title,
-                    line: "Find this list again whenever you like.",
+                    line: "Every feature in one list, in Settings under About.",
                     place: "Ring tab > Settings > About", symbol: "list.bullet", since: "0.7.2"),
         ]),
     ]

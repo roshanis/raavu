@@ -20,38 +20,58 @@ struct SetupView: View {
 
 /// A setup screen: words that scroll when they are too tall, over its buttons. `back`: the way to the screen before.
 private struct SetupPage<Content: View, Buttons: View>: View {
+    /// The first screen: its words stand in the middle. On the others they begin under the line with Back, which is there
+    /// without a button too, so the title stays in its place from one screen to the next.
+    var isFirst = false
     var back: (() -> Void)? = nil
     @ViewBuilder let content: Content
     @ViewBuilder let buttons: Buttons
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At accessibility sizes the buttons would take up to half the screen, so they follow the words instead.
+        let pinned = !typeSize.isAccessibilitySize
         GeometryReader { page in
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.xxl) { content }
-                    .padding(.horizontal, Space.xxl)
-                    .padding(.vertical, Space.xxl)
-                    // Centred in the space above the button; it scrolls when the text is too large to fit.
-                    .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: .leading)
+                VStack(alignment: .leading, spacing: Space.xxl) {
+                    content
+                    if !pinned { stack }
+                }
+                .padding(.horizontal, Space.xxl)
+                .padding(.top, isFirst ? Space.xxl : Space.s)
+                .padding(.bottom, Space.xxl)
+                .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: isFirst ? .leading : .topLeading)
             }
         }
         .background(Surface.page)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let back {
-                Button(action: back) {
-                    Label(FirstSetup.back, systemImage: "chevron.left").frame(minHeight: 44)
+            if !isFirst {
+                HStack {
+                    if let back {
+                        Button(action: back) {
+                            Label(FirstSetup.back, systemImage: "chevron.left").frame(minHeight: 44)
+                        }
+                    }
                 }
                 .padding(.horizontal, Space.xxl)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(Surface.page)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: Space.m) { buttons }
-                .padding(.horizontal, Space.xxl)
-                .padding(.top, Space.m)
-                .padding(.bottom, Space.s)
-                .background(Surface.page)
+            if pinned {
+                stack
+                    .padding(.horizontal, Space.xxl)
+                    .padding(.top, Space.m)
+                    .padding(.bottom, Space.s)
+                    .background(Surface.page)
+            }
         }
+    }
+
+    /// As wide as the screen also with one narrow button, so that no text shows beside it.
+    private var stack: some View {
+        VStack(spacing: Space.m) { buttons }.frame(maxWidth: .infinity)
     }
 }
 
@@ -59,7 +79,7 @@ private struct SetupQuestion: View {
     @EnvironmentObject var ring: RingSyncModel
 
     var body: some View {
-        SetupPage {
+        SetupPage(isFirst: true) {
             BrandMark(size: 96)
             VStack(alignment: .leading, spacing: Space.s) {
                 SetupTitle("Raavu")
@@ -89,18 +109,18 @@ private struct SetupRing: View {
         let saved = ring.hasRing
         let phase = FirstSetup.phase(ringSaved: saved, finding: ring.isFinding, connecting: ring.connectingTo != nil,
                                      searched: ring.searched, found: ring.candidates.count)
+        // Without Bluetooth a search can't find anything, so the way to allow it comes first.
+        let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
             SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : phase.title)
             if let problem = ring.choiceMessage { SetupProblem(problem) }
-            if ring.choiceMessage == RingWording.bluetoothNotAllowed, let settings = URL(string: UIApplication.openSettingsURLString) {
-                Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) }
-            }
             switch phase {
             case .ready:
                 VStack(alignment: .leading, spacing: Space.l) {
                     ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
                 }
                 .dashCard()
+                SetupNote(FirstSetup.changesInShort)
             case .looking: SetupWaiting(text: "Looking for rings…")
             case .nothingFound: SetupText(RingWording.nothingFound)
             case .found: found
@@ -109,13 +129,13 @@ private struct SetupRing: View {
                 SetupWaiting(text: RingWording.connecting(to: ring.connectingTo?.name))
             case .saved: SetupSaved()
             }
-            if phase.saysChanges { SetupChanges() }
         } buttons: {
             if phase == .saved {
                 SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
             } else if let search = phase.search {
-                if phase == .found {
-                    // The rings above are what to tap; this one is only for a ring that isn't among them.
+                if let settings { SetupMainButton(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
+                if phase == .found || settings != nil {
+                    // Beside the rings, which are what to tap, it is only for a ring that isn't among them.
                     SetupSecondButton(search) { ring.findRing() }
                 } else {
                     SetupMainButton(search) { ring.findRing() }
@@ -131,18 +151,19 @@ private struct SetupRing: View {
                     } message: {
                         Text(FirstSetup.chooseAnotherNote)
                     }
-            } else if saved {
-                Button(FirstSetup.keepSaved) { ring.keepSavedRing() }
-                    .disabled(ring.isFinding)
-            } else {
-                Button(FirstSetup.later) { ring.leaveSetup() }
-                    .disabled(ring.connectingTo != nil)
+            } else if phase != .connecting {
+                if saved {
+                    Button(FirstSetup.keepSaved) { ring.keepSavedRing() }
+                        .disabled(ring.isFinding)
+                } else {
+                    Button(FirstSetup.later) { ring.leaveSetup() }
+                }
             }
         }
     }
 
-    /// The rings in reach. They come before the changes, so one can be seen at once at the largest text size too; the
-    /// screen before the search has said the changes already.
+    /// The rings in reach, and what a tap on one changes. The rings come first, so one can be seen at once at the largest
+    /// text size too; the screen before the search has said in short that a tap changes something.
     @ViewBuilder private var found: some View {
         SetupText(FirstSetup.onlyYours)
         VStack(alignment: .leading, spacing: Space.l) {
@@ -152,20 +173,30 @@ private struct SetupRing: View {
                 Button {
                     ring.choose(candidate)
                 } label: {
-                    RingCandidateLabel(candidate: candidate)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    HStack(spacing: Space.m) {
+                        RingCandidateLabel(candidate: candidate)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        if !ring.mustBeAlone(candidate) {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Ink.secondary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(ring.isFinding || ring.mustBeAlone(candidate))
+                if candidate.id != ring.candidates.last?.id { Divider() }
             }
         }
         .dashCard()
         .asksBeforeAnotherRing()
+        SetupChanges()
     }
 }
 
-/// What a tap on the ring changes on it: always in view as a whole, with the exact values one tap away.
+/// What a tap on the ring changes on it, with the exact values one tap away.
 private struct SetupChanges: View {
     @EnvironmentObject var ring: RingSyncModel
 
@@ -215,23 +246,25 @@ private struct SetupPairing: View {
     }
 }
 
-/// The saved ring: how far its first sync got, and what comes next.
+/// The saved ring: how far its first sync got and, once it has ended, what comes next.
 private struct SetupSaved: View {
     @EnvironmentObject var ring: RingSyncModel
 
     var body: some View {
         if ring.firstSync.isRunning, !ring.pairedToThisPhone { SetupPairing() }
         SetupFirstSync()
-        VStack(alignment: .leading, spacing: Space.xl) {
-            ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
-                    SetupText(line.detail)
+        if !ring.firstSync.isRunning {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
+                        SetupText(line.detail)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
             }
+            .dashCard()
         }
-        .dashCard()
     }
 }
 
@@ -257,20 +290,20 @@ private struct SetupFirstSync: View {
                 .tint(Ink.primary)
                 SetupNote(sync.readInWhole ? FirstSetup.laterSyncRunning : FirstSetup.canContinue)
             }
-            if sync.offersSync {
-                SetupText(FirstSetup.FirstSync.unfinished)
-                DisclosureGroup(FirstSetup.FirstSync.details, isExpanded: $showsDetails) { results(sync) }
-                    .font(DashFont.body)
-            } else {
-                results(sync)
-            }
+            if sync.offersSync { SetupText(FirstSetup.FirstSync.unfinished) }
             if !sync.isRunning {
                 let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem)
                 if let problem { SetupProblem(problem) }
                 if sync.offersSync || problem != nil {
-                    Button(FirstSetup.syncAgain) { ring.syncNow() }
+                    SetupSecondButton(FirstSetup.syncAgain) { ring.syncNow() }
                         .disabled(ring.isSyncing)   // a steps-only read has the ring
                 }
+            }
+            if sync.offersSync {
+                DisclosureGroup(FirstSetup.FirstSync.details, isExpanded: $showsDetails) { results(sync) }
+                    .font(DashFont.body)
+            } else {
+                results(sync)
             }
         }
         .dashCard()
@@ -354,8 +387,10 @@ private struct SetupTour: View {
 
 // MARK: pieces
 
-/// White on deep green; near-white on a raised green in dark mode (Surface.prominent).
-private struct SetupMainButton: View {
+/// White on deep green; near-white on a raised green in dark mode (Surface.prominent). Also on Today while no ring is set up.
+struct SetupMainButton: View {
+    /// Half of a one-line button's height: round ends then, and round corners when the words need more lines.
+    static let radius: CGFloat = 25
     let title: String
     let action: () -> Void
     init(_ title: String, action: @escaping () -> Void) {
@@ -365,16 +400,18 @@ private struct SetupMainButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).foregroundStyle(Ink.onProminent).frame(maxWidth: .infinity)
+            Text(title).foregroundStyle(Ink.onProminent).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: Self.radius))
         .tint(Surface.prominent)
         .controlSize(.large)
     }
 }
 
-/// The other answer to a question, as wide as the main one.
-private struct SetupSecondButton: View {
+/// The other answer to a question, as wide as the main one. An outline: the system's grey fill would stand out more than the
+/// main button in dark mode.
+struct SetupSecondButton: View {
     let title: String
     let action: () -> Void
     init(_ title: String, action: @escaping () -> Void) {
@@ -384,10 +421,24 @@ private struct SetupSecondButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).foregroundStyle(Ink.primary).frame(maxWidth: .infinity)
+            Text(title).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(Outline())
+    }
+
+    private struct Outline: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(isEnabled ? Ink.primary : Ink.secondary)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.m)
+                .frame(minHeight: SetupMainButton.radius * 2)
+                .overlay(RoundedRectangle(cornerRadius: SetupMainButton.radius, style: .continuous).strokeBorder(Ink.secondary))
+                .contentShape(Rectangle())
+                .opacity(configuration.isPressed ? 0.6 : 1)
+        }
     }
 }
 

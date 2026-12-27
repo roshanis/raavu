@@ -38,9 +38,11 @@ def test_it_starts_with_the_question_and_searches_only_when_asked():
 
 def test_the_changes_on_the_ring_are_said_before_a_ring_can_be_tapped():
     ring = _view("SetupRing")
-    # The screen with the search button says them, and so does the one with the rings (FirstSetup.RingPhase.saysChanges).
-    # The rings come first there, so that one is in view at the largest text size.
-    assert ring.index("case .found: found") < ring.index("if phase.saysChanges { SetupChanges() }")
+    # The screen with the search button says in short that a tap changes something. The one with the rings says all of it,
+    # under them, so that a ring is in view at the largest text size.
+    assert "SetupNote(FirstSetup.changesInShort)" in ring[ring.index("case .ready:"):ring.index("case .looking:")]
+    found = ring[ring.index("private var found: some View"):]
+    assert found.index("ring.choose(candidate)") < found.index("        SetupChanges()\n")
     changes = _view("SetupChanges")
     assert "FirstSetup.changes(ring.loggingPrefs)" in changes
     assert changes.index("FirstSetup.changes(ring.loggingPrefs)") < changes.index("DisclosureGroup(FirstSetup.exactChanges)") \
@@ -60,8 +62,19 @@ def test_the_pairing_request_is_announced_while_ios_may_ask():
 
 def test_bluetooth_refused_has_a_way_to_iphone_settings():
     ring = _view("SetupRing")
-    refused = ring[ring.index("if ring.choiceMessage == RingWording.bluetoothNotAllowed"):][:300]
-    assert "UIApplication.openSettingsURLString" in refused and "Button(FirstSetup.openSettings)" in refused
+    assert ("let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil"
+            in ring)
+    # The main button then; the search, which can't work without Bluetooth, is the second one.
+    buttons = ring[ring.index("} buttons: {"):]
+    assert buttons.index("if let settings { SetupMainButton(FirstSetup.openSettings)") < buttons.index("SetupSecondButton(search)")
+
+
+def test_the_buttons_never_cover_the_words():
+    page = _view("SetupPage<")
+    # At the largest text sizes pinned buttons took up to half the screen: they follow the words there.
+    assert "let pinned = !typeSize.isAccessibilitySize" in page and "if !pinned { stack }" in page
+    # And one narrow button left the words visible beside it: what is pinned is as wide as the screen.
+    assert "VStack(spacing: Space.m) { buttons }.frame(maxWidth: .infinity)" in page
 
 
 def test_a_setup_is_done_only_at_the_end_of_the_tour():
@@ -78,7 +91,7 @@ def test_what_the_first_sync_left_undone_is_said_and_never_blocks():
     # The states and words are FirstSetupTests'. The screen can be left at any time.
     first = _view("SetupFirstSync")
     assert "SetupFirstSync()" in _view("SetupSaved") and "FirstSetup.nextLines(ring.firstSync)" in _view("SetupSaved")
-    assert "if sync.offersSync {" in first and "FirstSetup.FirstSync.unfinished" in first and "Button(FirstSetup.syncAgain)" in first
+    assert "if sync.offersSync {" in first and "FirstSetup.FirstSync.unfinished" in first and "SetupSecondButton(FirstSetup.syncAgain)" in first
     main = _view("SetupRing")
     assert "SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }\n" in main
     assert "Connected to" not in SETUP
@@ -106,7 +119,7 @@ def test_today_without_a_ring_offers_both_ways():
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     none = today[today.index("var noneContent"):]
     none = none[none.index("if !ring.hasRing {"):][:500]
-    assert "Button(FirstSetup.haveRing) { ring.startWithRing() }" in none and "ExampleMorningSheet()" in none
+    assert "SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }" in none and "ExampleMorningSheet()" in none
 
 
 def test_another_ring_is_searched_for_only_after_the_note_about_the_readings():

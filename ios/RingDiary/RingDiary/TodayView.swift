@@ -862,10 +862,8 @@ struct TodayView: View {
             // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync, or the first night to wait for.
             dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, synced: ring.firstSync.readInWhole), spinning: ring.isSyncing)
             if !ring.hasRing {
-                Button(FirstSetup.haveRing) { ring.startWithRing() }
-                    .buttonStyle(.bordered)
-                Button(ExampleMorning.open) { showingExample = true }
-                    .buttonStyle(.bordered)
+                SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
+                SetupSecondButton(ExampleMorning.open) { showingExample = true }
                     .sheet(isPresented: $showingExample) { ExampleMorningSheet() }
             }
         } else if case .problem(let text) = model.state {
