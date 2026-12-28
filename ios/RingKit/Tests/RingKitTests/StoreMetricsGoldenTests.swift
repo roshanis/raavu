@@ -9,8 +9,11 @@ import RingStore
 @testable import RingTestSupport
 
 final class StoreMetricsGoldenTests: XCTestCase {
-    static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Golden").appendingPathComponent("store_ops.json")
+    static var golden: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Golden").appendingPathComponent("store_ops.json")
+        return TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/Golden/store_ops.json")
+    }
 
     func minute(_ j: GoldenJSON, file: StaticString = #filePath, line: UInt = #line) -> WallMinute {
         guard let s = j.string, let m = WallMinute(iso: s) else {

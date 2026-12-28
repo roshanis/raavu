@@ -1,0 +1,4 @@
+# Copy this file to local-app-id.properties (gitignored) to override the placeholder
+# Android applicationId locally, similar to ios/RingDiary/Config/Local.xcconfig.
+# Never commit local-app-id.properties or any signing key.
+applicationId=local.example.raavu

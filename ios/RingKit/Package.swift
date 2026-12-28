@@ -4,10 +4,13 @@
 // of truth, listed in ios/RingKit/README.md. Tested with `swift test --package-path ios/RingKit`.
 import PackageDescription
 
-/// SQLite comes from Apple's SQLite3 module on Apple platforms and from the CSQLite system library
-/// (libsqlite3-dev) on Linux. Sources pick one with `#if canImport(SQLite3)`.
+/// SQLite comes from Apple's SQLite3 module on Apple platforms, from the CSQLite system library
+/// (libsqlite3-dev) on Linux, and from the bundled official amalgamation (CSQLiteAndroid) on Android.
+/// Sources pick one with `#if canImport(SQLite3)`.
 let sqliteOnLinux: Target.Dependency = .target(name: "CSQLite", condition: .when(platforms: [.linux]))
+let sqliteOnAndroid: Target.Dependency = .target(name: "CSQLiteAndroid", condition: .when(platforms: [.android]))
 let zlibOnLinux: Target.Dependency = .target(name: "CZlib", condition: .when(platforms: [.linux]))
+let zlibOnAndroid: Target.Dependency = .target(name: "CZlibAndroid", condition: .when(platforms: [.android]))
 
 let package = Package(
     name: "RingKit",
@@ -21,13 +24,15 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
         .systemLibrary(name: "CZlib", pkgConfig: "zlib", providers: [.apt(["zlib1g-dev"])]),
+        .target(name: "CSQLiteAndroid", exclude: ["vendor"]),
+        .target(name: "CZlibAndroid"),
 
         .target(name: "RingTime"),
         .target(name: "RingProtocol", dependencies: ["RingTime"]),
         .target(name: "RingGuard", dependencies: ["RingProtocol", "RingTime"]),
         .target(name: "RingDecode", dependencies: ["RingTime"]),
-        .target(name: "RingStore", dependencies: ["RingTime", sqliteOnLinux, zlibOnLinux],
-                linkerSettings: [.linkedLibrary("z", .when(platforms: [.iOS, .macOS]))]),
+        .target(name: "RingStore", dependencies: ["RingTime", sqliteOnLinux, sqliteOnAndroid, zlibOnLinux, zlibOnAndroid],
+                linkerSettings: [.linkedLibrary("z", .when(platforms: [.iOS, .macOS, .android]))]),
         // RingIngest calls RingDecode's decoders through RingDecodeAdapter (its RingReplyDecoding).
         .target(name: "RingIngest", dependencies: ["RingDecode", "RingStore", "RingTime"]),
         .target(name: "RingScores", dependencies: ["RingStore", "RingTime"]),

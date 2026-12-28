@@ -5,6 +5,9 @@
 // deleted by hand, and failures of the ledger.
 // Source of truth: HealthExporter's and FakeHealthWriter's documented rules (HealthExporter.swift). Synthetic
 // rows only.
+#if canImport(Android)
+import Android
+#endif
 import Foundation
 import XCTest
 @testable import RingHealth

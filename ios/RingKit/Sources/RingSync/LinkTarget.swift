@@ -3,9 +3,9 @@
 // finish after the person has tapped another ring. That must never count as the tapped ring's answer.
 import Foundation
 
-struct LinkTarget: Equatable, Sendable {
+public struct LinkTarget: Equatable, Sendable {
     /// What a finished connection means to the link.
-    enum Answer: Equatable, Sendable {
+    public enum Answer: Equatable, Sendable {
         /// The ring a search waits for.
         case reached
         /// The pending connect came through: the ring is in range.
@@ -15,21 +15,23 @@ struct LinkTarget: Equatable, Sendable {
     }
 
     /// The only peripheral whose connection counts. Nil before there is one.
-    private(set) var id: UUID?
+    public private(set) var id: UUID?
+
+    public init() {}
 
     /// The link now works with this peripheral.
-    mutating func adopt(_ id: UUID) { self.id = id }
+    public mutating func adopt(_ id: UUID) { self.id = id }
 
     /// A search for `pin` starts. True when the peripheral held so far is not the pinned ring: it stops
     /// counting here, and the link lets it go. A pin without an identifier can't be matched, so it goes too.
-    mutating func startSearch(for pin: RingPin) -> Bool {
+    public mutating func startSearch(for pin: RingPin) -> Bool {
         guard let id, id != pin.peripheralID else { return false }
         self.id = nil
         return true
     }
 
     /// iOS reports a connection to `id`.
-    func connected(_ id: UUID, searching: Bool, pending: Bool) -> Answer {
+    public func connected(_ id: UUID, searching: Bool, pending: Bool) -> Answer {
         guard id == self.id else { return .notWanted }
         if searching { return .reached }
         return pending ? .cameIntoRange : .notWanted

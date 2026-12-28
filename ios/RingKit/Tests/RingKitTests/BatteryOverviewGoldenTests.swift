@@ -18,8 +18,11 @@ import RingTime
 @testable import RingTestSupport
 
 final class BatteryOverviewGoldenTests: XCTestCase {
-    static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("Golden").appendingPathComponent("battery_overview.json")
+    static var golden: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Golden").appendingPathComponent("battery_overview.json")
+        return TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/RingKitTests/Golden/battery_overview.json")
+    }
 
     private func loadCases() throws -> [GoldenJSON] {
         let g = try GoldenJSON.parse(try Data(contentsOf: Self.golden))

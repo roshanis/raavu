@@ -4,8 +4,10 @@ import XCTest
 
 /// The synthetic today.json written by tools/make_today_fixture.py (demo data, never a real ring).
 private func fixture() throws -> Data {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures/today-demo.json")
+    let url = TestPaths.resolve(primary: primary,
+                                repoRelative: "ios/RingDiaryCore/Tests/RingDiaryCoreTests/Fixtures/today-demo.json")
     return try Data(contentsOf: url)
 }
 

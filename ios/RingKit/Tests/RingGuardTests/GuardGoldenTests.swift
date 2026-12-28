@@ -30,8 +30,16 @@ struct GuardGolden: Decodable {
     let cases: [Case]
 
     static func load() throws -> GuardGolden {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Golden").appendingPathComponent("guard-python.json")
+        let url: URL
+        if FileManager.default.fileExists(atPath: primary.path) {
+            url = primary
+        } else if let root = ProcessInfo.processInfo.environment["RAAVU_TEST_ROOT"], !root.isEmpty {
+            url = URL(fileURLWithPath: root).appendingPathComponent("ios/RingKit/Tests/RingGuardTests/Golden/guard-python.json")
+        } else {
+            url = primary
+        }
         return try JSONDecoder().decode(GuardGolden.self, from: Data(contentsOf: url))
     }
 }

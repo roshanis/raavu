@@ -1,0 +1,314 @@
+import Foundation
+
+/// JSON event decoder and process-level runtime holding the active `AndroidSyncController` for
+/// the JNI bridge (`EngineJNI.swift`), kept in `RaavuEngine` so every JSON entry point is
+/// unit-tested directly on macOS, Linux, and Android.
+public enum AndroidSyncRuntime {
+    private static let lock = NSLock()
+    private static var activeController: AndroidSyncController?
+
+    /// Configures (or re-configures) the process-level `AndroidSyncController`.
+    public static func configure(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        radio: any AndroidRadioTransport,
+        onStateChanged: (@Sendable (String) -> Void)?
+    ) -> String {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+            )
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_path", message: "Storage or database path is empty.")
+            )
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+            )
+        }
+
+        let previous = lock.withLock { activeController }
+        _ = previous?.cancelSync()
+
+        let stateCallback: (@Sendable (SyncStatusSnapshot) -> Void)? = onStateChanged.map { emit in
+            { @Sendable snapshot in
+                emit(EngineBridge.encodeEnvelope(EngineEnvelope.success(snapshot)))
+            }
+        }
+        do {
+            let controller = try AndroidSyncController(
+                storageDir: trimmedStorage,
+                dbPath: trimmedDB,
+                timeZone: zone,
+                radio: radio,
+                onStateChanged: stateCallback
+            )
+            lock.withLock { activeController = controller }
+            return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
+        } catch let storeErr as AndroidStateStoreError {
+            let code: String
+            switch storeErr {
+            case .newerVersion: code = "newer_format"
+            case .invalidPath: code = "invalid_path"
+            case .corrupt, .ioFailed, .missingPhoneBindingTag, .bindingTagMismatch: code = "state_store_error"
+            }
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: code, message: storeErr.description)
+            )
+        } catch {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "configure_failed", message: String(describing: error))
+            )
+        }
+    }
+
+    public static func resetForTests() {
+        let prev = lock.withLock { () -> AndroidSyncController? in
+            let current = activeController
+            activeController = nil
+            return current
+        }
+        _ = prev?.cancelSync()
+    }
+
+    public static func syncStatusJSON() -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
+    }
+
+    public static func startSearchJSON(timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.startSearch(timeZone: zone)))
+    }
+
+    public static func chooseRingJSON(peripheralID: String, confirmed: Bool, timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        guard let uuid = UUID(uuidString: peripheralID.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_peripheral_id", message: "Peripheral ID must be a valid UUID.")
+            )
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(controller.chooseRing(peripheralID: uuid, confirmed: confirmed, timeZone: zone))
+        )
+    }
+
+    public static func cancelChoosingJSON() -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.cancelChoosing()))
+    }
+
+    public static func startSyncJSON(timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.startSync(timeZone: zone)))
+    }
+
+    public static func cancelSyncJSON() -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.cancelSync()))
+    }
+
+    public static func forgetRingJSON(timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.forgetRing(timeZone: zone)))
+    }
+
+    public static func handleRadioEventJSON(_ json: String) -> Bool {
+        guard let controller = lock.withLock({ activeController }),
+              let event = decodeRadioEvent(json) else {
+            return false
+        }
+        controller.handleRadioEvent(event)
+        return true
+    }
+
+    public static func handleRadioPacket(connGen: Int64, channel: Int32, bytes: [UInt8]) -> Bool {
+        guard let controller = lock.withLock({ activeController }),
+              let parsedChannel = RadioPacketChannel(rawValue: channel) else {
+            return false
+        }
+        controller.handleRadioPacket(connGen: connGen, channel: parsedChannel, bytes: bytes)
+        return true
+    }
+
+    #if DEBUG
+    public static func setPretendRingModeJSON(enabled: Bool, fastPace: Bool) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(controller.setPretendRingMode(enabled: enabled, fastPace: fastPace))
+        )
+    }
+
+    public static func resetPretendRingJSON() -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.resetPretendRing()))
+    }
+    #endif
+
+    // MARK: - Wire JSON codecs for Kotlin <-> Swift radio events & snapshots
+
+    private struct WireRadioEvent: Decodable {
+        let type: String
+        let scanId: Int64?
+        let connGen: Int64?
+        let opId: Int64?
+        let peripheralId: String?
+        let name: String?
+        let rssi: Int?
+        let manufacturerDataBase64: String?
+        let error: String?
+        let reason: String?
+        let retryAfterSeconds: Int?
+        let isOn: Bool?
+    }
+
+    public static func decodeRadioEvent(_ json: String) -> RadioEvent? {
+        guard let data = json.data(using: .utf8),
+              let wire = try? JSONDecoder().decode(WireRadioEvent.self, from: data) else {
+            return nil
+        }
+        switch wire.type {
+        case "scanResult":
+            guard let scanId = wire.scanId,
+                  let idStr = wire.peripheralId,
+                  let uuid = UUID(uuidString: idStr),
+                  let rssi = wire.rssi else {
+                return nil
+            }
+            let mfgBytes: [UInt8]? = wire.manufacturerDataBase64.flatMap { Data(base64Encoded: $0).map { [UInt8]($0) } }
+            return .scanResult(scanID: scanId, peripheralID: uuid, name: wire.name, rssi: rssi, manufacturerData: mfgBytes)
+        case "scanFailed":
+            guard let scanId = wire.scanId else { return nil }
+            return .scanFailed(scanID: scanId, error: wire.error ?? "unknown")
+        case "scanThrottled":
+            guard let scanId = wire.scanId else { return nil }
+            return .scanThrottled(scanID: scanId, retryAfterSeconds: wire.retryAfterSeconds ?? 30)
+        case "connected":
+            guard let connGen = wire.connGen else { return nil }
+            return .connected(connGen: connGen)
+        case "connectFailed":
+            guard let connGen = wire.connGen else { return nil }
+            return .connectFailed(connGen: connGen, error: wire.error ?? "unknown")
+        case "discovered":
+            guard let connGen = wire.connGen else { return nil }
+            return .discovered(connGen: connGen)
+        case "discoveryFailed":
+            guard let connGen = wire.connGen else { return nil }
+            return .discoveryFailed(connGen: connGen, error: wire.error ?? "unknown")
+        case "unexpectedBonding":
+            guard let connGen = wire.connGen else { return nil }
+            return .unexpectedBonding(connGen: connGen)
+        case "writeCompleted":
+            guard let connGen = wire.connGen, let opId = wire.opId else { return nil }
+            return .writeCompleted(connGen: connGen, opID: opId, error: wire.error)
+        case "disconnected":
+            guard let connGen = wire.connGen else { return nil }
+            return .disconnected(connGen: connGen, reason: wire.reason)
+        case "bluetoothStateChanged":
+            guard let isOn = wire.isOn else { return nil }
+            return .bluetoothStateChanged(isOn: isOn)
+        case "permissionRevoked":
+            return .permissionRevoked
+        default:
+            return nil
+        }
+    }
+
+    private struct WireHeldDevice: Decodable {
+        let peripheralId: String
+        let name: String?
+        let isConnected: Bool
+        let isBonded: Bool
+    }
+
+    private struct WireRadioState: Decodable {
+        let bluetoothSupported: Bool
+        let bluetoothOn: Bool
+        let scanPermissionGranted: Bool
+        let connectPermissionGranted: Bool
+        let phoneBindingTag: String?
+        let phoneIdentityError: String?
+        let heldDevices: [WireHeldDevice]
+    }
+
+    public static func decodeRadioStateSnapshot(_ json: String) -> RadioStateSnapshot {
+        guard let data = json.data(using: .utf8),
+              let wire = try? JSONDecoder().decode(WireRadioState.self, from: data) else {
+            return RadioStateSnapshot(
+                bluetoothSupported: false,
+                bluetoothOn: false,
+                scanPermissionGranted: false,
+                connectPermissionGranted: false,
+                phoneBindingTag: nil,
+                phoneIdentityError: "Could not decode Android radio state.",
+                heldDevices: []
+            )
+        }
+        let held: [RadioHeldDevice] = wire.heldDevices.compactMap { item in
+            guard let uuid = UUID(uuidString: item.peripheralId) else { return nil }
+            return RadioHeldDevice(
+                peripheralID: uuid,
+                name: item.name,
+                isConnected: item.isConnected,
+                isBonded: item.isBonded
+            )
+        }
+        return RadioStateSnapshot(
+            bluetoothSupported: wire.bluetoothSupported,
+            bluetoothOn: wire.bluetoothOn,
+            scanPermissionGranted: wire.scanPermissionGranted,
+            connectPermissionGranted: wire.connectPermissionGranted,
+            phoneBindingTag: wire.phoneBindingTag,
+            phoneIdentityError: wire.phoneIdentityError,
+            heldDevices: held
+        )
+    }
+
+    private static func notConfiguredJSON() -> String {
+        EngineBridge.encodeEnvelope(
+            EngineEnvelope<SyncStatusSnapshot>.failure(code: "not_configured", message: "Sync bridge has not been configured yet.")
+        )
+    }
+
+    private static func invalidTimeZoneJSON() -> String {
+        EngineBridge.encodeEnvelope(
+            EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        )
+    }
+}

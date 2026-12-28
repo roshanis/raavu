@@ -13,7 +13,10 @@ import RingTime
 @testable import RingTestSupport
 
 final class DashboardGoldenTests: XCTestCase {
-    static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+    static var folder: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+        return TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/RingKitTests/Golden")
+    }
 
     func json(_ name: String) throws -> GoldenJSON {
         let g = try GoldenJSON.parse(try Data(contentsOf: Self.folder.appendingPathComponent(name)))

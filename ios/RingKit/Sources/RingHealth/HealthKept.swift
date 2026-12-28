@@ -3,6 +3,9 @@
 // and steps alike: every day up to a noted date is left alone in Health. An export never writes, replaces or deletes
 // anything of it. Only a removal the person asks for (`HealthExporter.removeAll`) does.
 // Source of truth: `HealthPlan.allGroups`, which plans nothing for those days.
+#if canImport(Android)
+import Android
+#endif
 import Foundation
 import RingStore
 import RingTime

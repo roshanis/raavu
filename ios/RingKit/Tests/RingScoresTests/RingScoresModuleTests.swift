@@ -5,6 +5,7 @@ import Foundation
 import RingTime
 import XCTest
 @testable import RingScores
+@testable import RingTestSupport
 
 final class RingScoresModuleTests: XCTestCase {
     func testSumMatchesPython312() {
@@ -370,8 +371,9 @@ final class RingScoresModuleTests: XCTestCase {
 
     /// Every sentence RingScores can show uses wellness wording.
     func testWellnessWordingOnly() throws {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/RingScores")
+        let dir = TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Sources/RingScores")
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }
         XCTAssertFalse(files.isEmpty)
         let banned = ["diagnos", "disease", "illness", "treat", "symptom", "medical advice", "sick"]

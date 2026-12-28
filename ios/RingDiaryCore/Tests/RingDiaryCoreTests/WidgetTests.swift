@@ -28,8 +28,10 @@ private func utc(_ text: String) -> Date {
 
 /// The synthetic widget.json of the design's example (made-up scores, never a real ring).
 private func widgetFixture() throws -> Data {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures/widget-demo.json")
+    let url = TestPaths.resolve(primary: primary,
+                                repoRelative: "ios/RingDiaryCore/Tests/RingDiaryCoreTests/Fixtures/widget-demo.json")
     return try Data(contentsOf: url)
 }
 
