@@ -1466,20 +1466,9 @@ final class MorningReminderTests: XCTestCase {
 final class TodaySourceTests: XCTestCase {
     let now = t("2026-11-16T09:00")
 
-    func testThePhonesOwnDataWinsWheneverItHasAny() {
-        XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: true), .ring)
-        XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: false), .ring)
-    }
-
-    func testTheMacSummaryIsTheFallback() {
-        XCTAssertEqual(TodaySource.choose(phoneHasData: false, hasMacSummary: true), .mac)
-        XCTAssertEqual(TodaySource.choose(phoneHasData: false, hasMacSummary: false), .none)
-    }
-
     func testANewerHistoryShowsNoSourceAtAll() {
-        // Codex: Today must not show a Mac summary that says "Sync the ring from this phone" next to the
-        // update line. Every source, with and without the problem.
-        for source in [TodaySource.ring, .mac, .none] {
+        // Every source, with and without the problem.
+        for source in [TodaySource.ring, .none] {
             XCTAssertEqual(TodaySource.shown(source, problem: .dataFromNewerVersion), .none, "\(source)")
             XCTAssertEqual(TodaySource.shown(source, problem: nil), source, "\(source)")
             XCTAssertEqual(TodaySource.shown(source, problem: .cannotOpenData), source, "\(source)")
@@ -1499,14 +1488,6 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(StoreAvailability.backupBlockedLine(.dataFromNewerVersion), RingWording.text(for: .dataFromNewerVersion))
         XCTAssertEqual(StoreAvailability.backupBlockedLine(nil), RingWording.cannotOpenData)
         XCTAssertTrue(StoreAvailability.backupBlockedLine(.dataFromNewerVersion).contains("newer version"))
-    }
-
-    func testThePersonCanCompareWithTheMac() {
-        XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: true, preferred: .mac), .mac)
-        // A choice that has nothing to show falls back.
-        XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: false, preferred: .mac), .ring)
-        XCTAssertEqual(TodaySource.choose(phoneHasData: false, hasMacSummary: true, preferred: .ring), .mac)
-        XCTAssertEqual(TodaySource.choose(phoneHasData: true, hasMacSummary: true, preferred: .ring), .ring)
     }
 
     func testTheSourceLine() {

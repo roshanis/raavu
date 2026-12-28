@@ -40,11 +40,7 @@ struct TrendsScreen: View {
         // it never turns alone.
         guard dash.index != nil else { return ring.isSyncing ? "Your ring is syncing…" : nil }
         if ring.isSyncing, let stage = ring.syncStageLabel { return stage }
-        let span = range == 7 ? "The last 7 days with data" : "The last 30 days with data"
-        if ring.source(macSummary: model.summary) == .mac {
-            return "From this phone · " + span
-        }
-        return span
+        return range == 7 ? "The last 7 days with data" : "The last 30 days with data"
     }
 
     var body: some View {
@@ -104,7 +100,7 @@ struct TrendsScreen: View {
                     scrolled = isScrolled
                 }
                 .refreshable {
-                    await PullToSync.run(summary: model, dash: dash, ring: ring)
+                    await PullToSync.run(dash: dash, ring: ring)
                 }
                 .task(id: WeekLoadKey(version: ring.phoneDataVersion, today: dash.index?.today,
                                       active: scenePhase == .active)) {

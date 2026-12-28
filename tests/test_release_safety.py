@@ -955,11 +955,10 @@ def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out()
     # The Mac's folder: not picked, not read, and what an earlier build kept is not shown.
     summary = code_only((app / "SummaryModel.swift").read_text(encoding="utf-8"))
     made = summary[summary.index("init() {"):summary.index("func usePickedFolder(")]
-    check(made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("bookmarkKey") < made.index("SummaryCache.read()"),
+    check(made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("bookmarkKey") < made.index("removeOldSummary()"),
           "a kept folder or summary is read")
     picked = summary[summary.index("func usePickedFolder("):]
     check(picked.index("guard !RingSyncModel.pretendsRings else {") < picked.index("startAccessingSecurityScopedResource"), "a folder is kept")
-    check("guard !isDemo, !RingSyncModel.pretendsRings," in summary[summary.index("func reload("):][:200], "reload")
     # Pictures start without the pretend ring of another launch.
     shown = model[model.index("|| Self.demoFile != nil {"):model.index("loadDemoSetup(screen)")]
     for name in ("ringName", "setupStep", "loggingIsOn", "loggingSummary"):

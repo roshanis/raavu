@@ -203,16 +203,13 @@ DEMO="" shot 01b-setup-largest
 xcrun simctl ui "$UDID" content_size large
 xcrun simctl ui "$UDID" appearance light
 
-# Sample data for today, inside the app's own container: the Mac's summary (today's, and one from
-# 3 days ago for the "your Mac stopped syncing" note) and a synthetic phone database.
+# Sample data for today, inside the app's own container: a short summary and a synthetic phone database.
 DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/Documents"
 mkdir -p "$DATA"
 TODAY="$(date +%F)"
 # `python` on the CI runner, `python3` on a Mac without a plain `python`.
 PY="${PYTHON:-$(command -v python || command -v python3)}"
-OLD="$("$PY" -c 'import datetime; print(datetime.date.today() - datetime.timedelta(days=3))')"
 "$PY" tools/make_screenshot_data.py --day "$TODAY" --out "$DATA/sample-today.json" --db "$DATA/sample-ring.db"
-"$PY" tools/make_screenshot_data.py --day "$OLD" --out "$DATA/sample-old.json"
 # A late night, so "Tonight's bedtime" shows on the Last night card too (as in moment_shots' evening).
 "$PY" tools/make_screenshot_data.py --day "$TODAY" --out "$DATA/sample-late-night.json" \
   --db "$DATA/sample-late-night.db" --night-end 07:42
@@ -302,8 +299,6 @@ for look in light dark; do
   shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
   shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
-  DEMO="$DATA/sample-old.json"
-  shot "12-your-mac-$look" mac              # the Mac's summary as a fallback, 3 days old
   # The widget: every state, drawn in the app from made-up samples (WidgetSamples in RingDiaryCore), small
   # (3 pages), medium (4 pages) and the three Lock Screen sizes side by side (4 pages), at the default text
   # size and at Accessibility Extra Large.

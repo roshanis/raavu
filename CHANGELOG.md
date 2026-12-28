@@ -8,6 +8,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 - Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
 
+### Removed
+
+- **The Mac's old scores on Today.** Without ring data on the phone, Today could show a summary your Mac once saved in iCloud Drive. Your Mac no longer makes one, so Today now shows only this phone's own data. The app's copy of the last summary goes too; the file in your folder stays. Import history from your Mac works as before.
+
 ### Fixed
 
 - **The note under Readiness's "about your usual"** in "Why this score?" names fixed sleep hours or a fixed temperature swing only when one of the compared days used it ([#252](https://github.com/roshanis/raavu/issues/252)).

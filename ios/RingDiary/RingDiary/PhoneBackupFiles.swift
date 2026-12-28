@@ -34,7 +34,7 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         }
     }
 
-    /// The marker as `SummaryModel` reads today.json: ask iCloud for it, wait up to 30 s, then a coordinated
+    /// The marker: ask iCloud for it, wait up to 30 s, then a coordinated
     /// read, up to 3 tries. Listed but still not readable: `.notDownloaded` (never "absent").
     func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead {
         guard listed.contains(PhoneBackupFolder.markerName) || listed.contains(PhoneBackupFolder.markerPlaceholderName) else {

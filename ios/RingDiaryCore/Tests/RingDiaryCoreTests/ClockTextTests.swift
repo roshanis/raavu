@@ -79,10 +79,7 @@ final class ClockTextTests: XCTestCase {
         }
         ClockText.style = .hours12
         XCTAssertEqual(Wording.forScreen("6h 36m, from 22:59"), "6\u{00A0}h\u{00A0}36\u{00A0}m, from 10:59\u{00A0}PM")
-        XCTAssertEqual(Wording.stampForScreen("2026-11-17 08:02"), "2026-11-17 8:02\u{00A0}AM")
-        XCTAssertEqual(Wording.stampForScreen("2026-11-17T18:02"), "2026-11-17 6:02\u{00A0}PM")
         ClockText.style = .hours24
-        XCTAssertEqual(Wording.stampForScreen("2026-11-17 08:02"), "2026-11-17 08:02")
     }
 
     /// Stored as "22:41", said as "10:41 PM", and said the other way again after the switch, without a restart.
@@ -147,12 +144,6 @@ final class ClockTextTests: XCTestCase {
             XCTAssertEqual(page.text, twelve)
         }
         XCTAssertEqual(DashboardWording.yours("Today: 82 out of 100 · Good", asOf: nil), "Today: 82 out of 100 · Good")
-    }
-
-    func testAnOldMacSummaryNamesItsSyncOnThePhonesClock() {
-        XCTAssertEqual(Freshness.olderBy(days: 1).message?.contains("after its 08:00 sync"), true)
-        ClockText.style = .hours12
-        XCTAssertEqual(Freshness.olderBy(days: 1).message?.contains("after its 8:00\u{00A0}AM sync"), true)
     }
 
     func testTheExpiryDateFollowsAChangeOfTheClock() {

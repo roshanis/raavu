@@ -79,8 +79,6 @@ final class CheckInFirstTests: XCTestCase {
         XCTAssertNil(open(today: nil, waits: false))
         XCTAssertNil(open(today: nil, summary: true))
         XCTAssertEqual(open(today: nil, summary: true, waits: false), "2026-12-14")
-        // The Mac's summary has no cover.
-        XCTAssertEqual(open(.mac, today: nil), "2026-12-14")
         XCTAssertNil(open(TodaySource.none, today: nil, waits: false))
     }
 

@@ -20,8 +20,8 @@ public enum TempCopies {
     }
 }
 
-/// Reading a small file whole, with a limit on its size, so a file much bigger than expected (today.json
-/// from the Mac, the marker in the backups folder, the cached summary) is never read into memory whole.
+/// Reading a small file whole, with a limit on its size, so a file much bigger than expected (such as
+/// the marker in the backups folder) is never read into memory whole.
 public enum CappedRead {
     /// One megabyte: far above any file the app reads this way (a few kilobytes).
     public static let limit = 1 << 20
@@ -60,7 +60,8 @@ public enum CappedRead {
     }
 }
 
-/// Moving the cached today.json out of the app's settings into its file, once (`SummaryCache.moveOut`). The old
+/// Moving a copy kept in the app's settings into a file, once. It moved the Mac's last summary until 0.8.2; nothing
+/// in the app is moved this way now, and it stays as promise D4's rule for the next such move. The old
 /// copy goes only when a good copy is safely in the file: a file that is there but empty or unreadable never
 /// counts, so the last good summary is not lost (Codex review of PR 61).
 public enum CacheMove: Equatable, Sendable {

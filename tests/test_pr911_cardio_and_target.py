@@ -64,7 +64,7 @@ def test_the_shower_waits_for_the_whole_sync_and_for_someone_to_see_it():
     today = (app / "TodayView.swift").read_text(encoding="utf-8")
     assert "showerMayStart: live && showerMayStart," in today
     may = today[today.index("private var showerMayStart: Bool"):today.index("/// The day's cards in the order of")]
-    for part in ("inFront", "!ring.isDemo", "!showExperiments", "!asking", "!picking", "shownRevision == nil",
+    for part in ("inFront", "!ring.isDemo", "!showExperiments", "!asking", "shownRevision == nil",
                  "newDream == nil", "ring.phoneDataIsWhole", "dash.pageVersion == ring.phoneDataVersion"):
         assert part in may, part
     assert "||" not in may

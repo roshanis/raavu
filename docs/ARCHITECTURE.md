@@ -117,7 +117,7 @@ See [Privacy](PRIVACY.md) for the separate choices you control about backups, Ap
 | `reference/build_dashboard.py` | The dashboard's numbers (`build_data`, `day_baseline`, `today_payload`), the reference for the phone's Today and Trends |
 | `scripts/ring_sync.sh`, `scripts/backup_db.sh`, `reference/settings.py`, `reference/raavu.py` | The spare manual sync, its verified gzipped local backups, its logging settings and the `./raavu` command |
 | `ios/RingKit/` | Cross-platform Swift package (builds and tests on both Linux CI and macOS/iOS): `RingTime`, `RingProtocol`, `RingGuard`, `RingDecode`, `RingStore`, `RingIngest`, `RingScores`, `RingSync`, `RingHealth`, `RingReport` |
-| `ios/RingDiaryCore/` | Pure Swift core for the iPhone app: `today.json` decoding, wording rules, backup state, tags, weekly review, widget snapshot |
+| `ios/RingDiaryCore/` | Pure Swift core for the iPhone app: Today's short summary, wording rules, backup state, tags, weekly review, widget snapshot |
 | `ios/RingDiary/` | SwiftUI iPhone app (`RingDiary`) and home-screen widget extension (`RingWidget`) |
 | `tools/make_*_golden.py` | Generators and `--check` verifiers for cross-language golden fixtures |
 | `tests/` | Python unit, property (Hypothesis), doc-rule, and iOS project-rule tests |
@@ -140,7 +140,7 @@ Generator scripts under `tools/` keep Python and Swift aligned without duplicati
 | `tools/make_promise_golden.py` | 40 random made-up months through the scores and the nudge, with the promises in `docs/PROMISES.md` checked on both sides |
 | `tools/make_dashboard_golden.py` | Dashboard day metrics, trends, and battery overview |
 | `tools/make_e2e_golden.py` | End-to-end raw packet ingest -> SQLite -> scores replay |
-| `tools/make_today_fixture.py` | `today.json` payload contract between Mac and iPhone |
+| `tools/make_today_fixture.py` | Fixture for the short summary's shape, the same in Python and Swift |
 
 Run every parity check locally with:
 

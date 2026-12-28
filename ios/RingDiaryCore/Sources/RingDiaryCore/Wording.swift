@@ -49,11 +49,6 @@ public enum Wording {
     /// (`spacedDurations`) and times on the phone's clock (`ClockText.inText`). The text itself is kept as it came.
     public static func forScreen(_ text: String) -> String { ClockText.inText(spacedDurations(text)) }
 
-    /// "2026-11-17 08:02" or "2026-11-17T08:02" with its time on the phone's clock and its date kept.
-    public static func stampForScreen(_ stamp: String) -> String {
-        ClockText.inText(stamp.replacingOccurrences(of: #"(\d)T(\d\d:\d\d)"#, with: "$1 $2", options: .regularExpression))
-    }
-
     /// 12345 -> "12,345" (always with a comma, like the Mac's notes)
     public static func steps(_ n: Int?) -> String? {
         guard let n = n, n >= 0 else { return nil }
@@ -177,29 +172,5 @@ public enum WallClock {
               bytes[3] >= 0x30 && bytes[3] <= 0x39,
               bytes[4] >= 0x30 && bytes[4] <= 0x39 else { return nil }
         return String(slice)
-    }
-}
-
-/// Is the summary from today, and how old is it?
-public enum Freshness: Equatable, Sendable {
-    case today
-    case olderBy(days: Int)
-    case unknown
-
-    public static func of(_ summary: TodaySummary, now: Date = Date(), calendar: Calendar = .current) -> Freshness {
-        guard let day = WallClock.date(summary.day, timeZone: calendar.timeZone) else { return .unknown }
-        let a = calendar.startOfDay(for: day), b = calendar.startOfDay(for: now)
-        let n = calendar.dateComponents([.day], from: a, to: b).day ?? 0
-        return n <= 0 ? .today : .olderBy(days: n)
-    }
-
-    public var message: String? {
-        switch self {
-        case .today, .unknown:
-            return nil
-        case .olderBy(let days):
-            let when = days == 1 ? "yesterday" : "\(days) days ago"
-            return "This is from \(when). Your Mac hasn't made today's summary yet. It usually does after its \(ClockText.minute(8 * 60)) sync."
-        }
     }
 }

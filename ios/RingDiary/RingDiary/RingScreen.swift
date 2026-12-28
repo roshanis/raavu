@@ -40,7 +40,7 @@ struct RingScreen: View {
                     scrolled = isScrolled
                 }
                 .refreshable {
-                    await PullToSync.run(summary: model, dash: dash, ring: ring)
+                    await PullToSync.run(dash: dash, ring: ring)
                 }
                 .task {
                     // Sample mode only: the Settings page or the ring's own section, for a screenshot.

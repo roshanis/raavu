@@ -1,7 +1,6 @@
 import Charts
 import RingDiaryCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The three tabs, once there is something to show: Today (how am I today?), Trends (the last 7 or 30
 /// days) and Ring (the ring and its battery, with Settings behind a button). Trends and the battery don't depend on the
@@ -87,20 +86,18 @@ struct MainTabs: View {
             guard WidgetShare.opensToday(url) else { return }
             showExperiments = false
             tab = .today
-            if ring.phoneHasData { ring.preferredSource = .ring }
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
         }
     }
 }
 
-/// Pull down to sync, the same on Today, Trends and the Ring tab: the Mac's summary and this phone's days
+/// Pull down to sync, the same on Today, Trends and the Ring tab: this phone's days
 /// are read again (also the retry after a failed read), and with a ring chosen "Sync now" starts and is
 /// awaited until finished, the one the Ring tab's button starts (`RingSyncModel.syncNowAndWait`). It asks
 /// the ring nothing else.
 @MainActor
 enum PullToSync {
-    static func run(summary: SummaryModel, dash: DashboardModel, ring: RingSyncModel) async {
-        summary.reload()
+    static func run(dash: DashboardModel, ring: RingSyncModel) async {
         dash.reload(store: ring.dashboardStore)
         if ring.hasRing { await ring.syncNowAndWait() }
     }
@@ -113,8 +110,7 @@ final class ScrubClock {
 }
 
 /// The Today tab. With ring data on this phone it shows the phone's own dashboard for any of the last
-/// 30 days with data. Without it, it shows the summary the Mac wrote, with a note when the Mac
-/// stopped syncing.
+/// 30 days with data. Without it, it says what comes next.
 struct TodayView: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
@@ -122,7 +118,6 @@ struct TodayView: View {
     @Binding var showExperiments: Bool
     /// This tab is the one on screen.
     var inFront = true
-    @State var picking = false
     /// Ask Raavu's sheet, from the toolbar.
     @State var asking = false
     /// The made-up morning, while no ring is set up.
@@ -233,20 +228,12 @@ struct TodayView: View {
 
     private var sectionSpacing: CGFloat { compactDashboard ? Space.m : Space.xl }
 
-    var source: TodaySource { ring.source(macSummary: model.summary) }
+    var source: TodaySource { ring.source }
 
-    /// The day the cards show: "Today", "Yesterday" or "Sat 14 Nov". For the Mac's summary, uses the
-    /// same `macTitle` calculation as the page header so scrolling never relabels "Yesterday" as "Today".
+    /// The day the cards show: "Today", "Yesterday" or "Sat 14 Nov".
     var screenTitle: String {
-        switch source {
-        case .ring:
-            guard let day = dash.selected, let today = dash.today else { return "Today" }
-            return DashboardWording.dayTitle(day, today: today)
-        case .mac:
-            return model.summary.map(macTitle) ?? "Today"
-        case .none:
-            return "Today"
-        }
+        guard source == .ring, let day = dash.selected, let today = dash.today else { return "Today" }
+        return DashboardWording.dayTitle(day, today: today)
     }
 
     var body: some View {
@@ -259,12 +246,10 @@ struct TodayView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
                         // A file from a newer version: whatever the source, only the header and the banner that
-                        // says to update (`noneContent`), never a Mac summary that suggests a sync.
+                        // says to update (`noneContent`).
                         switch TodaySource.shown(source, problem: ring.syncProblem) {
                         case .ring:
                             phoneContent(proxy, shown: shown)
-                        case .mac:
-                            if let s = model.summary { macContent(s, proxy: proxy) }
                         case .none:
                             noneContent
                         }
@@ -286,7 +271,7 @@ struct TodayView: View {
                     scrolled = isScrolled
                 }
                 .refreshable {
-                    await PullToSync.run(summary: model, dash: dash, ring: ring)
+                    await PullToSync.run(dash: dash, ring: ring)
                 }
                 .task { await demoScroll(proxy) }
             }
@@ -335,11 +320,6 @@ struct TodayView: View {
             .navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }
             .sheet(isPresented: $asking) { askSheet() }
             .onChange(of: privacyMode) { _, hidden in if hidden { asking = false } }
-            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
-                if case .success(let url) = result {
-                    model.usePickedFolder(url)
-                }
-            }
         }
         .dreamEditor($newDream)
     }
@@ -487,7 +467,7 @@ struct TodayView: View {
         if dash.selected == nil || dash.selected == dash.today { dreamCard }
     }
 
-    /// The question by itself, for the pages without a day to choose: the Mac's summary, and no readings yet.
+    /// The question by itself, for the page without a day to choose: no readings yet.
     /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
     @ViewBuilder var dreamCard: some View {
         let now = Date()
@@ -553,7 +533,7 @@ struct TodayView: View {
     /// Whether today's shower of sparkles may start: this page is in front, and it was read after the last sync's end.
     /// The card asks for the rest (`SparkleShower.Moment`). In sample mode it would use up the real day's shower.
     private var showerMayStart: Bool {
-        inFront && !ring.isDemo && !showExperiments && !asking && !picking && shownRevision == nil && newDream == nil
+        inFront && !ring.isDemo && !showExperiments && !asking && shownRevision == nil && newDream == nil
             && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
     }
 
@@ -784,48 +764,14 @@ struct TodayView: View {
         return read
     }
 
-    // MARK: the Mac's summary
+    // MARK: this phone's short summary
 
-    /// "Today" when the Mac's summary is today's; otherwise its own day ("Yesterday", "Fri 13 Nov"), so
-    /// an old summary never sits under a "Today" title.
-    func macTitle(_ s: TodaySummary) -> String {
-        guard Freshness.of(s) != .today else { return "Today" }
-        return DashboardWording.dayTitle(s.day, today: String(WallClock.isoMinute(Date()).prefix(10)))
-    }
-
-    @ViewBuilder func macContent(_ s: TodaySummary, proxy: ScrollViewProxy) -> some View {
-        let title = macTitle(s)
-        PageHeader(title: title,
-                   subtitle: "From your Mac" + (WallClock.shown(s.generatedAt).map { " · \($0)" } ?? ""),
-                   updating: model.state == .loading)
-        banners
-        dreamCard
-        if let msg = Freshness.of(s).macNote(phoneHasData: ring.phoneHasData) {
-            // The note names the banner's button.
-            Banner(text: msg, symbol: "clock", actionTitle: ring.phoneHasData ? Freshness.showPhoneData : nil,
-                   action: { ring.preferredSource = .ring })
-        }
-        if case .problem(let text) = model.state {
-            Banner(text: text, symbol: "exclamationmark.triangle")
-        }
-        summaryCards(s, heading: title, proxy: proxy)
-            .privacyCover(privacyMode)
-        if ring.phoneHasData {
-            Text("The full dashboard (last night, readings, trends and battery) uses this phone's own ring data.")
-                .font(.footnote)
-                .foregroundStyle(Ink.secondary)
-                .padding(.horizontal, 4)
-        }
-        footer(lastSync: s.lastSync.map { "Last ring sync \(Wording.stampForScreen($0))" + (s.battery.percent.map { " · ring \($0)%" } ?? "") })
-            .id("end")
-    }
-
-    /// The three scores, the note and the 7 days, from a today.json-shaped summary: the same hero as
-    /// the phone's own dashboard, so both sources look the same.
+    /// The three scores, the note and the 7 days from this phone's short summary, until the dashboard is read:
+    /// the same hero as there.
     @ViewBuilder func summaryCards(_ s: TodaySummary, heading: String = "Today", proxy: ScrollViewProxy) -> some View {
         if let day = s.latest {
-            // Judged at the moment the summary was written, not now: an Activity score the Mac wrote at
-            // 08:02 is a morning's score ("In progress") even when it is read days later.
+            // Judged at the moment the summary was made, not now: an Activity score from 08:02 is a morning's
+            // score ("In progress").
             let written = WallClock.clock(s.generatedAt) != nil ? String(s.generatedAt.prefix(10))
                                                                  : String(WallClock.isoMinute(Date()).prefix(10))
             let hour = WallClock.clock(s.generatedAt).flatMap { Int($0.prefix(2)) } ?? Int(DashboardDates.nowHour())
@@ -872,20 +818,14 @@ struct TodayView: View {
         if ring.syncProblem == .dataFromNewerVersion {
             // The banner says it: nothing loads and a sync can't start, so no other advice.
             EmptyView()
-        } else if !model.hasFolder {
-            // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync, or the first night to wait for.
+        } else {
+            // Nothing to fetch, only the ring to find or sync, or the first night to wait for.
             dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, sync: ring.firstSync), spinning: ring.isSyncing)
             if !ring.hasRing {
                 SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
                 SetupSecondButton(ExampleMorning.open) { showingExample = true }
                     .sheet(isPresented: $showingExample) { ExampleMorningSheet() }
             }
-        } else if case .problem(let text) = model.state {
-            Banner(text: text, symbol: "exclamationmark.triangle")
-            Button("Choose the folder again") { picking = true }
-                .buttonStyle(.bordered)
-        } else {
-            dayNotice("Getting your Mac's summary from iCloud…", spinning: true)
         }
     }
 
@@ -1069,7 +1009,7 @@ struct LoadingCards: View {
     }
 }
 
-/// One of the Mac's three scores: the same header as the phone's score cards, and its reason.
+/// One of the short summary's three scores: the same header as the phone's score cards, and its reason.
 struct ScoreCard: View {
     let title: String
     let score: Int?
@@ -1119,7 +1059,7 @@ struct NoteCard: View {
     }
 }
 
-/// The Mac's last 7 days: Readiness and Sleep as two lines, named in the title row (no legend dots).
+/// The short summary's last 7 days: Readiness and Sleep as two lines, named in the title row (no legend dots).
 struct WeekStrip: View {
     /// The axis labels' text size and Bold Text, from this view's environment.
     private var axisText: AxisText { AxisText(typeSize: typeSize, legibility: legibilityWeight) }

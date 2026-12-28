@@ -161,8 +161,6 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var driftNoticeOn: Bool
     /// The early-warning notice being handed to iOS, if any.
     private var driftSending = DriftNotice.Sending()
-    /// The person's choice on the Today screen when both summaries exist.
-    @Published var preferredSource: TodaySource? = nil
     /// The tab a tap on a notification asked for (`NotificationRouter`). The tabs or the first screen,
     /// whichever shows, set it back to nil at once.
     @Published var requestedTab: AppTab? = nil
@@ -1696,10 +1694,8 @@ final class RingSyncModel: ObservableObject {
     /// "today": what `DashboardWording.activityInProgress` judges.
     var stepsAsOf: String? { stepsReadAt.map { WallClock.isoMinute($0) } }
 
-    /// Which source Today shows: the phone's own data whenever it has any, otherwise the Mac's summary.
-    func source(macSummary: TodaySummary?) -> TodaySource {
-        TodaySource.choose(phoneHasData: phoneHasData, hasMacSummary: macSummary != nil, preferred: preferredSource)
-    }
+    /// What Today shows: this phone's own data, or the page for nothing yet.
+    var source: TodaySource { phoneHasData ? .ring : .none }
 
     /// Why the last sync did not finish: a card under the header of Today and of Trends, and a line in the
     /// Ring tab's settings. So a pull down that could not reach the ring says why on each of the three tabs.
@@ -2167,8 +2163,7 @@ final class RingSyncModel: ObservableObject {
 #if DEBUG && targetEnvironment(simulator)
     /// Made-up values for the screenshots job: a sample ring, a sync at 07:42, an import's counts.
     /// With RING_DIARY_DEMO_DB the phone reads that synthetic database (tools/make_screenshot_data.py)
-    /// like its own, so every dashboard card has data; RING_DIARY_DEMO_SCREEN=mac then shows the Mac's
-    /// summary instead. Without it, RING_DIARY_DEMO_SCREEN=ring shows the sample summary as the phone's own.
+    /// like its own, so every dashboard card has data. Without it, RING_DIARY_DEMO_SCREEN=ring shows the sample summary as the phone's own.
     /// RING_DIARY_DEMO_SCREEN=widget-file also writes the widget's example entry.
     private func loadDemo(path: String, screen: String?) {
         let calendar = Calendar.current
@@ -2205,7 +2200,6 @@ final class RingSyncModel: ObservableObject {
            let sample = try? PhoneRingStore.openSample(atPath: db) {
             store = sample
             demoDatabase = true
-            if screen == "mac" { preferredSource = .mac }
             Task { await refreshPhoneSummary() }
             return
         }

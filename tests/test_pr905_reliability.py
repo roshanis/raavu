@@ -142,10 +142,8 @@ def test_ios_reliability_invariants_in_source():
     sync_model = (REPO / "ios" / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
     ring_screen = (REPO / "ios" / "RingDiary" / "RingDiary" / "RingScreen.swift").read_text(encoding="utf-8")
 
-    # Stale Mac summary uses macTitle in screenTitle (never falls back to "Today" when scrolled).
-    assert "case .mac:\n            return model.summary.map(macTitle)" in today
-    # Widget tap switches source to phone when phone has data.
-    assert "if ring.phoneHasData { ring.preferredSource = .ring }" in today
+    # The title in the bar once the page is scrolled is the shown day's own, never "Today" for another day.
+    assert "return DashboardWording.dayTitle(day, today: today)" in today
     # Choosing another ring resets what was kept about the old one, without deleting history.
     assert "resetDeviceSyncState()" in sync_model
     assert "trialPins.triesAnotherRing()" in sync_model

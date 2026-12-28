@@ -113,10 +113,13 @@ struct SettingsPage: View {
                         } label: {
                             Label("Choose the folder again", systemImage: "folder")
                         }
+                        if let problem = model.folderProblem {
+                            Text(problem).font(.footnote).foregroundStyle(Ink.secondary)
+                        }
                     } header: {
                         Text("Your Mac").foregroundStyle(Ink.secondary)
                     } footer: {
-                        Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed. Today can also show a summary your Mac saved in this folder before, when this phone has no ring data of its own.")
+                        Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed.")
                             .foregroundStyle(Ink.secondary)
                     }
                     .listRowBackground(Surface.card)

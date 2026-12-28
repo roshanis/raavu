@@ -1,5 +1,5 @@
 """The owner asked to remove the "This phone / Your Mac" menu at the top left of Today (after 0.5.0).
-Today picks its source on its own: the phone's data whenever it has any, otherwise the Mac's summary."""
+Since 0.8.2 there is no second source either: Today shows this phone's own data, never the Mac's old summary."""
 from test_folded_cards import APP, HERE, _code
 
 TODAY = _code(APP / "TodayView.swift")
@@ -18,9 +18,30 @@ def test_nothing_on_today_points_at_the_removed_menu():
     assert "menu at the top left" not in (HERE / "docs/IPHONE.md").read_text()
 
 
-def test_today_still_picks_the_phone_first_and_falls_back_to_the_mac():
-    assert "var source: TodaySource { ring.source(macSummary: model.summary) }" in TODAY
-    assert "TodaySource.choose(phoneHasData: phoneHasData, hasMacSummary: macSummary != nil" in MODEL
+def test_today_shows_only_this_phones_own_data():
+    assert "var source: TodaySource { ring.source }" in TODAY
+    assert "var source: TodaySource { phoneHasData ? .ring : .none }" in MODEL
+    for path in sorted(APP.glob("*.swift")):
+        code = _code(path)
+        for gone in ("macSummary", "macContent", "macNote", "preferredSource", "SummaryCache", "Freshness", "Your Mac's summary"):
+            assert gone not in code, f"{path.name}: {gone}"
+
+
+def test_the_kept_copy_of_the_macs_summary_goes_and_the_folder_stays():
+    """Only the app's own copy is removed. The folder and its bookmark stay for the import of the Mac's backups."""
+    summary = _code(APP / "SummaryModel.swift")
+    removed = summary[summary.index("private func removeOldSummary()"):summary.index("func usePickedFolder(")]
+    assert 'defaults.removeObject(forKey: "lastSummary")' in removed
+    assert "RingFolder.file(TodaySummary.fileName)" in removed
+    assert summary.count("removeItem(") == 1 and summary.count("removeObject(") == 1
+    # Never in an app with pretend rings, which reads and keeps nothing.
+    made = summary[summary.index("init() {"):]
+    assert made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("removeOldSummary()")
+    assert "defaults.data(forKey: SummaryModel.folderBookmarkKey)" in MODEL
+    # Reading the Mac's summary used to renew an old bookmark. The import does it now, and only for the folder it read.
+    copy = _code(APP / "MacBackupCopy.swift")
+    assert "if stale, defaults.data(forKey: key) == bookmark," in copy
+    assert "defaults.set(fresh, forKey: key)" in copy
 
 
 def test_the_changelog_says_the_menu_was_removed():
@@ -29,7 +50,5 @@ def test_the_changelog_says_the_menu_was_removed():
     assert '"This phone / Your Mac" menu' in release
 
 
-def test_the_readme_says_today_picks_the_phone_first():
-    readme = (HERE / "README.md").read_text()
-    assert ("Today uses this iPhone's ring history whenever it has any and falls back to the Mac's summary "
-            "only when the phone has no ring data, with no menu to switch between them") in readme
+def test_the_readme_says_today_uses_this_phones_data():
+    assert "Today uses only this iPhone's own ring history" in (HERE / "README.md").read_text()

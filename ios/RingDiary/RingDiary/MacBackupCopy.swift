@@ -37,6 +37,12 @@ enum MacBackupCopy {
         }
         let ok = folder.startAccessingSecurityScopedResource()
         defer { if ok { folder.stopAccessingSecurityScopedResource() } }
+        // iOS asks for a new bookmark now and then. It replaces the saved one only if that is still the one used here.
+        let defaults = UserDefaults.standard, key = SummaryModel.folderBookmarkKey
+        if stale, defaults.data(forKey: key) == bookmark,
+           let fresh = try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            defaults.set(fresh, forKey: key)
+        }
 
         // The listing includes iCloud's ".ring-YYYY-MM-DD.db.icloud" stand-ins for files not downloaded.
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
