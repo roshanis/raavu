@@ -15,8 +15,11 @@ object TodayTestOverrides {
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
+    val onStartupBeforeUiCallback: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
+
+    fun consumeFailTodayPageOnce(): Boolean = false
 
     fun overrideUnixSecondsOrNull(): Long? = null
 

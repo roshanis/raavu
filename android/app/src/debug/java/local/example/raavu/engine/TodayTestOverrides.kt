@@ -40,9 +40,21 @@ object TodayTestOverrides {
     @Volatile
     var failTempDirOnce: Boolean = false
 
+    @Volatile
+    var failTodayPageOnce: Boolean = false
+
+    @Volatile
+    var onStartupBeforeUiCallback: (() -> Unit)? = null
+
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
         failTempDirOnce = false
+        return true
+    }
+
+    fun consumeFailTodayPageOnce(): Boolean {
+        if (!failTodayPageOnce) return false
+        failTodayPageOnce = false
         return true
     }
 
@@ -66,5 +78,7 @@ object TodayTestOverrides {
         initialDayOverride = null
         loadDelayMs = 0L
         failTempDirOnce = false
+        failTodayPageOnce = false
+        onStartupBeforeUiCallback = null
     }
 }

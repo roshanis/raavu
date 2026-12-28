@@ -161,6 +161,57 @@ object TodayStateLogic {
         val preserveHeldMoment: Boolean
     )
 
+    enum class ClockChangeAction {
+        /** Ignore an ordinary tick while startup is still in flight or before the first page loaded. */
+        IGNORE,
+        /** Record a significant clock/zone/day change during startup and reload once startup finishes. */
+        DEFER_UNTIL_STARTUP_COMPLETES,
+        /** Update clock/day state after a failed start without bypassing startup with a direct read. */
+        UPDATE_CLOCK_STATE_ONLY,
+        /** Ordinary minute tick on a loaded page: refresh timestamps/readings keeping the held moment. */
+        RELOAD_KEEPING_MOMENT,
+        /** Significant clock/zone/day change on a loaded page: hold the new moment and reload. */
+        HOLD_MOMENT_AND_RELOAD
+    }
+
+    /**
+     * Decides how `MainActivity.onClockOrZoneChanged` reacts to a system clock/timezone broadcast
+     * or minute tick (`ACTION_TIME_TICK`) given startup state (Part 3b clock race fix).
+     *
+     * A minute tick arriving while startup is still in flight (including between worker completion
+     * and the UI callback) or after a failed start must never supersede startup or bypass startup
+     * with an unconfigured `todayPage` read. Significant clock/date/zone changes during startup
+     * update observed clock state and defer a reload until startup settles.
+     */
+    fun planClockOrZoneChange(
+        startupInFlight: Boolean,
+        initialPageLoaded: Boolean,
+        forceRefreshMoment: Boolean,
+        tzChanged: Boolean,
+        dayChanged: Boolean
+    ): ClockChangeAction {
+        val significantChange = forceRefreshMoment || tzChanged || dayChanged
+        if (startupInFlight) {
+            return if (significantChange) {
+                ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES
+            } else {
+                ClockChangeAction.IGNORE
+            }
+        }
+        if (!initialPageLoaded) {
+            return if (significantChange) {
+                ClockChangeAction.UPDATE_CLOCK_STATE_ONLY
+            } else {
+                ClockChangeAction.IGNORE
+            }
+        }
+        return if (significantChange) {
+            ClockChangeAction.HOLD_MOMENT_AND_RELOAD
+        } else {
+            ClockChangeAction.RELOAD_KEEPING_MOMENT
+        }
+    }
+
     /**
      * Decides whether pull-to-refresh retries startup (Round 3 Point 1).
      * Sync initialization and initial page availability are tracked separately so a half-failed

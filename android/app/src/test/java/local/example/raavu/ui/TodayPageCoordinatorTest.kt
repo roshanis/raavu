@@ -341,4 +341,94 @@ class TodayPageCoordinatorTest {
         assertFalse("Normal pull when both parts succeeded does not re-run startup", bothReady.retryStartup)
         assertTrue(bothReady.preserveHeldMoment)
     }
+
+    @Test
+    fun clockOrZoneChangePlanGuardsStartupInFlightAndFailedStart() {
+        // Order 1: Ordinary tick during startup is ignored so startup is never superseded.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 1 (retry while loaded): Ordinary tick while retry startup is in flight is still ignored.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 1b: Midnight / date / timezone / forced refresh during startup defers reload until startup settles.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = true
+            )
+        )
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = true,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 2: Ordinary tick after a failed start is ignored (never bypasses startup).
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 2b: Significant clock/date change after a failed start updates clock state without direct reload.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.UPDATE_CLOCK_STATE_ONLY,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = true,
+                dayChanged = false
+            )
+        )
+        // Loaded normal state: ordinary tick reloads keeping moment; significant change holds new moment and reloads.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = true
+            )
+        )
+    }
 }

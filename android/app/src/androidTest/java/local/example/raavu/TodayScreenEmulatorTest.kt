@@ -46,6 +46,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -1744,6 +1745,232 @@ class TodayScreenEmulatorTest {
                 RaavuSyncHost.removeListener(secondSyncListener)
             }
             assertTrue("Tapping Sync must start a new sync after recovery", sawSecondSyncStart.get())
+        }
+    }
+
+    @Test
+    fun minuteTickBeforeInitialStartupCompletesLeavesScoresAndDayConsistent() {
+        // Part 3b first commit (Order 1): A minute tick arriving between runInitialStartup's
+        // todayPage read and its UI callback must NOT supersede startup, clear lastScores at
+        // loadLatch, or replace the sample day with the real wall clock date.
+        val beforeUiLatch = CountDownLatch(1)
+        val releaseUiLatch = CountDownLatch(1)
+        TodayTestOverrides.autoSampleEnabled = true
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            beforeUiLatch.countDown()
+            releaseUiLatch.await(10, TimeUnit.SECONDS)
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                assertTrue(
+                    "Expected startup worker to reach pre-UI-callback hook",
+                    beforeUiLatch.await(15, TimeUnit.SECONDS)
+                )
+                // Inject an ordinary minute tick right in the gap before startup's UI callback runs.
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            } finally {
+                releaseUiLatch.countDown()
+            }
+
+            awaitInitialLoad(scenario)
+
+            // Immediately at loadLatch, scores, snapshot, and startup flags MUST already be present!
+            scenario.onActivity { activity ->
+                val scores = activity.lastScores
+                assertNotNull("Scores must not be absent at loadLatch after mid-startup tick", scores)
+                assertEquals(97, scores?.sleep)
+                assertEquals(99, scores?.readiness)
+                assertEquals(92, scores?.activity)
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.todayIso)
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.selectedIso)
+                assertTrue("isInitialPageLoaded must be true", activity.isInitialPageLoaded)
+                assertTrue("isSyncInitialized must be true", activity.isSyncInitialized)
+            }
+
+            // Give any stray queued reload time to land and verify the sample day was NOT clobbered.
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            scenario.onActivity { activity ->
+                assertEquals(
+                    "Mid-startup tick must not replace sample day with real wall-clock date",
+                    SAMPLE_DAY,
+                    activity.lastTodaySnapshot?.selectedIso
+                )
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.todayIso)
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertTextContains("99", substring = true)
+        }
+    }
+
+    @Test
+    fun midnightBroadcastBeforeFirstStartupCallbackResetsRestoredEarlierDayToNewToday() {
+        // Part 3b first commit (Order 1b — Codex Round 3): With an earlier day restored at 23:59:59
+        // and the first startup result still queued, a midnight date broadcast before the UI
+        // callback lands must reset selection to the new Today and not restore the pre-midnight clock.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, "2026-11-17")
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 23, 59, TIME_ZONE_CHICAGO) + 59L)
+        val beforeUiLatch = CountDownLatch(1)
+        val releaseUiLatch = CountDownLatch(1)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.initialDayOverride = "2026-11-15"
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            beforeUiLatch.countDown()
+            releaseUiLatch.await(10, TimeUnit.SECONDS)
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                assertTrue(
+                    "Expected startup worker to reach pre-UI-callback hook",
+                    beforeUiLatch.await(15, TimeUnit.SECONDS)
+                )
+                controlledNow.set(unixSeconds(2026, 11, 17, 0, 0, TIME_ZONE_CHICAGO) + 5L)
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            } finally {
+                releaseUiLatch.countDown()
+            }
+
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var selected = ""
+                var isToday = false
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    selected = it.lastTodaySnapshot?.selectedIso ?: ""
+                    isToday = it.lastTodaySnapshot?.isToday == true
+                }
+                today == "2026-11-17" && selected == "2026-11-17" && isToday
+            }
+        }
+    }
+
+    @Test
+    fun minuteTickAfterFailedStartDoesNotBypassStartupOrSuppressLaterSyncUpdates() {
+        // Part 3b first commit (Order 2): After a failed start (either TMPDIR failure or initial
+        // todayPage failure), an ordinary minute tick must NOT silently read/show a page bypassing
+        // startup or leave todaySnapshotState out of step with initialPageLoaded.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // Part A: Failed TMPDIR startup (both syncInitialized and initialPageLoaded are false).
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTempDirOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("today_load_error").assertIsDisplayed()
+            scenario.onActivity { activity ->
+                assertNull("Minute tick after failed TMPDIR start must not populate Today snapshot", activity.lastTodaySnapshot)
+                assertFalse("initialPageLoaded must remain false before retry", activity.isInitialPageLoaded)
+                assertFalse("isInitialLoadDone must remain false before retry", activity.isInitialLoadDone)
+            }
+
+            // Pull to refresh properly retries full startup and brings both flags into step.
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { activity ->
+                assertTrue("Pull retry must set initialPageLoaded = true", activity.isInitialPageLoaded)
+                assertTrue("Pull retry must set syncInitialized = true", activity.isSyncInitialized)
+            }
+        }
+
+        // Part B: Failed initial todayPage while sync host succeeded (syncInitialized=true,
+        // initialPageLoaded=false). A minute tick must not install an out-of-step page, and after
+        // pull recovery a live pretend sync MUST advance Today's snapshotGeneration.
+        TodayTestOverrides.reset()
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "raavu-sync-state.json")
+        ).forEach { it.delete() }
+        dbFile.copyTo(syncDb, overwrite = true)
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        RaavuSyncHost.startSearch()
+        val searchDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < searchDeadline &&
+            (RaavuSyncHost.latestStatus?.isFinding != false || (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) < 3)
+        ) {
+            Thread.sleep(30L)
+        }
+        val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+        RaavuSyncHost.chooseRing(worksId, confirmed = false)
+        val firstSyncDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < firstSyncDeadline &&
+            (RaavuSyncHost.latestStatus?.hasRing != true || RaavuSyncHost.latestStatus?.isSyncing == true || RaavuSyncHost.latestStatus?.isFinding == true)
+        ) {
+            Thread.sleep(30L)
+        }
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTodayPageOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { activity ->
+                assertTrue("Sync host succeeded, so isSyncInitialized must be true", activity.isSyncInitialized)
+                assertFalse("First todayPage failed, so isInitialPageLoaded must be false", activity.isInitialPageLoaded)
+                activity.onClockOrZoneChanged(forceRefreshMoment = false)
+            }
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("today_load_error").assertIsDisplayed()
+            scenario.onActivity { activity ->
+                assertNull("Minute tick after failed todayPage must not silently populate snapshot", activity.lastTodaySnapshot)
+                assertFalse("initialPageLoaded must stay false before retry", activity.isInitialPageLoaded)
+            }
+
+            // Pull recovers full startup; subsequent sync MUST advance Today's snapshotGeneration!
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val genAfterRecover = run {
+                var g = -1L
+                scenario.onActivity {
+                    assertTrue(it.isInitialPageLoaded)
+                    assertTrue(it.isSyncInitialized)
+                    g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                }
+                g
+            }
+            assertTrue("Expected positive snapshotGeneration after recovery", genAfterRecover > 0L)
+
+            val revBefore = RaavuSyncHost.latestStatus!!.revision
+            RaavuSyncHost.startSync()
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                var g = -1L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                st != null && st.revision > revBefore && !st.isSyncing && g > genAfterRecover
+            }
         }
     }
 }
