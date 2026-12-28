@@ -183,7 +183,7 @@ def test_the_other_charts_have_largest_text_screenshots():
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     scroll = _function(today, "func demoScroll(_ proxy: ScrollViewProxy) async")
     assert '"chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]' in scroll
-    assert 'screen == "activity" || screen == "day" || screen == "chart-steps"' in scroll
+    assert '["activity", "activity-shower", "day", "chart-steps"].contains(screen)' in scroll
     assert 'if screen.hasPrefix("chart-") {' in scroll   # a second scroll once the cards above are measured
     assert "default: proxy.scrollTo(screen, anchor: .top)" in scroll
     start = shots.rindex('content_size accessibility-extra-extra-extra-large', 0, shots.index('shot "08f-'))

@@ -2,76 +2,101 @@ import RingDiaryCore
 import RingSync
 import SwiftUI
 
-/// First start, three screens (`FirstSetup`): Welcome, Choose your ring (with its first sync), What happens
-/// next. The phone finds and reads its own ring, with no computer at all; a phone that chose a Mac folder
-/// before 0.6.0 never comes here.
+/// The first setup (`FirstSetup`): "Do you have a ring?", then the ring's screen or the example morning, then the feature
+/// tour. The phone finds and reads its own ring, with no computer at all; a phone that chose a Mac folder before 0.6.0
+/// never comes here.
 struct SetupView: View {
     @EnvironmentObject var ring: RingSyncModel
 
     var body: some View {
         switch ring.setupStep {
-        case nil: SetupWelcome()
+        case nil: SetupQuestion()
         case .ring?: SetupRing()
-        case .next?: SetupNext()
+        case .example?: SetupExample()
+        case .tour?: SetupTour()
         }
     }
 }
 
-/// A setup screen: words that scroll when they are too tall, over one main button.
+/// A setup screen: words that scroll when they are too tall, over its buttons. `back`: the way to the screen before.
 private struct SetupPage<Content: View, Buttons: View>: View {
+    /// The first screen: its words stand in the middle. On the others they begin under the line with Back, which is there
+    /// without a button too, so the title stays in its place from one screen to the next.
+    var isFirst = false
+    var back: (() -> Void)? = nil
     @ViewBuilder let content: Content
     @ViewBuilder let buttons: Buttons
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At accessibility sizes the buttons would take up to half the screen, so they follow the words instead.
+        let pinned = !typeSize.isAccessibilitySize
         GeometryReader { page in
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.xxl) { content }
-                    .padding(.horizontal, Space.xxl)
-                    .padding(.vertical, Space.xxl)
-                    // Centred in the space above the button; it scrolls when the text is too large to fit.
-                    .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: .leading)
+                VStack(alignment: .leading, spacing: Space.xxl) {
+                    content
+                    if !pinned { stack.padding(.top, Space.s) }
+                }
+                .padding(.horizontal, Space.xxl)
+                .padding(.top, isFirst ? Space.xxl : Space.s)
+                .padding(.bottom, Space.xxl)
+                .frame(maxWidth: .infinity, minHeight: page.size.height, alignment: isFirst ? .leading : .topLeading)
             }
         }
         .background(Surface.page)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: Space.m) { buttons }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isFirst {
+                HStack {
+                    if let back {
+                        Button(action: back) {
+                            Label(FirstSetup.back, systemImage: "chevron.left").frame(minHeight: 44)
+                        }
+                    }
+                }
                 .padding(.horizontal, Space.xxl)
-                .padding(.top, Space.m)
-                .padding(.bottom, Space.s)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(Surface.page)
+            }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if pinned {
+                stack
+                    .padding(.horizontal, Space.xxl)
+                    .padding(.top, Space.m)
+                    .padding(.bottom, Space.s)
+                    .background(Surface.page)
+            }
+        }
+    }
+
+    /// As wide as the screen also with one narrow button, so that no text shows beside it.
+    private var stack: some View {
+        VStack(spacing: Space.m) { buttons }.frame(maxWidth: .infinity)
     }
 }
 
-private struct SetupWelcome: View {
+private struct SetupQuestion: View {
     @EnvironmentObject var ring: RingSyncModel
 
     var body: some View {
-        SetupPage {
+        SetupPage(isFirst: true) {
             BrandMark(size: 96)
             VStack(alignment: .leading, spacing: Space.s) {
                 SetupTitle("Raavu")
                 SetupText(FirstSetup.promise)
-            }
-            VStack(alignment: .leading, spacing: Space.l) {
-                ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
-            }
-            .dashCard()
-            VStack(alignment: .leading, spacing: Space.s) {
-                SetupNote(FirstSetup.supported)
                 SetupNote(Wording.notMedical)
             }
-        } buttons: {
-            Button {
-                ring.startWithRing()
-            } label: {
-                SetupButtonLabel(text: Text("Set up with my ring"))
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text(FirstSetup.question)
+                    .font(.title2.bold())
+                    .foregroundStyle(Ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                SetupNote(FirstSetup.supported)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Surface.prominent)
-            .controlSize(.large)
-            // Before the Bluetooth question: someone who restores a backup first needs no ring yet.
-            Button(FirstSetup.later) { ring.finishSetup() }
+        } buttons: {
+            SetupMainButton(FirstSetup.yes) { ring.startWithRing() }
+            SetupSecondButton(FirstSetup.no) { ring.showExample() }
         }
     }
 }
@@ -82,23 +107,51 @@ private struct SetupRing: View {
 
     var body: some View {
         let saved = ring.hasRing
-        let choosing = FirstSetup.isChoosing(ringSaved: saved, finding: ring.isFinding, searched: ring.searched)
-        let action = FirstSetup.action(ringSaved: saved, searched: ring.searched)
-        SetupPage {
-            SetupTitle(FirstSetup.ringTitle)
-            if choosing { chooser } else { SetupFirstSync(whileRunning: FirstSetup.canContinue) }
-            if let problem = ring.choiceMessage { SetupProblem(problem) }
-        } buttons: {
-            Button {
-                if action == .goOn { ring.finishRingStep() } else { ring.findRing() }
-            } label: {
-                SetupButtonLabel(text: Text(action.title), enabled: !ring.isFinding)
+        let phase = FirstSetup.phase(ringSaved: saved, finding: ring.isFinding, connecting: ring.connectingTo != nil,
+                                     searched: ring.searched, found: ring.candidates.count)
+        // Without Bluetooth no search can work, so the way to allow it is there (after a sync: `SetupFirstSync`).
+        let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
+        let refused = phase == .ready && settings != nil
+        SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
+            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
+            if let problem = ring.choiceMessage { SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem) }
+            if phase == .saved, let settings { Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
+            switch phase {
+            case .ready where refused: EmptyView()   // the line above says it all
+            case .ready:
+                VStack(alignment: .leading, spacing: Space.l) {
+                    ForEach(Array(FirstSetup.steps.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+                }
+                .dashCard()
+                SetupNote(FirstSetup.beforeTheSearch)
+            case .looking:
+                SetupWaiting(text: "Looking for rings…")
+                SetupText(FirstSetup.keepClose)
+            case .nothingFound: SetupText(RingWording.nothingFound)
+            case .found: found
+            case .connecting:
+                SetupPairing()
+                SetupWaiting(text: RingWording.connecting(to: ring.connectingTo?.name))
+            case .saved: SetupSaved()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Surface.prominent)
-            .controlSize(.large)
-            .disabled(ring.isFinding)
-            if saved {
+        } buttons: {
+            if phase == .saved, ring.firstSync.offersSync {
+                // The one thing to do. Going on is still possible: the sync can be finished later.
+                SetupMainButton(FirstSetup.syncAgain) { ring.syncNow() }
+                    .disabled(ring.isSyncing)   // a steps-only read has the ring
+                SetupSecondButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
+            } else if phase == .saved {
+                SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
+            } else if let search = phase.search {
+                if let settings { SetupMainButton(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
+                if phase == .found || settings != nil {
+                    // Beside the rings, which are what to tap, it is only for a ring that isn't among them.
+                    SetupSecondButton(search) { ring.findRing() }
+                } else {
+                    SetupMainButton(search) { ring.findRing() }
+                }
+            }
+            if phase == .saved {
                 // A sync has the ring until it ends; the search would not start before that.
                 Button(FirstSetup.chooseAnother) { askingAnother = true }
                     .disabled(ring.isFinding || ring.isSyncing)
@@ -108,62 +161,127 @@ private struct SetupRing: View {
                     } message: {
                         Text(FirstSetup.chooseAnotherNote)
                     }
-            }
-            if !saved {
-                Button(FirstSetup.later) { ring.finishSetup() }
-                    .disabled(ring.connectingTo != nil)
+            } else if phase != .connecting {
+                if saved {
+                    Button(FirstSetup.keepSaved) { ring.keepSavedRing() }
+                        .disabled(ring.isFinding)
+                } else {
+                    Button(FirstSetup.later) { ring.leaveSetup() }
+                }
             }
         }
     }
 
-    /// Before the ring is saved: what the tap changes on the ring, then the rings in reach.
-    @ViewBuilder private var chooser: some View {
+    /// The rings in reach. What a tap on one does stands in one line above the first, so it is read before one can be tapped,
+    /// by eye and with VoiceOver; the details come under them, so a ring isn't far down at the largest text size.
+    @ViewBuilder private var found: some View {
+        SetupText(FirstSetup.onlyYours)
         VStack(alignment: .leading, spacing: Space.l) {
-            SetupText(FirstSetup.changesTitle)
-            ForEach(Array(RingWording.firstSyncChanges(ring.loggingPrefs).enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
-            SetupNote(FirstSetup.pairing)
-        }
-        .dashCard()
-        if ring.isFinding {
-            HStack(spacing: Space.s) {
-                ProgressView()
-                if let tapped = ring.connectingTo {
-                    SetupText(RingWording.connecting(to: tapped.name))
-                } else {
-                    SetupText("Looking for rings…")
-                }
-            }
-            .accessibilityElement(children: .combine)
-        } else if ring.searched && ring.candidates.isEmpty {
-            SetupText(RingWording.nothingFound)
-        }
-        if ring.connectingTo == nil, !ring.candidates.isEmpty {
-            VStack(alignment: .leading, spacing: Space.l) {
-                if ring.candidates.contains(where: { ring.mustBeAlone($0) }) { SetupText(FirstSetup.sameNamesNote) }
-                if ring.candidates.count > 1, ring.candidates[0].pairedToThisPhone { SetupText(FirstSetup.pairedFirst) }
-                ForEach(ring.candidates) { candidate in
-                    Button {
-                        ring.choose(candidate)
-                    } label: {
+            if ring.candidates.contains(where: { ring.mustBeAlone($0) }) { SetupText(FirstSetup.sameNamesNote) }
+            if ring.candidates.count > 1, ring.candidates[0].pairedToThisPhone { SetupText(FirstSetup.pairedFirst) }
+            ForEach(ring.candidates) { candidate in
+                Button {
+                    ring.choose(candidate)
+                } label: {
+                    HStack(spacing: Space.m) {
                         RingCandidateLabel(candidate: candidate)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        if !ring.mustBeAlone(candidate) {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Ink.secondary)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(ring.isFinding || ring.mustBeAlone(candidate))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(ring.isFinding || ring.mustBeAlone(candidate))
+                if candidate.id != ring.candidates.last?.id { Divider() }
+            }
+        }
+        .dashCard()
+        .asksBeforeAnotherRing()
+        SetupChanges()
+    }
+}
+
+/// What a tap on the ring changes on it, with the exact values one tap away.
+private struct SetupChanges: View {
+    @EnvironmentObject var ring: RingSyncModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            SetupText(FirstSetup.changesTitle)
+            ForEach(Array(FirstSetup.changes(ring.loggingPrefs).enumerated()), id: \.offset) {
+                SetupStepRow(number: $0.offset + 1, text: $0.element)
+            }
+            DisclosureGroup(FirstSetup.exactChanges) {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    ForEach(RingWording.firstSyncChanges(ring.loggingPrefs), id: \.self) { SetupNote($0) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Space.s)
+            }
+            .font(DashFont.body)
+        }
+        .dashCard()
+    }
+}
+
+private struct SetupWaiting: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            ProgressView()
+            SetupText(text)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The one thing to do while iOS connects to the ring for the first time.
+private struct SetupPairing: View {
+    var body: some View {
+        Label {
+            Text(FirstSetup.pairing)
+                .font(DashFont.cardTitle)
+                .foregroundStyle(Ink.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "hand.tap").foregroundStyle(Ink.primary)
+        }
+        .dashCard()
+    }
+}
+
+/// The saved ring: how far its first sync got and, once it has ended, what comes next.
+private struct SetupSaved: View {
+    @EnvironmentObject var ring: RingSyncModel
+
+    var body: some View {
+        if ring.firstSync.isRunning, !ring.pairedToThisPhone { SetupPairing() }
+        SetupFirstSync()
+        if !ring.firstSync.isRunning {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
+                        SetupText(line.detail)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
             .dashCard()
-            .asksBeforeAnotherRing()
         }
     }
 }
 
-/// The saved ring and how far its first sync got, on both screens that follow the tap: leaving the first one, or
-/// opening the app again, hides nothing that is still to be done.
+/// The first sync: its progress, or what is known about it. Opening the app again hides nothing that is still to be done.
 private struct SetupFirstSync: View {
     @EnvironmentObject var ring: RingSyncModel
-    let whileRunning: String
+    @State private var showsDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
@@ -180,19 +298,36 @@ private struct SetupFirstSync: View {
                         .foregroundStyle(Ink.secondary)
                 }
                 .tint(Ink.primary)
-                SetupNote(sync.readInWhole ? FirstSetup.laterSyncRunning : whileRunning)
+                SetupNote(sync.readInWhole ? FirstSetup.laterSyncRunning : FirstSetup.canContinue)
             }
-            ForEach(sync.result, id: \.self) { SetupText($0) }
+            if sync.offersSync { SetupText(FirstSetup.FirstSync.unfinished) }
             if !sync.isRunning {
-                let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem, step: ring.setupStep ?? .ring)
+                let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem)
                 if let problem { SetupProblem(problem) }
-                if sync.offersSync || problem != nil {
-                    Button(FirstSetup.syncAgain) { ring.syncNow() }
-                        .disabled(ring.isSyncing)   // a steps-only read has the ring
+                if ring.syncProblem == .bluetoothNotAllowed, ring.choiceMessage != RingWording.bluetoothNotAllowed,
+                   let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) }
                 }
+                if problem != nil, !sync.offersSync {   // a later sync's; a missing first one has the main button
+                    SetupSecondButton(FirstSetup.syncAgain) { ring.syncNow() }
+                        .disabled(ring.isSyncing)
+                }
+            }
+            if sync.offersSync {
+                DisclosureGroup(FirstSetup.FirstSync.details, isExpanded: $showsDetails) { results(sync) }
+                    .font(DashFont.body)
+            } else {
+                results(sync)
             }
         }
         .dashCard()
+    }
+
+    private func results(_ sync: FirstSetup.FirstSync) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            ForEach(sync.result, id: \.self) { SetupText($0) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -209,46 +344,118 @@ private struct SetupProblem: View {
     }
 }
 
-private struct SetupNext: View {
+/// For someone without a ring: the example, then the tour. Neither asks for Bluetooth or anything else.
+private struct SetupExample: View {
     @EnvironmentObject var ring: RingSyncModel
 
     var body: some View {
-        SetupPage {
-            SetupTitle(FirstSetup.nextTitle)
-            SetupFirstSync(whileRunning: FirstSetup.syncRunning)
+        SetupPage(back: { ring.backToQuestion() }) {
+            ExampleMorningView()
+        } buttons: {
+            SetupMainButton(FirstSetup.goOn(tourSeen: ring.tourSeen)) { ring.leaveSetup() }
+            Button(FirstSetup.haveRing) { ring.startWithRing() }
+        }
+    }
+}
+
+/// Everything Raavu can do (`FeatureTour`), a few at a time, once. "Skip" leaves it at any page.
+private struct SetupTour: View {
+    @EnvironmentObject var ring: RingSyncModel
+    @AccessibilityFocusState private var titleIsRead: Bool
+
+    var body: some View {
+        let page = ring.tourPage
+        let last = page == FeatureTour.pages.count - 1
+        SetupPage(back: page == 0 ? nil : { turn(to: page - 1) }) {
+            VStack(alignment: .leading, spacing: Space.s) {
+                SetupNote("\(FeatureTour.title) · \(FeatureTour.position(page))")
+                SetupTitle(FeatureTour.pages[page].title)
+                    .accessibilityFocused($titleIsRead)
+            }
             VStack(alignment: .leading, spacing: Space.xl) {
-                ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(line.title).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
-                        SetupText(line.detail)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+                ForEach(FeatureTour.pages[page].features) { FeatureRow(feature: $0) }
             }
             .dashCard()
+            if last { SetupNote(FeatureTour.staysIn) }
         } buttons: {
-            Button {
-                ring.finishSetup()
-            } label: {
-                SetupButtonLabel(text: Text(FirstSetup.done))
+            if !last {
+                SetupMainButton(FeatureTour.next) { turn(to: page + 1) }
+                Button(FeatureTour.skip) { ring.finishSetup() }
+            } else if ring.hasRing {
+                SetupMainButton(FirstSetup.done) { ring.finishSetup() }
+            } else {
+                SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
+                Button(FirstSetup.openWithoutRing) { ring.finishSetup() }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Surface.prominent)
-            .controlSize(.large)
         }
+        .id(page)   // a new page starts at its top
+    }
+
+    private func turn(to next: Int) {
+        ring.turnTour(to: next)
+        titleIsRead = true
     }
 }
 
 // MARK: pieces
 
-/// White on deep green; near-white on a raised green in dark mode (Surface.prominent). Grey while disabled,
-/// when the system draws a grey fill.
-private struct SetupButtonLabel: View {
-    let text: Text
-    var enabled = true
+/// White on deep green; near-white on a raised green in dark mode (Surface.prominent). Also on Today while no ring is set up.
+struct SetupMainButton: View {
+    /// Half of a one-line button's height: round ends then, and round corners when the words need more lines.
+    static let radius: CGFloat = 25
+    let title: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
 
     var body: some View {
-        text.foregroundStyle(enabled ? Ink.onProminent : Ink.secondary).frame(maxWidth: .infinity)
+        Button(action: action) {
+            Text(title)
+                .fontWeight(.semibold)
+                .foregroundStyle(isEnabled ? Ink.onProminent : Ink.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: Self.radius))
+        .tint(Surface.prominent)
+        .controlSize(.large)
+    }
+}
+
+/// The other answer to a question, as wide as the main one. An outline: the system's grey fill would stand out more than the
+/// main button in dark mode.
+struct SetupSecondButton: View {
+    let title: String
+    let action: () -> Void
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(Outline())
+    }
+
+    private struct Outline: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(isEnabled ? Ink.primary : Ink.secondary)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.m)
+                .frame(minHeight: SetupMainButton.radius * 2)
+                .overlay(RoundedRectangle(cornerRadius: SetupMainButton.radius, style: .continuous).strokeBorder(Ink.secondary.opacity(0.4)))
+                .contentShape(Rectangle())
+                .opacity(configuration.isPressed ? 0.6 : 1)
+        }
     }
 }
 

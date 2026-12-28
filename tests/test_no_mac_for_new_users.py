@@ -1,6 +1,6 @@
 """0.6.0 pilot plan (raavu issue 178, section E): a new person never sees the Mac.
 
-The first screen has one way in ("Set up with my ring"); the Ring tab's "Your Mac" section shows only on a
+The first screen asks "Do you have a ring?" and offers the ring or an example, never a Mac; the Ring tab's "Your Mac" section shows only on a
 phone that already chose a Mac folder; About says nothing about a Mac folder or Xcode builds. A phone that
 chose a Mac folder before keeps its section and its import (nothing it relies on is removed).
 """
@@ -17,9 +17,10 @@ def _code(path: Path) -> str:
     return "\n".join(re.sub(r"//.*", "", line) for line in path.read_text().splitlines())
 
 
-def test_first_screen_has_only_set_up_with_my_ring():
+def test_first_screen_offers_a_ring_or_the_example_and_no_mac():
     setup = _code(APP / "SetupView.swift")
-    assert 'Text("Set up with my ring")' in setup
+    question = setup[setup.index("struct SetupQuestion"):setup.index("struct SetupRing")]
+    assert re.findall(r"\{ (ring\.\w+\(\)) \}", question) == ["ring.startWithRing()", "ring.showExample()"]
     assert "Use my Mac" not in setup
     assert "fileImporter" not in setup
     assert "usePickedFolder" not in setup
@@ -80,7 +81,7 @@ def _closure(code: str, label: str) -> str:
 
 def test_the_actions_are_still_wired():
     setup = _code(APP / "SetupView.swift")
-    assert re.fullmatch(r"Button \{\s*ring\.startWithRing\(\)\s*\}", _closure(setup, '"Set up with my ring"'))
+    assert "SetupMainButton(FirstSetup.yes) { ring.startWithRing() }" in setup
     rows = _code(APP / "RingSettingsSection.swift")
     rows = rows[rows.index("struct MacImportRows"):]
     assert re.fullmatch(r"Button \{\s*ring\.importFromMac\(\)\s*\}", _closure(rows, '"Import history from your Mac"'))

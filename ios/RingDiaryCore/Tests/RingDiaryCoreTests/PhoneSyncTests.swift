@@ -1562,9 +1562,42 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
     }
 
+    /// What a try leaves on the screen, whatever order its end and Bluetooth coming back have (Codex on PR 259).
+    func testALineAboutBluetoothStandsOnlyWhileItIsTrue() {
+        XCTAssertEqual(SyncProblem.bluetooth(allowed: true, on: false), .bluetoothOff)
+        XCTAssertNil(SyncProblem.bluetooth(allowed: true, on: true))
+        // Starting or resetting isn't off: the rings a search found stay, and a failed try says only that it failed.
+        XCTAssertNil(SyncProblem.bluetooth(allowed: true, on: nil))
+        for on in [true, false, nil] { XCTAssertEqual(SyncProblem.bluetooth(allowed: false, on: on), .bluetoothNotAllowed) }
+
+        // A line on the screen goes when iOS says that it is over, not while it can't tell.
+        XCTAssertTrue(SyncProblem.bluetoothOff.isOver(allowed: true, on: true))
+        for on in [false, nil] { XCTAssertFalse(SyncProblem.bluetoothOff.isOver(allowed: true, on: on)) }
+        for on in [true, false, nil] {
+            XCTAssertTrue(SyncProblem.bluetoothNotAllowed.isOver(allowed: true, on: on))
+            XCTAssertFalse(SyncProblem.bluetoothNotAllowed.isOver(allowed: false, on: on))
+            XCTAssertTrue(SyncProblem.bluetoothOff.isOver(allowed: false, on: on))
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            XCTAssertFalse(other.isOver(allowed: true, on: true))
+        }
+
+        for failed in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
+            // Still off, still refused, or allowed meanwhile but off: that is said.
+            XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothOff), .bluetoothOff)
+            XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothNotAllowed), .bluetoothNotAllowed)
+            // Back before the try had ended: it failed all the same, but not because Bluetooth is off now.
+            XCTAssertEqual(failed.atTheEnd(bluetooth: nil), .interrupted)
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            for now in [nil, SyncProblem.bluetoothOff, .bluetoothNotAllowed] { XCTAssertEqual(other.atTheEnd(bluetooth: now), other) }
+        }
+    }
+
     func testChoosingARingSaysWhatItChangesAndWhatStayed() {
         let usual = RingWording.tapYourRing(.standard)
-        for words in ["heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
+        for words in ["Tap only your own ring.", "adds its readings to yours",
+                      "heart rate every 30 minutes, daytime stress on, blood oxygen on, HRV on, skin temperature on",
                       "If the ring was set differently before, that changes.",
                       "It reads what the ring has stored, and then sends this iPhone's time to the ring when its clock needs it.", "40 seconds"] {
             XCTAssertTrue(usual.contains(words), words)

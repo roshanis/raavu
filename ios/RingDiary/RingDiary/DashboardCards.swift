@@ -1560,8 +1560,18 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
+    /// The page holds all of the last sync, and no other tab, page or sheet is in front of it: the shower of
+    /// sparkles may start.
+    var showerMayStart = false
+    /// Sample mode only: this moment of the shower, held still for a picture.
+    var showerHeldAt: Double? = nil
     @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
+    @AppStorage(SparkleShower.playedDayKey) private var showerDay = ""
+    @State private var showerStart: Date?
+    @State private var lineInSight = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
@@ -1598,7 +1608,7 @@ struct ActivityCard: View {
                     }
                     if let target {
                         PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
-                        if target.isWellPast(steps: steps), !redactionReasons.contains(.placeholder) { wellPastLine }
+                        if isWellPast { wellPastLine }
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
@@ -1631,10 +1641,46 @@ struct ActivityCard: View {
                 if let asOf { asOfLine(asOf) }
             }
         }
+        .overlay { shower }
+        .onChange(of: showerMoment, initial: true) { _, now in
+            if !now.wellPast { lineInSight = false }   // the line is gone, and says so itself only while it is there
+            if !now.goesOn(playedDay: showerDay) { showerStart = nil }
+        }
+        .task(id: showerMoment) {
+            let now = showerMoment
+            guard now.starts(playedDay: showerDay) else { return }
+            try? await Task.sleep(for: .seconds(SparkleShower.settles))
+            guard !Task.isCancelled else { return }   // the moment has changed, or the card is gone
+            showerDay = now.day
+            showerStart = Date()
+        }
     }
 
-    /// The quiet "nice" on a day well past its target, today's and any earlier day's (issue 168). A record, not a
-    /// prompt: it never moves in when a sync brings more steps, and nothing counts it. VoiceOver reads the words.
+    private var isWellPast: Bool {
+        !redactionReasons.contains(.placeholder) && dailyTarget?.isWellPast(steps: page.steps) == true
+    }
+
+    /// What `SparkleShower` decides on, read again with every change of the card.
+    private var showerMoment: SparkleShower.Moment {
+        SparkleShower.Moment(day: page.iso, isToday: isToday, wellPast: isWellPast, reduceMotion: reduceMotion,
+                             inSight: lineInSight && scenePhase == .active && !appCovered, complete: showerMayStart)
+    }
+
+    /// Falls over the card and takes no tap from it. VoiceOver has the words under the bar.
+    @ViewBuilder private var shower: some View {
+        if let showerHeldAt {
+            SparkleShowerView(start: .now, heldAt: showerHeldAt)
+        } else if let showerStart, showerMoment.goesOn(playedDay: showerDay) {
+            SparkleShowerView(start: showerStart)
+                .task(id: showerStart) {
+                    try? await Task.sleep(for: .seconds(SparkleShower.seconds))
+                    if !Task.isCancelled { self.showerStart = nil }   // cancelled, it may be another shower's
+                }
+        }
+    }
+
+    /// What stays on a day well past its target, today's and any earlier day's (issue 168): a small sparkle that
+    /// doesn't move, and the words, which VoiceOver reads. Nothing counts these days.
     private var wellPastLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: "sparkles").accessibilityHidden(true)
@@ -1642,6 +1688,7 @@ struct ActivityCard: View {
         }
         .font(.footnote).foregroundStyle(Metric.activityInk)
         .transition(.identity)
+        .onScrollVisibilityChange(threshold: 0.9) { lineInSight = $0 }
     }
 
     /// Today's steps against the same hours of the 14 days before (`StepPaceComparison`), through the last

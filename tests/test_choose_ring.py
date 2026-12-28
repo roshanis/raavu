@@ -57,10 +57,36 @@ def test_the_list_says_what_a_tap_changes_on_the_ring():
     assert "every 30 minutes" not in section
 
 
+def test_a_line_about_bluetooth_goes_once_it_is_on_or_allowed():
+    """Codex on PR 259: it stayed after Bluetooth was turned on again, and a sync that failed for it could bring it back up to 5
+    seconds later. The rules are in PhoneSyncTests; here, that every place asks how Bluetooth is at that moment."""
+    now = MODEL[MODEL.index("private var bluetoothProblem: SyncProblem? {"):]
+    assert ".bluetooth(allowed: !PhoneLink.bluetoothNotAllowed, on: link?.bluetoothIsPoweredOn)" in now[:now.index("\n    }\n")]
+    # The line that stands already: when the link says that Bluetooth came on, and when the app comes to the front.
+    ready = MODEL[MODEL.index("made.onBluetoothReady = {"):]
+    assert "RingSyncModel.shared.recheckBluetooth()" in ready[:ready.index("\n        }\n")]
+    assert "        recheckBluetooth()" in _func("func appBecameActive()")
+    recheck = _func("private func recheckBluetooth()")
+    assert "let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn" in recheck
+    assert "for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {" in recheck
+    assert "if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }" in recheck
+    assert "if syncProblem == problem { syncProblem = nil }" in recheck
+    # The line that a sync, a search or a tapped ring leaves at its end.
+    assert "let problem = Self.problem(for: result)?.atTheEnd(bluetooth: bluetoothProblem)" in _func("private func finish(")
+    assert "choiceMessage = RingWording.text(for: bluetoothProblem) ?? RingWording.searchStopped" in _func("private func showNotSearched()")
+    assert "return RingWording.text(for: bluetooth) ?? notConnected" in _func("static func tryoutMessage(")
+    # Nowhere else is either line written, and none of it starts a search or a sync.
+    assert "syncProblem = .bluetooth" not in MODEL
+    assert MODEL.count("choiceMessage = RingWording.bluetooth") == 1 == MODEL[MODEL.index('case "refused":'):].count("choiceMessage = RingWording.bluetooth")
+    assert not re.search(r"findRing|runSync|syncNow|scanFor|connect\(", recheck)
+
+
 def test_a_try_that_failed_stays_explained_and_says_nothing_about_the_chosen_ring():
-    # Every sync clears `message`; the choice has its own line, cleared only by a new search or tap.
-    assert MODEL.count("choiceMessage = nil") == 2
+    # Every sync clears `message`; the choice has its own line, cleared only by a new search or tap, by leaving the
+    # setup's list, and, when it asked for Bluetooth, once that is allowed.
+    assert MODEL.count("choiceMessage = nil") == 4
+    assert "choiceMessage = nil" in _func("private func clearRingList()")
     assert "\n        message = nil" in MODEL[MODEL.index("private func runSync("):]
-    assert "choiceMessage = Self.tryoutMessage(" in _func("func choose(_ candidate: RingCandidate")
+    assert "choiceMessage = Self.tryoutMessage(end, bluetooth: bluetoothProblem," in _func("func choose(_ candidate: RingCandidate")
     assert "ring.choiceMessage" in (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
     assert "if connectingTo != nil { return .unknown }" in _func("func nearbyRange()")

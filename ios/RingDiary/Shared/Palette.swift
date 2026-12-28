@@ -110,7 +110,7 @@ enum Surface {
     static let track = Color(light: 0xECEBE6, dark: 0x1F3329)
     /// The neutral "usual range" band on trend charts.
     static let band = Color(light: 0x17181A, dark: 0xF1F1F2, lightAlpha: 0.06, darkAlpha: 0.09)
-    /// The fill of the one prominent button on a screen (Sync now, Set up with my ring): deep green in
+    /// The fill of the one prominent button on a screen (Sync now, Set up my ring): deep green in
     /// light mode, a raised green in dark mode, so it is never the brightest thing on a dark page.
     static let prominent = Color(light: 0x14352A, dark: 0x1E3A2C)
 }

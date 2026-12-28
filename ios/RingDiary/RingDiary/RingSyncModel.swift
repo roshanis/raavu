@@ -110,6 +110,7 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var candidates: [RingCandidate] = []
     /// A Choose my ring search finished (so an empty list means nothing was found).
     @Published private(set) var searched = false
+    private var search = RingSearch()
     /// The chosen ring's advertised name, for display only.
     @Published private(set) var ringName: String? = nil
     /// iOS has the chosen ring paired to this phone ("Paired to this iPhone"): the normal state once the
@@ -143,6 +144,9 @@ final class RingSyncModel: ObservableObject {
     /// Goes up each time the phone's summary is read again (after a sync or an import), so the
     /// dashboard reloads.
     @Published private(set) var phoneDataVersion = 0
+    /// That read came after the last sync's end: false from the start of a sync until its readings are read, so also
+    /// for the early look at today (`show`), when the older days are not in yet.
+    @Published private(set) var phoneDataIsWhole = true
     /// Goes up when a restored backup brought tags, check-ins or experiments, and when an experiment was started or
     /// changed, so the cards that show them read again.
     @Published private(set) var entriesVersion = 0
@@ -174,6 +178,8 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var startedWithRing: Bool
     /// The screen of the first setup the person is on (`FirstSetup`); nil before it and once it is done.
     @Published private(set) var setupStep: FirstSetup.Step?
+    /// The page of the feature tour, from 0.
+    @Published private(set) var tourPage = 0
     /// What the ring's logging settings were at the last whole sync ("Heart rate every 30 min · SpO2 on …"),
     /// and whether they match "Turn on overnight logging". Nil before a sync has read them.
     @Published private(set) var loggingSummary: String?
@@ -240,6 +246,11 @@ final class RingSyncModel: ObservableObject {
         static let wakeMinute = "ringsync.wake-minute"
         static let startedWithRing = "ringsync.started-with-ring"
         static let setupStep = "ringsync.setup-step"
+        /// The page of the feature tour, while `setupStep` is the tour.
+        static let tourPage = "ringsync.setup-tour-page"
+        /// The ids of the features the person was shown (`FeatureTour`), as a list. Missing: neither the tour nor "New in
+        /// Raavu" was shown on this phone yet.
+        static let seenFeatures = "features.seen"
         static let loggingSummary = "ringsync.logging-summary"
         static let loggingIsOn = "ringsync.logging-is-on"
         static let loggingUnread = "ringsync.logging-unread"
@@ -312,7 +323,8 @@ final class RingSyncModel: ObservableObject {
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
         startedWithRing = defaults.bool(forKey: Key.startedWithRing)
-        setupStep = defaults.string(forKey: Key.setupStep).flatMap(FirstSetup.Step.init)
+        setupStep = defaults.string(forKey: Key.setupStep).flatMap { FirstSetup.Step(stored: $0) }
+        tourPage = FeatureTour.page(stored: defaults.integer(forKey: Key.tourPage))
         loggingSummary = defaults.string(forKey: Key.loggingSummary)
         loggingIsOn = defaults.object(forKey: Key.loggingIsOn) as? Bool
         if let data = defaults.data(forKey: Key.loggingPrefs),
@@ -369,6 +381,20 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
+    /// What keeps Raavu from Bluetooth right now, from what iOS says; no search or connection is made for it.
+    private var bluetoothProblem: SyncProblem? {
+        SyncProblem.bluetooth(allowed: !PhoneLink.bluetoothNotAllowed, on: link?.bluetoothIsPoweredOn)
+    }
+
+    /// Once Bluetooth is on again, or allowed, the line that asks for it goes, whether a search or a sync left it.
+    private func recheckBluetooth() {
+        let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn
+        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
+            if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
+            if syncProblem == problem { syncProblem = nil }
+        }
+    }
+
     /// Asks the link whether iOS has the chosen ring paired to this phone, for the Ring section. While the
     /// link can't tell (Bluetooth still starting, or this app's own connection to the ring open or just
     /// ended), the line stays as it was; the link asks again once Bluetooth is on (`onBluetoothReady`),
@@ -415,7 +441,10 @@ final class RingSyncModel: ObservableObject {
             Task { @MainActor in RingSyncModel.shared.ringCameIntoRange() }
         }
         made.onBluetoothReady = {
-            Task { @MainActor in RingSyncModel.shared.refreshPairing() }
+            Task { @MainActor in
+                RingSyncModel.shared.recheckBluetooth()
+                RingSyncModel.shared.refreshPairing()
+            }
         }
         link = made
         return made
@@ -437,6 +466,7 @@ final class RingSyncModel: ObservableObject {
         }
         start()
         recheckNotifications()
+        recheckBluetooth()   // it can have been allowed in iPhone Settings meanwhile
         refreshWidgetClock(foreground: true)
         Task {
             await refreshPhoneSummary()
@@ -498,31 +528,81 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: first start and wake time
 
-    /// "Set up with my ring" on the first screen: the second screen, with the search for rings running. No Mac
-    /// folder is asked for, so a phone set up for someone else never sees the Mac's backups.
+    /// "Yes, set up my ring", in the first setup or from Today: the ring's screen, from its beginning. Nothing is searched for
+    /// until "Look for my ring", so the Bluetooth question comes only after the screen has said why. No Mac folder is asked
+    /// for, so a phone set up for someone else never sees the Mac's backups.
     func startWithRing() {
+        if setupStep == .tour { noteFeaturesSeen() }   // its last page: not again after the ring
+        clearRingList()
         setSetupStep(.ring)
-        findRing()
     }
 
-    /// The ring is saved: on to what happens next. Its first sync goes on if it still runs.
-    func finishRingStep() {
-        setSetupStep(.next)
+    /// "Not yet, show me the app": the example morning. Setup stays unfinished.
+    func showExample() { setSetupStep(.example) }
+
+    /// Back to "Do you have a ring?", or to the tabs for someone who came from Today.
+    func backToQuestion() {
+        clearRingList()
+        setSetupStep(nil)
     }
 
-    /// The last screen's button, or "Do this later": the tabs, from now on.
+    /// "Keep the saved ring": closes the list that "Choose another ring" opened.
+    func keepSavedRing() {
+        guard hasRing, !isFinding else { return }
+        clearRingList()
+    }
+
+    private func clearRingList() {
+        search.leave()
+        candidates = []
+        searched = false
+        choiceMessage = nil
+    }
+
+    /// On from the ring's screen or the example, also with "Do this later": the feature tour, once, then the tabs. A first
+    /// sync that still runs goes on.
+    func leaveSetup() {
+        clearRingList()   // the Ring tab begins without the rings of this search
+        if tourSeen { finishSetup() } else { setSetupStep(.tour) }
+    }
+
+    /// The end of the tour, or "Skip": the tabs, from now on.
     func finishSetup() {
         startedWithRing = true
         if !isDemo { defaults.set(true, forKey: Key.startedWithRing) }
+        // Only after the tour: someone who had it before may still have an update's news waiting on Today.
+        if setupStep == .tour { noteFeaturesSeen() }
         setSetupStep(nil)
+    }
+
+    /// Next and Back in the tour. Kept, so a tour that is interrupted goes on at its page.
+    func turnTour(to page: Int) {
+        tourPage = FeatureTour.page(stored: page)
+        if !isDemo { defaults.set(tourPage, forKey: Key.tourPage) }
+    }
+
+    /// Whether the tour or "New in Raavu" was shown on this phone.
+    var tourSeen: Bool { !isDemo && defaults.object(forKey: Key.seenFeatures) != nil }
+
+    /// What an update brought and this person hasn't been shown yet ("New in Raavu").
+    var newFeatures: [Feature] {
+        isDemo || DeleteAllRun.shared.blocksWork ? [] : FeatureTour.unseen(seen: defaults.stringArray(forKey: Key.seenFeatures))
+    }
+
+    func noteFeaturesSeen() {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return }
+        defaults.set(FeatureTour.noted(seen: defaults.stringArray(forKey: Key.seenFeatures)), forKey: Key.seenFeatures)
     }
 
     private func setSetupStep(_ step: FirstSetup.Step?) {
         setupStep = step
-        if !isDemo { defaults.set(step?.rawValue, forKey: Key.setupStep) }
+        tourPage = 0
+        guard !isDemo else { return }
+        defaults.set(step?.rawValue, forKey: Key.setupStep)
+        defaults.removeObject(forKey: Key.tourPage)
     }
 
-    /// What is known about the first sync (`FirstSetup.FirstSync`), for the setup's last two screens.
+    /// What is known about the first sync (`FirstSetup.FirstSync`), for the setup's screen of a saved ring.
     var firstSync: FirstSetup.FirstSync {
         if let demoFirstSync { return demoFirstSync }
         return FirstSetup.FirstSync(running: isSyncing, stepsOnly: syncIsStepsOnly, readInWhole: log.lastFullSync != nil,
@@ -595,27 +675,37 @@ final class RingSyncModel: ObservableObject {
         searched = false
         message = nil
         choiceMessage = nil
+        let asked = search.begin()
         Task {
             do {
                 let found = try await link.scanForCandidates(duration: .seconds(8))
-                candidates = found
-                searched = true
-                // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
-                // be tapped yet: the line above the list then says what to do.
-                if let pin = link.pinnedRing, case .several(let rings) = pin.match(in: found), !rings.contains(where: { mustBeAlone($0) }) {
-                    choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
+                if search.isAwaited(asked) {
+                    // Turned off while it ran: the rings from before can't be reached now, and "no ring" would be the wrong reason.
+                    if bluetoothProblem == nil { showFound(found, pin: link.pinnedRing) } else { showNotSearched() }
                 }
-            } catch RingLinkError.bluetoothNotAllowed {
-                if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
-                choiceMessage = RingWording.bluetoothNotAllowed
             } catch {
-                if syncProblem == .notFound { syncProblem = nil }
-                choiceMessage = PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
+                if search.isAwaited(asked) { showNotSearched() }
             }
             isFinding = false
             refreshPairing()
             planAutomaticSync()
         }
+    }
+
+    private func showFound(_ found: [RingCandidate], pin: RingPin?) {
+        candidates = found
+        searched = true
+        // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
+        // be tapped yet: the line above the list then says what to do.
+        if let pin, case .several(let rings) = pin.match(in: found), !rings.contains(where: { mustBeAlone($0) }) {
+            choiceMessage = RingWording.severalRingsMatch(rings.map(\.name))
+        }
+    }
+
+    /// The search couldn't run or finish: Bluetooth was off, or Raavu may not use it.
+    private func showNotSearched() {
+        if syncProblem == .notFound { syncProblem = nil }   // that is why; one message about it is enough
+        choiceMessage = RingWording.text(for: bluetoothProblem) ?? RingWording.searchStopped
     }
 
     /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and
@@ -655,7 +745,7 @@ final class RingSyncModel: ObservableObject {
             }
             if end != .reached {
                 tryoutEnded()
-                choiceMessage = Self.tryoutMessage(end, name: candidate.name, keeping: ringName)
+                choiceMessage = Self.tryoutMessage(end, bluetooth: bluetoothProblem, name: candidate.name, keeping: ringName)
                 refreshPairing()
                 planAutomaticSync()
             }
@@ -701,12 +791,11 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// Why the tapped ring was not kept.
-    static func tryoutMessage(_ end: RingTryoutEnd, name: String?, keeping current: String?) -> String {
+    static func tryoutMessage(_ end: RingTryoutEnd, bluetooth: SyncProblem?, name: String?, keeping current: String?) -> String {
+        let notConnected = RingWording.couldNotConnect(to: name, keeping: current)
         switch end {
-        case .notReached(.bluetoothNotAllowed): return RingWording.bluetoothNotAllowed
-        case .notReached(.bluetoothUnavailable):
-            return PhoneLink.bluetoothNotAllowed ? RingWording.bluetoothNotAllowed : RingWording.bluetoothOff
-        case .reached, .notReached, .cancelled: return RingWording.couldNotConnect(to: name, keeping: current)
+        case .notReached(.bluetoothNotAllowed), .notReached(.bluetoothUnavailable): return RingWording.text(for: bluetooth) ?? notConnected
+        case .reached, .notReached, .cancelled: return notConnected
         }
     }
 
@@ -935,6 +1024,7 @@ final class RingSyncModel: ObservableObject {
         let writeProfile: SettingsProfile? = stepsOnly ? nil
             : (profile ?? loggingKnown.toPass(desiredLoggingProfile))
         syncIsStepsOnly = stepsOnly
+        phoneDataIsWhole = false
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -1067,7 +1157,7 @@ final class RingSyncModel: ObservableObject {
         case .partial: outcome = .partial
         case .failed, .cancelled: outcome = .failed
         }
-        let problem = Self.problem(for: result)
+        let problem = Self.problem(for: result)?.atTheEnd(bluetooth: bluetoothProblem)
         let held = problem == .anotherRingPaired
         let full = !stepsOnly && scope == .full
         // A sync that set out to read the night and reached the ring counts as a try, whatever came of it. So
@@ -1149,7 +1239,7 @@ final class RingSyncModel: ObservableObject {
         case .connect(.bluetoothNotAllowed):
             return .bluetoothNotAllowed
         case .connect(.bluetoothUnavailable):
-            return PhoneLink.bluetoothNotAllowed ? .bluetoothNotAllowed : .bluetoothOff
+            return .bluetoothOff
         case .connect(.noPinnedRing):
             return .noRingChosen
         case .incomplete, .ringDateChanged:
@@ -1530,9 +1620,12 @@ final class RingSyncModel: ObservableObject {
 
     func refreshPhoneSummary() async {
         guard let store, !isDemo || demoDatabase else { return }
+        // A read begun while a sync runs can end after it, still without the older days.
+        let afterSync = syncFraction == nil
         guard let snap = try? await store.snapshot(now: Date(), lastSync: lastSync?.at, battery: lastSync?.battery) else {
             // The screens still read the data again (after a sync, the data has changed): the dashboard's
             // own read has its own retry and failure line, so Today never stays on the numbers from before.
+            if afterSync, syncFraction == nil { phoneDataIsWhole = true }
             phoneDataVersion += 1
             return
         }
@@ -1546,6 +1639,7 @@ final class RingSyncModel: ObservableObject {
         // Never from the early look at today during the morning's full pull: the older days are not in
         // yet, so the drift could be judged on part of the history. The read when the sync ends decides.
         if !isSyncing { postDriftNoticeIfDue(snap) }
+        if afterSync, syncFraction == nil { phoneDataIsWhole = true }
         lastPhoneSnapshot = snap
         phoneDataVersion += 1
         publishWidget()
@@ -2133,8 +2227,26 @@ final class RingSyncModel: ObservableObject {
     /// RING_DIARY_DEMO_SETUP: the first setup's screens with a made-up ring, for the screenshots.
     private func loadDemoSetup(_ screen: String) {
         let sample = RingCandidate(peripheralID: UUID(), address: nil, name: "R09 sample", rssi: -50)
-        setupStep = screen.hasPrefix("next") ? .next : .ring
+        setupStep = .ring
         switch screen {
+        case "ready": break
+        case "example": setupStep = .example
+        case "tour", "tour-2", "tour-3", "tour-4":
+            setupStep = .tour
+            tourPage = (Int(screen.suffix(1)) ?? 1) - 1
+        case "today-no-ring":   // the tabs, after "Open Raavu without a ring"
+            setupStep = nil
+            startedWithRing = true
+        case "today-first-day":   // the tabs, on the day the ring was set up
+            setupStep = nil
+            ringName = sample.name
+            demoFirstSync = .init(running: false, readInWhole: true, loggingIsOn: true, timeSent: true)
+        case "looking":
+            isFinding = true
+        case "nothing":
+            searched = true
+        case "refused":
+            choiceMessage = RingWording.bluetoothNotAllowed
         case "ring":
             searched = true
             candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
@@ -2154,15 +2266,15 @@ final class RingSyncModel: ObservableObject {
             searched = true
             candidates = [RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: 0, pairedToThisPhone: true),
                           sample]
-        case "unfinished", "next-unfinished":
+        case "unfinished":
             ringName = sample.name
             syncProblem = .interrupted
             demoFirstSync = .init(running: false, readInWhole: false, loggingIsOn: nil, timeSent: false)
-        case "clock-pending", "next-clock-pending":   // the settings are confirmed, the time is not sent
+        case "clock-pending":   // the settings are confirmed, the time is not sent
             ringName = sample.name
             syncProblem = .partial
             demoFirstSync = .init(running: false, readInWhole: false, loggingIsOn: true, timeSent: false)
-        case "settings-pending", "next-settings-pending":   // the time is sent, a setting is not confirmed
+        case "settings-pending":   // the time is sent, a setting is not confirmed
             ringName = sample.name
             demoFirstSync = .init(running: false, readInWhole: true, loggingIsOn: false, timeSent: true)
         case "syncing":
