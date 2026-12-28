@@ -25,12 +25,14 @@ import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.TrendsPageSnapshot
 import local.example.raavu.ui.AppTab
 import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.PendingFoldOverlay
 import local.example.raavu.ui.RaavuApp
 import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
+import local.example.raavu.ui.TrendsPageCoordinator
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -64,15 +66,28 @@ class MainActivity : ComponentActivity() {
         val alwaysOpen: Boolean
     )
 
+    private data class TrendsLoadParams(
+        val requestId: Long,
+        val dbPath: String,
+        val rangeDays: Int,
+        val timeZoneId: String,
+        val nowUnixSeconds: Long,
+        val use24HourClock: Boolean,
+        val useImperialUnits: Boolean
+    )
+
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "raavu-today-worker").apply { isDaemon = true }
     }
     private val coordinator = TodayPageCoordinator()
+    private val trendsCoordinator = TrendsPageCoordinator()
     private val foldOverlay = PendingFoldOverlay()
     private val reloadLock = Any()
     private var reloadRunning: Boolean = false
     private var pendingReload: TodayLoadParams? = null
+    private var trendsReloadRunning: Boolean = false
+    private var pendingTrendsReload: TrendsLoadParams? = null
     private var startupInFlight: Boolean = false
 
     val loadLatch = CountDownLatch(1)
@@ -83,6 +98,10 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     var lastTodaySnapshot: TodayPageSnapshot? = null
+        private set
+
+    @Volatile
+    var lastTrendsSnapshot: TrendsPageSnapshot? = null
         private set
 
     @Volatile
@@ -106,6 +125,11 @@ class MainActivity : ComponentActivity() {
     private var todayLoadErrorState by mutableStateOf<EngineError?>(null)
     private var staleReadWarningState by mutableStateOf<String?>(null)
     private var isRefreshingToday by mutableStateOf(false)
+    private var trendsRangeDays by mutableStateOf(7)
+    private var trendsSnapshotState by mutableStateOf<TrendsPageSnapshot?>(null)
+    private var trendsLoadErrorState by mutableStateOf<EngineError?>(null)
+    private var trendsStaleWarningState by mutableStateOf<String?>(null)
+    private var isRefreshingTrends by mutableStateOf(false)
     private var pendingDaySwitch by mutableStateOf(false)
     private var nightNumbersDay by mutableStateOf<String?>(null)
     private var morningOpen by mutableStateOf(false)
@@ -178,7 +202,8 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState != null) {
             val savedTab = savedInstanceState.getString(STATE_TAB)
-            selectedTab = AppTab.visibleInPart3a.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
+            selectedTab = AppTab.allTabs.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
+            trendsRangeDays = if (savedInstanceState.getInt(STATE_TRENDS_RANGE_DAYS, 7) == 30) 30 else 7
             val savedToday = savedInstanceState.getString(STATE_SAVED_TODAY)
             if (savedToday != null && savedToday != wallTodayOnCreate) {
                 // App was restored on a new calendar day (overnight): open on the new Today with
@@ -220,10 +245,13 @@ class MainActivity : ComponentActivity() {
                 selectedTab = selectedTab,
                 onSelectTab = { tab ->
                     val returningToToday = (tab == AppTab.TODAY && selectedTab != AppTab.TODAY)
+                    val enteringTrends = (tab == AppTab.TRENDS && selectedTab != AppTab.TRENDS)
                     selectedTab = tab
                     if (returningToToday) {
-                        // Returning from Ring to Today re-reads the moment & sleep need (Point 4 / C3).
+                        // Returning from Ring/Trends to Today re-reads the moment & sleep need (Point 4 / C3).
                         holdMoment(reload = true)
+                    } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
+                        enqueueTrendsReload()
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -239,6 +267,20 @@ class MainActivity : ComponentActivity() {
                 onSelectDay = { dayIso -> selectDay(dayIso) },
                 onMoveDay = { delta -> moveDay(delta) },
                 onToggleCardFold = { key -> toggleCardFold(key) },
+                trendsSnapshot = trendsSnapshotState,
+                trendsLoadError = trendsLoadErrorState,
+                trendsStaleReadWarning = trendsStaleWarningState,
+                trendsRangeDays = trendsRangeDays,
+                onSelectTrendsRange = { days ->
+                    val clamped = if (days == 30) 30 else 7
+                    if (trendsRangeDays != clamped) {
+                        trendsRangeDays = clamped
+                        enqueueTrendsReload()
+                    }
+                },
+                isRefreshingTrends = isRefreshingTrends,
+                onRefreshTrends = { onPullToRefreshTrends() },
+                onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
                 onSetTestMode = { enabled -> RaavuSyncHost.setTestMode(enabled) },
@@ -434,6 +476,9 @@ class MainActivity : ComponentActivity() {
                 } else if (initialPageLoaded && syncInitialized && !isFinishing && !isDestroyed) {
                     reconcileSyncStatusAfterInitialLoad()
                 }
+                if (selectedTab == AppTab.TRENDS && initialPageLoaded && !isFinishing && !isDestroyed) {
+                    enqueueTrendsReload()
+                }
             }
         }
     }
@@ -479,6 +524,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(STATE_HELD_NEED_DAY, heldNeedDayIso)
         outState.putBoolean(STATE_HELD_NEED_HAS_VALUE, heldNeedMinutes != null)
         heldNeedMinutes?.let { outState.putInt(STATE_HELD_NEED_MINUTES, it) }
+        outState.putInt(STATE_TRENDS_RANGE_DAYS, trendsRangeDays)
     }
 
     override fun onStart() {
@@ -594,11 +640,17 @@ class MainActivity : ComponentActivity() {
                 }
                 lastObservedDayIso = wallToday
                 holdMoment(reload = true)
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                    enqueueTrendsReload()
+                }
             }
             TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
                 // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
                 // while refreshing timestamps and any new readings (Point 4 / C3).
                 enqueueTodayReload()
+                if (selectedTab == AppTab.TRENDS) {
+                    enqueueTrendsReload()
+                }
             }
         }
     }
@@ -624,6 +676,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_HELD_NEED_DAY = "raavu.heldNeedDay"
         private const val STATE_HELD_NEED_HAS_VALUE = "raavu.heldNeedHasValue"
         private const val STATE_HELD_NEED_MINUTES = "raavu.heldNeedMinutes"
+        private const val STATE_TRENDS_RANGE_DAYS = "raavu.trendsRangeDays"
 
         fun <T> runAfterConfiguringTempDir(
             configureTempDir: () -> EngineError?,
@@ -746,6 +799,9 @@ class MainActivity : ComponentActivity() {
         if (!status.isSyncing && isRefreshingToday) {
             isRefreshingToday = false
         }
+        if (!status.isSyncing && isRefreshingTrends) {
+            isRefreshingTrends = false
+        }
 
         if (!initialPageLoaded || !reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
             return
@@ -765,6 +821,9 @@ class MainActivity : ComponentActivity() {
             lastLoadedDataGeneration = status.dataGeneration
             lastTodaySyncFingerprint = fingerprint
             enqueueTodayReload()
+            if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                enqueueTrendsReload()
+            }
         }
     }
 
@@ -1030,6 +1089,117 @@ class MainActivity : ComponentActivity() {
         }
         // Point 4: Pull to refresh keeps the held moment clock and sleep need untouched (matches TodayView.swift).
         enqueueTodayReload()
+    }
+
+    private fun onPullToRefreshTrends() {
+        isRefreshingTrends = true
+        val plan = TodayStateLogic.planPullToRefresh(
+            syncInitialized = syncInitialized,
+            initialPageLoaded = initialPageLoaded
+        )
+        if (plan.retryStartup) {
+            runInitialStartup(isRetry = true, preserveHeldMoment = plan.preserveHeldMoment)
+            return
+        }
+        val status = syncStatusState
+        if (status?.hasRing == true && !status.isSyncing && !status.isFinding) {
+            onSyncClicked()
+        }
+        enqueueTrendsReload()
+    }
+
+    private fun enqueueTrendsReload() {
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val nowSec = effectiveNowUnixSeconds()
+        val params = TrendsLoadParams(
+            requestId = trendsCoordinator.beginRequest(),
+            dbPath = dbPath,
+            rangeDays = trendsRangeDays,
+            timeZoneId = tzId,
+            nowUnixSeconds = nowSec,
+            use24HourClock = resolveUse24HourClock(),
+            useImperialUnits = resolveUseImperialUnits()
+        )
+        val shouldStartWorker: Boolean
+        synchronized(reloadLock) {
+            pendingTrendsReload = params
+            if (trendsReloadRunning) {
+                shouldStartWorker = false
+            } else {
+                trendsReloadRunning = true
+                shouldStartWorker = true
+            }
+        }
+        if (shouldStartWorker) {
+            worker.execute { drainTrendsReloadQueue() }
+        }
+    }
+
+    private fun drainTrendsReloadQueue() {
+        while (true) {
+            val next: TrendsLoadParams = synchronized(reloadLock) {
+                val p = pendingTrendsReload
+                pendingTrendsReload = null
+                if (p == null) {
+                    trendsReloadRunning = false
+                    return
+                }
+                p
+            }
+            val result = engineClient.trendsPage(
+                storageDir = filesDir.absolutePath,
+                dbPath = next.dbPath,
+                rangeDays = next.rangeDays,
+                timeZoneId = next.timeZoneId,
+                nowUnixSeconds = next.nowUnixSeconds,
+                use24HourClock = next.use24HourClock,
+                useImperialUnits = next.useImperialUnits
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    applyTrendsResult(next.requestId, result)
+                    if (syncStatusState?.isSyncing != true) {
+                        isRefreshingTrends = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyTrendsResult(requestId: Long, result: EngineResult<TrendsPageSnapshot>) {
+        when (result) {
+            is EngineResult.Success -> {
+                val snap = result.data
+                if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                if (TodayStateLogic.shouldRetainReadableTrendsOnReadError(trendsSnapshotState, snap)) {
+                    trendsStaleWarningState = snap.syncProblemText
+                        ?: snap.emptyMessage
+                        ?: "Couldn't read your ring data just now. Showing your last loaded trends."
+                    return
+                }
+                trendsLoadErrorState = null
+                trendsStaleWarningState = null
+                trendsSnapshotState = snap
+                lastTrendsSnapshot = snap
+            }
+            is EngineResult.Failure -> {
+                if (!trendsCoordinator.shouldApplyError(requestId)) return
+                if (trendsSnapshotState == null) {
+                    trendsLoadErrorState = result.error
+                } else {
+                    trendsStaleWarningState = "Couldn't read your ring data just now. Pull down to try again."
+                }
+            }
+        }
+    }
+
+    private fun markWeekSeen(weekEnd: String) {
+        val storageDir = filesDir.absolutePath
+        val client = engineClient
+        worker.execute {
+            client.markWeekSeen(storageDir, weekEnd)
+        }
     }
 
     private fun onSearchClicked() {

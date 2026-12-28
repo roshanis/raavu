@@ -180,4 +180,36 @@ class ChartAxisLayoutTest {
             )
         }
     }
+
+    @Test
+    fun trendsDayAxisThinsCleanlyWithoutOverlapOnNarrowAnd30DayCharts() {
+        val labels7 = listOf("10 Nov", "11 Nov", "12 Nov", "13 Nov", "14 Nov", "15 Nov", "16 Nov")
+        val narrow200Pct = TrendsAxisLayout.placeDayLabels(
+            labels = labels7,
+            labelWidthsPx = List(7) { 82f },
+            plotWidthPx = 220f,
+            gapPx = 8f
+        )
+        assertTrue("Expected at least 2 day labels on 220px plot", narrow200Pct.size >= 2)
+        assertEquals(0, narrow200Pct.first().index)
+        assertEquals(6, narrow200Pct.last().index)
+        for (i in 1 until narrow200Pct.size) {
+            val prevRight = narrow200Pct[i - 1].leftPx + 82f
+            assertTrue(
+                "Adjacent Trends day labels must never overlap",
+                narrow200Pct[i].leftPx >= prevRight + 8f - 0.01f
+            )
+        }
+
+        val labels30 = (1..30).map { "$it Nov" }
+        val placed30 = TrendsAxisLayout.placeDayLabels(
+            labels = labels30,
+            labelWidthsPx = List(30) { 42f },
+            plotWidthPx = 300f,
+            gapPx = 8f
+        )
+        assertTrue("30-day axis must thin to <= 5 labels", placed30.size in 2..5)
+        assertEquals(0, placed30.first().index)
+        assertEquals(29, placed30.last().index)
+    }
 }

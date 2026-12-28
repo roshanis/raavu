@@ -517,4 +517,49 @@ class TodayPageCoordinatorTest {
             TodayStateLogic.resolveExplainerCurrent(snapWithVitalsOnly, "last_night_hr", "resting_hr")
         )
     }
+
+    @Test
+    fun trendsCoordinatorAndLiveHeaderRejectStaleSnapshotsAndUpdateSyncStage() {
+        val coord = TrendsPageCoordinator()
+        val req1 = coord.beginRequest()
+        val req2 = coord.beginRequest()
+        val snap1 = local.example.raavu.engine.TrendsPageSnapshot(
+            snapshotGeneration = 1L,
+            emptyState = null,
+            emptyTitle = null,
+            emptyMessage = null,
+            emptyDetail = null,
+            emptySpinning = false,
+            todayIso = "2026-11-16",
+            rangeDays = 7,
+            hasData = true,
+            headerTitle = "Trends",
+            headerSubtitle = "Connecting…",
+            showUpdating = true,
+            syncProblemText = null,
+            weekReview = null,
+            dayLabels = listOf("16 Nov"),
+            scores = null,
+            recovery = emptyList(),
+            stress = null,
+            steps = null,
+            weekendSleep = null,
+            dataCoverage = null,
+            ringBattery = null,
+            explainers = emptyMap(),
+            footerLines = emptyList()
+        )
+        assertFalse(coord.shouldApply(req1, snap1))
+        assertTrue(coord.shouldApply(req2, snap1.copy(snapshotGeneration = 2L)))
+
+        val syncing = stubSyncStatus(isSyncing = true, syncStageLabel = "Reading HRV… 35 of 43", hasData = true)
+        val live = TodayStateLogic.resolveTrendsLiveHeaderStatus(snap1, rangeDays = 7, liveSyncStatus = syncing)
+        assertTrue(live.showUpdating)
+        assertEquals("Reading HRV… 35 of 43", live.subtitle)
+
+        val idle = stubSyncStatus(isSyncing = false, syncStageLabel = null, hasData = true)
+        val afterSync = TodayStateLogic.resolveTrendsLiveHeaderStatus(snap1, rangeDays = 30, liveSyncStatus = idle)
+        assertFalse(afterSync.showUpdating)
+        assertEquals("The last 30 days with data", afterSync.subtitle)
+    }
 }

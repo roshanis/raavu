@@ -2,6 +2,7 @@ package local.example.raavu.ui
 
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
+import local.example.raavu.engine.TrendsPageSnapshot
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -45,6 +46,40 @@ class TodayPageCoordinator {
         latestRequestId = 0L
         lastAppliedRequestId = 0L
         lastAppliedGeneration = -1L
+    }
+}
+
+/**
+ * Pure monotonic ordering guard for asynchronous Trends page loads (7d/30d switches, sync updates,
+ * pull-to-refresh) so a slower earlier read can never overwrite a newer range or sync result.
+ */
+class TrendsPageCoordinator {
+    private var latestRequestId: Long = 0L
+    private var lastAppliedRequestId: Long = 0L
+    private var lastAppliedGeneration: Long = -1L
+
+    @Synchronized
+    fun beginRequest(): Long {
+        latestRequestId += 1L
+        return latestRequestId
+    }
+
+    @Synchronized
+    fun shouldApply(requestId: Long, snapshot: TrendsPageSnapshot): Boolean {
+        if (requestId < latestRequestId) return false
+        if (requestId < lastAppliedRequestId) return false
+        if (snapshot.snapshotGeneration <= lastAppliedGeneration) return false
+        lastAppliedRequestId = requestId
+        lastAppliedGeneration = snapshot.snapshotGeneration
+        return true
+    }
+
+    @Synchronized
+    fun shouldApplyError(requestId: Long): Boolean {
+        if (requestId < latestRequestId) return false
+        if (requestId < lastAppliedRequestId) return false
+        lastAppliedRequestId = requestId
+        return true
     }
 }
 
@@ -347,4 +382,43 @@ object TodayStateLogic {
         if (requestedDayIso != null && snapSelectedIso != requestedDayIso) return snapSelectedIso
         return requestedDayIso
     }
+
+    /**
+     * Resolves Trends' header subtitle and spinner from live `SyncStatus` without triggering extra
+     * DB reads on each sync stage tick (mirrors `TrendsScreen.swift:37-47`).
+     */
+    fun resolveTrendsLiveHeaderStatus(
+        snapshot: TrendsPageSnapshot?,
+        rangeDays: Int,
+        liveSyncStatus: SyncStatus?
+    ): LiveHeaderStatus {
+        val liveSyncing = liveSyncStatus?.isSyncing == true
+        val stage = liveSyncStatus?.syncStageLabel?.takeIf { it.isNotBlank() }
+        if (snapshot == null || !snapshot.hasData) {
+            return LiveHeaderStatus(
+                subtitle = if (liveSyncing) "Your ring is syncing…" else snapshot?.headerSubtitle,
+                showUpdating = liveSyncing || (liveSyncStatus == null && snapshot?.showUpdating == true)
+            )
+        }
+        val subtitle = if (liveSyncing && stage != null) {
+            stage
+        } else if (liveSyncStatus != null && !liveSyncing && snapshot.showUpdating) {
+            if (rangeDays == 7) "The last 7 days with data" else "The last 30 days with data"
+        } else {
+            snapshot.headerSubtitle
+        }
+        return LiveHeaderStatus(
+            subtitle = subtitle,
+            showUpdating = liveSyncing || (liveSyncStatus == null && snapshot.showUpdating)
+        )
+    }
+
+    fun shouldRetainReadableTrendsOnReadError(
+        existing: TrendsPageSnapshot?,
+        incoming: TrendsPageSnapshot
+    ): Boolean =
+        existing != null &&
+            existing.emptyState == null &&
+            existing.hasData &&
+            incoming.emptyState == "cannot_open_data"
 }
