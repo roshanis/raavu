@@ -26,6 +26,8 @@ concurrency:
 
 env:
   SWIFTLY_VERSION: "1.2.0"
+  # "Swift Automatic Signing Key #4", which signs swiftly (www.swift.org/keys/all-keys.asc).
+  SWIFTLY_SIGNER: E813C892820A6FA13755B268F167DF1ACF9CE069
   # As pinned in android/swift-engine.gradle.kts.
   SWIFT_VERSION: "6.4.4"
   # From swift.org, "Getting Started with the Swift SDK for Android".
@@ -45,22 +47,27 @@ jobs:
         run: |
           echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          test -d "$JAVA_HOME_25_X64"
           test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
       - name: Install Swift
         run: |
+          set -o pipefail
           cd "$RUNNER_TEMP"
           archive="swiftly-$SWIFTLY_VERSION-x86_64.tar.gz"
           curl -fsSLO "https://download.swift.org/swiftly/linux/$archive"
           curl -fsSLO "https://download.swift.org/swiftly/linux/$archive.sig"
           curl -fsSL --compressed https://www.swift.org/keys/all-keys.asc | gpg --import -
-          gpg --verify "$archive.sig" "$archive"
+          # Any key of the downloaded list would do for gpg, so the signer is checked too.
+          gpg --status-fd 1 --verify "$archive.sig" "$archive" | tee signature.txt
+          grep -q "^\[GNUPG:\] VALIDSIG .*$SWIFTLY_SIGNER\$" signature.txt
           tar -xzf "$archive"
           ./swiftly init --skip-install --assume-yes --no-modify-profile --quiet-shell-followup
           swiftly="${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}/swiftly"
           echo "SWIFTLY_BIN=$swiftly" >> "$GITHUB_ENV"
           "$swiftly" install "$SWIFT_VERSION" --assume-yes --post-install-file "$RUNNER_TEMP/swift-packages.sh"
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
           if [ -f "$RUNNER_TEMP/swift-packages.sh" ]; then
-            sudo apt-get update
             sudo bash "$RUNNER_TEMP/swift-packages.sh"
           fi
       - name: Install the Swift SDK for Android
@@ -72,7 +79,6 @@ jobs:
           "$(find "$HOME" -path "*/swift-sdks/$sdk.artifactbundle/swift-android/scripts/setup-android-sdk.sh" | head -1)"
       - name: Test the bridge on Linux
         run: |
-          sudo apt-get install -y libsqlite3-dev
           "$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift test --package-path android/engine
       - name: Test and build the app, and check the finished release files
         working-directory: android

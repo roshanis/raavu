@@ -35,10 +35,15 @@ def test_the_workflow_runs_for_the_app_and_the_shared_swift_code_and_only_reads(
     triggers = data.get("on", data.get(True))  # YAML 1.1 reads a bare `on` as true
     wanted = {"android/**", "ios/RingKit/**", "ios/RingDiaryCore/**", ".github/workflows/android.yml"}
     assert set(triggers) == {"pull_request", "push"}
+    # Exactly these keys: another filter could keep it from running.
+    assert set(triggers["pull_request"]) == {"paths"}
+    assert set(triggers["push"]) == {"branches", "paths"}
     assert set(triggers["pull_request"]["paths"]) == wanted
     assert set(triggers["push"]["paths"]) == wanted
     assert triggers["push"]["branches"] == ["main"]
     assert data["permissions"] == {"contents": "read"}
+    assert list(data["jobs"]) == ["android"]
+    assert "permissions" not in data["jobs"]["android"]  # it would replace the one above
     assert "secrets." not in WORKFLOW.read_text(encoding="utf-8")
 
 
@@ -53,7 +58,7 @@ def test_no_android_step_can_be_skipped_or_fail_quietly():
     data = _workflow()
     job = data["jobs"]["android"]
     assert "defaults" not in data and "defaults" not in job
-    assert "if" not in job and not job.get("continue-on-error")
+    assert "if" not in job and "needs" not in job and not job.get("continue-on-error")
     for step in job["steps"]:
         assert "if" not in step and "shell" not in step and not step.get("continue-on-error")
     assert not [line for line in _commands() if "||" in line or "set +e" in line]
@@ -61,6 +66,7 @@ def test_no_android_step_can_be_skipped_or_fail_quietly():
 
 def test_the_android_check_runs_every_test_and_release_check():
     commands = _commands()
+    assert 'grep -q "^\\[GNUPG:\\] VALIDSIG .*$SWIFTLY_SIGNER\\$" signature.txt' in commands
     for wanted in (
         '"$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift test --package-path android/engine',
         "./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease"
