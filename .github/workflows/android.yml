@@ -96,7 +96,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          # The tool that makes the emulator and the emulator itself look in different folders by default.
+          # The tool that makes the emulator and the emulator itself can look in different folders by default.
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
@@ -109,10 +109,10 @@ jobs:
             tail -50 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi
-          # Gradle's log doesn't say which test failed. The step still fails with Gradle's own code.
-          trap 'python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected' ERR
+          # Gradle's log doesn't say which test failed. The `if` keeps Gradle's own exit code, whatever the script says.
+          trap 'if python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected; then :; fi' ERR
           ./gradlew --no-daemon :app:connectedDebugAndroidTest
           trap - ERR
           "$adb" emu kill
-          # Gradle calls a run a success when every test was skipped, or when there was none.
+          # Gradle can call a run a success when every test was skipped, or when there was none.
           python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected
