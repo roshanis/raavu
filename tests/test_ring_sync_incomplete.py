@@ -254,6 +254,30 @@ def test_a_gap_that_closes_before_the_clock_does_no_harm(ring, failing):
     assert clocks(ring) == 1
 
 
+@pytest.mark.parametrize("whole_at, told", [
+    (2, None), (3, "in full for yesterday"),
+    (99, "today's and yesterday's activity did not"), ("drop", "in full for yesterday")])
+def test_yesterday_is_named_when_it_was_missing_twice(ring, monkeypatch, capsys, whole_at, told):
+    """Before the clock it is read again with today, and then it is named once: with today when that failed too."""
+    good, checked, drops = ring.activity[1], S.activity_at_risk_is_stored, whole_at == "drop"
+
+    def activity(days_ago, nth):
+        if days_ago == 1:
+            ring.activity[1] = good if not drops and nth >= whole_at else [ERROR]
+
+    async def drop(*args):
+        await checked(*args)
+        raise RuntimeError("disconnected")
+
+    ring.on_activity = activity
+    if drops:
+        monkeypatch.setattr(S, "activity_at_risk_is_stored", drop)
+    run(ring)
+    out = capsys.readouterr().out
+    assert out.count("yesterday") == (told is not None)
+    assert told is None or told in out
+
+
 def test_steps_taken_during_the_sync_are_read_before_the_clock(ring):
     def activity(days_ago, nth):
         if days_ago == 0 and nth == 2:
@@ -412,11 +436,15 @@ def test_activity_that_could_not_be_stored_leaves_the_clock_alone(ring, monkeypa
 @pytest.mark.parametrize("read", [1, 2])
 def test_activity_that_breaks_the_decoder_is_saved_raw(ring, monkeypatch, decoder, read):
     """Codex on PR 264: whether it is whole and which dates it has were looked at first, so it was lost. The first
-    read of today, and the one right before the clock."""
-    real, broken = getattr(P, decoder), []
+    read of today, and the one right before the clock. Even an error must find it saved already."""
+    real, broken, saved_then = getattr(P, decoder), [], []
+
+    def saved():
+        return [bytes(p) for p, in rows(ring, "SELECT hex FROM raw_packets WHERE label LIKE '%steps:0' ORDER BY id")]
 
     def decode(*args):
         if broken:
+            saved_then.append(saved())
             raise ValueError("made-up corrupt reply")
         return real(*args)
 
@@ -427,8 +455,7 @@ def test_activity_that_breaks_the_decoder_is_saved_raw(ring, monkeypatch, decode
     monkeypatch.setattr(P, decoder, decode)
     ring.on_activity = activity
     assert run(ring) == 1 and clocks(ring) == 0
-    saved = [bytes(p) for p, in rows(ring, "SELECT hex FROM raw_packets WHERE label LIKE '%steps:0' ORDER BY id")]
-    assert saved == ring.activity[0] * read
+    assert saved_then[0] == saved() == ring.activity[0] * read
 
 
 def test_a_raw_reply_that_could_not_be_stored_ends_the_sync(ring, monkeypatch):
@@ -536,7 +563,7 @@ def test_readings_get_the_rings_own_date(ring, ring_ahead_days, activity):
         assert rows(ring, "SELECT substr(end, 1, 10) FROM sleep_sessions") == [(str(today.date()),)]
     # Every reply is kept as it came, and filed once.
     held, filed = (rows(ring, f"SELECT hex FROM raw_packets WHERE {what} ORDER BY id") for what in (
-        "label LIKE 'held:%'", "label LIKE 'hrv:%' OR label LIKE 'stress:%' OR label LIKE 'big:%'"))
+        "label LIKE 'held:%' AND label NOT LIKE 'held:steps:%'", "label LIKE 'hrv:%' OR label LIKE 'stress:%' OR label LIKE 'big:%'"))
     assert held == filed and len(held) == (S.DAYS + 1) * len(HRV) + 3
     assert bool(rows(ring, "SELECT 1 FROM raw_packets WHERE label LIKE '%@%'")) == (ring_ahead_days != 0)
 
@@ -607,8 +634,35 @@ def test_a_request_without_any_answer_is_named(ring, capsys, silent):
     assert run(ring) == 0
     out = capsys.readouterr().out
     assert out.count("did not answer") == (silent is not None)
-    assert silent is None or f"the ring did not answer about {silent}. The next sync" in out
+    assert silent is None or f"the ring did not answer in time about {silent}. The next sync" in out
     assert ("only gives the current day's stress" in out) == (silent == "stress")
+
+
+@pytest.mark.parametrize("spo2, sleep, temperature, silent", [
+    (["spo2"], [], ["sleep", "temp"], None),      # the night came during the next request, with that one's answer
+    (["spo2"], [], ["sleep"], "temperature"),     # and then nothing came for that one
+    ([], ["spo2", "sleep"], ["temp"], None),
+    ([], ["spo2"], ["sleep"], "temperature"),     # everything one request late
+    ([], [], ["spo2"], "sleep, temperature"),
+    (["spo2"], ["cut off"], ["temp"], None),      # part of an answer is one too
+    (["spo2"], [], ["temp", "cut off"], None),
+])
+def test_silence_is_told_by_what_a_late_frame_is_about(ring, capsys, spo2, sleep, temperature, silent):
+    """Codex on PR 264: a night that came late was saved, and the sync said that there was no answer about sleep. A
+    frame says itself what it is about (docs/PROTOCOL.md 3). Every byte that came is kept raw."""
+    frames = {"spo2": big(0x2A, *SPO2), "sleep": big(0x27, *SLEEP), "temp": big(0x25, *TEMP),
+              "cut off": big(0x27, *SLEEP)[:9]}
+    ring.replies = {cmd: [pkt(cmd, 0xFF)] for cmd in (0x15, 0x37, 0x39)}
+    came = {0x2A: spo2, 0x27: sleep, 0x25: temperature}
+    ring.big = {asked: b"".join(frames[name] for name in names) for asked, names in came.items() if names}
+    assert run(ring) == 0
+    out = capsys.readouterr().out
+    assert out.count("did not answer") == (silent is not None)
+    assert silent is None or f"did not answer in time about {silent}. The" in out
+    nights = rows(ring, "SELECT 1 FROM sleep_sessions")
+    assert len(nights) == any("sleep" in names for names in came.values())
+    assert [bytes(p) for p, in rows(ring, "SELECT hex FROM raw_packets WHERE label LIKE 'held:big:%' ORDER BY id")] == (
+        [ring.big[asked] for asked in came if asked in ring.big])
 
 
 def test_a_reading_that_came_late_is_named_as_what_it_is(ring, capsys):
@@ -698,7 +752,7 @@ def test_a_sync_that_breaks_off_files_what_is_certain(ring, monkeypatch, known, 
     assert len(rows(ring, "SELECT 1 FROM samples WHERE kind = 'stress'")) == known
 
 
-@pytest.mark.parametrize("drops_at", ["the last checks", "clock", "battery", "goodbye"])
+@pytest.mark.parametrize("drops_at", ["asking again", "the last checks", "clock", "battery", "goodbye"])
 def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, drops_at):
     """Codex on PR 264: only the lost link was told, and the day's stress was gone the next morning."""
     async def drop(*_a):
@@ -711,7 +765,8 @@ def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, dr
         type(client).__aexit__ = drop
         monkeypatch.setattr(S, "make_client", lambda _dev: client)
     else:
-        monkeypatch.setattr(S, "set_clock" if drops_at == "clock" else "activity_at_risk_is_stored", drop)
+        monkeypatch.setattr(S, {"asking again": "ask_missing_again", "the last checks": "activity_at_risk_is_stored",
+                                "clock": "set_clock"}[drops_at], drop)
     S.remember_clock(S.utc_offset_min() + 60)
     ring.now = datetime(2026, 11, 30, 23, 50)
     ring.activity = {n: [NO_DATA] if n != 4 else [] for n in range(S.DAYS)}
@@ -719,7 +774,7 @@ def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, dr
     assert run(ring) == 1
     out = capsys.readouterr().out
     assert out.count("(stress)") == out.count("Sync again before midnight") == out.count("did not answer") == 1
-    assert ("in full for 4 days ago. Also, the ring's date" in out) == (drops_at != "the last checks")
+    assert "in full for 4 days ago. Also, the ring's date" in out
     assert "SYNC FAILED: RuntimeError: disconnected" in out
 
 

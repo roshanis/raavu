@@ -250,18 +250,17 @@ async def read_activity(client, tap, db, counts, errors, answers: list[ActivityA
     """Ask for one day's activity, store it and add it to `answers`. Returns whether the whole day arrived and
     was stored, and the ring's dates seen in the reply (none in a "no data" answer).
 
-    When the day is asked for `again` and the answer is not whole, only its raw packets are kept, under a
-    `held:` label (ingest.py), so a damaged one can't replace a good value read before."""
+    When the day is asked for `again`, the answer is first kept raw only, under a `held:` label (ingest.py), and
+    stored once more when it turns out to be whole. So a damaged one can't replace a good value read before."""
     packets = await uart(client, tap, 0x43, [days_ago, 0x0F, 0x00, 0x5F, 0x01])
     at = datetime.now()
-    try:
-        whole = P.steps_reply_complete(packets)
-    except Exception as e:  # noqa: BLE001 - saved below all the same, like a damaged reply
-        whole = False
-        errors.append(f"steps:{days_ago}: {type(e).__name__}: {e}")
-    label = f"steps:{days_ago}" if whole or not again else f"held:steps:{days_ago}"
-    stored = _keep(db, counts, errors, label, packets, at)
-    dates = P.steps_dates(packets)  # only now that the raw reply is safe
+    label = f"steps:{days_ago}"
+    stored = _keep(db, counts, errors, f"held:{label}" if again else label, packets, at)
+    # Only now that the raw reply is safe is it looked at.
+    whole = P.steps_reply_complete(packets)
+    dates = P.steps_dates(packets)
+    if again and whole:
+        stored = _keep(db, counts, errors, label, packets, at)
     early = whole and any(when.hour < 23 for when, *_ in P.parse_steps(packets))
     answers.append(ActivityAnswer(days_ago, whole, dates, early, at.date()))
     return whole and stored, dates
@@ -339,6 +338,8 @@ def relative_label(kind: str, days_ago: int, at: datetime, today: date | None = 
 
 
 RELATIVE_KINDS = {"big:sleep": "sleep", "hrv": "HRV", "stress": "stress", "big:spo2": "SpO2", "big:temp": "temperature"}
+# The type of a big-data frame, and what it is about.
+BIG_TYPES = {request[1]: RELATIVE_KINDS[f"big:{name}"] for name, request in BIG.items()}
 
 
 def readings_in(kind: str, packets: list[bytes]) -> set[str]:
@@ -377,7 +378,7 @@ class RelativeReadings:
         self.answers: list[ActivityAnswer] = []
         self.waiting: list[tuple[str, int, list[bytes], datetime, int]] = []
         self.gaps: list[str] = []  # why the history isn't complete
-        self.silent: dict[str, None] = {}  # what the ring gave no answer about, not even "no data"; in order
+        self.silent: dict[str, None] = {}  # what got no answer when it was asked for, not even "no data"; in order
 
     async def __aenter__(self):
         return self
@@ -391,17 +392,23 @@ class RelativeReadings:
                 self.gaps = []
         if self.silent:
             today = ", but the ring only gives the current day's stress" if "stress" in self.silent else ""
-            print(f"[{ts()}] the ring did not answer about {', '.join(self.silent)}. The next sync asks again{today}. "
-                  "(A ring that can't measure it may never answer.)")
+            print(f"[{ts()}] the ring did not answer in time about {', '.join(self.silent)}. "
+                  f"The next sync asks again{today}. (A ring that can't measure it may never answer.)")
             self.silent = {}
 
     def keep(self, kind: str, days_ago: int, packets: list[bytes]) -> None:
         at = datetime.now()
         _keep(self.db, self.counts, self.errors, f"held:{relative_label(kind, days_ago, at)}", packets, at)
+        if kind.startswith("big:"):
+            self.silent[RELATIVE_KINDS[kind]] = None
+            # A frame can come during a later request, so its own type says what it answers, also when it was cut
+            # off: the zeros fill it up.
+            for frame in P.reassemble_bigdata([*packets, bytes(P.FRAME_HEADER_LEN + 0xFFFF)]):
+                self.silent.pop(BIG_TYPES.get(frame[1]), None)
+        elif not packets:
+            self.silent[RELATIVE_KINDS[kind]] = None
         if packets:
             self.waiting.append((kind, days_ago, packets, at, len(self.answers)))
-        else:
-            self.silent[RELATIVE_KINDS[kind]] = None
 
     def file(self) -> None:
         """File what is certain, and note in `gaps` what isn't."""
@@ -514,7 +521,7 @@ async def sync(db, started: datetime) -> dict:
                     else:
                         await asyncio.sleep(0.5)
                         break
-            relative.keep(f"big:{name}", 0, P.reassemble_bigdata(chunks) or list(chunks))
+            relative.keep(f"big:{name}", 0, list(chunks))
         # Set the ring's clock ONLY after pulling history so stepping the clock backward
         # (traveling west or DST fall-back) never discards today's unsynced activity data. An older
         # day that is still missing doesn't hold the clock back: a clock left wrong would put the next sync's
@@ -522,10 +529,14 @@ async def sync(db, started: datetime) -> dict:
         # Today is left to the last read: it is one of the two days there even when midnight has passed.
         activity_missing.pop(0, None)
         remember_clock_due()
-        still_missing = await ask_missing_again(client, tap, db, counts, errors, relative.answers, activity_missing)
-        stored = await activity_at_risk_is_stored(client, tap, db, errors, relative.answers, *recent)
-        if days := ["yesterday" if n == 1 else f"{n} days ago" for n in still_missing if stored or n > 1]:
-            relative.gaps.append(f"activity did not arrive in full for {', '.join(days)}")
+        still_missing, stored = list(activity_missing), None  # until it is known
+        try:
+            still_missing = await ask_missing_again(client, tap, db, counts, errors, relative.answers, activity_missing)
+            stored = await activity_at_risk_is_stored(client, tap, db, errors, relative.answers, *recent)
+        finally:  # told also when the link drops in there
+            if days := ["yesterday" if n == 1 else f"{n} days ago" for n in still_missing
+                        if stored is not False or n > 1]:
+                relative.gaps.append(f"activity did not arrive in full for {', '.join(days)}")
         if not stored:
             relative.gaps.append("today's and yesterday's activity did not arrive in full, so the ring's clock was not set")
         relative.file()
