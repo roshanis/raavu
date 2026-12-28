@@ -17,7 +17,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -206,8 +208,19 @@ class EngineEmulatorTest {
                 .assertTextContains(EXPECTED_READINESS.toString(), substring = true)
             composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo()
                 .assertTextContains(EXPECTED_SLEEP.toString(), substring = true)
+            // On Today in the morning (before 21:00), Activity in the hero shows steps so far while
+            // the Activity detail card carries the exact Activity score (92).
             composeRule.onNodeWithTag("hero_score_Activity").performScrollTo()
-                .assertTextContains(EXPECTED_ACTIVITY.toString(), substring = true)
+                .assertTextContains("steps so far", substring = true)
+
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${EXPECTED_DAY}_Activity")
+            composeRule.onNodeWithTag("today_slot_Activity").performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                composeRule.onAllNodesWithTag("fold_less_Activity").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNode(
+                hasText(EXPECTED_ACTIVITY.toString()) and hasAnyAncestor(hasTestTag("today_slot_Activity"))
+            ).performScrollTo().assertIsDisplayed()
 
             // Unfold Sleep details and verify spaced duration (UTF-16 NBSP) renders visibly.
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${EXPECTED_DAY}_Sleep")

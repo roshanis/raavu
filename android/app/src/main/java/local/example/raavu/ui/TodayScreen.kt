@@ -33,37 +33,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import local.example.raavu.engine.TodayHeroScore
+import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.TodayPageSnapshot
-import local.example.raavu.engine.TodayScorePoints
-
-private data class ActiveExplainer(
-    val id: String,
-    val currentLine: String?
-)
 
 /**
  * The complete Today tab screen rendered purely from a Swift `TodayPageSnapshot`.
- * Supports all four moments, earlier-day swipe + day picker + TalkBack actions, pull-to-refresh,
- * foldable cards, metric explainer sheets, score point sheets, and all 6 empty/error states.
+ * Supports all four moments, earlier-day swipe + day picker + TalkBack actions (including on the
+ * dim Good night page), pull-to-refresh, foldable cards, metric explainer sheets, Readiness score
+ * points sheet, dimmed transition when switching days, and all empty/error states.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TodayScreen(
     snapshot: TodayPageSnapshot?,
+    loadError: EngineError?,
     isRefreshing: Boolean,
+    isLoadingDifferentDay: Boolean,
     nightNumbersDay: String?,
     onSetNightNumbersDay: (String?) -> Unit,
     morningOpen: Boolean,
@@ -81,10 +83,12 @@ fun TodayScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 110 }
     }
 
+    // Save open sheet identifiers across rotation and resolve live payloads from the latest snapshot.
     var showDayPicker by rememberSaveable { mutableStateOf(false) }
-    var activePoints by remember { mutableStateOf<TodayScorePoints?>(null) }
-    var activeExplainer by remember { mutableStateOf<ActiveExplainer?>(null) }
-    var activeComparison by remember { mutableStateOf<TodayHeroScore?>(null) }
+    var showPointsSheet by rememberSaveable { mutableStateOf(false) }
+    var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeExplainerCurrent by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeComparisonTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var lastScrubMs by remember { mutableLongStateOf(0L) }
 
     val showingNightPage = snapshot != null &&
@@ -93,19 +97,22 @@ fun TodayScreen(
         nightNumbersDay != snapshot.selectedIso
 
     val bgColor = if (showingNightPage) colors.nightGround else colors.page
-    val glowColor = if (!showingNightPage) colors.momentGlowColor(snapshot?.momentGlow) else null
-    val topWashBrush = glowColor?.let {
+    val washTint = if (!showingNightPage) colors.momentWashTint(snapshot?.momentGlow) else null
+    val topWashBrush = washTint?.let { tint ->
+        // Matches `MomentWash` 3-stop gradient in `MomentCards.swift:505-511`.
         Brush.verticalGradient(
-            colors = listOf(
-                it.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
-                Color.Transparent
+            colorStops = arrayOf(
+                0.0f to tint,
+                0.45f to tint.copy(alpha = tint.alpha * 0.55f),
+                1.0f to Color.Transparent
             ),
-            endY = 420f
+            endY = 620f
         )
     }
 
+    // Keep horizontal day-change swipe active on Good night too (Point 13 / C5).
     val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
-    val swipeModifier = if (snapshot != null && snapshot.emptyState == null && !showingNightPage && snapshot.availableDays.size > 1) {
+    val swipeModifier = if (snapshot != null && snapshot.emptyState == null && snapshot.availableDays.size > 1) {
         var totalDrag by remember { mutableFloatStateOf(0f) }
         Modifier.pointerInput(snapshot.selectedIso, snapshot.availableDays.size, swipeThresholdPx) {
             detectHorizontalDragGestures(
@@ -126,6 +133,23 @@ fun TodayScreen(
                 totalDrag += dragAmount
             }
         }
+    } else {
+        Modifier
+    }
+
+    // Point 19: While another day loads, dim the previous day, block touches, and hide from TalkBack.
+    val loadingDayModifier = if (isLoadingDifferentDay) {
+        Modifier
+            .alpha(0.42f)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .clearAndSetSemantics { hideFromAccessibility() }
     } else {
         Modifier
     }
@@ -153,12 +177,12 @@ fun TodayScreen(
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(RaavuRadius.inner))
                             .clickable(
-                                enabled = snapshot.availableDays.isNotEmpty(),
+                                enabled = snapshot.availableDays.isNotEmpty() && !isLoadingDifferentDay,
                                 role = Role.Button,
                                 onClick = { showDayPicker = true }
                             )
                             .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.s)
-                            .semantics { contentDescription = "Day shown: ${snapshot.barTitle}" },
+                            .semantics { contentDescription = "Day shown: ${snapshot.selectedLongDay}" },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -181,6 +205,7 @@ fun TodayScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(swipeModifier)
+                    .then(loadingDayModifier)
             ) {
                 LazyColumn(
                     state = listState,
@@ -196,7 +221,36 @@ fun TodayScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
                 ) {
-                    if (snapshot == null) {
+                    if (snapshot == null && loadError != null) {
+                        // Point 8: First read failed -> plain "couldn't read" page with footer, never stuck loading.
+                        item(key = "first_read_error") {
+                            Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+                                    Text(
+                                        text = "Today",
+                                        style = RaavuType.pageTitle,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    TodayEmptyStateCard(
+                                        message = "Couldn't read your ring data just now. Pull down to try again.",
+                                        detail = loadError.message.takeIf { it.isNotBlank() },
+                                        spinning = false,
+                                        actionLabel = null,
+                                        onAction = {},
+                                        modifier = Modifier.testTag("today_load_error")
+                                    )
+                                    FooterLinesBlock(
+                                        lines = listOf(
+                                            "Scores are simple documented estimates, not medical numbers.",
+                                            "For general wellness only. Not a medical device."
+                                        ),
+                                        color = colors.inkSecondary
+                                    )
+                                }
+                            }
+                        }
+                    } else if (snapshot == null) {
                         item(key = "loading") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayLoadingSkeleton(message = "Reading your ring data…")
@@ -218,21 +272,61 @@ fun TodayScreen(
                                     if (snapshot.emptyState != "newer_version") {
                                         TodayEmptyStateCard(
                                             message = snapshot.emptyMessage ?: "",
+                                            detail = snapshot.emptyDetail,
                                             spinning = snapshot.emptySpinning,
                                             actionLabel = snapshot.emptyActionLabel,
                                             onAction = onNavigateToRing
+                                        )
+                                    }
+                                    if (snapshot.footerLines.isNotEmpty()) {
+                                        FooterLinesBlock(
+                                            lines = snapshot.footerLines,
+                                            color = colors.inkSecondary
                                         )
                                     }
                                 }
                             }
                         }
                     } else if (showingNightPage && snapshot.nightPage != null) {
+                        // Point 13 (C5): Keep failed-sync banner, swipe/picker/TalkBack day navigation, and footer.
+                        val dayIndex = snapshot.availableDays.indexOfFirst { it.iso == snapshot.selectedIso }
+                        val hasPrev = dayIndex > 0
+                        val hasNext = dayIndex >= 0 && dayIndex < snapshot.availableDays.lastIndex
+
+                        if (!snapshot.syncProblemText.isNullOrBlank()) {
+                            item(key = "night_sync_problem_banner") {
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    RaavuBanner(
+                                        text = snapshot.syncProblemText,
+                                        modifier = Modifier.testTag("night_sync_problem_banner")
+                                    )
+                                }
+                            }
+                        }
+
                         item(key = "night_page") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 NightMomentFullPage(
                                     night = snapshot.nightPage,
-                                    onShowNumbers = { onSetNightNumbersDay(snapshot.selectedIso) }
+                                    selectedLongDay = snapshot.selectedLongDay,
+                                    hasPreviousDay = hasPrev,
+                                    hasNextDay = hasNext,
+                                    onShowNumbers = { onSetNightNumbersDay(snapshot.selectedIso) },
+                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },
+                                    onMoveDay = onMoveDay
                                 )
+                            }
+                        }
+
+                        if (snapshot.footerLines.isNotEmpty()) {
+                            item(key = "night_footer") {
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    FooterLinesBlock(
+                                        lines = snapshot.footerLines,
+                                        color = colors.nightAmberDim,
+                                        modifier = Modifier.testTag("night_footer")
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -244,6 +338,7 @@ fun TodayScreen(
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 DayHeaderSection(
                                     title = snapshot.headerTitle,
+                                    selectedLongDay = snapshot.selectedLongDay,
                                     subtitle = snapshot.headerSubtitle,
                                     momentSymbol = snapshot.momentSymbol,
                                     momentGlow = snapshot.momentGlow,
@@ -275,9 +370,9 @@ fun TodayScreen(
                                             .defaultMinSize(minHeight = 48.dp)
                                             .testTag("back_to_night_button")
                                     ) {
-                                        RaavuSymbol(name = "moon", tint = colors.inkSecondary, size = 16.dp)
+                                        RaavuSymbol(name = "moon", tint = colors.inkPrimary, size = 16.dp)
                                         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                                        Text(text = snapshot.backToNightLabel, style = RaavuType.body, color = colors.inkSecondary)
+                                        Text(text = snapshot.backToNightLabel, style = RaavuType.body, color = colors.inkPrimary)
                                     }
                                 }
                             }
@@ -304,12 +399,14 @@ fun TodayScreen(
                                                     ScoreHeroCard(
                                                         hero = hero,
                                                         onExplainScore = { s ->
-                                                            activeExplainer = ActiveExplainer(s.explainerId, s.explainerCurrent)
+                                                            activeExplainerId = s.explainerId
+                                                            activeExplainerCurrent = s.explainerCurrent
                                                         },
-                                                        onCompareScore = { s -> activeComparison = s },
-                                                        onOpenPoints = { pts -> activePoints = pts },
+                                                        onCompareScore = { s -> activeComparisonTitle = s.title },
+                                                        onOpenPoints = { showPointsSheet = true },
                                                         onExplainVital = { v ->
-                                                            activeExplainer = ActiveExplainer(v.explainerId, v.spoken)
+                                                            activeExplainerId = v.explainerId
+                                                            activeExplainerCurrent = v.spoken
                                                         }
                                                     )
                                                     if (snapshot.heroFolds) {
@@ -318,14 +415,23 @@ fun TodayScreen(
                                                                 .fillMaxWidth()
                                                                 .defaultMinSize(minHeight = 48.dp)
                                                                 .clickable(role = Role.Button) { onSetMorningOpen(false) }
+                                                                .semantics(mergeDescendants = true) {
+                                                                    contentDescription = "${slot.showLessLabel}, ${snapshot.morningFoldTitle}"
+                                                                }
                                                                 .padding(horizontal = RaavuSpace.s),
                                                             contentAlignment = Alignment.CenterEnd
                                                         ) {
-                                                            Text(
-                                                                text = slot.showLessLabel,
-                                                                style = RaavuType.footnote.copy(fontWeight = FontWeight.Medium),
-                                                                color = colors.inkSecondary
-                                                            )
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = slot.showLessLabel,
+                                                                    style = RaavuType.footnote.copy(fontWeight = FontWeight.Medium),
+                                                                    color = colors.inkSecondary
+                                                                )
+                                                                RaavuSymbol(name = "chevron.up", tint = colors.inkSecondary, size = 14.dp)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -350,10 +456,7 @@ fun TodayScreen(
                                                 slot = slot,
                                                 onToggle = { onToggleCardFold(slot.key) }
                                             ) {
-                                                ScoreDetailSectionCard(
-                                                    detail = detail,
-                                                    onOpenPoints = { pts -> activePoints = pts }
-                                                )
+                                                ScoreDetailSectionCard(detail = detail)
                                             }
                                         }
                                     }
@@ -366,7 +469,10 @@ fun TodayScreen(
                                             ) {
                                                 LastNightSectionCard(
                                                     lastNight = ln,
-                                                    onOpenExplainer = { id, cur -> activeExplainer = ActiveExplainer(id, cur) }
+                                                    onOpenExplainer = { id, cur ->
+                                                        activeExplainerId = id
+                                                        activeExplainerCurrent = cur
+                                                    }
                                                 )
                                             }
                                         }
@@ -380,7 +486,10 @@ fun TodayScreen(
                                             ) {
                                                 VitalsSectionCard(
                                                     vitals = vt,
-                                                    onOpenVital = { v -> activeExplainer = ActiveExplainer(v.explainerId, v.spoken) }
+                                                    onOpenVital = { v ->
+                                                        activeExplainerId = v.explainerId
+                                                        activeExplainerCurrent = v.spoken
+                                                    }
                                                 )
                                             }
                                         }
@@ -394,7 +503,10 @@ fun TodayScreen(
                                             ) {
                                                 ActivitySectionCard(
                                                     activity = act,
-                                                    onOpenExplainer = { id, cur -> activeExplainer = ActiveExplainer(id, cur) }
+                                                    onOpenExplainer = { id, cur ->
+                                                        activeExplainerId = id
+                                                        activeExplainerCurrent = cur
+                                                    }
                                                 )
                                             }
                                         }
@@ -408,8 +520,12 @@ fun TodayScreen(
                                             ) {
                                                 ThroughTheDaySectionCard(
                                                     throughTheDay = ttd,
+                                                    use24HourClock = snapshot.use24HourClock,
                                                     onScrubActivity = { lastScrubMs = SystemClock.elapsedRealtime() },
-                                                    onOpenExplainer = { id, cur -> activeExplainer = ActiveExplainer(id, cur) }
+                                                    onOpenExplainer = { id, cur ->
+                                                        activeExplainerId = id
+                                                        activeExplainerCurrent = cur
+                                                    }
                                                 )
                                             }
                                         }
@@ -421,17 +537,8 @@ fun TodayScreen(
                         // Footer lines (wellness & non-medical disclosure).
                         if (snapshot.footerLines.isNotEmpty()) {
                             item(key = "footer") {
-                                Column(
-                                    modifier = Modifier
-                                        .widthIn(max = RaavuSpace.maxPageWidth)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = RaavuSpace.s),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    for (line in snapshot.footerLines) {
-                                        Text(text = line, style = RaavuType.footnote, color = colors.inkSecondary)
-                                    }
-                                    Spacer(modifier = Modifier.height(RaavuSpace.l))
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    FooterLinesBlock(lines = snapshot.footerLines, color = colors.inkSecondary)
                                 }
                             }
                         }
@@ -441,7 +548,7 @@ fun TodayScreen(
         }
     }
 
-    // Modal sheets & dialogs.
+    // Modal sheets & dialogs resolved live from `snapshot` so they survive rotation and sync updates.
     if (showDayPicker && snapshot != null && snapshot.availableDays.isNotEmpty()) {
         DayPickerSheet(
             days = snapshot.availableDays,
@@ -451,31 +558,73 @@ fun TodayScreen(
         )
     }
 
-    activePoints?.let { pts ->
-        ScorePointsBottomSheet(
-            points = pts,
-            onDismiss = { activePoints = null }
-        )
-    }
-
-    activeExplainer?.let { req ->
-        val exp = snapshot?.explainers?.get(req.id)
-        if (exp != null) {
-            MetricExplainerBottomSheet(
-                explainer = exp,
-                currentLine = req.currentLine,
-                onDismiss = { activeExplainer = null }
+    if (showPointsSheet && snapshot != null) {
+        val livePoints = snapshot.hero?.leadPoints
+        if (livePoints != null) {
+            ScorePointsBottomSheet(
+                points = livePoints,
+                onDismiss = { showPointsSheet = false }
             )
         } else {
-            activeExplainer = null
+            showPointsSheet = false
         }
     }
 
-    activeComparison?.let { score ->
-        ScoreComparisonDialog(
-            score = score,
-            onExplain = { activeExplainer = ActiveExplainer(score.explainerId, score.explainerCurrent) },
-            onDismiss = { activeComparison = null }
-        )
+    if (snapshot != null) {
+        activeExplainerId?.let { id ->
+            val exp = snapshot.explainers[id]
+            if (exp != null) {
+                // Re-resolve live "Yours" line when available on the current hero/vitals/lastNight.
+                val liveCurrent = snapshot.hero?.scores?.firstOrNull { it.explainerId == id }?.explainerCurrent
+                    ?: snapshot.vitals?.rows?.firstOrNull { it.explainerId == id }?.spoken
+                    ?: activeExplainerCurrent
+                MetricExplainerBottomSheet(
+                    explainer = exp,
+                    currentLine = liveCurrent,
+                    onDismiss = {
+                        activeExplainerId = null
+                        activeExplainerCurrent = null
+                    }
+                )
+            } else {
+                activeExplainerId = null
+                activeExplainerCurrent = null
+            }
+        }
+
+        activeComparisonTitle?.let { title ->
+            val liveScore = snapshot.hero?.scores?.firstOrNull { it.title == title && it.comparisonLines.isNotEmpty() }
+            if (liveScore != null) {
+                ScoreComparisonDialog(
+                    score = liveScore,
+                    onExplain = {
+                        activeExplainerId = liveScore.explainerId
+                        activeExplainerCurrent = liveScore.explainerCurrent
+                    },
+                    onDismiss = { activeComparisonTitle = null }
+                )
+            } else {
+                activeComparisonTitle = null
+            }
+        }
+    }
+}
+
+@Composable
+private fun FooterLinesBlock(
+    lines: List<String>,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = RaavuSpace.s),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        for (line in lines) {
+            Text(text = line, style = RaavuType.footnote, color = color)
+        }
+        Spacer(modifier = Modifier.height(RaavuSpace.l))
     }
 }

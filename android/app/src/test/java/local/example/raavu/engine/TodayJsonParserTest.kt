@@ -31,10 +31,16 @@ class TodayJsonParserTest {
                 "emptyState": null,
                 "emptyTitle": null,
                 "emptyMessage": null,
+                "emptyDetail": null,
                 "emptySpinning": false,
                 "emptyActionLabel": null,
+                "sqliteVersion": "3.55.0",
+                "calibrating": false,
+                "use24HourClock": true,
+                "momentSleepNeedMinutes": 480,
                 "todayIso": "2026-11-16",
                 "selectedIso": "2026-11-16",
+                "selectedLongDay": "Mon, Nov 16",
                 "isToday": true,
                 "hasData": true,
                 "availableDays": [
@@ -94,7 +100,8 @@ class TodayJsonParserTest {
                       "shortUsualLine": "3 above usual",
                       "explainerId": "readiness",
                       "explainerCurrent": "Today: 99 out of 100 · Good",
-                      "comparisonLines": ["Yesterday: 96", "7-day average: 95"]
+                      "comparisonLines": ["Yesterday: 96", "7-day average: 95"],
+                      "spokenLabel": "Readiness 99, Good"
                     }
                   ],
                   "ambientMood": "warm",
@@ -110,6 +117,7 @@ class TodayJsonParserTest {
                     "usualDetail": "Your usual is 96.",
                     "notComparedDetail": null,
                     "insight": "Good to go.",
+                    "footer": "For general wellness only. Not a medical device.",
                     "rows": [
                       {
                         "name": "sleep",
@@ -130,13 +138,44 @@ class TodayJsonParserTest {
                   "calibratingFull": null,
                   "spokenLabel": "Today. Readiness 99, good."
                 },
-                "stepsNow": null,
-                "yourDay": null,
+                "stepsNow": {
+                  "title": "Steps so far",
+                  "stepsValue": "5,072",
+                  "hasReadToday": true,
+                  "paceLine": "Usually 4,600 by 14:00",
+                  "trackLine": "At your usual pace, about 9,100 by tonight.",
+                  "emptyPaceLine": null,
+                  "readLine": "Steps read at 13:30",
+                  "activeHoursText": "8",
+                  "activeHoursLabel": "hours with movement",
+                  "ribbon": null
+                },
+                "yourDay": {
+                  "title": "Your day",
+                  "hasReadToday": true,
+                  "stepsValue": "8,745",
+                  "stepsUnit": "steps",
+                  "emptyLine": null,
+                  "paceLine": "Usually 8,200 by 19:00",
+                  "activeHoursText": "15",
+                  "activeHoursLabel": "hours with movement",
+                  "activityValue": "…",
+                  "activityLabel": "Activity, in progress",
+                  "activityInProgress": true
+                },
                 "tonight": null,
                 "tonightBattery": null,
                 "nightPage": null,
                 "nudges": [],
-                "drift": null,
+                "drift": {
+                  "title": "Your last few nights",
+                  "headline": "Two signals off for 4 nights.",
+                  "whatChangedTitle": "What changed",
+                  "signals": ["Resting heart rate up"],
+                  "comparisonNote": "Compared with your own usual from the 4 weeks before. Not a medical device.",
+                  "doctorLine": null,
+                  "spoken": "Two signals off for 4 nights."
+                },
                 "scoreCards": {},
                 "lastNight": null,
                 "vitals": null,
@@ -176,6 +215,18 @@ class TodayJsonParserTest {
         assertNotNull(snap.hero)
         assertEquals(99, snap.hero!!.scores[0].score)
         assertEquals("99 of 100 points", snap.hero!!.leadPoints!!.totalLine)
+        assertEquals("For general wellness only. Not a medical device.", snap.hero!!.leadPoints!!.footer)
+        assertEquals("Readiness 99, Good", snap.hero!!.scores[0].spokenLabel)
+        assertEquals("Mon, Nov 16", snap.selectedLongDay)
+        assertEquals(480, snap.momentSleepNeedMinutes)
+        assertEquals("3.55.0", snap.sqliteVersion)
+        assertEquals("8", snap.stepsNow?.activeHoursText)
+        assertEquals("hours with movement", snap.stepsNow?.activeHoursLabel)
+        assertEquals("steps", snap.yourDay?.stepsUnit)
+        assertEquals("…", snap.yourDay?.activityValue)
+        assertEquals("Activity, in progress", snap.yourDay?.activityLabel)
+        assertEquals("Your last few nights", snap.drift?.title)
+        assertEquals("What changed", snap.drift?.whatChangedTitle)
         assertEquals(1, snap.explainers.size)
         assertEquals("Readiness", snap.explainers["readiness"]?.title)
         assertFalse(snap.nightPageDefault)

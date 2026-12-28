@@ -13,10 +13,16 @@ data class TodayPageSnapshot(
     val emptyState: String?,
     val emptyTitle: String?,
     val emptyMessage: String?,
+    val emptyDetail: String?,
     val emptySpinning: Boolean,
     val emptyActionLabel: String?,
+    val sqliteVersion: String,
+    val calibrating: Boolean,
+    val use24HourClock: Boolean,
+    val momentSleepNeedMinutes: Int?,
     val todayIso: String,
     val selectedIso: String,
+    val selectedLongDay: String,
     val isToday: Boolean,
     val hasData: Boolean,
     val availableDays: List<TodayDayChoice>,
@@ -50,7 +56,25 @@ data class TodayPageSnapshot(
     val throughTheDay: TodayThroughTheDay?,
     val explainers: Map<String, TodayExplainer>,
     val footerLines: List<String>
-)
+) {
+    /**
+     * Derives Part 1/2 `DayScores` directly from this already-loaded snapshot in memory so
+     * `MainActivity` never opens the ring database a second time via `dayScores` (Point 6 / C2).
+     */
+    fun toDayScores(): DayScores = DayScores(
+        day = selectedIso,
+        hasData = hasData,
+        sleep = scoreCards["Sleep"]?.score,
+        readiness = scoreCards["Readiness"]?.score,
+        activity = scoreCards["Activity"]?.score,
+        sleepInsight = scoreCards["Sleep"]?.insight ?: "",
+        readinessInsight = scoreCards["Readiness"]?.insight ?: "",
+        activityInsight = scoreCards["Activity"]?.insight ?: "",
+        calibrating = calibrating,
+        nights = availableDays.size,
+        sqliteVersion = sqliteVersion
+    )
+}
 
 data class CardFoldResult(
     val cardKey: String,
@@ -106,7 +130,8 @@ data class TodayHeroScore(
     val shortUsualLine: String?,
     val explainerId: String,
     val explainerCurrent: String?,
-    val comparisonLines: List<String>
+    val comparisonLines: List<String>,
+    val spokenLabel: String
 )
 
 data class TodayScorePoints(
@@ -118,6 +143,7 @@ data class TodayScorePoints(
     val usualDetail: String?,
     val notComparedDetail: String?,
     val insight: String,
+    val footer: String,
     val rows: List<TodayScorePointRow>
 )
 
@@ -142,8 +168,7 @@ data class TodayScoreDetail(
     val shownContributors: List<TodayContributor>,
     val restContributors: List<TodayContributor>,
     val methodTitle: String?,
-    val methodParagraphs: List<String>,
-    val points: TodayScorePoints?
+    val methodParagraphs: List<String>
 )
 
 data class TodayContributor(
@@ -163,6 +188,8 @@ data class TodayStepsNow(
     val trackLine: String?,
     val emptyPaceLine: String?,
     val readLine: String?,
+    val activeHoursText: String?,
+    val activeHoursLabel: String?,
     val ribbon: TodayDayRibbon?
 )
 
@@ -181,16 +208,16 @@ data class TodayDayRibbon(
 
 data class TodayYourDay(
     val title: String,
+    val hasReadToday: Boolean,
     val stepsValue: String,
-    val targetSuffix: String,
-    val barPercent: Int?,
-    val activeHoursText: String,
-    val activeHoursLabel: String,
-    val activityValue: String,
-    val activityCaption: String,
-    val activityInProgress: Boolean,
-    val detailsLine: String?,
-    val readLine: String?
+    val stepsUnit: String?,
+    val emptyLine: String?,
+    val paceLine: String?,
+    val activeHoursText: String?,
+    val activeHoursLabel: String?,
+    val activityValue: String?,
+    val activityLabel: String?,
+    val activityInProgress: Boolean
 )
 
 data class TodayTonight(
@@ -222,8 +249,11 @@ data class TodayNudge(
 )
 
 data class TodayDrift(
+    val title: String,
     val headline: String,
+    val whatChangedTitle: String,
     val signals: List<String>,
+    val comparisonNote: String,
     val doctorLine: String?,
     val spoken: String
 )
@@ -476,10 +506,16 @@ object TodayJsonParser {
             emptyState = optStr(d, "emptyState"),
             emptyTitle = optStr(d, "emptyTitle"),
             emptyMessage = optStr(d, "emptyMessage"),
+            emptyDetail = optStr(d, "emptyDetail"),
             emptySpinning = d.optBoolean("emptySpinning", false),
             emptyActionLabel = optStr(d, "emptyActionLabel"),
+            sqliteVersion = d.optString("sqliteVersion", ""),
+            calibrating = d.optBoolean("calibrating", false),
+            use24HourClock = d.optBoolean("use24HourClock", true),
+            momentSleepNeedMinutes = optInt(d, "momentSleepNeedMinutes"),
             todayIso = d.getString("todayIso"),
             selectedIso = d.getString("selectedIso"),
+            selectedLongDay = d.optString("selectedLongDay", d.getString("selectedIso")),
             isToday = d.getBoolean("isToday"),
             hasData = d.getBoolean("hasData"),
             availableDays = mapObjects(d.optJSONArray("availableDays")) {
@@ -549,8 +585,14 @@ object TodayJsonParser {
             },
             drift = optObj(d, "drift")?.let {
                 TodayDrift(
+                    title = it.optString("title", "Your last few nights"),
                     headline = it.getString("headline"),
+                    whatChangedTitle = it.optString("whatChangedTitle", "What changed"),
                     signals = stringList(it.optJSONArray("signals")),
+                    comparisonNote = it.optString(
+                        "comparisonNote",
+                        "Compared with your own usual from the 4 weeks before. Not a medical device."
+                    ),
                     doctorLine = optStr(it, "doctorLine"),
                     spoken = it.getString("spoken")
                 )
@@ -582,7 +624,8 @@ object TodayJsonParser {
                 shortUsualLine = optStr(s, "shortUsualLine"),
                 explainerId = s.getString("explainerId"),
                 explainerCurrent = optStr(s, "explainerCurrent"),
-                comparisonLines = stringList(s.optJSONArray("comparisonLines"))
+                comparisonLines = stringList(s.optJSONArray("comparisonLines")),
+                spokenLabel = s.optString("spokenLabel", "${s.getString("title")} ${s.getString("displayValue")}")
             )
         },
         ambientMood = optStr(o, "ambientMood"),
@@ -608,6 +651,7 @@ object TodayJsonParser {
         usualDetail = optStr(o, "usualDetail"),
         notComparedDetail = optStr(o, "notComparedDetail"),
         insight = o.getString("insight"),
+        footer = o.optString("footer", ""),
         rows = mapObjects(o.optJSONArray("rows")) { r ->
             TodayScorePointRow(
                 name = r.getString("name"),
@@ -632,8 +676,7 @@ object TodayJsonParser {
         shownContributors = mapObjects(o.optJSONArray("shownContributors"), ::parseContributor),
         restContributors = mapObjects(o.optJSONArray("restContributors"), ::parseContributor),
         methodTitle = optStr(o, "methodTitle"),
-        methodParagraphs = stringList(o.optJSONArray("methodParagraphs")),
-        points = optObj(o, "points")?.let(::parseScorePoints)
+        methodParagraphs = stringList(o.optJSONArray("methodParagraphs"))
     )
 
     private fun parseContributor(o: JSONObject) = TodayContributor(
@@ -653,6 +696,8 @@ object TodayJsonParser {
         trackLine = optStr(o, "trackLine"),
         emptyPaceLine = optStr(o, "emptyPaceLine"),
         readLine = optStr(o, "readLine"),
+        activeHoursText = optStr(o, "activeHoursText"),
+        activeHoursLabel = optStr(o, "activeHoursLabel"),
         ribbon = optObj(o, "ribbon")?.let { r ->
             TodayDayRibbon(
                 todayPoints = mapObjects(r.optJSONArray("todayPoints")) {
@@ -675,16 +720,16 @@ object TodayJsonParser {
 
     private fun parseYourDay(o: JSONObject) = TodayYourDay(
         title = o.getString("title"),
+        hasReadToday = o.getBoolean("hasReadToday"),
         stepsValue = o.getString("stepsValue"),
-        targetSuffix = o.getString("targetSuffix"),
-        barPercent = optInt(o, "barPercent"),
-        activeHoursText = o.getString("activeHoursText"),
-        activeHoursLabel = o.getString("activeHoursLabel"),
-        activityValue = o.getString("activityValue"),
-        activityCaption = o.getString("activityCaption"),
-        activityInProgress = o.getBoolean("activityInProgress"),
-        detailsLine = optStr(o, "detailsLine"),
-        readLine = optStr(o, "readLine")
+        stepsUnit = optStr(o, "stepsUnit"),
+        emptyLine = optStr(o, "emptyLine"),
+        paceLine = optStr(o, "paceLine"),
+        activeHoursText = optStr(o, "activeHoursText"),
+        activeHoursLabel = optStr(o, "activeHoursLabel"),
+        activityValue = optStr(o, "activityValue"),
+        activityLabel = optStr(o, "activityLabel"),
+        activityInProgress = o.getBoolean("activityInProgress")
     )
 
     private fun parseLastNight(o: JSONObject) = TodayLastNight(

@@ -15,6 +15,8 @@ object TodayTestOverrides {
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
 
+    fun overrideUnixSecondsOrNull(): Long? = null
+
     fun currentUnixSeconds(): Long = System.currentTimeMillis() / 1000L
 
     fun currentTimeZoneId(): String = TimeZone.getDefault().id

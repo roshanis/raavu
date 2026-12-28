@@ -196,36 +196,73 @@ fun RingTabScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
-                    Button(
-                        onClick = onSearch,
-                        enabled = initError == null && !busy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.prominent,
-                            contentColor = colors.onProminent
-                        ),
-                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_search")
-                    ) {
-                        Text(text = stringResource(R.string.btn_search_rings), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
-                    }
+                    val hasRing = status?.hasRing == true
+                    // Match Palette.swift: one high-contrast prominent button (`Surface.prominent` +
+                    // `Ink.onProminent`, >= 10.9:1 in light and dark) for the primary action.
+                    if (hasRing) {
+                        Button(
+                            onClick = onSync,
+                            enabled = initError == null && !busy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.prominent,
+                                contentColor = colors.onProminent
+                            ),
+                            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_sync")
+                        ) {
+                            Text(text = stringResource(R.string.btn_sync_now), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
+                        }
 
-                    Button(
-                        onClick = onSync,
-                        enabled = initError == null && !busy && status?.hasRing == true,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.readiness,
-                            contentColor = colors.onProminent
-                        ),
-                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_sync")
-                    ) {
-                        Text(text = stringResource(R.string.btn_sync_now), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
+                        OutlinedButton(
+                            onClick = onSearch,
+                            enabled = initError == null && !busy,
+                            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_search")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.btn_search_rings),
+                                style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onSearch,
+                            enabled = initError == null && !busy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.prominent,
+                                contentColor = colors.onProminent
+                            ),
+                            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_search")
+                        ) {
+                            Text(text = stringResource(R.string.btn_search_rings), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
+                        }
+
+                        Button(
+                            onClick = onSync,
+                            enabled = false,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.prominent,
+                                contentColor = colors.onProminent
+                            ),
+                            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_sync")
+                        ) {
+                            Text(text = stringResource(R.string.btn_sync_now), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
+                        }
                     }
 
                     Row(

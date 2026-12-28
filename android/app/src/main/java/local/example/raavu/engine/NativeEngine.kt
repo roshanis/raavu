@@ -76,6 +76,7 @@ object NativeEngine {
         timeZoneId: String,
         nowUnixSeconds: Long,
         momentNowUnixSeconds: Long,
+        heldNeedMinutes: Int,
         use24HourClock: Boolean,
         useImperialUnits: Boolean,
         alwaysOpen: Boolean
@@ -124,6 +125,7 @@ class NativeEngineClient {
         timeZoneId: String = TimeZone.getDefault().id,
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         momentNowUnixSeconds: Long = nowUnixSeconds,
+        heldNeedMinutes: Int? = null,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
         alwaysOpen: Boolean = false
@@ -136,6 +138,7 @@ class NativeEngineClient {
                 timeZoneId,
                 nowUnixSeconds,
                 momentNowUnixSeconds,
+                heldNeedMinutes ?: -1,
                 use24HourClock,
                 useImperialUnits,
                 alwaysOpen

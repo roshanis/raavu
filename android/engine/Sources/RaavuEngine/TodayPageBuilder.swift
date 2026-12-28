@@ -104,6 +104,7 @@ public enum TodayPageBuilder {
         timeZoneID: String,
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
+        heldNeedMinutes: Int? = nil,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
@@ -149,17 +150,19 @@ public enum TodayPageBuilder {
 
         // If the state store itself was written by a newer version, surface that immediately.
         if syncContext.stateErrorCode == "newer_format" {
+            let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
+                ?? "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
             return .success(buildEmptySnapshot(
                 emptyState: "newer_version",
                 emptyTitle: "Today",
-                emptyMessage: RingWording.text(for: .dataFromNewerVersion)
-                    ?? "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed.",
+                emptyMessage: msg,
+                emptyDetail: nil,
                 emptySpinning: false,
                 emptyActionLabel: nil,
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
-                syncProblemText: RingWording.text(for: .dataFromNewerVersion)
+                syncProblemText: msg
             ))
         }
 
@@ -185,12 +188,13 @@ public enum TodayPageBuilder {
                 )
             }
         } catch is RingSchemaError {
-            let msg = RingWording.text(for: .dataFromNewerVersion)
+            let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
                 ?? "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
             return .success(buildEmptySnapshot(
                 emptyState: "newer_version",
                 emptyTitle: "Today",
                 emptyMessage: msg,
+                emptyDetail: nil,
                 emptySpinning: false,
                 emptyActionLabel: nil,
                 now: now,
@@ -199,12 +203,13 @@ public enum TodayPageBuilder {
                 syncProblemText: msg
             ))
         } catch AndroidRingStore.StoreError.newerVersion {
-            let msg = RingWording.text(for: .dataFromNewerVersion)
+            let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
                 ?? "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
             return .success(buildEmptySnapshot(
                 emptyState: "newer_version",
                 emptyTitle: "Today",
                 emptyMessage: msg,
+                emptyDetail: nil,
                 emptySpinning: false,
                 emptyActionLabel: nil,
                 now: now,
@@ -217,6 +222,7 @@ public enum TodayPageBuilder {
                 emptyState: "first_sync_running",
                 emptyTitle: "Today",
                 emptyMessage: "Your ring is syncing… this day appears when it ends.",
+                emptyDetail: syncContext.syncStageLabel,
                 emptySpinning: true,
                 emptyActionLabel: nil,
                 now: now,
@@ -225,12 +231,13 @@ public enum TodayPageBuilder {
                 syncProblemText: syncContext.syncProblemText
             ))
         } catch {
-            let msg = RingWording.text(for: .cannotOpenData)
+            let msg = AndroidWording.syncProblemText(for: .cannotOpenData)
                 ?? "Couldn't read your ring data just now. Pull down to try again."
             return .success(buildEmptySnapshot(
                 emptyState: "cannot_open_data",
                 emptyTitle: "Today",
                 emptyMessage: "Couldn't read your ring data just now. Pull down to try again.",
+                emptyDetail: nil,
                 emptySpinning: false,
                 emptyActionLabel: nil,
                 now: now,
@@ -265,7 +272,8 @@ public enum TodayPageBuilder {
             return .success(buildEmptySnapshot(
                 emptyState: stateKey,
                 emptyTitle: "Today",
-                emptyMessage: syncContext.isSyncing ? (syncContext.syncStageLabel ?? emptyMessage) : emptyMessage,
+                emptyMessage: emptyMessage,
+                emptyDetail: syncContext.isSyncing ? syncContext.syncStageLabel : nil,
                 emptySpinning: syncContext.isSyncing,
                 emptyActionLabel: actionLabel,
                 now: now,
@@ -284,7 +292,9 @@ public enum TodayPageBuilder {
                 sync: syncContext,
                 now: now,
                 momentNow: momentNow,
+                heldNeedMinutes: heldNeedMinutes,
                 timeZone: timeZone,
+                use24HourClock: use24HourClock,
                 units: units,
                 alwaysOpen: alwaysOpen,
                 sameOrderAllDay: sameOrderAllDay
@@ -391,6 +401,7 @@ public enum TodayPageBuilder {
         emptyState: String,
         emptyTitle: String,
         emptyMessage: String,
+        emptyDetail: String?,
         emptySpinning: Bool,
         emptyActionLabel: String?,
         now: Date,
@@ -408,10 +419,16 @@ public enum TodayPageBuilder {
                 emptyState: emptyState,
                 emptyTitle: emptyTitle,
                 emptyMessage: emptyMessage,
+                emptyDetail: emptyDetail,
                 emptySpinning: emptySpinning,
                 emptyActionLabel: emptyActionLabel,
+                sqliteVersion: RingSchema.sqliteVersion,
+                calibrating: false,
+                use24HourClock: use24HourClock,
+                momentSleepNeedMinutes: nil,
                 todayIso: todayISO,
                 selectedIso: todayISO,
+                selectedLongDay: DashboardWording.longDay(todayISO),
                 isToday: true,
                 hasData: false,
                 availableDays: [],
@@ -461,7 +478,9 @@ public enum TodayPageBuilder {
         sync: SyncContext,
         now: Date,
         momentNow: Date,
+        heldNeedMinutes: Int?,
         timeZone: TimeZone,
+        use24HourClock: Bool,
         units: UnitSystem,
         alwaysOpen: Bool,
         sameOrderAllDay: Bool
@@ -481,11 +500,12 @@ public enum TodayPageBuilder {
         let momentComps = cal.dateComponents([.hour, .minute], from: momentNow)
         let momentMinute = (momentComps.hour ?? 0) * 60 + (momentComps.minute ?? 0)
 
+        let effectiveMomentNeed = heldNeedMinutes ?? data.sleepBalance?.needMinutes
         let moment: TodayMoment.Moment? = isToday
             ? TodayMoment.moment(
                 minuteOfDay: momentMinute,
                 wakeMinute: sync.wakeMinute,
-                needMinutes: data.sleepBalance?.needMinutes,
+                needMinutes: effectiveMomentNeed,
                 sameOrderAllDay: sameOrderAllDay
             )
             : nil
@@ -514,12 +534,8 @@ public enum TodayPageBuilder {
             )
         }()
 
-        // Available days list (newest first in day picker; ordered oldest->newest internally for navigation).
-        var dayISOs = data.dashboardDays.map(\.date.iso)
-        if !dayISOs.contains(selectedISO) {
-            dayISOs.append(selectedISO)
-            dayISOs.sort()
-        }
+        // Available days list strictly from `dashboardDays(through: today)` (never appends invalid/future dates).
+        let dayISOs = data.dashboardDays.map(\.date.iso)
         let availableDays: [TodayDayChoicePayload] = dayISOs.map { iso in
             TodayDayChoicePayload(
                 iso: iso,
@@ -635,47 +651,9 @@ public enum TodayPageBuilder {
             minuteOfDay: isToday ? nowMinute : nil
         )
 
-        // Score detail cards.
+        // Score detail cards (no "Why this score?" button on detail cards — matches iPhone ScoreDetailCard).
         let readinessLabel = DashboardWording.scoreLabel(readinessBlock.score)
         let sleepLabel = DashboardWording.scoreLabel(sleepBlock.score)
-        let readinessUsual = usualWindowLoaded
-            ? UsualComparison.compute(
-                day: selectedISO,
-                score: readinessBlock.score,
-                basis: readinessBlock.basis,
-                points: trendSummaries.map { TrendScorePoint(iso: $0.iso, score: $0.readiness, basis: $0.readinessBasis) }
-            )
-            : nil
-        let readinessUnlike = (readinessBlock.score != nil && usualWindowLoaded)
-            ? UsualComparison.unlike(
-                day: selectedISO,
-                basis: readinessBlock.basis,
-                points: trendSummaries.map { TrendScorePoint(iso: $0.iso, score: $0.readiness, basis: $0.readinessBasis) }
-            )
-            : nil
-        let sleepUsual = usualWindowLoaded
-            ? UsualComparison.compute(
-                day: selectedISO,
-                score: sleepBlock.score,
-                basis: sleepBlock.basis,
-                points: trendSummaries.map { TrendScorePoint(iso: $0.iso, score: $0.sleep, basis: $0.sleepBasis) }
-            )
-            : nil
-        let sleepUnlike = (sleepBlock.score != nil && usualWindowLoaded)
-            ? UsualComparison.unlike(
-                day: selectedISO,
-                basis: sleepBlock.basis,
-                points: trendSummaries.map { TrendScorePoint(iso: $0.iso, score: $0.sleep, basis: $0.sleepBasis) }
-            )
-            : nil
-        let activityUsual = (!activityLabel.muted && usualWindowLoaded)
-            ? UsualComparison.compute(
-                day: selectedISO,
-                score: activityBlock.score,
-                basis: nil,
-                points: trendSummaries.map { TrendScorePoint(iso: $0.iso, score: $0.activity) }
-            )
-            : nil
 
         let scoreCards: [String: TodayScoreDetailPayload] = [
             "Readiness": buildScoreDetail(
@@ -683,27 +661,21 @@ public enum TodayPageBuilder {
                 block: readinessBlock,
                 colorKey: "readiness",
                 label: readinessLabel,
-                inProgress: false,
-                usual: readinessUsual,
-                unlike: readinessUnlike
+                inProgress: false
             ),
             "Sleep": buildScoreDetail(
                 title: "Sleep",
                 block: sleepBlock,
                 colorKey: "sleep",
                 label: sleepLabel,
-                inProgress: false,
-                usual: sleepUsual,
-                unlike: sleepUnlike
+                inProgress: false
             ),
             "Activity": buildScoreDetail(
                 title: "Activity",
                 block: activityBlock,
                 colorKey: "activity",
                 label: activityLabel.text,
-                inProgress: activityLabel.muted,
-                usual: activityUsual,
-                unlike: nil
+                inProgress: activityLabel.muted
             ),
         ]
 
@@ -712,6 +684,7 @@ public enum TodayPageBuilder {
             ? buildStepsNow(
                 dayISO: selectedISO,
                 steps: scores.metrics.steps,
+                activeHours: scores.metrics.activeHours,
                 hourly: data.intraday.stepsHourly,
                 stepHistory: data.stepHistory,
                 stepsAsOf: stepsAsOfDate,
@@ -722,27 +695,26 @@ public enum TodayPageBuilder {
 
         let yourDayPayload: TodayYourDayPayload? = isToday
             ? buildYourDay(
+                dayISO: selectedISO,
                 steps: scores.metrics.steps,
                 activeHours: scores.metrics.activeHours,
-                distanceM: scores.metrics.distanceM,
-                kcal: data.intraday.kcal,
+                hourly: data.intraday.stepsHourly,
+                stepHistory: data.stepHistory,
                 activityScore: scores.activity.score,
                 activityInProgress: activityLabel.muted,
-                target: dailyTarget,
                 stepsAsOf: stepsAsOfDate,
-                nowMinute: nowMinute,
-                timeZone: timeZone,
-                units: units
+                timeZone: timeZone
             )
             : nil
 
         let tonightPayload: TodayTonightPayload? = tonightBedtimeLine.map { line in
             let window = TodayMoment.bedWindow(bedMinute: line.minute, wakeMinute: sync.wakeMinute)
+            let caption = AndroidWording.tonightBedtimeCaption(from: line.caption)
             return TodayTonightPayload(
                 title: TodayMoment.tonightTitle,
                 bedWindow: window,
-                caption: line.caption,
-                spoken: "\(TodayMoment.tonightTitle), \(window). \(line.caption)"
+                caption: caption,
+                spoken: "\(TodayMoment.tonightTitle), \(window). \(caption)"
             )
         }
 
@@ -786,11 +758,16 @@ public enum TodayPageBuilder {
         let driftPayload: TodayDriftPayload? = entry.drift.map { d in
             let signalLines = d.signals.map(\.words)
             let doc = d.doctorLine.isEmpty ? nil : d.doctorLine
-            let spoken = ([d.headline] + signalLines + (doc.map { [$0] } ?? [])).joined(separator: ". ")
+            let note = "Compared with your own usual from the 4 weeks before. Not a medical device."
+            let spoken = (["Your last few nights", d.headline] + (doc.map { [$0] } ?? []) + signalLines + [note])
+                .joined(separator: ". ")
             return TodayDriftPayload(
+                title: "Your last few nights",
                 headline: d.headline,
+                whatChangedTitle: "What changed",
                 signals: signalLines,
                 doctorLine: doc,
+                comparisonNote: note,
                 spoken: spoken
             )
         }
@@ -806,9 +783,16 @@ public enum TodayPageBuilder {
             recordedEndISO: data.recordedNightEndISO
         )
 
-        // Vitals card.
+        // Vitals card (calibrating banner judged strictly by missing 14-day means, matching DashboardCards.swift:1261).
         let allMissing = vitalsList.allSatisfy { $0.valueText == nil }
-        let allCalibrating = !allMissing && vitalsList.allSatisfy { $0.isCalibrating || $0.valueText == nil }
+        let baselineMeans: [Double?] = [
+            entry.baseline.restingHR?.mean,
+            entry.baseline.hrvNight?.mean,
+            entry.baseline.tempNight?.mean,
+            entry.baseline.spo2Night?.mean,
+            entry.baseline.stressDay?.mean,
+        ]
+        let allCalibrating = !allMissing && baselineMeans.allSatisfy { $0 == nil }
         let vitalsPayload = TodayVitalsPayload(
             title: "Readings",
             allMissing: allMissing,
@@ -877,15 +861,16 @@ public enum TodayPageBuilder {
                     summary = nil
                 }
                 let slotAlwaysOpen = alwaysOpen || (slot == .night && TodayMoment.nightOpens(moment))
-                let isOpen = !foldable || slotAlwaysOpen || openSet.contains(key)
+                let effectiveFoldable = foldable && !slotAlwaysOpen
+                let isOpen = !effectiveFoldable || openSet.contains(key)
                 let title = foldable ? CardFolding.title(key) : key
                 return TodaySlotPayload(
                     key: key,
                     title: title,
-                    foldable: foldable,
+                    foldable: effectiveFoldable,
                     isOpen: isOpen,
                     foldedSummary: summary,
-                    foldedSpoken: foldable ? CardFolding.spoken(key: key, summary: summary) : nil,
+                    foldedSpoken: effectiveFoldable ? CardFolding.spoken(key: key, summary: summary) : nil,
                     showLessLabel: CardFolding.showLess,
                     openHint: CardFolding.openHint
                 )
@@ -898,10 +883,16 @@ public enum TodayPageBuilder {
             emptyState: nil,
             emptyTitle: nil,
             emptyMessage: nil,
+            emptyDetail: nil,
             emptySpinning: false,
             emptyActionLabel: nil,
+            sqliteVersion: RingSchema.sqliteVersion,
+            calibrating: scores.readiness.calibrating,
+            use24HourClock: use24HourClock,
+            momentSleepNeedMinutes: effectiveMomentNeed,
             todayIso: todayISO,
             selectedIso: selectedISO,
+            selectedLongDay: DashboardWording.longDay(selectedISO),
             isToday: isToday,
             hasData: entry.hasData,
             availableDays: availableDays,
@@ -985,7 +976,8 @@ public enum TodayPageBuilder {
         }
 
         private static func band(_ b: BaselineStat?) -> ClosedRange<Double>? {
-            guard let mean = b?.mean, let sd = b?.sd else { return nil }
+            guard let mean = b?.mean, let rawSD = b?.sd else { return nil }
+            let sd = max(rawSD, 0.0001)
             return (mean - sd)...(mean + sd)
         }
     }
@@ -1137,6 +1129,26 @@ public enum TodayPageBuilder {
         let aBand = activityLabel.muted ? activityLabel.text : heroBand(activity.score)
         let aStepsText = TodayHeroWording.stepsSoFar(inProgress: activityLabel.muted, steps: steps)
 
+        let readinessSpoken: String = {
+            var part = "Readiness \(readiness.score.map(String.init) ?? "no score"), \(rBand.lowercased())"
+            if let lead = rLeadLine, !lead.isEmpty { part += ". \(lead)" }
+            if isBest { part += ". \(AmbientLook.bestLine)" }
+            return part
+        }()
+        let sleepSpoken: String = {
+            var part = "Sleep \(sleep.score.map(String.init) ?? "no score"), \(sBand.lowercased())"
+            if let short = sUsual?.shortLine { part += ", \(short)" }
+            return part
+        }()
+        let activitySpoken: String = {
+            if let stepsStr = aStepsText {
+                return TodayHeroWording.spokenStepsSoFar(title: "Activity", steps: stepsStr)
+            }
+            var part = "Activity \(activity.score.map(String.init) ?? "no score"), \(aBand.lowercased())"
+            if let short = aUsual?.shortLine { part += ", \(short)" }
+            return part
+        }()
+
         let heroScores: [TodayHeroScorePayload] = [
             TodayHeroScorePayload(
                 title: "Readiness",
@@ -1152,7 +1164,8 @@ public enum TodayPageBuilder {
                 shortUsualLine: rUsual?.shortLine,
                 explainerId: AndroidExplainers.Kind.readiness.rawValue,
                 explainerCurrent: readiness.score.map { "\(heading): \($0) out of 100 · \(rBand)" },
-                comparisonLines: ScoreComparison.compute(day: dayISO, points: readinessPts)?.lines ?? []
+                comparisonLines: ScoreComparison.compute(day: dayISO, points: readinessPts)?.lines ?? [],
+                spokenLabel: readinessSpoken
             ),
             TodayHeroScorePayload(
                 title: "Sleep",
@@ -1168,7 +1181,8 @@ public enum TodayPageBuilder {
                 shortUsualLine: sUsual?.shortLine,
                 explainerId: AndroidExplainers.Kind.sleep.rawValue,
                 explainerCurrent: sleep.score.map { "\(heading): \($0) out of 100 · \(sBand)" },
-                comparisonLines: ScoreComparison.compute(day: dayISO, points: sleepPts)?.lines ?? []
+                comparisonLines: ScoreComparison.compute(day: dayISO, points: sleepPts)?.lines ?? [],
+                spokenLabel: sleepSpoken
             ),
             TodayHeroScorePayload(
                 title: "Activity",
@@ -1186,26 +1200,13 @@ public enum TodayPageBuilder {
                 explainerCurrent: activity.score.map {
                     DashboardWording.yours("\(heading): \($0) out of 100 · \(aBand)", asOf: stepsAsOf, timeZone: timeZone)
                 },
-                comparisonLines: ScoreComparison.compute(day: dayISO, points: activityPts)?.lines ?? []
+                comparisonLines: ScoreComparison.compute(day: dayISO, points: activityPts)?.lines ?? [],
+                spokenLabel: activitySpoken
             ),
         ]
 
-        // Spoken summary matching ScoreHero.spokenLabel.
-        var spokenParts = [heading]
-        for (idx, s) in heroScores.enumerated() {
-            if idx > 0, let stepsStr = s.stepsSoFarText {
-                spokenParts.append(TodayHeroWording.spokenStepsSoFar(title: s.title, steps: stepsStr))
-                continue
-            }
-            var part = "\(s.title) \(s.score.map(String.init) ?? "no score"), \(s.band.lowercased())"
-            if idx == 0 {
-                if let lead = s.leadLine, !lead.isEmpty { part += ". \(lead)" }
-                if isBest { part += ". \(AmbientLook.bestLine)" }
-            } else if let short = s.shortUsualLine {
-                part += ", \(short)"
-            }
-            spokenParts.append(part)
-        }
+        // Combined spoken summary preserved on `TodayHeroPayload.spokenLabel` (mirrors ScoreHero.spokenLabel).
+        let spokenParts = [heading, readinessSpoken, sleepSpoken, activitySpoken]
 
         let formattedNote = noteText.map { Wording.forScreen($0) }
         let noteSplit = formattedNote.map { DashboardWording.firstSentence($0) }
@@ -1260,6 +1261,7 @@ public enum TodayPageBuilder {
             usualDetail: usual?.detailForSheet,
             notComparedDetail: unlike?.detail,
             insight: block.insight,
+            footer: AndroidExplainers.footer,
             rows: pts.rows.map { r in
                 TodayScorePointRowPayload(
                     name: r.name,
@@ -1279,9 +1281,7 @@ public enum TodayPageBuilder {
         block: InternalScoreBlock,
         colorKey: String,
         label: String,
-        inProgress: Bool,
-        usual: UsualComparison?,
-        unlike: UsualComparison.Unlike?
+        inProgress: Bool
     ) -> TodayScoreDetailPayload {
         let shownNames = DashboardWording.shownContributors(
             block.parts.map { (name: $0.name, value: $0.value) },
@@ -1321,15 +1321,7 @@ public enum TodayPageBuilder {
             shownContributors: shownParts.map(mapPart),
             restContributors: restParts.map(mapPart),
             methodTitle: block.methodTitle,
-            methodParagraphs: block.method,
-            points: buildScorePoints(
-                title: title,
-                colorKey: colorKey,
-                block: block,
-                inProgress: inProgress,
-                usual: usual,
-                unlike: unlike
-            )
+            methodParagraphs: block.method
         )
     }
 
@@ -1338,6 +1330,7 @@ public enum TodayPageBuilder {
     private static func buildStepsNow(
         dayISO: String,
         steps: Int?,
+        activeHours: Int?,
         hourly: [Int]?,
         stepHistory: [HourlyStepDay],
         stepsAsOf: Date?,
@@ -1411,50 +1404,81 @@ public enum TodayPageBuilder {
             trackLine: trackLine,
             emptyPaceLine: emptyPaceLine,
             readLine: readMinute.map { TodayMoment.readLine(readMinute: $0, now: nowMinute) },
+            activeHoursText: hasRead ? activeHours.map(String.init) : nil,
+            activeHoursLabel: (hasRead && activeHours != nil) ? TodayMoment.hoursLabel(activeHours) : nil,
             ribbon: ribbon
         )
     }
 
     private static func buildYourDay(
+        dayISO: String,
         steps: Int?,
         activeHours: Int?,
-        distanceM: Int?,
-        kcal: Double?,
+        hourly: [Int]?,
+        stepHistory: [HourlyStepDay],
         activityScore: Int?,
         activityInProgress: Bool,
-        target: DynamicDailyTarget?,
         stepsAsOf: Date?,
-        nowMinute: Int,
-        timeZone: TimeZone,
-        units: UnitSystem
+        timeZone: TimeZone
     ) -> TodayYourDayPayload {
-        let readMinute: Int? = stepsAsOf.flatMap { read in
-            WallMinute(instant: read, timeZone: timeZone).map { $0.hour * 60 + $0.minute }
+        let readAtWall: WallMinute? = stepsAsOf.flatMap { read in
+            guard let wall = WallMinute(instant: read, timeZone: timeZone), wall.ringDay.iso == dayISO else { return nil }
+            return wall
         }
-        let hasRead = readMinute != nil
-        let targetSuffix: String
-        if let target {
-            targetSuffix = "of \(Wording.steps(target.stepGoal) ?? "\(target.stepGoal)") steps"
+        let hasRead = readAtWall != nil
+        let pace: StepPaceSummary? = {
+            guard hasRead, let hourly, let wall = readAtWall else { return nil }
+            return StepPaceComparison.compute(
+                todayISO: dayISO,
+                todayHourly: hourly,
+                throughHour: wall.hour - 1,
+                history: stepHistory
+            )
+        }()
+        let paceLine = pace.flatMap { TodayMoment.paceLine(usualByNow: $0.usualByNow, throughHour: $0.throughHour) }
+
+        if !hasRead {
+            // Before today's first read: show only the dash and the plain explanation (mirrors YourDayCard).
+            return TodayYourDayPayload(
+                title: TodayMoment.yourDayTitle,
+                hasReadToday: false,
+                stepsValue: TodayMoment.stepsValue(steps: steps, read: false),
+                stepsUnit: nil,
+                emptyLine: TodayMoment.noStepsYet,
+                paceLine: nil,
+                activeHoursText: nil,
+                activeHoursLabel: nil,
+                activityValue: nil,
+                activityLabel: nil,
+                activityInProgress: activityInProgress
+            )
+        }
+
+        let activityVal: String?
+        let activityLbl: String?
+        if activityInProgress {
+            activityVal = "…"
+            activityLbl = "Activity, in progress"
+        } else if let s = activityScore {
+            activityVal = String(s)
+            activityLbl = "Activity"
         } else {
-            targetSuffix = "steps"
+            activityVal = nil
+            activityLbl = nil
         }
-        let barPercent: Int? = (hasRead && steps != nil) ? target?.barPercent(steps: steps!) : nil
-        let details: String? = (hasRead && (distanceM != nil || kcal != nil))
-            ? UnitFormatting.activityDetails(distanceM: distanceM, kcal: kcal, activeHours: activeHours, system: units)
-            : nil
 
         return TodayYourDayPayload(
             title: TodayMoment.yourDayTitle,
-            stepsValue: TodayMoment.stepsValue(steps: steps, read: hasRead),
-            targetSuffix: targetSuffix,
-            barPercent: barPercent,
-            activeHoursText: hasRead ? activeHours.map(String.init) ?? "–" : "–",
-            activeHoursLabel: TodayMoment.hoursLabel(hasRead ? activeHours : nil),
-            activityValue: activityInProgress ? "In progress" : (activityScore.map(String.init) ?? "–"),
-            activityCaption: "Activity",
-            activityInProgress: activityInProgress,
-            detailsLine: details,
-            readLine: readMinute.map { TodayMoment.readLine(readMinute: $0, now: nowMinute) } ?? TodayMoment.noStepsYet
+            hasReadToday: true,
+            stepsValue: TodayMoment.stepsValue(steps: steps, read: true),
+            stepsUnit: steps == 1 ? "step" : "steps",
+            emptyLine: nil,
+            paceLine: paceLine,
+            activeHoursText: activeHours.map(String.init) ?? "–",
+            activeHoursLabel: TodayMoment.hoursLabel(activeHours),
+            activityValue: activityVal,
+            activityLabel: activityLbl,
+            activityInProgress: activityInProgress
         )
     }
 
@@ -1486,30 +1510,20 @@ public enum TodayPageBuilder {
             return Double(hi.minutes(since: lo))
         }()
 
-        // Build X clock ticks every 2 hours inside domain (mirrors NightAxis.lines).
+        // Build ALL 2-hour gridlines using shared `NightAxis.lines` in wall-clock space;
+        // Compose positions every gridline at its exact fraction and thins labels by measured width
+        // using the `NightAxis.labelRoom` formula.
         func buildNightXTicks(lo: WallMinute, hi: WallMinute) -> [TodayAxisTickPayload] {
             guard hi > lo else { return [] }
-            let total = Double(hi.minutes(since: lo))
-            var ticks: [TodayAxisTickPayload] = []
-            // Walk minute-aligned 2-hour boundaries from lo's hour up to hi.
-            var cursor = lo.adding(minutes: -lo.minute) ?? lo
-            if cursor < lo { cursor = cursor.adding(minutes: 60) ?? cursor }
-            var guardCount = 0
-            while cursor <= hi && guardCount < 48 {
-                guardCount += 1
-                if cursor.minute == 0 && cursor.hour % 2 == 0 {
-                    let pos = Double(cursor.minutes(since: lo))
-                    // Keep at least 8% room on the right so the last label never clips off the edge.
-                    if total > 0 && (total - pos) / total >= 0.08 {
-                        ticks.append(TodayAxisTickPayload(
-                            position: pos,
-                            label: ClockText.hour(cursor.hour)
-                        ))
-                    }
-                }
-                cursor = cursor.adding(minutes: 60) ?? hi.adding(minutes: 1) ?? hi
+            var utcCal = Calendar(identifier: .gregorian)
+            utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+            let loDate = Date(timeIntervalSince1970: Double(lo.minutesSince1970) * 60.0)
+            let hiDate = Date(timeIntervalSince1970: Double(hi.minutesSince1970) * 60.0)
+            return NightAxis.lines(every: 2, domain: loDate...hiDate, calendar: utcCal).map { d in
+                let pos = d.timeIntervalSince(loDate) / 60.0
+                let hour = utcCal.component(.hour, from: d)
+                return TodayAxisTickPayload(position: pos, label: ClockText.hour(hour))
             }
-            return ticks
         }
 
         let nightXTicks: [TodayAxisTickPayload] = {
@@ -1650,17 +1664,18 @@ public enum TodayPageBuilder {
                 spokenSummary: SleepBalanceWording.spoken(debt: b.debtMinutes, regularity: b.regularity, nights: b.nights),
                 picture: picture,
                 shortUsualHint: (b.showsShortUsualHint && b.usualMinutes != nil)
-                    ? SleepBalanceWording.shortUsualHint(usual: b.usualMinutes!)
+                    ? AndroidWording.shortUsualHint(usual: b.usualMinutes!)
                     : nil
             )
         }
 
         let bedtimeModule: TodayBedtimeModulePayload? = tonightBedtime.map { line in
-            TodayBedtimeModulePayload(
+            let caption = AndroidWording.tonightBedtimeCaption(from: line.caption)
+            return TodayBedtimeModulePayload(
                 title: TonightBedtime.title,
                 value: line.value,
-                caption: line.caption,
-                spoken: "\(TonightBedtime.title). \(line.accessibilityValue)"
+                caption: caption,
+                spoken: "\(TonightBedtime.title). \(line.value). \(caption)"
             )
         }
 
@@ -1714,10 +1729,18 @@ public enum TodayPageBuilder {
             return OvernightHRCurve.sentence(readings, record: record, chartLowest: lowReading)
         }()
 
-        let hrSpoken = hrValues.isEmpty
-            ? "No overnight heart-rate readings."
-            : DashboardWording.rangeSummary(hrValues, unit: "bpm")
-                + (lowestSample.map { ". " + DashboardWording.lowestHeartRate($0.value, at: $0.time.iso) } ?? "")
+        let usualKeySpoken = usualRHR.map { "Dashed line: 14-day average \(DashboardWording.number($0, decimals: 0)) bpm" }
+        let hrSpoken: String = {
+            guard !hrValues.isEmpty else { return "No overnight heart-rate readings." }
+            var parts = [DashboardWording.rangeSummary(hrValues, unit: "bpm")]
+            if let low = lowestSample {
+                parts.append(DashboardWording.lowestHeartRate(low.value, at: low.time.iso))
+            }
+            if let avg = usualKeySpoken {
+                parts.append(avg)
+            }
+            return parts.joined(separator: ". ")
+        }()
 
         let overnightHR = TodayOvernightHRPayload(
             title: "Overnight heart rate",
@@ -1734,7 +1757,7 @@ public enum TodayPageBuilder {
             lowestLabel: lowestSample.map { DashboardWording.number($0.value, decimals: 0) },
             usualMean: usualRHR,
             usualKeyText: usualRHR.map { "14-day avg\u{00A0}\(DashboardWording.number($0, decimals: 0))" },
-            usualKeySpoken: usualRHR.map { "Dashed line: 14-day average \(DashboardWording.number($0, decimals: 0)) bpm" },
+            usualKeySpoken: usualKeySpoken,
             caption: DashboardWording.Caption.overnightHR,
             spokenSummary: hrSpoken,
             explainerId: AndroidExplainers.Kind.restingHeartRate.rawValue
@@ -1989,7 +2012,7 @@ public enum TodayPageBuilder {
             explainerId: String,
             transform: (Double) -> Double = { $0 }
         ) -> TodayIntradaySeriesPayload? {
-            let filtered = rawSamples.filter { $0.time >= dayStart && $0.time <= dayEnd }
+            let filtered = rawSamples.filter { $0.time >= dayStart && $0.time < dayEnd }
             guard !filtered.isEmpty else { return nil }
             let unitSuffix = unit.isEmpty ? "" : "\u{00A0}" + unit
             var points: [TodaySeriesPointPayload] = []
@@ -2046,7 +2069,7 @@ public enum TodayPageBuilder {
         ) {
             series.append(stress)
         }
-        let hrvFiltered = intraday.hrv.filter { $0.time >= dayStart && $0.time <= dayEnd }.map(\.value)
+        let hrvFiltered = intraday.hrv.filter { $0.time >= dayStart && $0.time < dayEnd }.map(\.value)
         if let hrv = makeSeries(
             title: "HRV",
             colorKey: "hrv",
@@ -2061,7 +2084,7 @@ public enum TodayPageBuilder {
         }
         let tempUnit = UnitFormatting.temperatureUnit(system: units)
         let tempValues = intraday.temp
-            .filter { $0.time >= dayStart && $0.time <= dayEnd }
+            .filter { $0.time >= dayStart && $0.time < dayEnd }
             .map { UnitFormatting.temperatureValue(celsius: $0.value, system: units) }
         if let temp = makeSeries(
             title: "Skin temperature",

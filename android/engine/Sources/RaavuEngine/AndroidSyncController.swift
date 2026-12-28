@@ -62,6 +62,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var syncStageLabel: String?
     private var syncProblem: SyncProblem?
     private var customProblemText: String?
+    private var activeSyncStartedAt: Date?
+    private var inFlightStepsReadAt: Date?
     private var candidates: [RingCandidate] = []
     private var searched = false
     private var confirming: RingCandidate?
@@ -536,14 +538,18 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
             let s = stateStore.state
+            var effectiveLog = s.syncLog
+            if let earlyStepsAt = inFlightStepsReadAt {
+                effectiveLog.stepsReadAt = earlyStepsAt
+            }
             return TodayPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
                 isSyncing: isSyncing,
                 syncStageLabel: syncStageLabel,
                 syncProblemCode: syncProblem.map { String(describing: $0) },
-                syncProblemText: customProblemText ?? RingWording.text(for: syncProblem),
+                syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
                 lastSync: s.lastSync,
-                syncLog: s.syncLog,
+                syncLog: effectiveLog,
                 loggingIsOn: s.loggingIsOn,
                 clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
                 wakeMinute: s.wakeMinute,
@@ -803,6 +809,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         activeOpCancelled = false
         let gen = opGeneration
         isSyncing = true
+        activeSyncStartedAt = startedAt
+        inFlightStepsReadAt = nil
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -971,6 +979,11 @@ public final class AndroidSyncController: @unchecked Sendable {
                         if hasReadingsNow {
                             self.dbHasReadings = true
                         }
+                        // Publish the in-memory steps read time atomically with the early WAL snapshot
+                        // (mirrors RingSyncModel.swift:1088-1093); disk syncLog is written in finishSync.
+                        if let startedAt = self.activeSyncStartedAt {
+                            self.inFlightStepsReadAt = startedAt
+                        }
                         self.dataGeneration += 1
                         return self.buildSnapshotLocked()
                     }
@@ -1002,6 +1015,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 activeOpCancelled = false
             }
             isSyncing = false
+            activeSyncStartedAt = nil
+            inFlightStepsReadAt = nil
             syncFraction = nil
             syncStageLabel = nil
             dbHasReadings = hasDataNow
@@ -1165,7 +1180,10 @@ public final class AndroidSyncController: @unchecked Sendable {
             let allowed = !realLink.bluetoothNotAllowed
             let on = realLink.bluetoothIsPoweredOn
             for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-                if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
+                if choiceMessage == AndroidWording.syncProblemText(for: problem)
+                    || choiceMessage == RingWording.text(for: problem) {
+                    choiceMessage = nil
+                }
                 if syncProblem == problem {
                     syncProblem = nil
                     customProblemText = nil
@@ -1223,7 +1241,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 return
             }
         }
-        choiceMessage = RingWording.text(for: bluetoothProblem) ?? RingWording.searchStopped
+        choiceMessage = AndroidWording.syncProblemText(for: bluetoothProblem) ?? RingWording.searchStopped
     }
 
     private func isChosenRingLocked(_ candidate: RingCandidate) -> Bool? {
@@ -1254,7 +1272,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 mustBeAlone: mustBeAloneLocked(c)
             )
         }
-        let problemText = customProblemText ?? RingWording.text(for: syncProblem)
+        let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
         #if DEBUG
         let pretendOn = pretendRingEnabled
         #else
@@ -1275,7 +1293,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             syncProblemText: problemText,
             searched: searched,
             nothingFoundText: (searched && rows.isEmpty && choiceMessage == nil) ? RingWording.nothingFound : nil,
-            tapYourRingText: RingWording.tapYourRing(s.loggingPrefs),
+            tapYourRingText: AndroidWording.tapYourRing(s.loggingPrefs),
             candidates: rows,
             confirmingPeripheralID: confirming?.peripheralID.uuidString,
             confirmTitle: confirming != nil ? RingWording.confirmOtherRingTitle : nil,
@@ -1394,9 +1412,9 @@ public final class AndroidSyncController: @unchecked Sendable {
             if why.hasPrefix(AndroidRingLink.phoneIdentityUnavailablePrefix) {
                 return String(why.dropFirst(AndroidRingLink.phoneIdentityUnavailablePrefix.count))
             }
-            return RingWording.text(for: bluetooth) ?? notConnected
+            return AndroidWording.syncProblemText(for: bluetooth) ?? notConnected
         case .notReached(.bluetoothNotAllowed):
-            return RingWording.text(for: bluetooth) ?? notConnected
+            return AndroidWording.syncProblemText(for: bluetooth) ?? notConnected
         case .reached, .notReached, .cancelled:
             return notConnected
         }

@@ -38,22 +38,67 @@ fun RaavuSymbol(
         val cy = h / 2f
 
         when (name) {
-            "sunrise", "sunset" -> {
-                val horizonY = h * 0.72f
+            "sunrise" -> {
+                val horizonY = h * 0.78f
+                // Upward rising arrow above the sun (mirrors SF Symbol sunrise).
+                val arrow = Path().apply {
+                    moveTo(cx, h * 0.12f)
+                    lineTo(cx, h * 0.34f)
+                    moveTo(w * 0.38f, h * 0.22f)
+                    lineTo(cx, h * 0.12f)
+                    lineTo(w * 0.62f, h * 0.22f)
+                }
+                drawPath(arrow, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 drawLine(tint, Offset(w * 0.1f, horizonY), Offset(w * 0.9f, horizonY), stroke, StrokeCap.Round)
                 drawArc(
                     color = tint,
                     startAngle = 180f,
                     sweepAngle = 180f,
                     useCenter = false,
-                    topLeft = Offset(w * 0.24f, horizonY - w * 0.26f),
-                    size = Size(w * 0.52f, w * 0.52f),
+                    topLeft = Offset(w * 0.26f, horizonY - w * 0.24f),
+                    size = Size(w * 0.48f, w * 0.48f),
                     style = Stroke(stroke, cap = StrokeCap.Round)
                 )
-                for (angleDeg in listOf(210.0, 240.0, 270.0, 300.0, 330.0)) {
+                for (angleDeg in listOf(210.0, 330.0)) {
                     val rad = angleDeg * PI / 180.0
-                    val r1 = w * 0.34f
-                    val r2 = w * 0.44f
+                    val r1 = w * 0.32f
+                    val r2 = w * 0.42f
+                    drawLine(
+                        tint,
+                        Offset(cx + (cos(rad) * r1).toFloat(), horizonY + (sin(rad) * r1).toFloat()),
+                        Offset(cx + (cos(rad) * r2).toFloat(), horizonY + (sin(rad) * r2).toFloat()),
+                        stroke,
+                        StrokeCap.Round
+                    )
+                }
+            }
+
+            "sunset" -> {
+                val horizonY = h * 0.78f
+                // Downward setting arrow into the sun + wave under horizon (distinct from sunrise).
+                val arrow = Path().apply {
+                    moveTo(cx, h * 0.12f)
+                    lineTo(cx, h * 0.36f)
+                    moveTo(w * 0.38f, h * 0.26f)
+                    lineTo(cx, h * 0.36f)
+                    lineTo(w * 0.62f, h * 0.26f)
+                }
+                drawPath(arrow, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawLine(tint, Offset(w * 0.1f, horizonY), Offset(w * 0.9f, horizonY), stroke, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.24f, h * 0.90f), Offset(w * 0.76f, h * 0.90f), stroke * 0.85f, StrokeCap.Round)
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.28f, horizonY - w * 0.22f),
+                    size = Size(w * 0.44f, w * 0.44f),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
+                )
+                for (angleDeg in listOf(215.0, 325.0)) {
+                    val rad = angleDeg * PI / 180.0
+                    val r1 = w * 0.30f
+                    val r2 = w * 0.40f
                     drawLine(
                         tint,
                         Offset(cx + (cos(rad) * r1).toFloat(), horizonY + (sin(rad) * r1).toFloat()),

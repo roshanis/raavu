@@ -837,8 +837,28 @@ class PrivacyManifestContractTest {
             qualAabErr.message!!.contains("qualified backup rule variant")
         )
 
-        // Compose's 16 KB-aligned libandroidx.graphics.path.so is explicitly allowed, while any
-        // unexpected native .so must fail loudly.
+        // Compose's 16 KB-aligned libandroidx.graphics.path.so is explicitly allowed when its
+        // ELF64 PT_LOAD alignment is >= 16 KB, while a 4 KB-aligned copy or an unexpected .so fails loudly.
+        fun makeMinimalElf64(pAlign: Long): ByteArray {
+            val buf = ByteArray(128)
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[4] = 2 // ELFCLASS64
+            buf[5] = 1 // ELFDATA2LSB
+            // e_phoff = 64 (at offset 32)
+            buf[32] = 64
+            // e_phentsize = 56 (at offset 54)
+            buf[54] = 56
+            // e_phnum = 1 (at offset 56)
+            buf[56] = 1
+            // PT_LOAD = 1 (at offset 64)
+            buf[64] = 1
+            // p_align (at offset 64 + 48 = 112, 8 bytes little-endian)
+            for (i in 0 until 8) {
+                buf[112 + i] = ((pAlign ushr (i * 8)) and 0xFFL).toByte()
+            }
+            return buf
+        }
+
         val composePathAab = tempFolder.newFile("compose-path-${System.nanoTime()}.aab")
         ZipOutputStream(composePathAab.outputStream()).use { zos ->
             ZipFile(synthAab).use { inZip ->
@@ -851,10 +871,33 @@ class PrivacyManifestContractTest {
                 }
             }
             zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libandroidx.graphics.path.so"))
-            zos.write(ByteArray(16))
+            zos.write(makeMinimalElf64(0x4000L))
             zos.closeEntry()
         }
         ReleaseArtifactVerifier.verifyShippedBundle(composePathAab, releaseNm, manifest, cleanSrcTree)
+
+        val unalignedComposeAab = tempFolder.newFile("compose-path-4k-${System.nanoTime()}.aab")
+        ZipOutputStream(unalignedComposeAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libandroidx.graphics.path.so"))
+            zos.write(makeMinimalElf64(0x1000L))
+            zos.closeEntry()
+        }
+        val unalignedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(unalignedComposeAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject 4 KB-aligned libandroidx.graphics.path.so: ${unalignedErr.message}",
+            unalignedErr.message!!.contains("not 16 KB aligned")
+        )
 
         val unexpectedSoAab = tempFolder.newFile("unexpected-so-${System.nanoTime()}.aab")
         ZipOutputStream(unexpectedSoAab.outputStream()).use { zos ->

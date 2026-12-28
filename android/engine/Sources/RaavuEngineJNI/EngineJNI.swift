@@ -20,6 +20,7 @@ public enum EngineJNIDispatch {
         timeZoneID: String,
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
+        heldNeedMinutes: Int? = nil,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool
@@ -31,6 +32,7 @@ public enum EngineJNIDispatch {
             timeZoneID: timeZoneID,
             nowUnixSeconds: nowUnixSeconds,
             momentNowUnixSeconds: momentNowUnixSeconds,
+            heldNeedMinutes: heldNeedMinutes,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen
@@ -211,10 +213,11 @@ public enum JNIBridgeCore {
         timeZoneId: OpaquePointer?,
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
+        heldNeedMinutes: Int? = nil,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
-        dispatch: (String, String, String, String, Int64, Int64, Bool, Bool, Bool) -> String = EngineJNIDispatch.todayPage
+        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool) -> String = EngineJNIDispatch.todayPage
     ) -> OpaquePointer? {
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath),
@@ -224,7 +227,7 @@ public enum JNIBridgeCore {
         }
         return makeString(in: env, string: dispatch(
             storage, db, day, zone,
-            nowUnixSeconds, momentNowUnixSeconds,
+            nowUnixSeconds, momentNowUnixSeconds, heldNeedMinutes,
             use24HourClock, useImperialUnits, alwaysOpen
         ))
     }
@@ -586,11 +589,13 @@ public func raavu_nativeTodayPage(
     timeZoneId: jstring?,
     nowUnixSeconds: jlong,
     momentNowUnixSeconds: jlong,
+    heldNeedMinutes: jint,
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
     alwaysOpen: jboolean
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    let resolvedHeldNeed: Int? = heldNeedMinutes >= 0 ? Int(heldNeedMinutes) : nil
     return JNIBridgeCore.handleTodayPage(
         env: bridgeEnv,
         storageDir: storageDir.map { OpaquePointer($0) },
@@ -599,6 +604,7 @@ public func raavu_nativeTodayPage(
         timeZoneId: timeZoneId.map { OpaquePointer($0) },
         nowUnixSeconds: Int64(nowUnixSeconds),
         momentNowUnixSeconds: Int64(momentNowUnixSeconds),
+        heldNeedMinutes: resolvedHeldNeed,
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
         alwaysOpen: alwaysOpen != 0

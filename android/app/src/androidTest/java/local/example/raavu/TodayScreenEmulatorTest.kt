@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -46,13 +48,17 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * End-to-end Android 16 emulator UI tests for Part 3a (Today screen):
- * all 4 moments, earlier day switching (picker, swipe, TalkBack), fold persistence across restart,
- * score points & metric explainer sheets, all 6 empty/error states, configuration change/rotation,
- * 200% text scale, corrected sleep times, and midnight rollover + time-zone change.
+ * all 4 moments, earlier day switching (picker, swipe, double-swipe, TalkBack), fold persistence
+ * across restart, score points & metric explainer sheets (including survival across rotation),
+ * all 6 empty/error states + empty day in populated history, ordinary tick vs tab return moment
+ * refresh, overnight restart, Good night in light mode (status bar + footer + swipe/day nav),
+ * 200% text scale (including Today/Ring bottom bar labels), TalkBack labels, corrected sleep times,
+ * and midnight rollover + time-zone change.
  */
 @RunWith(AndroidJUnit4::class)
 class TodayScreenEmulatorTest {
@@ -67,10 +73,12 @@ class TodayScreenEmulatorTest {
     val composeRule = createEmptyComposeRule()
 
     private val tempArtifacts = mutableListOf<File>()
+    private var initialFontScale: String? = null
 
     @Before
     fun setUp() {
         TodayTestOverrides.reset()
+        initialFontScale = readCurrentFontScale()
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
@@ -79,11 +87,24 @@ class TodayScreenEmulatorTest {
     @After
     fun tearDown() {
         TodayTestOverrides.reset()
-        runShellCommand("settings put system font_scale 1.0")
+        restoreFontScale(initialFontScale)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
         tempArtifacts.forEach { it.deleteRecursively() }
         tempArtifacts.clear()
+    }
+
+    private fun readCurrentFontScale(): String? {
+        val raw = runShellCommand("settings get system font_scale").trim()
+        return raw.takeIf { it.isNotEmpty() && it != "null" }
+    }
+
+    private fun restoreFontScale(original: String?) {
+        if (original != null) {
+            runShellCommand("settings put system font_scale $original")
+        } else {
+            runShellCommand("settings delete system font_scale")
+        }
     }
 
     private fun cleanupDefaultSyncFiles(context: Context) {
@@ -189,7 +210,7 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.use24HourClockOverride = true
         TodayTestOverrides.useImperialUnitsOverride = false
 
-        // 1. Morning (08:30): "Good morning", hero visible, Last night auto-open, Readiness folded.
+        // 1. Morning (08:30): "Good morning", hero visible, Last night auto-open with NO "Show less" (Point 11).
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
@@ -201,7 +222,10 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertTextContains("97", substring = true)
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
             composeRule.onNodeWithText("Sleep stages").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("fold_less_night").performScrollTo().assertIsDisplayed()
+            assertTrue(
+                "Point 11: Last night must NOT show 'Show less' while Morning holds it open",
+                composeRule.onAllNodesWithTag("fold_less_night").fetchSemanticsNodes().isEmpty()
+            )
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
             assertTrue(
                 "Readiness should start folded in Morning",
@@ -209,7 +233,7 @@ class TodayScreenEmulatorTest {
             )
         }
 
-        // 2. Day (14:00): "This afternoon", Steps so far + DayRibbon first, hero folded as "This morning".
+        // 2. Day (14:00): "This afternoon", Steps so far + DayRibbon key + active hours first, hero folded as "This morning".
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
@@ -218,6 +242,7 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertTextContains("This afternoon", substring = true)
             composeRule.onNodeWithTag("today_steps_now_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("hours with movement", substring = true).performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
             composeRule.onNodeWithTag("morning_scores_folded").performScrollTo().assertIsDisplayed().performClick()
             composeRule.waitUntil(15_000L) {
@@ -225,7 +250,7 @@ class TodayScreenEmulatorTest {
             }
         }
 
-        // 3. Evening (19:30): "This evening", Your day, Tonight, Ring battery, hero folded.
+        // 3. Evening (19:30): "This evening", Your day (matching YourDayCard with Activity in progress ellipsis), Tonight, Battery.
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 19, 30, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
@@ -234,13 +259,14 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertTextContains("This evening", substring = true)
             composeRule.onNodeWithTag("today_your_day_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Activity, in progress").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_lightsOut")
             composeRule.onNodeWithTag("today_tonight_card").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_battery")
             composeRule.onNodeWithTag("today_battery_row").performScrollTo().assertIsDisplayed()
         }
 
-        // 4. Night (01:00): dim "Good night" page -> tap "Show today's numbers" -> tap "Back to Good night".
+        // 4. Night (01:00): dim "Good night" page with footer -> tap "Show today's numbers" -> tap "Back to Good night".
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
@@ -248,8 +274,11 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("Good night").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("today_list").performScrollToKey("night_footer")
+            composeRule.onNodeWithTag("night_footer").assertIsDisplayed()
             assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
 
+            composeRule.onNodeWithTag("today_list").performScrollToKey("night_page")
             composeRule.onNodeWithTag("show_numbers_button").performScrollTo().performClick()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("back_to_night_button").fetchSemanticsNodes().isNotEmpty()
@@ -266,7 +295,115 @@ class TodayScreenEmulatorTest {
     }
 
     @Test
-    fun dayPickerSwipeTodayJumpAndTalkBackCustomActionNavigateEarlierDays() {
+    fun ordinaryMinuteTickHoldsMomentWhileReturningFromRingRefreshesMoment() {
+        // Point 4 (C3): open at 10:59 (Morning), advance to 11:01 -> ordinary tick keeps Morning;
+        // switching to Ring tab and returning to Today refreshes moment to Day ("This afternoon").
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 10, 59, TIME_ZONE_CHICAGO))
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("day_picker_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
+
+            // Advance clock across 11:00 boundary and fire an ordinary minute tick (forceRefreshMoment = false).
+            controlledNow.set(unixSeconds(2026, 11, 16, 11, 1, TIME_ZONE_CHICAGO))
+            val prevGen = run {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g
+            }
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            composeRule.waitUntil(10_000L) {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g > prevGen
+            }
+            scenario.onActivity {
+                assertEquals("Ordinary minute tick must keep held Morning moment", "morning", it.lastTodaySnapshot?.moment)
+            }
+            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
+
+            // Leave Today for Ring tab, then return to Today -> moment re-reads as Day ("This afternoon")!
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(10_000L) {
+                var m = ""
+                scenario.onActivity { m = it.lastTodaySnapshot?.moment ?: "" }
+                m == "day"
+            }
+            composeRule.onNodeWithTag("day_picker_button").assertTextContains("This afternoon", substring = true)
+        }
+    }
+
+    @Test
+    fun overnightRestartOpensNewTodayAndClosesNightAndMorningStates() {
+        // Point 3: "Today" is saved as today (not a fixed date). Recreating on the next day opens
+        // on the new day with night numbers and morning scores closed, while rotating on the same day
+        // preserves them.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, "2026-11-17")
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO))
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Reveal numbers on 2026-11-16 night, then unfold "This morning".
+            composeRule.onNodeWithTag("show_numbers_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("back_to_night_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_2026-11-16_hero")
+            composeRule.onNodeWithTag("morning_scores_folded").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Same-day recreate (rotation) preserves revealed numbers and opened morning scores.
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("back_to_night_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_2026-11-16_hero")
+            composeRule.onNodeWithTag("today_hero_card").assertIsDisplayed()
+
+            // Overnight recreate (clock now 2026-11-17 01:00): opens on 2026-11-17 with Good night closed again!
+            controlledNow.set(unixSeconds(2026, 11, 17, 1, 0, TIME_ZONE_CHICAGO))
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var sel = ""
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    sel = it.lastTodaySnapshot?.selectedIso ?: ""
+                }
+                today == "2026-11-17" && sel == "2026-11-17"
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Good night").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun dayPickerSwipeFastDoubleSwipeTodayJumpAndTalkBackNavigateEarlierDays() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
         TodayTestOverrides.dbPathOverride = dbFile.absolutePath
@@ -281,21 +418,10 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
             assertTrue(composeRule.onAllNodesWithTag("jump_today_button").fetchSemanticsNodes().isEmpty())
 
-            // 1. Open Day Picker sheet and pick Yesterday (2026-11-15).
-            composeRule.onNodeWithTag("day_picker_button").performClick()
-            composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("day_choice_2026-11-15").fetchSemanticsNodes().isNotEmpty()
+            // 1. Point 2 (C4): Two rapid consecutive right swipes from 2026-11-16 land 2 days back on 2026-11-14!
+            composeRule.onNodeWithTag("today_screen").performTouchInput {
+                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
             }
-            composeRule.onNodeWithTag("day_choice_2026-11-15").performClick()
-            composeRule.waitUntil(5_000L) {
-                var selected = ""
-                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
-                selected == "2026-11-15"
-            }
-            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Yesterday", substring = true)
-            composeRule.onNodeWithTag("jump_today_button").assertIsDisplayed()
-
-            // 2. Swipe right -> moves back one earlier day (2026-11-14).
             composeRule.onNodeWithTag("today_screen").performTouchInput {
                 swipeRight(startX = width * 0.25f, endX = width * 0.85f)
             }
@@ -305,7 +431,7 @@ class TodayScreenEmulatorTest {
                 selected == "2026-11-14"
             }
 
-            // 3. Swipe left -> moves forward back to 2026-11-15.
+            // 2. Swipe left -> moves forward to 2026-11-15 ("Yesterday").
             composeRule.onNodeWithTag("today_screen").performTouchInput {
                 swipeLeft(startX = width * 0.85f, endX = width * 0.25f)
             }
@@ -314,8 +440,10 @@ class TodayScreenEmulatorTest {
                 scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
                 selected == "2026-11-15"
             }
+            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Yesterday", substring = true)
+            composeRule.onNodeWithTag("jump_today_button").assertIsDisplayed()
 
-            // 4. TalkBack custom action "Previous day" on day_picker_button moves to 2026-11-14.
+            // 3. TalkBack custom action "Previous day" on day_picker_button moves to 2026-11-14.
             val headerNode = composeRule.onNodeWithTag("day_picker_button").fetchSemanticsNode()
             val customActions = headerNode.config[SemanticsActions.CustomActions]
             val prevAction = customActions.firstOrNull { it.label == "Previous day" }
@@ -328,6 +456,18 @@ class TodayScreenEmulatorTest {
                 var selected = ""
                 scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
                 selected == "2026-11-14"
+            }
+
+            // 4. Open Day Picker sheet and pick Yesterday (2026-11-15).
+            composeRule.onNodeWithTag("day_picker_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("day_choice_2026-11-15").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("day_choice_2026-11-15").performClick()
+            composeRule.waitUntil(5_000L) {
+                var selected = ""
+                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
+                selected == "2026-11-15"
             }
 
             // 5. Tap "Today" jump button -> returns to 2026-11-16 ("Good morning").
@@ -343,6 +483,63 @@ class TodayScreenEmulatorTest {
     }
 
     @Test
+    fun goodNightInLightModeSetsLightStatusIconsAndKeepsFooterAndDayNavigation() {
+        // Points 13 & 20: Good night while phone is in light mode uses light status bar icons
+        // (`isAppearanceLightStatusBars == false`), keeps footer visible, and lets user swipe/pick
+        // an earlier day without revealing numbers first.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.forceDarkTheme = false
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            // Point 20: Status bar icons must be light (not dark) on the dark Good night page!
+            val lightIconsOnNight = AtomicBoolean(true)
+            scenario.onActivity { activity ->
+                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                lightIconsOnNight.set(controller.isAppearanceLightStatusBars)
+            }
+            assertFalse(
+                "Point 20: Status bar icons must be light (isAppearanceLightStatusBars=false) on Good night in light mode",
+                lightIconsOnNight.get()
+            )
+
+            // Point 13: Footer and day navigation are present on Good night.
+            composeRule.onNodeWithTag("night_day_picker_button").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("today_list").performScrollToKey("night_footer")
+            composeRule.onNodeWithTag("night_footer").assertIsDisplayed()
+
+            // Swiping right from Good night navigates cleanly to Yesterday (2026-11-15) and restores dark status icons!
+            composeRule.onNodeWithTag("today_screen").performTouchInput {
+                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
+            }
+            composeRule.waitUntil(15_000L) {
+                var sel = ""
+                scenario.onActivity { sel = it.lastTodaySnapshot?.selectedIso ?: "" }
+                sel == "2026-11-15"
+            }
+            composeRule.waitForIdle()
+            val lightIconsOnLightDay = AtomicBoolean(false)
+            scenario.onActivity { activity ->
+                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                lightIconsOnLightDay.set(controller.isAppearanceLightStatusBars)
+            }
+            assertTrue(
+                "Status bar icons must return to dark (isAppearanceLightStatusBars=true) on light-mode Yesterday",
+                lightIconsOnLightDay.get()
+            )
+        }
+    }
+
+    @Test
     fun foldUnfoldPersistsAcrossActivityRestart() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
@@ -350,7 +547,6 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
 
-        // Session 1: Readiness starts folded -> tap to unfold -> verify open + persisted on disk.
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
             composeRule.waitUntil(10_000L) {
@@ -364,6 +560,12 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("How Readiness works").performScrollTo().assertIsDisplayed()
+            // Wait briefly for async persistence write to finish before closing activity.
+            val stateFile = File(context.filesDir, "raavu-sync-state.json")
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline && (!stateFile.isFile || !stateFile.readText().contains("Readiness"))) {
+                Thread.sleep(30L)
+            }
         }
 
         val stateFile = File(context.filesDir, "raavu-sync-state.json")
@@ -384,13 +586,17 @@ class TodayScreenEmulatorTest {
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty()
             }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline && stateFile.readText().contains("Readiness")) {
+                Thread.sleep(30L)
+            }
         }
         val persistedAfterFold = JSONObject(stateFile.readText()).optString("openCards")
         assertFalse("Expected Readiness removed from openCards after folding", persistedAfterFold.contains("Readiness"))
     }
 
     @Test
-    fun scorePointsSheetAndMetricExplainerSheetOpenAndDismissCleanly() {
+    fun scorePointsSheetAndMetricExplainerSheetOpenSurviveRotationAndOnlyHeroOffersPoints() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
         TodayTestOverrides.dbPathOverride = dbFile.absolutePath
@@ -403,27 +609,47 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
 
-            // 1. Score points sheet ("Why this score?").
+            // 1. Score points sheet ("Why this score?"): shows Total + footer, survives rotation!
             composeRule.onNodeWithTag("why_this_score_button").performScrollTo().performClick()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithText("Total").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText("of 100 points", substring = true).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+
+            // Recreate (rotation) -> score points sheet stays open!
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithText("Done").performClick()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isEmpty()
             }
 
-            // 2. Metric explainer sheet (tap Readiness hero score).
+            // 2. Point 21: Detail cards (e.g. Sleep) do NOT show "Why this score?".
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Sleep")
+            composeRule.onNodeWithTag("today_slot_Sleep").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("fold_less_Sleep").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(
+                "Only the top Hero card may show 'Why this score?' (not detail cards)",
+                0,
+                composeRule.onAllNodesWithText("Why this score?").fetchSemanticsNodes().size
+            )
+
+            // 3. Metric explainer sheet (tap Readiness hero score).
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
             composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().performClick()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("What it is").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
-                .performScrollTo()
-                .assertIsDisplayed()
             composeRule.onNodeWithText("Done").performClick()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty()
@@ -432,26 +658,92 @@ class TodayScreenEmulatorTest {
     }
 
     @Test
-    fun allSixEmptyAndErrorStatesRenderWithoutCrashing() {
+    fun talkBackLabelsAndActionsMatchAccessibilityRules() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_steps_now_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Point 24: Day header announces full date ("Mon, 16 Nov" / "Mon, Nov 16"), not just "This afternoon".
+            val headerDesc = composeRule.onNodeWithTag("day_picker_button")
+                .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString(" ")
+            assertTrue(
+                "Expected full date in Day header TalkBack label, got: '$headerDesc'",
+                headerDesc.contains("Mon") && headerDesc.contains("Nov") && headerDesc.contains("16") &&
+                    !headerDesc.contains("This afternoon")
+            )
+
+            // Point 24: Folded morning row says that it is folded.
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
+            val foldedDesc = composeRule.onNodeWithTag("morning_scores_folded")
+                .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString(" ")
+            assertTrue("Expected 'folded' in folded morning TalkBack label, got: '$foldedDesc'", foldedDesc.contains("folded"))
+
+            // Open morning hero -> Readiness button names ONLY Readiness (Sleep & Activity not repeated).
+            composeRule.onNodeWithTag("morning_scores_folded").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("hero_score_Readiness").fetchSemanticsNodes().isNotEmpty()
+            }
+            val readinessDesc = composeRule.onNodeWithTag("hero_score_Readiness")
+                .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString(" ")
+            assertTrue("Readiness button must name Readiness: '$readinessDesc'", readinessDesc.contains("Readiness"))
+            assertFalse("Readiness button must NOT repeat Sleep: '$readinessDesc'", readinessDesc.contains("Sleep"))
+            assertFalse("Readiness button must NOT repeat Activity: '$readinessDesc'", readinessDesc.contains("Activity"))
+        }
+
+        // Point 15 (C9): On a 1-day calibrating DB (empty comparisonLines), Readiness has NO dead long-press action!
+        val oneNightDb = seedTempSampleDb(context, SAMPLE_DAY)
+        SQLiteDatabase.openDatabase(oneNightDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM samples WHERE ts < '2026-11-16T00:00'")
+            db.execSQL("DELETE FROM sleep_stages WHERE session NOT IN (SELECT start FROM sleep_sessions WHERE wake_day = '2026-11-16')")
+            db.execSQL("DELETE FROM sleep_sessions WHERE wake_day != '2026-11-16'")
+        }
+        TodayTestOverrides.dbPathOverride = oneNightDb.absolutePath
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("hero_score_Readiness").fetchSemanticsNodes().isNotEmpty()
+            }
+            val readinessNode = composeRule.onNodeWithTag("hero_score_Readiness").fetchSemanticsNode()
+            assertFalse(
+                "Point 15: Must NOT register a dead OnLongClick when comparisonLines is empty",
+                SemanticsActions.OnLongClick in readinessNode.config
+            )
+        }
+    }
+
+    @Test
+    fun allEmptyErrorStatesAndEmptyDayInPopulatedHistoryRenderWithoutCrashing() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         TodayTestOverrides.autoSampleEnabled = false
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
 
-        // 1. no_ring: shows first-setup message and "Set up my ring" button that switches to Ring tab.
+        // 1. no_ring: shows first-setup message, footer, and "Set up my ring" button that switches to Ring tab.
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("empty_action_button").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("Your scores show here once you have set up a ring.").assertIsDisplayed()
-            composeRule.onNodeWithTag("empty_action_button").performClick()
+            composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("empty_action_button").performScrollTo().performClick()
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
             }
         }
 
-        // 2. no_data_yet: ring is saved, DB is empty, not syncing -> empty card with no action button.
+        // 2. no_data_yet: ring is saved, DB is empty, not syncing -> empty card + footer with no action button.
         val syncUnix = unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO)
         writeSyncedStateFile(context, syncUnix = syncUnix, stepsReadUnix = syncUnix, hasRing = true, phoneHasData = false)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -464,9 +756,12 @@ class TodayScreenEmulatorTest {
                 assertFalse(it.lastTodaySnapshot?.emptySpinning ?: true)
             }
             assertTrue(composeRule.onAllNodesWithTag("empty_action_button").fetchSemanticsNodes().isEmpty())
+            composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
         }
 
-        // 3. first_sync_running: pretend ring syncing on empty DB shows spinning empty state.
+        // 3. first_sync_running: pretend ring syncing on empty DB preserves "Keep it close to the phone." + footer.
         cleanupDefaultSyncFiles(context)
         val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
         assertTrue("Expected pretend ring mode on: $pretendOn", pretendOn is EngineResult.Success)
@@ -497,6 +792,10 @@ class TodayScreenEmulatorTest {
                     if (snap!!.emptyState != null) {
                         assertEquals("first_sync_running", snap.emptyState)
                         assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
+                        assertTrue(
+                            "Expected 'Keep it close to the phone.' during first sync",
+                            snap.emptyMessage?.contains("Keep it close to the phone.") == true
+                        )
                     }
                 }
             }
@@ -509,7 +808,26 @@ class TodayScreenEmulatorTest {
             cleanupDefaultSyncFiles(context)
         }
 
-        // 4. calibrating: 1-night DB renders hero with "Calibrating" badge and vitals calibrating notice.
+        // 4. Empty day in populated history (DB ends 2026-11-16, clock is 2026-11-17 09:00): no invented scores!
+        val popDb = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = popDb.absolutePath
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 17, 9, 0, TIME_ZONE_CHICAGO) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity {
+                val snap = it.lastTodaySnapshot!!
+                assertEquals("2026-11-17", snap.selectedIso)
+                assertFalse("Empty day in populated history must have hasData=false", snap.hasData)
+                assertEquals(null, snap.scoreCards["Readiness"]?.score)
+                assertEquals(null, snap.scoreCards["Sleep"]?.score)
+            }
+        }
+
+        // 5. calibrating: 1-night DB renders hero with "Calibrating" badge and vitals calibrating notice.
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
         val calibratingDb = seedTempSampleDb(context, SAMPLE_DAY)
         SQLiteDatabase.openDatabase(calibratingDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             db.execSQL("DELETE FROM samples WHERE ts < '2026-11-16T00:00'")
@@ -528,7 +846,7 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithText("Calibrating", substring = true).performScrollTo().assertIsDisplayed()
         }
 
-        // 5. newer_version: PRAGMA user_version = 99 shows newer-version banner with NO spinner.
+        // 6. newer_version: PRAGMA user_version = 99 shows newer-version banner + footer with NO spinner.
         val newerDir = File(context.filesDir, "newer-db-${UUID.randomUUID()}").apply { mkdirs() }
         tempArtifacts.add(newerDir)
         val newerDb = File(newerDir, "ring-newer.db")
@@ -546,7 +864,7 @@ class TodayScreenEmulatorTest {
             assertTrue(composeRule.onAllNodesWithTag("today_loading_skeleton").fetchSemanticsNodes().isEmpty())
         }
 
-        // 6. cannot_open_data: unreadable directory path shows notice without crashing.
+        // 7. cannot_open_data: unreadable directory path shows notice without crashing.
         val unreadableDir = File(context.filesDir, "unreadable-db-dir-${UUID.randomUUID()}").apply { mkdirs() }
         tempArtifacts.add(unreadableDir)
         TodayTestOverrides.dbPathOverride = unreadableDir.absolutePath
@@ -607,13 +925,21 @@ class TodayScreenEmulatorTest {
     }
 
     @Test
-    fun twoHundredPercentTextScaleRendersTodayAndRingWithoutCrash() {
+    fun twoHundredPercentTextScaleRendersTodayEveningAndBottomBarLabelsWithoutTruncation() {
+        // Points 15 & 24: verify Morning, Evening, ScorePointsSheet title + Done, and bottom bar
+        // labels "Today" and "Ring" are not cut off or ellipsized at 200% text scale, restoring
+        // the original system font_scale afterwards.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncUnix = unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO)
+        val stepsReadUnix = unixSeconds(2026, 11, 16, 13, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = syncUnix, stepsReadUnix = stepsReadUnix)
+
         TodayTestOverrides.dbPathOverride = dbFile.absolutePath
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
 
+        val originalScale = readCurrentFontScale()
         runShellCommand("settings put system font_scale 2.0")
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -624,17 +950,58 @@ class TodayScreenEmulatorTest {
                 composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertIsDisplayed()
                 composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertIsDisplayed()
                 composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertIsDisplayed()
-                composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
-                composeRule.onNodeWithText("Last night").performScrollTo().assertIsDisplayed()
+
+                // Verify bottom bar labels "Today" and "Ring" are NOT cut off or overflowing at 200%!
+                for (tabTag in listOf("tab_today", "tab_ring")) {
+                    val labelTag = "${tabTag}_label"
+                    val labelNode = composeRule.onNodeWithTag(labelTag, useUnmergedTree = true).fetchSemanticsNode()
+                    val tabNode = composeRule.onNodeWithTag(tabTag).fetchSemanticsNode()
+                    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    val action = labelNode.config[SemanticsActions.GetTextLayoutResult].action
+                    assertTrue("Expected text layout for $labelTag", action?.invoke(layouts) == true && layouts.isNotEmpty())
+                    val layout = layouts.first()
+                    assertEquals("Bottom bar label $labelTag must stay on one line at 200%", 1, layout.lineCount)
+                    assertFalse(
+                        "Bottom bar label $labelTag must not overflow horizontally at 200% (size=${layout.size}, lineRight=${layout.getLineRight(0)}, bounds=${labelNode.boundsInRoot})",
+                        layout.didOverflowWidth
+                    )
+                    assertFalse("Bottom bar label $labelTag must not be ellipsized at 200%", layout.isLineEllipsized(0))
+                    assertTrue(
+                        "Bottom bar label $labelTag bounds (${labelNode.boundsInRoot}) must sit inside tab (${tabNode.boundsInRoot})",
+                        labelNode.boundsInRoot.left >= tabNode.boundsInRoot.left - 1f &&
+                            labelNode.boundsInRoot.right <= tabNode.boundsInRoot.right + 1f
+                    )
+                }
+
+                // Verify ScorePointsSheet title + Done button fit at 200%.
+                composeRule.onNodeWithTag("why_this_score_button").performScrollTo().performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Readiness 99").assertIsDisplayed()
+                composeRule.onNodeWithText("Done").assertIsDisplayed().performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isEmpty()
+                }
 
                 composeRule.onNodeWithTag("tab_ring").performClick()
                 composeRule.waitUntil(15_000L) {
                     composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
                 }
-                composeRule.onNodeWithTag("btn_search").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().assertIsDisplayed()
+            }
+
+            // Also verify Evening at 200% text scale renders cleanly.
+            TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 19, 30, TIME_ZONE_CHICAGO) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitInitialLoad(scenario)
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("today_your_day_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("today_your_day_card").performScrollTo().assertIsDisplayed()
             }
         } finally {
-            runShellCommand("settings put system font_scale 1.0")
+            restoreFontScale(originalScale)
         }
     }
 
@@ -647,7 +1014,6 @@ class TodayScreenEmulatorTest {
         assertTrue(uncorrectedRes is EngineResult.Success)
         val uncorrectedSleep = (uncorrectedRes as EngineResult.Success).data.sleep
 
-        // Write sleep-times.json beside the DB trimming ~2 hours off the start of 2026-11-16's sleep.
         val sleepTimesFile = File(dbFile.parentFile, "sleep-times.json")
         sleepTimesFile.writeText(
             """{"kind":"raavu-sleep-times","schema":1,"nights":{"$SAMPLE_DAY":{"start":"2026-11-16T01:30"}}}"""

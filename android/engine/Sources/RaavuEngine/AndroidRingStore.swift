@@ -52,6 +52,9 @@ public actor AndroidRingStore {
     private let reader: RingHistory?
     private var readerHeld = false
     private var syncing = false
+    private var cacheGeneration = 0
+    private var dashboardCache: (today: RingDay, generation: Int, sleepTimes: SleepTimes, days: [DashboardDay])?
+    private var currentSleepTimes: SleepTimes
 
     public nonisolated let running = AndroidRunningEngine()
     /// Whether `ring.db` already held readings when opened (so a process killed mid-sync still
@@ -91,13 +94,26 @@ public actor AndroidRingStore {
         self.sleepTimesURL = sleepTimesURL
         self.history = history
         self.reader = reader
+        self.currentSleepTimes = times
         self.initialHasReadings = alreadyHasReadings
     }
 
-    private func reloadSleepTimesLocked() {
+    private func dataChanged() {
+        cacheGeneration += 1
+        dashboardCache = nil
+    }
+
+    /// Reloads `sleep-times.json` ONLY when idle (never while a sync is running, because `SyncEngine`
+    /// reads `history` on its own actor — mirrors `PhoneRingStore` refusing corrections during sync).
+    private func reloadSleepTimesIfIdle() {
+        guard !syncing else { return }
         let times = (try? SleepTimes.read(sleepTimesURL)) ?? SleepTimes()
-        history.sleepTimes = times
-        reader?.sleepTimes = times
+        if times != currentSleepTimes {
+            currentSleepTimes = times
+            history.sleepTimes = times
+            reader?.sleepTimes = times
+            dataChanged()
+        }
     }
 
     public static let buildMode: GuardMode = .owner
@@ -151,12 +167,16 @@ public actor AndroidRingStore {
         guard syncing, readerHeld, let reader else { return false }
         reader.database.connection.endReadSnapshot()
         readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
+        if readerHeld {
+            dataChanged()
+        }
         return readerHeld
     }
 
     /// Reads all history inputs needed to render one day on Today, using the concurrent WAL
     /// snapshot reader whenever a sync is in flight so the UI stays responsive without seeing
     /// half-committed replies (mirrors `PhoneRingStore.dashboardIndex` + `PhoneRingStore.dayPage`).
+    /// Reuses cached 30-day `dashboardDays` while idle across unchanged `today` and `cacheGeneration`.
     public func readTodayData(
         requestedDay: RingDay?,
         now: Date,
@@ -164,16 +184,33 @@ public actor AndroidRingStore {
         batterySince: WallMinute?,
         ownSleepNeed: Int?
     ) throws -> TodayHistoryData {
-        reloadSleepTimesLocked()
+        reloadSleepTimesIfIdle()
         let store = try readHistory()
-        return try Self.extractTodayData(
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        let today = minute.ringDay
+        let cachedDays: [DashboardDay]?
+        if let cached = dashboardCache,
+           cached.today == today,
+           cached.generation == cacheGeneration,
+           cached.sleepTimes == currentSleepTimes {
+            cachedDays = cached.days
+        } else {
+            cachedDays = nil
+        }
+        let result = try Self.extractTodayData(
             from: store,
             requestedDay: requestedDay,
             now: now,
             timeZone: timeZone,
             batterySince: batterySince,
-            ownSleepNeed: ownSleepNeed
+            ownSleepNeed: ownSleepNeed,
+            preloadedDashboardDays: cachedDays
         )
+        if cachedDays == nil {
+            dashboardCache = (today, cacheGeneration, currentSleepTimes, result.dashboardDays)
+        }
+        return result
     }
 
     /// Pure extraction helper shared between `AndroidRingStore` (live WAL actor) and standalone
@@ -184,28 +221,18 @@ public actor AndroidRingStore {
         now: Date,
         timeZone: TimeZone,
         batterySince: WallMinute?,
-        ownSleepNeed: Int?
+        ownSleepNeed: Int?,
+        preloadedDashboardDays: [DashboardDay]? = nil
     ) throws -> TodayHistoryData {
         let minute = WallMinute(instant: now, timeZone: timeZone)
             ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
         let today = minute.ringDay
         let hasReadings = try store.hasReadings()
-        var days = try store.dashboardDays(through: today)
-        if let requested = requestedDay, requested < today,
-           !days.contains(where: { $0.date == requested }),
-           !days.contains(where: { $0.hasData }) {
-            let historical = try store.dashboardDays(through: requested)
-            if historical.contains(where: { $0.hasData }) {
-                days = historical
-            }
-        }
-        let available = days.map(\.date)
-        let chosenDay: RingDay
-        if let requested = requestedDay {
-            chosenDay = requested
-        } else {
-            chosenDay = available.last ?? today
-        }
+        let days = try preloadedDashboardDays ?? store.dashboardDays(through: today)
+        let availableISOs = days.map(\.date.iso)
+        // Follow iPhone's `DayNavigation.selection`: a future or missing day falls back to the newest day (today).
+        let chosenISO = DayNavigation.selection(requestedDay?.iso, in: availableISOs) ?? today.iso
+        let chosenDay = RingDay(iso: chosenISO) ?? today
         let entry: DashboardDay
         if let existing = days.first(where: { $0.date == chosenDay }) {
             entry = existing
@@ -284,6 +311,7 @@ public actor AndroidRingStore {
             if let reader, !reader.database.connection.inTransaction {
                 try? history.database.checkpointWAL()
             }
+            dataChanged()
         }
 
         let startedInstant = now()

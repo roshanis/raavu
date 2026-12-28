@@ -12,11 +12,18 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
     public let emptyState: String?
     public let emptyTitle: String?
     public let emptyMessage: String?
+    public let emptyDetail: String?
     public let emptySpinning: Bool
     public let emptyActionLabel: String?
 
+    public let sqliteVersion: String
+    public let calibrating: Bool
+    public let use24HourClock: Bool
+    public let momentSleepNeedMinutes: Int?
+
     public let todayIso: String
     public let selectedIso: String
+    public let selectedLongDay: String
     public let isToday: Bool
     public let hasData: Bool
     public let availableDays: [TodayDayChoicePayload]
@@ -120,6 +127,7 @@ public struct TodayHeroScorePayload: Codable, Equatable, Sendable {
     public let explainerId: String
     public let explainerCurrent: String?
     public let comparisonLines: [String]
+    public let spokenLabel: String
 }
 
 public struct TodayScorePointsPayload: Codable, Equatable, Sendable {
@@ -131,6 +139,7 @@ public struct TodayScorePointsPayload: Codable, Equatable, Sendable {
     public let usualDetail: String?
     public let notComparedDetail: String?
     public let insight: String
+    public let footer: String
     public let rows: [TodayScorePointRowPayload]
 }
 
@@ -156,7 +165,6 @@ public struct TodayScoreDetailPayload: Codable, Equatable, Sendable {
     public let restContributors: [TodayContributorPayload]
     public let methodTitle: String?
     public let methodParagraphs: [String]
-    public let points: TodayScorePointsPayload?
 }
 
 public struct TodayContributorPayload: Codable, Equatable, Sendable {
@@ -179,6 +187,8 @@ public struct TodayStepsNowPayload: Codable, Equatable, Sendable {
     public let trackLine: String?
     public let emptyPaceLine: String?
     public let readLine: String?
+    public let activeHoursText: String?
+    public let activeHoursLabel: String?
     public let ribbon: TodayDayRibbonPayload?
 }
 
@@ -197,16 +207,16 @@ public struct TodayDayRibbonPayload: Codable, Equatable, Sendable {
 
 public struct TodayYourDayPayload: Codable, Equatable, Sendable {
     public let title: String
+    public let hasReadToday: Bool
     public let stepsValue: String
-    public let targetSuffix: String
-    public let barPercent: Int?
-    public let activeHoursText: String
-    public let activeHoursLabel: String
-    public let activityValue: String
-    public let activityCaption: String
+    public let stepsUnit: String?
+    public let emptyLine: String?
+    public let paceLine: String?
+    public let activeHoursText: String?
+    public let activeHoursLabel: String?
+    public let activityValue: String?
+    public let activityLabel: String?
     public let activityInProgress: Bool
-    public let detailsLine: String?
-    public let readLine: String?
 }
 
 public struct TodayTonightPayload: Codable, Equatable, Sendable {
@@ -238,9 +248,12 @@ public struct TodayNudgePayload: Codable, Equatable, Sendable {
 }
 
 public struct TodayDriftPayload: Codable, Equatable, Sendable {
+    public let title: String
     public let headline: String
+    public let whatChangedTitle: String
     public let signals: [String]
     public let doctorLine: String?
+    public let comparisonNote: String
     public let spoken: String
 }
 

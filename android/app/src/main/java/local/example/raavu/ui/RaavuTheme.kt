@@ -21,8 +21,8 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Raavu light and dark color tokens, spacing, and typography mirroring
- * `ios/RingDiary/Shared/Palette.swift` so Android matches the iPhone Today screen's calm
- * palette, WCAG contrast ink variants, and Night moment dim look.
+ * `ios/RingDiary/Shared/Palette.swift` and `MomentCards.swift` (`MomentWash`) so Android matches
+ * the iPhone Today screen's calm palette, WCAG contrast ink variants, and Night moment dim look.
  */
 @Immutable
 data class RaavuColors(
@@ -111,6 +111,16 @@ data class RaavuColors(
         "evening" -> eveningGlow
         else -> null
     }
+
+    /**
+     * Top wash tint per moment matching `MomentWash.tint` in `MomentCards.swift:481-488`.
+     */
+    fun momentWashTint(moment: String?): Color? = when (moment) {
+        "morning" -> morningGlow.copy(alpha = if (isDark) 0.20f else 0.10f)
+        "day" -> dayGlow.copy(alpha = if (isDark) 0.20f else 0.06f)
+        "evening" -> eveningGlow.copy(alpha = if (isDark) 0.26f else 0.05f)
+        else -> null
+    }
 }
 
 object RaavuPalette {
@@ -123,7 +133,7 @@ object RaavuPalette {
         band = Color(0x0F17181A),
         prominent = Color(0xFF14352A),
         inkPrimary = Color(0xFF17181A),
-        inkSecondary = Color(0xFF5D6065),
+        inkSecondary = Color(0xFF67696E),
         onProminent = Color(0xFFFFFFFF),
         readiness = Color(0xFF16A37F),
         readinessInk = Color(0xFF0E7C60),
@@ -148,10 +158,10 @@ object RaavuPalette {
         stageAwake = Color(0xFFF0B440),
         statusGood = Color(0xFF16A37F),
         statusGoodInk = Color(0xFF0E7C60),
-        statusFair = Color(0xFFE08A1E),
-        statusFairInk = Color(0xFFA85600),
-        statusLow = Color(0xFFDC4C64),
-        statusLowInk = Color(0xFFB82E45),
+        statusFair = Color(0xFFD9822B),
+        statusFairInk = Color(0xFFA8590F),
+        statusLow = Color(0xFFD64545),
+        statusLowInk = Color(0xFFD64545),
         morningGlow = Color(0xFFE9A23B),
         dayGlow = Color(0xFF2FA36F),
         eveningGlow = Color(0xFF6C63C7),
@@ -195,17 +205,17 @@ object RaavuPalette {
         stageAwake = Color(0xFFF0B440),
         statusGood = Color(0xFF34C79B),
         statusGoodInk = Color(0xFF34C79B),
-        statusFair = Color(0xFFF6A24C),
-        statusFairInk = Color(0xFFF6A24C),
-        statusLow = Color(0xFFF26D82),
-        statusLowInk = Color(0xFFF26D82),
+        statusFair = Color(0xFFF0A04B),
+        statusFairInk = Color(0xFFF0A04B),
+        statusLow = Color(0xFFF06A6A),
+        statusLowInk = Color(0xFFF06A6A),
         morningGlow = Color(0xFFF0B45A),
         dayGlow = Color(0xFF3FC6A0),
         eveningGlow = Color(0xFF8C84E0),
         nightGround = Color(0xFF050806),
         nightAmber = Color(0xFFD9A166),
         nightAmberDim = Color(0xFF997A54),
-        inProgressAlpha = 0.55f
+        inProgressAlpha = 0.70f
     )
 }
 
@@ -228,30 +238,30 @@ object RaavuRadius {
 object RaavuType {
     val pageTitle = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
     val leadNumber = TextStyle(
-        fontSize = 62.sp,
-        lineHeight = 68.sp,
-        fontWeight = FontWeight.Bold,
+        fontSize = 76.sp,
+        lineHeight = 82.sp,
+        fontWeight = FontWeight.Light,
         fontFeatureSettings = "tnum"
     )
     val heroNumber = TextStyle(
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        fontWeight = FontWeight.Bold,
-        fontFeatureSettings = "tnum"
-    )
-    val statNumber = TextStyle(
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        fontWeight = FontWeight.Bold,
-        fontFeatureSettings = "tnum"
-    )
-    val rowNumber = TextStyle(
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = "tnum"
     )
-    val cardTitle = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+    val statNumber = TextStyle(
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
+    )
+    val rowNumber = TextStyle(
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
+    )
+    val cardTitle = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
     val moduleTitle = TextStyle(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
     val body = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal)
     val footnote = TextStyle(fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal)

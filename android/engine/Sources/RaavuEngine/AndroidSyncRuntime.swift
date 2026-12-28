@@ -94,6 +94,7 @@ public enum AndroidSyncRuntime {
         timeZoneID: String,
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
+        heldNeedMinutes: Int?,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool
@@ -106,6 +107,7 @@ public enum AndroidSyncRuntime {
             timeZoneID: timeZoneID,
             nowUnixSeconds: nowUnixSeconds,
             momentNowUnixSeconds: momentNowUnixSeconds,
+            heldNeedMinutes: heldNeedMinutes,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,

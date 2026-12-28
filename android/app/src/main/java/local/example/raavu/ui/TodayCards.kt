@@ -322,6 +322,9 @@ fun FoldCardContainer(
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clickable(role = Role.Button, onClick = onToggle)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "${slot.showLessLabel}, ${slot.title}"
+                                }
                                 .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs)
                                 .testTag("fold_less_${slot.key}"),
                             contentAlignment = Alignment.CenterEnd
@@ -350,6 +353,7 @@ fun FoldCardContainer(
 @Composable
 fun DayHeaderSection(
     title: String,
+    selectedLongDay: String,
     subtitle: String?,
     momentSymbol: String?,
     momentGlow: String?,
@@ -397,7 +401,7 @@ fun DayHeaderSection(
                     .clickable(role = Role.Button, onClick = onOpenDayPicker)
                     .semantics(mergeDescendants = true) {
                         heading()
-                        contentDescription = "Day shown: $title. Tap to choose a day."
+                        contentDescription = "Day shown: $selectedLongDay. Tap to choose a day."
                         if (actions.isNotEmpty()) customActions = actions
                     }
                     .padding(vertical = 4.dp, horizontal = 2.dp)
@@ -507,6 +511,21 @@ fun RaavuBanner(
 // MARK: - Score Hero Card & Morning Fold Row
 
 @OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.scoreInteractive(
+    hasComparisons: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+): Modifier = if (hasComparisons) {
+    combinedClickable(
+        role = Role.Button,
+        onClick = onClick,
+        onLongClick = onLongClick
+    )
+} else {
+    clickable(role = Role.Button, onClick = onClick)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScoreHeroCard(
     hero: TodayHero,
@@ -539,7 +558,7 @@ fun ScoreHeroCard(
                         isBest = idx == 0 && hero.isPersonalBest,
                         personalBestLine = hero.personalBestLine,
                         onClick = { onExplainScore(s) },
-                        onLongClick = { if (s.comparisonLines.isNotEmpty()) onCompareScore(s) }
+                        onLongClick = { onCompareScore(s) }
                     )
                 }
             }
@@ -550,12 +569,14 @@ fun ScoreHeroCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(RaavuRadius.inner))
-                        .combinedClickable(
+                        .scoreInteractive(
+                            hasComparisons = lead.comparisonLines.isNotEmpty(),
                             onClick = { onExplainScore(lead) },
-                            onLongClick = { if (lead.comparisonLines.isNotEmpty()) onCompareScore(lead) }
+                            onLongClick = { onCompareScore(lead) }
                         )
                         .semantics(mergeDescendants = true) {
-                            contentDescription = hero.spokenLabel
+                            // Point 15 & 24: Readiness names ONLY Readiness (never Sleep/Activity).
+                            contentDescription = lead.spokenLabel
                         }
                         .padding(vertical = 4.dp)
                         .testTag("hero_score_${lead.title}"),
@@ -578,7 +599,7 @@ fun ScoreHeroCard(
                             modifier = Modifier
                                 .padding(top = RaavuSpace.xs)
                                 .clip(RoundedCornerShape(50))
-                                .background(colors.hairline.copy(alpha = 0.65f))
+                                .background(colors.band)
                                 .padding(horizontal = RaavuSpace.m, vertical = 6.dp)
                         ) {
                             Text(
@@ -619,10 +640,14 @@ fun ScoreHeroCard(
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(RaavuRadius.inner))
-                                .combinedClickable(
+                                .scoreInteractive(
+                                    hasComparisons = s.comparisonLines.isNotEmpty(),
                                     onClick = { onExplainScore(s) },
-                                    onLongClick = { if (s.comparisonLines.isNotEmpty()) onCompareScore(s) }
+                                    onLongClick = { onCompareScore(s) }
                                 )
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = s.spokenLabel
+                                }
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                                 .testTag("hero_score_${s.title}"),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -747,7 +772,14 @@ private fun HeroScoreAccessibleRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(RaavuRadius.inner))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .scoreInteractive(
+                hasComparisons = score.comparisonLines.isNotEmpty(),
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = score.spokenLabel
+            }
             .padding(vertical = 4.dp)
             .testTag("hero_score_${score.title}"),
         horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
@@ -901,6 +933,7 @@ fun MorningScoresFoldedRow(
 ) {
     val colors = LocalRaavuColors.current
     val shape = RoundedCornerShape(RaavuRadius.card)
+    val spoken = listOfNotNull(title, line?.takeIf { it.isNotBlank() }, "folded").joinToString(", ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -909,6 +942,9 @@ fun MorningScoresFoldedRow(
             .background(colors.card)
             .border(0.75.dp, colors.hairline, shape)
             .clickable(role = Role.Button, onClick = onOpen)
+            .semantics(mergeDescendants = true) {
+                contentDescription = spoken
+            }
             .padding(horizontal = RaavuSpace.xl, vertical = RaavuSpace.l)
             .testTag("morning_scores_folded"),
         verticalAlignment = Alignment.CenterVertically,
@@ -927,30 +963,200 @@ fun MorningScoresFoldedRow(
 // MARK: - Moment Cards (Day, Evening, Night)
 
 @Composable
+private fun MomentNumberBlock(
+    label: String,
+    value: String,
+    ink: Color
+) {
+    val colors = LocalRaavuColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = RaavuType.caption.copy(letterSpacing = 1.5.sp),
+            color = colors.inkSecondary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = value,
+            style = RaavuType.leadNumber,
+            color = ink,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun MomentPillBadge(text: String) {
+    val colors = LocalRaavuColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(colors.band)
+            .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.s)
+    ) {
+        Text(
+            text = text,
+            style = RaavuType.body,
+            color = colors.inkPrimary,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun MomentPairBlock(
+    left: Pair<String, String>,
+    right: Pair<String, String>?
+) {
+    val colors = LocalRaavuColors.current
+    val fontScale = LocalDensity.current.fontScale
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+        RaavuHairline()
+        if (right == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(text = left.first, style = RaavuType.statNumber, color = colors.inkPrimary)
+                Text(text = left.second, style = RaavuType.caption, color = colors.inkSecondary, textAlign = TextAlign.Center)
+            }
+        } else if (fontScale >= 1.45f) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
+            ) {
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(text = left.first, style = RaavuType.statNumber, color = colors.inkPrimary)
+                    Text(text = left.second, style = RaavuType.caption, color = colors.inkSecondary, textAlign = TextAlign.Center)
+                }
+                RaavuHairline()
+                Column(
+                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(text = right.first, style = RaavuType.statNumber, color = colors.inkPrimary)
+                    Text(text = right.second, style = RaavuType.caption, color = colors.inkSecondary, textAlign = TextAlign.Center)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(text = left.first, style = RaavuType.statNumber, color = colors.inkPrimary)
+                    Text(text = left.second, style = RaavuType.caption, color = colors.inkSecondary, textAlign = TextAlign.Center)
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 4.dp)
+                        .width(0.75.dp)
+                        .height(44.dp)
+                        .background(colors.hairline)
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(text = right.first, style = RaavuType.statNumber, color = colors.inkPrimary)
+                    Text(text = right.second, style = RaavuType.caption, color = colors.inkSecondary, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun StepsNowMomentCard(card: TodayStepsNow) {
     val colors = LocalRaavuColors.current
-    DashCard(title = card.title, modifier = Modifier.testTag("today_steps_now_card")) {
-        Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
-                Text(
-                    text = card.stepsValue,
-                    style = RaavuType.leadNumber,
-                    color = if (card.hasReadToday) colors.inkPrimary else colors.inkSecondary
-                )
-            }
-            if (!card.paceLine.isNullOrBlank()) {
-                Text(text = card.paceLine, style = RaavuType.body, color = colors.inkSecondary)
-            }
-            card.ribbon?.let { ribbon ->
-                DayRibbonCanvas(ribbon = ribbon)
-            }
-            if (!card.trackLine.isNullOrBlank()) {
-                Text(text = card.trackLine, style = RaavuType.body, color = colors.inkPrimary)
-            } else if (!card.emptyPaceLine.isNullOrBlank()) {
-                Text(text = card.emptyPaceLine, style = RaavuType.footnote, color = colors.inkSecondary)
+    DashCard(modifier = Modifier.testTag("today_steps_now_card")) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
+        ) {
+            MomentNumberBlock(
+                label = card.title,
+                value = card.stepsValue,
+                ink = if (card.hasReadToday) colors.activityInk else colors.inkSecondary
+            )
+            if (!card.hasReadToday) {
+                if (!card.emptyPaceLine.isNullOrBlank()) {
+                    Text(
+                        text = card.emptyPaceLine,
+                        style = RaavuType.caption,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                if (!card.paceLine.isNullOrBlank()) {
+                    MomentPillBadge(text = card.paceLine)
+                }
+                if (card.ribbon != null) {
+                    DayRibbonCanvas(ribbon = card.ribbon)
+                    if (!card.trackLine.isNullOrBlank()) {
+                        Text(
+                            text = card.trackLine,
+                            style = RaavuType.caption,
+                            color = colors.inkSecondary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else if (!card.trackLine.isNullOrBlank()) {
+                    Text(
+                        text = card.trackLine,
+                        style = RaavuType.caption,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                } else if (!card.emptyPaceLine.isNullOrBlank()) {
+                    Text(
+                        text = card.emptyPaceLine,
+                        style = RaavuType.caption,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
             if (!card.readLine.isNullOrBlank()) {
-                Text(text = card.readLine, style = RaavuType.caption, color = colors.inkSecondary)
+                Text(
+                    text = card.readLine,
+                    style = RaavuType.caption,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (!card.activeHoursText.isNullOrBlank() && !card.activeHoursLabel.isNullOrBlank()) {
+                MomentPairBlock(
+                    left = card.activeHoursText to card.activeHoursLabel,
+                    right = null
+                )
             }
         }
     }
@@ -959,65 +1165,50 @@ fun StepsNowMomentCard(card: TodayStepsNow) {
 @Composable
 fun YourDayMomentCard(card: TodayYourDay) {
     val colors = LocalRaavuColors.current
-    val fontScale = LocalDensity.current.fontScale
-    DashCard(title = card.title, modifier = Modifier.testTag("today_your_day_card")) {
-        Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(text = card.stepsValue, style = RaavuType.statNumber, color = colors.inkPrimary)
-                Text(text = card.targetSuffix, style = RaavuType.body, color = colors.inkSecondary)
-            }
-            card.barPercent?.let { pct ->
-                PercentBarCanvas(percent = pct, color = colors.activity, height = 8.dp)
-            }
-            if (fontScale >= 1.45f) {
-                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
-                    StatColumnView(value = card.activeHoursText, label = card.activeHoursLabel, valueColor = colors.inkPrimary)
-                    StatColumnView(
-                        value = card.activityValue,
-                        label = card.activityCaption,
-                        valueColor = if (card.activityInProgress) colors.inkSecondary else colors.activityInk
+    DashCard(modifier = Modifier.testTag("today_your_day_card")) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
+        ) {
+            MomentNumberBlock(
+                label = card.title,
+                value = card.stepsValue,
+                ink = if (card.hasReadToday) colors.inkPrimary else colors.inkSecondary
+            )
+            if (!card.hasReadToday) {
+                if (!card.emptyLine.isNullOrBlank()) {
+                    Text(
+                        text = card.emptyLine,
+                        style = RaavuType.caption,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center
                     )
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(RaavuSpace.l)
-                ) {
-                    StatColumnView(
-                        value = card.activeHoursText,
-                        label = card.activeHoursLabel,
-                        valueColor = colors.inkPrimary,
-                        modifier = Modifier.weight(1f)
+                if (!card.stepsUnit.isNullOrBlank()) {
+                    Text(
+                        text = card.stepsUnit,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
                     )
-                    StatColumnView(
-                        value = card.activityValue,
-                        label = card.activityCaption,
-                        valueColor = if (card.activityInProgress) colors.inkSecondary else colors.activityInk,
-                        modifier = Modifier.weight(1f)
+                }
+                if (!card.paceLine.isNullOrBlank()) {
+                    MomentPillBadge(text = card.paceLine)
+                }
+                if (!card.activeHoursText.isNullOrBlank() && !card.activeHoursLabel.isNullOrBlank()) {
+                    val right = if (!card.activityValue.isNullOrBlank() && !card.activityLabel.isNullOrBlank()) {
+                        card.activityValue to card.activityLabel
+                    } else {
+                        null
+                    }
+                    MomentPairBlock(
+                        left = card.activeHoursText to card.activeHoursLabel,
+                        right = right
                     )
                 }
             }
-            if (!card.detailsLine.isNullOrBlank()) {
-                Text(text = card.detailsLine, style = RaavuType.footnote, color = colors.inkSecondary)
-            }
-            if (!card.readLine.isNullOrBlank()) {
-                Text(text = card.readLine, style = RaavuType.caption, color = colors.inkSecondary)
-            }
         }
-    }
-}
-
-@Composable
-private fun StatColumnView(
-    value: String,
-    label: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalRaavuColors.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(text = value, style = RaavuType.rowNumber, color = valueColor)
-        Text(text = label, style = RaavuType.footnote, color = colors.inkSecondary)
     }
 }
 
@@ -1059,10 +1250,29 @@ fun TonightBatteryCard(row: TodayBatteryRow) {
 @Composable
 fun NightMomentFullPage(
     night: TodayNightPage,
+    selectedLongDay: String,
+    hasPreviousDay: Boolean,
+    hasNextDay: Boolean,
     onShowNumbers: () -> Unit,
+    onOpenDayPicker: () -> Unit,
+    onMoveDay: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
+    val dayActions = buildList {
+        if (hasPreviousDay) {
+            add(CustomAccessibilityAction("Previous day") {
+                onMoveDay(-1)
+                true
+            })
+        }
+        if (hasNextDay) {
+            add(CustomAccessibilityAction("Next day") {
+                onMoveDay(1)
+                true
+            })
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1071,14 +1281,17 @@ fun NightMomentFullPage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(RaavuSpace.xl)
     ) {
-        Spacer(modifier = Modifier.height(RaavuSpace.xl))
+        Spacer(modifier = Modifier.height(RaavuSpace.l))
         RaavuSymbol(name = "moon", tint = colors.nightAmber, size = 44.dp)
         Text(
             text = night.title,
             style = RaavuType.pageTitle,
             color = colors.nightAmber,
             textAlign = TextAlign.Center,
-            modifier = Modifier.semantics { heading() }
+            modifier = Modifier.semantics {
+                heading()
+                if (dayActions.isNotEmpty()) customActions = dayActions
+            }
         )
         Text(
             text = night.line,
@@ -1107,13 +1320,32 @@ fun NightMomentFullPage(
                 }
             }
         }
-        TextButton(
-            onClick = onShowNumbers,
-            modifier = Modifier
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .testTag("show_numbers_button")
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
         ) {
-            Text(text = night.showNumbersLabel, style = RaavuType.body, color = colors.nightAmber)
+            TextButton(
+                onClick = onShowNumbers,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("show_numbers_button")
+            ) {
+                Text(text = night.showNumbersLabel, style = RaavuType.body, color = colors.nightAmber)
+            }
+            if (hasPreviousDay || hasNextDay) {
+                TextButton(
+                    onClick = onOpenDayPicker,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = "Day shown: $selectedLongDay. Tap to choose another day."
+                            if (dayActions.isNotEmpty()) customActions = dayActions
+                        }
+                        .testTag("night_day_picker_button")
+                ) {
+                    Text(text = selectedLongDay, style = RaavuType.footnote, color = colors.nightAmberDim)
+                }
+            }
         }
     }
 }
@@ -1137,28 +1369,56 @@ fun SmartNudgeCard(nudge: TodayNudge) {
 @Composable
 fun BodyDriftNoteCard(drift: TodayDrift) {
     val colors = LocalRaavuColors.current
+    var expanded by rememberSaveable(drift.headline) { mutableStateOf(false) }
     DashCard(
-        modifier = Modifier
-            .testTag("today_drift_card")
-            .semantics(mergeDescendants = true) { contentDescription = drift.spoken }
+        title = drift.title,
+        modifier = Modifier.testTag("today_drift_card")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s), verticalAlignment = Alignment.Top) {
-                RaavuSymbol(name = "exclamationmark.circle.fill", tint = colors.statusFairInk, size = 18.dp, modifier = Modifier.padding(top = 2.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
+            Text(
+                text = drift.headline,
+                style = RaavuType.body,
+                color = colors.inkPrimary
+            )
+            if (!drift.doctorLine.isNullOrBlank()) {
                 Text(
-                    text = drift.headline,
-                    style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
+                    text = drift.doctorLine,
+                    style = RaavuType.body,
+                    color = colors.inkPrimary
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)) {
-                for (sig in drift.signals) {
-                    Text(text = "•  $sig", style = RaavuType.footnote, color = colors.inkSecondary)
-                }
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(RaavuRadius.mark))
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(vertical = RaavuSpace.xs)
+                    .testTag("drift_what_changed_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = drift.whatChangedTitle,
+                    style = RaavuType.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkSecondary
+                )
+                RaavuSymbol(
+                    name = if (expanded) "chevron.up" else "chevron.down",
+                    tint = colors.inkSecondary,
+                    size = 13.dp
+                )
             }
-            if (!drift.doctorLine.isNullOrBlank()) {
-                Text(text = drift.doctorLine, style = RaavuType.footnote, color = colors.inkSecondary)
+            if (expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)) {
+                    for (sig in drift.signals) {
+                        Text(text = sig, style = RaavuType.caption, color = colors.inkPrimary)
+                    }
+                    Text(
+                        text = drift.comparisonNote,
+                        style = RaavuType.caption,
+                        color = colors.inkSecondary
+                    )
+                }
             }
         }
     }
@@ -1168,8 +1428,7 @@ fun BodyDriftNoteCard(drift: TodayDrift) {
 
 @Composable
 fun ScoreDetailSectionCard(
-    detail: TodayScoreDetail,
-    onOpenPoints: (TodayScorePoints) -> Unit
+    detail: TodayScoreDetail
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
@@ -1238,20 +1497,6 @@ fun ScoreDetailSectionCard(
                         ContributorBarRow(contributor = c, scoreColor = markColor, inProgress = detail.inProgress)
                     }
                 }
-            }
-        }
-
-        detail.points?.let { pts ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable(role = Role.Button) { onOpenPoints(pts) },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(text = "Why this score?", style = RaavuType.body, color = colors.inkSecondary)
-                RaavuSymbol(name = "chevron.right", tint = colors.inkSecondary, size = 14.dp)
             }
         }
 
@@ -1670,6 +1915,7 @@ fun ActivitySectionCard(
 @Composable
 fun ThroughTheDaySectionCard(
     throughTheDay: TodayThroughTheDay,
+    use24HourClock: Boolean,
     onScrubActivity: () -> Unit,
     onOpenExplainer: (String, String?) -> Unit
 ) {
@@ -1684,6 +1930,7 @@ fun ThroughTheDaySectionCard(
                 if (idx > 0) RaavuHairline()
                 IntradayLineCanvas(
                     series = s,
+                    use24HourClock = use24HourClock,
                     scrubHour = scrubHour,
                     onScrubChange = { next ->
                         scrubHour = next
@@ -1704,18 +1951,24 @@ fun TodayEmptyStateCard(
     spinning: Boolean,
     actionLabel: String?,
     onAction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detail: String? = null
 ) {
     val colors = LocalRaavuColors.current
     DashCard(modifier = modifier.testTag("today_empty_state")) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (spinning) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+        Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (spinning) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+                }
+                Text(text = message, style = RaavuType.body, color = colors.inkSecondary, modifier = Modifier.weight(1f))
             }
-            Text(text = message, style = RaavuType.body, color = colors.inkSecondary, modifier = Modifier.weight(1f))
+            if (!detail.isNullOrBlank()) {
+                Text(text = detail, style = RaavuType.footnote, color = colors.inkSecondary)
+            }
         }
         if (!actionLabel.isNullOrBlank()) {
             Button(
@@ -1775,49 +2028,69 @@ fun DayPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = RaavuSpace.xl, vertical = RaavuSpace.s)
                 .padding(bottom = RaavuSpace.xxl),
-            verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
         ) {
-            Text(
-                text = "Choose a day",
-                style = RaavuType.cardTitle,
-                color = colors.inkPrimary,
-                modifier = Modifier
-                    .padding(bottom = RaavuSpace.s)
-                    .semantics { heading() }
-            )
-            // Show newest days first, matching iOS DayHeader Menu.
-            for (d in days.reversed()) {
-                val isSelected = d.iso == selectedIso
-                Row(
+            // Pinned header row above the scrolling day list.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Choose a day",
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(RaavuRadius.inner))
-                        .background(if (isSelected) colors.track else Color.Transparent)
-                        .clickable(role = Role.Button) {
-                            onSelectDay(d.iso)
-                            onDismiss()
-                        }
-                        .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.m)
-                        .testTag("day_choice_${d.iso}"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .semantics { heading() }
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = d.title,
-                            style = RaavuType.body.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal),
-                            color = colors.inkPrimary
-                        )
-                        if (d.title != d.longDay) {
-                            Text(text = d.longDay, style = RaavuType.caption, color = colors.inkSecondary)
+                    Text(text = "Done", style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
+                }
+            }
+            RaavuHairline()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+            ) {
+                // Show newest days first, matching iOS DayHeader Menu.
+                for (d in days.reversed()) {
+                    val isSelected = d.iso == selectedIso
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(RaavuRadius.inner))
+                            .background(if (isSelected) colors.track else Color.Transparent)
+                            .clickable(role = Role.Button) {
+                                onSelectDay(d.iso)
+                                onDismiss()
+                            }
+                            .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.m)
+                            .testTag("day_choice_${d.iso}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = d.title,
+                                style = RaavuType.body.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal),
+                                color = colors.inkPrimary
+                            )
+                            if (d.title != d.longDay) {
+                                Text(text = d.longDay, style = RaavuType.caption, color = colors.inkSecondary)
+                            }
                         }
-                    }
-                    if (isSelected) {
-                        RaavuSymbol(name = "checkmark.circle.fill", tint = colors.readiness, size = 18.dp)
+                        if (isSelected) {
+                            RaavuSymbol(name = "checkmark.circle.fill", tint = colors.readiness, size = 18.dp)
+                        }
                     }
                 }
             }
@@ -1853,9 +2126,18 @@ fun ScorePointsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(markColor))
-                    Text(text = points.title, style = RaavuType.cardTitle, color = colors.inkPrimary, modifier = Modifier.semantics { heading() })
+                    Text(
+                        text = "${points.title} ${points.score}",
+                        style = RaavuType.cardTitle,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.semantics { heading() }
+                    )
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
                     Text(text = "Done", style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
@@ -1868,28 +2150,14 @@ fun ScorePointsBottomSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)) {
-                    Text(text = points.score.toString(), style = RaavuType.leadNumber, color = colors.inkPrimary)
-                    Text(text = points.totalLine, style = RaavuType.footnote, color = colors.inkSecondary)
-                    Text(text = points.summary, style = RaavuType.body, color = colors.inkPrimary)
-                }
                 val usualText = points.usualDetail ?: points.notComparedDetail
                 if (!usualText.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(RaavuRadius.inner))
-                            .background(colors.track)
-                            .padding(RaavuSpace.m)
-                    ) {
-                        Text(text = usualText, style = RaavuType.footnote, color = colors.inkSecondary)
-                    }
+                    Text(text = usualText, style = RaavuType.body, color = colors.inkSecondary)
                 }
-                RaavuHairline()
                 Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
                     for (row in points.rows) {
                         val pct = if (row.available > 0) (row.earned * 100) / row.available else 0
-                        val rowColor = if (row.earned == row.available) markColor else colors.statusFair
+                        val lost = row.available - row.earned
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1902,14 +2170,46 @@ fun ScorePointsBottomSheet(
                             ) {
                                 Text(text = row.label, style = RaavuType.body, color = colors.inkPrimary, modifier = Modifier.weight(1f))
                                 Spacer(modifier = Modifier.width(RaavuSpace.s))
-                                Text(text = row.line, style = RaavuType.footnote, color = colors.inkSecondary)
+                                Text(
+                                    text = row.line,
+                                    style = RaavuType.monoBody,
+                                    color = if (lost == 0) colors.inkSecondary else colors.inkPrimary
+                                )
                             }
-                            PercentBarCanvas(percent = pct, color = rowColor)
+                            PercentBarCanvas(percent = pct, color = markColor)
                         }
                     }
                 }
                 RaavuHairline()
-                Text(text = points.insight, style = RaavuType.body, color = colors.inkSecondary)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {},
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Total",
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                    Spacer(modifier = Modifier.width(RaavuSpace.s))
+                    Text(
+                        text = points.totalLine,
+                        style = RaavuType.monoBody.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
+                    Text(text = points.summary, style = RaavuType.body, color = colors.inkSecondary)
+                    if (points.insight.isNotBlank()) {
+                        Text(text = points.insight, style = RaavuType.body, color = colors.inkSecondary)
+                    }
+                }
+                if (points.footer.isNotBlank()) {
+                    RaavuHairline()
+                    Text(text = points.footer, style = RaavuType.footnote, color = colors.inkSecondary)
+                }
             }
         }
     }

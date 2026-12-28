@@ -34,6 +34,8 @@ object TodayTestOverrides {
     @Volatile
     var initialDayOverride: String? = null
 
+    fun overrideUnixSecondsOrNull(): Long? = clockUnixSecondsProvider?.invoke()
+
     fun currentUnixSeconds(): Long =
         clockUnixSecondsProvider?.invoke() ?: (System.currentTimeMillis() / 1000L)
 
