@@ -62,6 +62,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var syncStageLabel: String?
     private var syncProblem: SyncProblem?
     private var customProblemText: String?
+    private var activeSyncStartedAt: Date?
+    private var inFlightStepsReadAt: Date?
     private var candidates: [RingCandidate] = []
     private var searched = false
     private var confirming: RingCandidate?
@@ -532,6 +534,78 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { buildSnapshotLocked() }
     }
 
+    /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
+    public func todaySyncContext() -> TodayPageBuilder.SyncContext {
+        lock.withLock {
+            let s = stateStore.state
+            var effectiveLog = s.syncLog
+            if let earlyStepsAt = inFlightStepsReadAt {
+                effectiveLog.stepsReadAt = earlyStepsAt
+            }
+            return TodayPageBuilder.SyncContext(
+                hasRing: s.pinnedRing != nil,
+                isSyncing: isSyncing,
+                syncStageLabel: syncStageLabel,
+                syncProblemCode: syncProblem.map { String(describing: $0) },
+                syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
+                lastSync: s.lastSync,
+                syncLog: effectiveLog,
+                loggingIsOn: s.loggingIsOn,
+                clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
+                wakeMinute: s.wakeMinute,
+                openCards: s.openCards,
+                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:))
+            )
+        }
+    }
+
+    /// Synchronously reads Today data from the live WAL-enabled `AndroidRingStore` actor
+    /// (called off the Android main thread by `TodayPageBuilder`).
+    public func readTodayHistorySync(
+        requestedDay: RingDay?,
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?,
+        ownSleepNeed: Int?
+    ) throws -> TodayHistoryData {
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class ResultBox: @unchecked Sendable {
+            var result: Result<TodayHistoryData, Error>?
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try await store.readTodayData(
+                    requestedDay: requestedDay,
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
+                )
+                box.result = .success(data)
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let data): return data
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
+        }
+    }
+
     // MARK: - Internal sync lifecycle
 
     private struct SyncLaunchPlan {
@@ -735,6 +809,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         activeOpCancelled = false
         let gen = opGeneration
         isSyncing = true
+        activeSyncStartedAt = startedAt
+        inFlightStepsReadAt = nil
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -903,6 +979,11 @@ public final class AndroidSyncController: @unchecked Sendable {
                         if hasReadingsNow {
                             self.dbHasReadings = true
                         }
+                        // Publish the in-memory steps read time atomically with the early WAL snapshot
+                        // (mirrors RingSyncModel.swift:1088-1093); disk syncLog is written in finishSync.
+                        if let startedAt = self.activeSyncStartedAt {
+                            self.inFlightStepsReadAt = startedAt
+                        }
                         self.dataGeneration += 1
                         return self.buildSnapshotLocked()
                     }
@@ -934,6 +1015,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 activeOpCancelled = false
             }
             isSyncing = false
+            activeSyncStartedAt = nil
+            inFlightStepsReadAt = nil
             syncFraction = nil
             syncStageLabel = nil
             dbHasReadings = hasDataNow
@@ -1097,7 +1180,10 @@ public final class AndroidSyncController: @unchecked Sendable {
             let allowed = !realLink.bluetoothNotAllowed
             let on = realLink.bluetoothIsPoweredOn
             for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-                if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
+                if choiceMessage == AndroidWording.syncProblemText(for: problem)
+                    || choiceMessage == RingWording.text(for: problem) {
+                    choiceMessage = nil
+                }
                 if syncProblem == problem {
                     syncProblem = nil
                     customProblemText = nil
@@ -1155,7 +1241,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 return
             }
         }
-        choiceMessage = RingWording.text(for: bluetoothProblem) ?? RingWording.searchStopped
+        choiceMessage = AndroidWording.syncProblemText(for: bluetoothProblem) ?? RingWording.searchStopped
     }
 
     private func isChosenRingLocked(_ candidate: RingCandidate) -> Bool? {
@@ -1174,7 +1260,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let rows: [SyncCandidateSnapshot] = candidates.map { c in
             let chosen = currentPin.map { !RingPin.needsConfirmation(c, current: $0) }
             let needsConfirm = RingPin.needsConfirmation(c, current: currentPin)
-            let subtitle = RingWording.candidateNote(paired: c.pairedToThisPhone, chosen: chosen)
+            let subtitle = AndroidWording.candidateNote(paired: c.pairedToThisPhone, chosen: chosen)
             return SyncCandidateSnapshot(
                 peripheralID: c.peripheralID.uuidString,
                 displayName: RingWording.candidateName(c.name),
@@ -1186,7 +1272,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 mustBeAlone: mustBeAloneLocked(c)
             )
         }
-        let problemText = customProblemText ?? RingWording.text(for: syncProblem)
+        let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
         #if DEBUG
         let pretendOn = pretendRingEnabled
         #else
@@ -1207,7 +1293,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             syncProblemText: problemText,
             searched: searched,
             nothingFoundText: (searched && rows.isEmpty && choiceMessage == nil) ? RingWording.nothingFound : nil,
-            tapYourRingText: RingWording.tapYourRing(s.loggingPrefs),
+            tapYourRingText: AndroidWording.tapYourRing(s.loggingPrefs),
             candidates: rows,
             confirmingPeripheralID: confirming?.peripheralID.uuidString,
             confirmTitle: confirming != nil ? RingWording.confirmOtherRingTitle : nil,
@@ -1326,9 +1412,9 @@ public final class AndroidSyncController: @unchecked Sendable {
             if why.hasPrefix(AndroidRingLink.phoneIdentityUnavailablePrefix) {
                 return String(why.dropFirst(AndroidRingLink.phoneIdentityUnavailablePrefix.count))
             }
-            return RingWording.text(for: bluetooth) ?? notConnected
+            return AndroidWording.syncProblemText(for: bluetooth) ?? notConnected
         case .notReached(.bluetoothNotAllowed):
-            return RingWording.text(for: bluetooth) ?? notConnected
+            return AndroidWording.syncProblemText(for: bluetooth) ?? notConnected
         case .reached, .notReached, .cancelled:
             return notConnected
         }

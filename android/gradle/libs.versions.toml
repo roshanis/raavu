@@ -1,13 +1,15 @@
-# Pinned exact versions for the Android build and test-only dependencies.
-# Runtime app dependencies are intentionally empty in Part 1: the bare app uses only
-# the Android framework (minSdk 31) and the local Swift engine (android/engine).
+# Pinned exact versions for the Android build, Jetpack Compose UI (Part 3a), and test-only dependencies.
 # AGP 9.5.3 provides built-in Kotlin compilation (kotlin-gradle-plugin 2.2.10) on Gradle 9.9.4
 # (which embeds Kotlin 2.4.21 for evaluating .gradle.kts scripts) and Android Studio's JBR (Java 25).
+# No chart library, no icon-pack bloat (material-icons-extended), and no networking or analytics libraries.
 
 [versions]
 agp = "9.5.3"
+kotlinCompose = "2.2.10"
 buildTools = "36.0.0"
 ndk = "30.0.16248370"
+composeBom = "2026.03.01"
+androidxActivityCompose = "1.12.4"
 junit = "4.13.2"
 orgJson = "20240303"
 androidxTestRunner = "1.6.2"
@@ -15,6 +17,13 @@ androidxTestExtJunit = "1.2.1"
 androidxTestCore = "1.6.1"
 
 [libraries]
+# Jetpack Compose runtime UI (Part 3a): minimal set for screens, custom Canvas charts, tabs, sheets, and accessibility.
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidxActivityCompose" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+
 # JVM unit tests only (never packaged into the app)
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
@@ -23,6 +32,9 @@ org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlinCompose" }

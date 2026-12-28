@@ -195,7 +195,8 @@ public enum SampleDatabase {
                     }
                     let calRows: [SeriesPoint] = (7..<22).compactMap { hour in
                         guard let ts = midnight.adding(minutes: hour * 60) else { return nil }
-                        return SeriesPoint(ts: ts, value: Double(14 + ((offset + hour * 3) % 22)))
+                        // Ring stores small calories (1 kcal = 1,000 cal), matching RingScores.Scores.kcal(smallCalories:).
+                        return SeriesPoint(ts: ts, value: Double((14 + ((offset + hour * 3) % 22)) * 1_000))
                     }
                     let distRows: [SeriesPoint] = (7..<22).compactMap { hour in
                         guard let ts = midnight.adding(minutes: hour * 60) else { return nil }

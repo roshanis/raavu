@@ -19,8 +19,8 @@ import RingTime
 /// - Deriving local wall-clock "today" from `Date` + `TimeZone.current`:
 ///   mirrors `PhoneRingStore.phoneNow()` in `ios/RingDiary/RingDiary/PhoneRingStore.swift`.
 public enum EngineBridge {
-    /// Engine bridge version string for Part 2 (Release 0.7.5).
-    public static let engineVersion = "0.7.5-part2"
+    /// Engine bridge version string for Part 3a (Release 0.7.5).
+    public static let engineVersion = "0.7.5-part3a"
 
     /// Serializes SQLite access across calls (`SQLiteConnection` must be used from one thread at a time).
     /// Shared with `SampleDatabase.seed` in debug builds so seeding and reading cannot race on the same file.
@@ -159,7 +159,8 @@ public enum EngineBridge {
 
         do {
             let history = try RingHistory(path: trimmedPath)
-            // Mirror PhoneRingStore.open(): try enabling WAL, fall back cleanly if unsupported.
+            // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
+            history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: trimmedPath)
             _ = try? history.database.enableWAL()
             let entry = try history.dashboardDay(for: targetDay)
             let scores = entry.scores

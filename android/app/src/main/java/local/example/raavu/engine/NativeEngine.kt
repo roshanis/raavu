@@ -66,9 +66,25 @@ object NativeEngine {
         }
     }
 
-    // Exact 12 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    const val HELD_NEED_UNHELD = -1
+    const val HELD_NEED_NONE = -2
+
+    // Exact 14 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
+    external fun nativeTodayPage(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        timeZoneId: String,
+        nowUnixSeconds: Long,
+        momentNowUnixSeconds: Long,
+        heldNeedMinutes: Int,
+        use24HourClock: Boolean,
+        useImperialUnits: Boolean,
+        alwaysOpen: Boolean
+    ): String?
+    external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
     external fun nativeConfigureSync(
         storageDir: String,
         dbPath: String,
@@ -103,6 +119,46 @@ class NativeEngineClient {
     ): EngineResult<DayScores> = callNative(
         invoke = { NativeEngine.nativeDayScores(dbPath, dayIso, timeZoneId) },
         parse = EngineJsonParser::parseDayScores
+    )
+
+    fun todayPage(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        timeZoneId: String = TimeZone.getDefault().id,
+        nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
+        momentNowUnixSeconds: Long = nowUnixSeconds,
+        heldNeedMinutes: Int? = null,
+        holdEmptyNeed: Boolean = false,
+        use24HourClock: Boolean = true,
+        useImperialUnits: Boolean = false,
+        alwaysOpen: Boolean = false
+    ): EngineResult<TodayPageSnapshot> = callNative(
+        invoke = {
+            val encodedNeed = heldNeedMinutes
+                ?: if (holdEmptyNeed) NativeEngine.HELD_NEED_NONE else NativeEngine.HELD_NEED_UNHELD
+            NativeEngine.nativeTodayPage(
+                storageDir,
+                dbPath,
+                dayIso,
+                timeZoneId,
+                nowUnixSeconds,
+                momentNowUnixSeconds,
+                encodedNeed,
+                use24HourClock,
+                useImperialUnits,
+                alwaysOpen
+            )
+        },
+        parse = TodayJsonParser::parseTodayPage
+    )
+
+    fun toggleCardFold(
+        storageDir: String,
+        cardKey: String
+    ): EngineResult<CardFoldResult> = callNative(
+        invoke = { NativeEngine.nativeToggleCardFold(storageDir, cardKey) },
+        parse = TodayJsonParser::parseCardFold
     )
 
     fun configureSync(

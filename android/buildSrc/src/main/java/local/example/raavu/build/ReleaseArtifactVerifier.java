@@ -51,6 +51,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  */
 public final class ReleaseArtifactVerifier {
     public static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+    public static final String TOOLS_NS = "http://schemas.android.com/tools";
+    public static final String REMOVED_ANDROIDX_RECEIVER_PERMISSION =
+        "${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
 
     // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
     public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
@@ -71,10 +74,12 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact 12 JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 14 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
         "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
+        "Java_local_example_raavu_engine_NativeEngine_nativeTodayPage",
+        "Java_local_example_raavu_engine_NativeEngine_nativeToggleCardFold",
         "Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync",
         "Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus",
         "Java_local_example_raavu_engine_NativeEngine_nativeStartSearch",
@@ -150,6 +155,16 @@ public final class ReleaseArtifactVerifier {
                     ? item.getAttributes().getNamedItemNS(ANDROID_NS, "name")
                     : null;
                 String perm = attr != null ? attr.getNodeValue() : "<unnamed>";
+                Node toolsNodeAttr = item.getAttributes() != null
+                    ? item.getAttributes().getNamedItemNS(TOOLS_NS, "node")
+                    : null;
+                if (REMOVED_ANDROIDX_RECEIVER_PERMISSION.equals(perm)
+                    && toolsNodeAttr != null
+                    && "remove".equals(toolsNodeAttr.getNodeValue())) {
+                    // Explicit source-manifest removal directive for AndroidX Core's synthetic
+                    // API < 33 broadcast permission; absent in the merged Release manifest.
+                    continue;
+                }
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
                 } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {
@@ -729,9 +744,15 @@ public final class ReleaseArtifactVerifier {
             throw new IllegalStateException("Release archive not found at " + archiveFile);
         }
         String expectedSoEntry = libDirPrefix + "arm64-v8a/libRaavuEngineJNI.so";
-        Set<String> allowedSoEntries = Set.of(
+        Set<String> requiredSoEntries = Set.of(
             expectedSoEntry,
             libDirPrefix + "arm64-v8a/libc++_shared.so"
+        );
+        Set<String> allowedSoEntries = Set.of(
+            expectedSoEntry,
+            libDirPrefix + "arm64-v8a/libc++_shared.so",
+            // Bundled by Jetpack Compose (`androidx.graphics:graphics-path`, 16 KB aligned, ~10 KB).
+            libDirPrefix + "arm64-v8a/libandroidx.graphics.path.so"
         );
 
         File tempSo = null;
@@ -756,9 +777,10 @@ public final class ReleaseArtifactVerifier {
                 }
             }
 
-            if (!foundSoEntries.equals(allowedSoEntries)) {
+            if (!foundSoEntries.containsAll(requiredSoEntries) || !allowedSoEntries.containsAll(foundSoEntries)) {
                 throw new IllegalStateException(
-                    "Release archive " + archiveFile.getName() + " native libraries mismatch. Expected "
+                    "Release archive " + archiveFile.getName() + " native libraries mismatch. Required "
+                        + new TreeSet<>(requiredSoEntries) + ", allowed "
                         + new TreeSet<>(allowedSoEntries) + ", found " + foundSoEntries
                 );
             }
@@ -781,6 +803,14 @@ public final class ReleaseArtifactVerifier {
                 in.transferTo(out);
             }
             verifyNativeLibrary(tempSo, llvmNmExe);
+
+            // Verify 16 KB ELF64 PT_LOAD alignment for any third-party allowlisted native library
+            // (such as Compose's libandroidx.graphics.path.so) so allowlisting never hides a 4 KB .so.
+            String composePathEntry = libDirPrefix + "arm64-v8a/libandroidx.graphics.path.so";
+            if (foundSoEntries.contains(composePathEntry)) {
+                byte[] composeBytes = readAllBytes(zip.getInputStream(zip.getEntry(composePathEntry)));
+                verifyElf64PageAlignment(composePathEntry, composeBytes);
+            }
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
@@ -793,6 +823,71 @@ public final class ReleaseArtifactVerifier {
                 tempSo.delete();
             }
         }
+    }
+
+    /**
+     * Parses an ELF64 little-endian binary header and verifies every PT_LOAD segment has
+     * p_align >= 0x4000 (16 KB) and a power-of-two alignment.
+     */
+    public static void verifyElf64PageAlignment(String entryName, byte[] elf) {
+        if (elf == null || elf.length < 64
+            || elf[0] != 0x7F || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F') {
+            throw new IllegalStateException(
+                "Release native library " + entryName + " is not a valid ELF64 binary."
+            );
+        }
+        int elfClass = elf[4] & 0xFF;
+        int elfData = elf[5] & 0xFF;
+        if (elfClass != 2 || elfData != 1) {
+            throw new IllegalStateException(
+                "Release native library " + entryName + " must be 64-bit little-endian ELF."
+            );
+        }
+        long ePhoff = readU64LE(elf, 32);
+        int ePhentsize = readU16LE(elf, 54);
+        int ePhnum = readU16LE(elf, 56);
+        if (ePhentsize < 56 || ePhnum <= 0 || ePhoff < 0 || ePhoff + (long) ePhentsize * ePhnum > elf.length) {
+            throw new IllegalStateException(
+                "Release native library " + entryName + " has invalid ELF64 program headers."
+            );
+        }
+        int loadSegments = 0;
+        for (int i = 0; i < ePhnum; i++) {
+            int off = (int) (ePhoff + (long) i * ePhentsize);
+            int pType = readU32LE(elf, off);
+            if (pType == 1) { // PT_LOAD
+                loadSegments++;
+                long pAlign = readU64LE(elf, off + 48);
+                if (pAlign < 0x4000L || (pAlign & (pAlign - 1L)) != 0L) {
+                    throw new IllegalStateException(
+                        "Release native library " + entryName + " PT_LOAD segment " + i
+                            + " is not 16 KB aligned (p_align=0x" + Long.toHexString(pAlign) + ")."
+                    );
+                }
+            }
+        }
+        if (loadSegments == 0) {
+            throw new IllegalStateException(
+                "Release native library " + entryName + " has no PT_LOAD segments."
+            );
+        }
+    }
+
+    private static int readU16LE(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static int readU32LE(byte[] b, int off) {
+        return (b[off] & 0xFF)
+            | ((b[off + 1] & 0xFF) << 8)
+            | ((b[off + 2] & 0xFF) << 16)
+            | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private static long readU64LE(byte[] b, int off) {
+        long lo = readU32LE(b, off) & 0xFFFFFFFFL;
+        long hi = readU32LE(b, off + 4) & 0xFFFFFFFFL;
+        return lo | (hi << 32);
     }
 
     private static boolean isExplicitFalse(String value) {

@@ -860,7 +860,9 @@ final class AndroidSyncTests: XCTestCase {
         _ = controller.startSync(timeZone: zone)
         await controller.waitForIdle()
         XCTAssertEqual(controller.statusSnapshot().syncProblemCode, "bluetoothOff")
-        XCTAssertEqual(controller.statusSnapshot().syncProblemText, RingWording.bluetoothOff)
+        XCTAssertEqual(controller.statusSnapshot().syncProblemText, AndroidWording.bluetoothOff)
+        XCTAssertFalse(AndroidWording.bluetoothOff.contains("iPhone"))
+        XCTAssertFalse(AndroidWording.bluetoothOff.contains("Control Center"))
 
         // 5. Permission revoked mid-sync ends immediately with .bluetoothNotAllowed.
         radio.updateState {
@@ -886,7 +888,8 @@ final class AndroidSyncTests: XCTestCase {
         _ = controller.startSync(timeZone: zone)
         await controller.waitForIdle()
         XCTAssertEqual(controller.statusSnapshot().syncProblemCode, "bluetoothNotAllowed")
-        XCTAssertEqual(controller.statusSnapshot().syncProblemText, RingWording.bluetoothNotAllowed)
+        XCTAssertEqual(controller.statusSnapshot().syncProblemText, AndroidWording.bluetoothNotAllowed)
+        XCTAssertFalse(AndroidWording.bluetoothNotAllowed.contains("iPhone"))
     }
 
     // MARK: - 5. Pretend ring full workflow, double-tap guard, cancel, stopsOnce recovery, persistence, privacy

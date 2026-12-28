@@ -2,11 +2,14 @@ package local.example.raavu.engine
 
 import android.content.Context
 import java.io.File
+import java.util.Calendar
+import java.util.TimeZone
 
 data class LaunchDatabase(
     val path: String,
     val dayIso: String,
-    val isSample: Boolean
+    val isSample: Boolean,
+    val sampleClockUnixSeconds: Long? = null
 )
 
 /**
@@ -75,13 +78,20 @@ object SampleDataSupport {
     ): EngineResult<LaunchDatabase> {
         val dbFile = File(context.filesDir, SAMPLE_DB_NAME)
         return when (val seeded = client.seedSampleDatabase(dbFile.absolutePath, DEFAULT_SAMPLE_DAY)) {
-            is EngineResult.Success -> EngineResult.Success(
-                LaunchDatabase(
-                    path = dbFile.absolutePath,
-                    dayIso = seeded.data.day,
-                    isSample = true
+            is EngineResult.Success -> {
+                val cal = Calendar.getInstance(TimeZone.getDefault()).apply {
+                    set(2026, Calendar.NOVEMBER, 16, 8, 30, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                EngineResult.Success(
+                    LaunchDatabase(
+                        path = dbFile.absolutePath,
+                        dayIso = seeded.data.day,
+                        isSample = true,
+                        sampleClockUnixSeconds = cal.timeInMillis / 1000L
+                    )
                 )
-            )
+            }
             is EngineResult.Failure -> seeded
         }
     }
