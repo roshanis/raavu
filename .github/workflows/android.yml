@@ -109,7 +109,10 @@ jobs:
             tail -50 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi
+          # Gradle's log doesn't say which test failed. The step still fails with Gradle's own code.
+          trap 'python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected' ERR
           ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          trap - ERR
           "$adb" emu kill
           # Gradle calls a run a success when every test was skipped, or when there was none.
           python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected

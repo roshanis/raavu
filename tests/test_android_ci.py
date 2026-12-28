@@ -110,6 +110,26 @@ def test_the_counter_accepts_only_a_run_in_which_every_test_passed(tmp_path, cas
     assert count_android_tests.main(tmp_path) == code
 
 
+def test_the_counter_names_the_failed_tests_and_why(tmp_path, capsys):
+    (tmp_path / "TEST-ci.xml").write_text(f"<testsuite>{PASS}{FAIL}{ERROR}</testsuite>", encoding="utf-8")
+    assert count_android_tests.main(tmp_path) == 1
+    printed = capsys.readouterr().out
+    assert "FAILED T.c\n    no\n" in printed and "FAILED T.d\n    no\n" in printed
+    assert "T.a" not in printed
+
+
+def test_a_failed_emulator_run_names_its_tests_and_still_fails():
+    commands = _commands()
+    run = commands.index("./gradlew --no-daemon :app:connectedDebugAndroidTest")
+    counter = "python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected"
+    assert commands[run - 1] == f"trap '{counter}' ERR"
+    assert commands[run + 1] == "trap - ERR"
+    # As GitHub runs a step: the trap prints, and the failed command's own code stays.
+    done = subprocess.run(["bash", "-e", "-c", "trap 'echo named; true' ERR\nsh -c 'exit 7'\necho after"],
+                          capture_output=True, text=True)
+    assert (done.returncode, done.stdout) == (7, "named\n")
+
+
 def test_the_counter_refuses_a_run_without_result_files(tmp_path):
     assert count_android_tests.main(tmp_path) == 1
     assert count_android_tests.main(tmp_path / "missing") == 1
