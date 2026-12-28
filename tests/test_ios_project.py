@@ -1631,7 +1631,7 @@ def test_the_guides_name_what_leaves_or_stays():
     assert "the file with all your days" in read("docs/BUILD-FAQ.md")
     assert "The copies Your backups makes include the tags, check-ins and experiments" in read("docs/BUILD-FAQ.md")
     assert "heart rate interval, SpO2 and daytime stress" in read("docs/PRIVACY.md")
-    assert "except one date" in read("README.md") and "gone except one" in read("docs/PROMISES.md")
+    assert "In the app only one date stays" in read("README.md") and "Only one date without readings stays" in read("docs/PROMISES.md")
     for doc in ("docs/PRIVACY.md", "docs/PROMISES.md"):
         assert "the widget may still show" in read(doc), doc
 
@@ -1763,7 +1763,7 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
     assert "attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]" in folder
     made = folder[folder.index("static func url() throws"):]
     assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
-    users = {"HealthExportRunner.swift", "SummaryModel.swift", "PhoneRingStore.swift",
+    users = {"HealthExportRunner.swift", "PhoneRingStore.swift",
              "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "ExperimentsCard.swift"}
     for path in APP.rglob("*.swift"):
         code = _code(path)

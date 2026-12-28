@@ -938,7 +938,7 @@ def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out()
     start = code_only((app / "RingDiaryApp.swift").read_text(encoding="utf-8"))
     start = start[start.index("init() {"):]
     check(start.index("RingSyncModel.requireOwnBundleID()") < start.index("DeleteAllRun.shared"), "the id is checked after something opened")
-    for opener, work in (("func importFromMac()", "store.importBackup("), ("func restorePhoneBackup(", "store.importPhoneBackup("),
+    for opener, work in (("func importFromMac(", "store.importBackup("), ("func restorePhoneBackup(", "store.importPhoneBackup("),
                          ("func chooseBackupFolder(", "backups.chooseFolder("), ("func backUpNow()", "backups.backUpNow(")):
         body = model[model.index(opener):]
         check(body.index("guard !Self.pretendsRings else {") < body.index("start()") < body.index(work), opener)

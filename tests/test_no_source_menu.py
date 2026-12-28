@@ -1,5 +1,5 @@
 """The owner asked to remove the "This phone / Your Mac" menu at the top left of Today (after 0.5.0).
-Since 0.8.2 there is no second source either: Today shows this phone's own data, never the Mac's old summary."""
+Since 0.7.3 there is no second source either: Today shows this phone's own data, never the Mac's old summary."""
 from test_folded_cards import APP, HERE, _code
 
 TODAY = _code(APP / "TodayView.swift")
@@ -32,16 +32,23 @@ def test_the_kept_copy_of_the_macs_summary_goes_and_the_folder_stays():
     summary = _code(APP / "SummaryModel.swift")
     removed = summary[summary.index("private func removeOldSummary()"):summary.index("func usePickedFolder(")]
     assert 'defaults.removeObject(forKey: "lastSummary")' in removed
-    assert "RingFolder.file(TodaySummary.fileName)" in removed
-    assert summary.count("removeItem(") == 1 and summary.count("removeObject(") == 1
+    # MacFolderTests checks on real files what this removes and what it leaves.
+    assert "OldSummaryCopy.remove(from: RingFolder.path)" in removed
+    assert summary.count("OldSummaryCopy.") == 1 and "removeItem(" not in summary and summary.count("removeObject(") == 1
     # Never in an app with pretend rings, which reads and keeps nothing.
     made = summary[summary.index("init() {"):]
     assert made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("removeOldSummary()")
     assert "defaults.data(forKey: SummaryModel.folderBookmarkKey)" in MODEL
     # Reading the Mac's summary used to renew an old bookmark. The import does it now, and only for the folder it read.
+    # The bookmark and the shown name change together, on the main actor (`MacFolderFound.keep`, MacFolderTests).
     copy = _code(APP / "MacBackupCopy.swift")
-    assert "if stale, defaults.data(forKey: key) == bookmark," in copy
-    assert "defaults.set(fresh, forKey: key)" in copy
+    assert "UserDefaults" not in copy
+    assert "MacFolderFound(used: bookmark, fresh: fresh, name: folder.lastPathComponent)" in copy
+    found = summary[summary.index("func folderWasFound("):summary.index("nonisolated static let lostAccess")]
+    assert "found.keep(saved: defaults.data(forKey: bookmarkKey))" in found
+    for line in ("defaults.set(keep.bookmark, forKey: bookmarkKey)", "defaults.set(keep.name, forKey: folderNameKey)", "folderName = keep.name"):
+        assert line in found, line
+    assert "ring.importFromMac { model.folderWasFound($0) }" in _code(APP / "RingSettingsSection.swift")
 
 
 def test_the_changelog_says_the_menu_was_removed():

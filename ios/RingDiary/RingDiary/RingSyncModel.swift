@@ -1738,7 +1738,7 @@ final class RingSyncModel: ObservableObject {
     // MARK: history from the Mac
 
     /// Imports the newest backup from the picked backups folder and shows what it added.
-    func importFromMac() {
+    func importFromMac(found: @escaping @MainActor (MacFolderFound) -> Void) {
         guard !isDemo, !isImporting, syncTask == nil, !DeleteAllRun.shared.blocksWork else { return }
         guard !Self.pretendsRings else {
             importSummary = ImportSummary(title: Self.pretendNote, lines: [])
@@ -1764,10 +1764,11 @@ final class RingSyncModel: ObservableObject {
                 return
             }
             var imported = false
-            let copied = await SummaryModel.runBlockingIO {
+            let answer = await SummaryModel.runBlockingIO {
                 MacBackupCopy.newest(bookmark: bookmark)
             }
-            switch copied {
+            if let folder = answer.found { found(folder) }
+            switch answer.copied {
             case .failure(let problem):
                 importSummary = ImportSummary(title: problem.text, lines: [])
             case .success(let copy):

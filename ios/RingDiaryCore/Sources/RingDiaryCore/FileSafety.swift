@@ -60,7 +60,7 @@ public enum CappedRead {
     }
 }
 
-/// Moving a copy kept in the app's settings into a file, once. It moved the Mac's last summary until 0.8.2; nothing
+/// Moving a copy kept in the app's settings into a file, once. It moved the Mac's last summary until 0.7.3; nothing
 /// in the app is moved this way now, and it stays as promise D4's rule for the next such move. The old
 /// copy goes only when a good copy is safely in the file: a file that is there but empty or unreadable never
 /// counts, so the last good summary is not lost (Codex review of PR 61).

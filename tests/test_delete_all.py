@@ -92,7 +92,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     ring = _code(APP / "RingSyncModel.swift")
     for opener in ("func start()", "private func openStoreIfNeeded()", "func appBecameActive()",
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
-                   "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac()",
+                   "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac(",
                    "func chooseBackupFolder(", "func backUpNow()", "func weekSettled(", "func markWeekSeen(",
                    "func restorePhoneBackup(", "func startNearby() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
