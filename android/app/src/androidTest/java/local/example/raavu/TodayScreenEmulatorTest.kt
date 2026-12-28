@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
@@ -34,6 +35,7 @@ import local.example.raavu.ble.PhoneIdentityStatus
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.engine.resetPretendRing
 import local.example.raavu.engine.seedSampleDatabase
@@ -1606,37 +1608,68 @@ class TodayScreenEmulatorTest {
 
             // Prove Search, Choose + Confirm transfer, and a follow-up Sync button transfer all
             // actually complete against the pretend ring (strictly newer lastSync & generation).
+            fun isNodeEnabled(tag: String): Boolean {
+                val nodes = composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes()
+                return nodes.isNotEmpty() && SemanticsProperties.Disabled !in nodes.first().config
+            }
+
             val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
             assertTrue("Expected pretend mode enabled after recovery: $pretendOn", pretendOn is EngineResult.Success)
-            composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                var readyForSearch = false
+                scenario.onActivity {
+                    val st = it.lastSyncStatus
+                    readyForSearch = st != null && st.pretendRingEnabled && !st.isFinding && !st.isSyncing
+                }
+                readyForSearch && isNodeEnabled("btn_search")
+            }
+            composeRule.onNodeWithTag("btn_search").performScrollTo().assertIsEnabled().performClick()
             composeRule.waitUntil(15_000L) {
-                (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) == 3 &&
-                    RaavuSyncHost.latestStatus?.isFinding == false
+                var searchDone = false
+                scenario.onActivity {
+                    val st = it.lastSyncStatus
+                    searchDone = st != null && st.candidates.size == 3 && !st.isFinding && !st.isSyncing
+                }
+                searchDone
             }
             val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
             composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("ring_candidate_$worksId").fetchSemanticsNodes().isNotEmpty()
+                isNodeEnabled("ring_candidate_$worksId")
             }
-            composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().performClick()
+            composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().assertIsEnabled().performClick()
             composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("ring_confirm_positive").fetchSemanticsNodes().isNotEmpty() &&
-                    RaavuSyncHost.latestStatus?.confirmingPeripheralId == worksId
+                var confirmingOnActivity = false
+                scenario.onActivity { confirmingOnActivity = it.lastSyncStatus?.confirmingPeripheralId == worksId }
+                confirmingOnActivity && isNodeEnabled("ring_confirm_positive")
             }
-            composeRule.onNodeWithTag("ring_confirm_positive").performClick()
+            composeRule.onNodeWithTag("ring_confirm_positive").assertIsEnabled().performClick()
+            // Wait until the confirm sync has completed AND MainActivity + Compose UI have received
+            // the idle state (confirm dialog gone and btn_sync re-enabled before tapping Sync).
             composeRule.waitUntil(25_000L) {
-                val st = RaavuSyncHost.latestStatus
-                val ls = st?.lastSync
-                st != null &&
-                    !st.isFinding &&
-                    !st.isSyncing &&
-                    st.confirmingPeripheralId == null &&
-                    st.hasRing &&
-                    st.syncProblemCode == null &&
-                    st.dataGeneration > preSyncGeneration &&
-                    ls != null &&
-                    ls.atUnixSeconds > seededSyncUnix.toDouble()
+                var uiDone = false
+                scenario.onActivity {
+                    val st = it.lastSyncStatus
+                    val ls = st?.lastSync
+                    uiDone = st != null &&
+                        !st.isFinding &&
+                        !st.isSyncing &&
+                        st.confirmingPeripheralId == null &&
+                        st.hasRing &&
+                        st.pretendRingEnabled &&
+                        st.syncProblemCode == null &&
+                        st.dataGeneration > preSyncGeneration &&
+                        ls != null &&
+                        ls.atUnixSeconds > seededSyncUnix.toDouble()
+                }
+                uiDone &&
+                    composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().isEmpty() &&
+                    isNodeEnabled("btn_sync")
             }
-            val afterConfirm = RaavuSyncHost.latestStatus!!
+            val afterConfirm = run {
+                var st: SyncStatus? = null
+                scenario.onActivity { st = it.lastSyncStatus }
+                st!!
+            }
             assertTrue(
                 "Confirm sync must record a newer lastSync time than seeded $seededSyncUnix",
                 (afterConfirm.lastSync?.atUnixSeconds ?: 0.0) > seededSyncUnix.toDouble()
@@ -1650,20 +1683,38 @@ class TodayScreenEmulatorTest {
                 (afterConfirm.lastSync?.rows ?: 0) > 120
             )
 
-            // Also tap Sync directly and confirm a second fresh sync completes.
+            // Also tap Sync directly (once btn_sync itself is enabled), verify a brand-new sync
+            // actually starts after the tap, and wait for it to finish with a newer lastSync time.
             val afterConfirmAt = afterConfirm.lastSync!!.atUnixSeconds
-            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
-            composeRule.waitUntil(25_000L) {
-                val st = RaavuSyncHost.latestStatus
-                val ls = st?.lastSync
-                st != null &&
-                    !st.isFinding &&
-                    !st.isSyncing &&
-                    st.hasRing &&
-                    st.syncProblemCode == null &&
-                    ls != null &&
-                    ls.atUnixSeconds > afterConfirmAt
+            val revBeforeSecondSync = afterConfirm.revision
+            val sawSecondSyncStart = AtomicBoolean(false)
+            val secondSyncListener: (SyncStatus) -> Unit = { st ->
+                if (st.revision > revBeforeSecondSync && st.isSyncing) {
+                    sawSecondSyncStart.set(true)
+                }
             }
+            RaavuSyncHost.addListener(secondSyncListener)
+            try {
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().assertIsEnabled().performClick()
+                composeRule.waitUntil(10_000L) {
+                    sawSecondSyncStart.get()
+                }
+                composeRule.waitUntil(25_000L) {
+                    val st = RaavuSyncHost.latestStatus
+                    val ls = st?.lastSync
+                    st != null &&
+                        !st.isFinding &&
+                        !st.isSyncing &&
+                        st.hasRing &&
+                        st.syncProblemCode == null &&
+                        st.revision > revBeforeSecondSync &&
+                        ls != null &&
+                        ls.atUnixSeconds > afterConfirmAt
+                }
+            } finally {
+                RaavuSyncHost.removeListener(secondSyncListener)
+            }
+            assertTrue("Tapping Sync must start a new sync after recovery", sawSecondSyncStart.get())
         }
     }
 }
