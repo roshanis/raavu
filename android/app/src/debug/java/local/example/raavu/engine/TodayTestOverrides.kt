@@ -1,0 +1,70 @@
+package local.example.raavu.engine
+
+import java.util.TimeZone
+
+/**
+ * Debug-only controllable clock, timezone, and launch overrides for emulator tests and screenshot
+ * capture. Completely excluded from Release builds via `src/debug/` (Release uses a no-op stub).
+ */
+object TodayTestOverrides {
+    @Volatile
+    var autoSampleEnabled: Boolean = true
+
+    @Volatile
+    var clockUnixSecondsProvider: (() -> Long)? = null
+
+    @Volatile
+    var timeZoneIdOverride: String? = null
+
+    @Volatile
+    var use24HourClockOverride: Boolean? = null
+
+    @Volatile
+    var useImperialUnitsOverride: Boolean? = null
+
+    @Volatile
+    var alwaysOpenCards: Boolean = false
+
+    @Volatile
+    var forceDarkTheme: Boolean? = null
+
+    @Volatile
+    var dbPathOverride: String? = null
+
+    @Volatile
+    var initialDayOverride: String? = null
+
+    @Volatile
+    var loadDelayMs: Long = 0L
+
+    @Volatile
+    var failTempDirOnce: Boolean = false
+
+    fun consumeFailTempDirOnce(): Boolean {
+        if (!failTempDirOnce) return false
+        failTempDirOnce = false
+        return true
+    }
+
+    fun overrideUnixSecondsOrNull(): Long? = clockUnixSecondsProvider?.invoke()
+
+    fun currentUnixSeconds(): Long =
+        clockUnixSecondsProvider?.invoke() ?: (System.currentTimeMillis() / 1000L)
+
+    fun currentTimeZoneId(): String =
+        timeZoneIdOverride ?: TimeZone.getDefault().id
+
+    fun reset() {
+        autoSampleEnabled = true
+        clockUnixSecondsProvider = null
+        timeZoneIdOverride = null
+        use24HourClockOverride = null
+        useImperialUnitsOverride = null
+        alwaysOpenCards = false
+        forceDarkTheme = null
+        dbPathOverride = null
+        initialDayOverride = null
+        loadDelayMs = 0L
+        failTempDirOnce = false
+    }
+}

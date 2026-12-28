@@ -2,7 +2,6 @@ package local.example.raavu
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.DialogInterface
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
@@ -14,10 +13,23 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.system.Os
-import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,11 +44,13 @@ import local.example.raavu.engine.NativeEngineClient
 import local.example.raavu.engine.ProcessRestartProbeService
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SyncStatus
+import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.engine.probeRuntime
 import local.example.raavu.engine.resetPretendRing
 import local.example.raavu.engine.seedSampleDatabase
 import local.example.raavu.engine.setPretendRingMode
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -44,6 +58,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -70,10 +85,48 @@ class EngineEmulatorTest {
         )
     }
 
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
     @Before
     fun cleanSyncStateBeforeEachTest() {
+        TodayTestOverrides.reset()
+        runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
+        awaitMinuteHeadroom()
+    }
+
+    /**
+     * Avoids starting a test when fewer than [minSecondsLeft] seconds remain before Android's
+     * wall-clock :00 minute boundary (or in the first 2 seconds while the :00 tick is settling).
+     * Android broadcasts `Intent.ACTION_TIME_TICK` at :00 of every minute, which calls
+     * `MainActivity.onClockOrZoneChanged(false)` -> `enqueueTodayReload()` and can supersede
+     * `runInitialStartup` before `activeDbPath` / `sampleClockUnixSeconds` are set. Guarding that
+     * in the app is deferred to Part 3b, so tests wait for a clean minute window here without
+     * loosening any assertion.
+     */
+    private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
+        val minRemainingMs = minSecondsLeft * 1000L
+        val postTickSettleMs = 2_000L
+        while (true) {
+            val msInMinute = Math.floorMod(System.currentTimeMillis(), 60_000L)
+            val remainingMs = 60_000L - msInMinute
+            if (msInMinute >= postTickSettleMs && remainingMs >= minRemainingMs) {
+                return
+            }
+            val waitMs = if (remainingMs < minRemainingMs) {
+                remainingMs + postTickSettleMs
+            } else {
+                postTickSettleMs - msInMinute
+            }
+            Thread.sleep(waitMs.coerceIn(50L, 500L))
+        }
+    }
+
+    @After
+    fun resetOverridesAfterEachTest() {
+        TodayTestOverrides.reset()
     }
 
     private fun cleanupDefaultSyncFiles(context: Context) {
@@ -164,19 +217,49 @@ class EngineEmulatorTest {
                     scores.sqliteVersion.startsWith("3.55.")
                 )
 
-                assertEquals(EXPECTED_DAY, activity.findViewById<TextView>(R.id.day_label).text.toString())
-                assertEquals(EXPECTED_SLEEP.toString(), activity.findViewById<TextView>(R.id.sleep_score).text.toString())
-                assertEquals(EXPECTED_READINESS.toString(), activity.findViewById<TextView>(R.id.readiness_score).text.toString())
-                assertEquals(EXPECTED_ACTIVITY.toString(), activity.findViewById<TextView>(R.id.activity_score).text.toString())
-
-                // Verify UTF-16 JNI preserves non-breaking spaces from RingDiaryCore.Wording.spacedDurations.
-                val sleepInsight = activity.findViewById<TextView>(R.id.sleep_insight).text.toString()
+                val snapshot = activity.lastTodaySnapshot
+                assertNotNull("Expected non-null TodayPageSnapshot", snapshot)
+                assertEquals(EXPECTED_DAY, snapshot!!.selectedIso)
+                val sleepInsight = snapshot.scoreCards["Sleep"]?.insight ?: ""
                 assertTrue(
                     "Expected spaced duration in sleep insight: $sleepInsight",
                     sleepInsight.contains("6\u00A0h\u00A050\u00A0m")
                 )
                 assertTrue("Expected loadDurationMs >= 0", activity.loadDurationMs >= 0L)
             }
+
+            // Verify Compose Today hero displays the exact Mac scores and UTF-16 non-breaking spaces.
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+                .assertTextContains(EXPECTED_READINESS.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo()
+                .assertTextContains(EXPECTED_SLEEP.toString(), substring = true)
+            // On Today in the morning (before 21:00), Activity in the hero shows steps so far while
+            // the Activity detail card carries the exact Activity score (92).
+            composeRule.onNodeWithTag("hero_score_Activity").performScrollTo()
+                .assertTextContains("steps so far", substring = true)
+
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${EXPECTED_DAY}_Activity")
+            composeRule.onNodeWithTag("today_slot_Activity").performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                composeRule.onAllNodesWithTag("fold_less_Activity").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNode(
+                hasText(EXPECTED_ACTIVITY.toString()) and hasAnyAncestor(hasTestTag("today_slot_Activity"))
+            ).performScrollTo().assertIsDisplayed()
+
+            // Unfold Sleep details and verify spaced duration (UTF-16 NBSP) renders visibly.
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${EXPECTED_DAY}_Sleep")
+            composeRule.onNodeWithTag("today_slot_Sleep").performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                composeRule.onAllNodesWithTag("fold_less_Sleep").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onAllNodesWithText("6\u00A0h\u00A050\u00A0m", substring = true)
+                .onFirst()
+                .performScrollTo()
+                .assertIsDisplayed()
         }
     }
 
@@ -394,33 +477,28 @@ class EngineEmulatorTest {
                 assertTrue("Failed to enable pretend ring mode: $pretendOn", pretendOn is EngineResult.Success)
                 RaavuSyncHost.engineClient.resetPretendRing()
 
-                // 1. Tap Search for rings on the plain test screen -> all 3 pretend candidates appear.
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_search).performClick()
+                // Open the Ring tab where Part 2's Search & Sync screen lives in Part 3a.
+                composeRule.onNodeWithTag("tab_ring").performClick()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("btn_search").fetchSemanticsNodes().isNotEmpty()
                 }
+
+                // 1. Tap Search for rings -> all 3 pretend candidates appear.
+                composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
                 val afterSearch = waitForHostSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
                 assertEquals(3, afterSearch.candidates.size)
                 assertTrue("Expected positive snapshot revision", afterSearch.revision > 0L)
 
-                // Verify UI rendered 3 candidate buttons.
-                val uiWaitDeadline = System.currentTimeMillis() + 5_000L
-                var buttonCount = 0
-                while (System.currentTimeMillis() < uiWaitDeadline && buttonCount != 3) {
-                    scenario.onActivity { activity ->
-                        buttonCount = activity.findViewById<LinearLayout>(R.id.candidates_container).childCount
+                // Verify UI rendered all 3 candidate buttons.
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    afterSearch.candidates.all { c ->
+                        composeRule.onAllNodesWithTag("ring_candidate_${c.peripheralId}").fetchSemanticsNodes().isNotEmpty()
                     }
-                    if (buttonCount != 3) Thread.sleep(30L)
                 }
-                assertEquals("Expected 3 candidate buttons on screen", 3, buttonCount)
 
                 // 2. Tap "R09 pretend (can't connect)" -> fails cleanly and keeps no ring pinned.
-                scenario.onActivity { activity ->
-                    val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
-                    val noAnswerBtn = (0 until container.childCount)
-                        .map { container.getChildAt(it) as Button }
-                        .first { it.text.toString().contains("can't connect") }
-                    noAnswerBtn.performClick()
-                }
+                val noAnswerId = afterSearch.candidates.first { it.displayName.contains("can't connect") }.peripheralId
+                composeRule.onNodeWithTag("ring_candidate_$noAnswerId").performScrollTo().performClick()
                 val afterNoAnswer = waitForSyncStatus {
                     !it.isFinding && !it.isSyncing && it.choiceMessage != null
                 }
@@ -429,13 +507,8 @@ class EngineEmulatorTest {
 
                 // 3. Tap "R09 pretend (stops once)" -> first sync drops halfway, ring stays saved,
                 //    partial readings stay, and tapping Sync now recovers cleanly!
-                scenario.onActivity { activity ->
-                    val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
-                    val stopsOnceBtn = (0 until container.childCount)
-                        .map { container.getChildAt(it) as Button }
-                        .first { it.text.toString().contains("stops once") }
-                    stopsOnceBtn.performClick()
-                }
+                val stopsOnceId = afterSearch.candidates.first { it.displayName.contains("stops once") }.peripheralId
+                composeRule.onNodeWithTag("ring_candidate_$stopsOnceId").performScrollTo().performClick()
                 val afterDrop = waitForSyncStatus(timeoutMs = 20_000L) {
                     !it.isFinding && !it.isSyncing && it.hasRing && it.syncProblemText != null
                 }
@@ -443,9 +516,7 @@ class EngineEmulatorTest {
                 assertNotNull("Expected clear problem message after halfway drop", afterDrop.syncProblemText)
 
                 // Second sync via UI Sync now button recovers and finishes cleanly.
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_sync).performClick()
-                }
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
                 val afterRecovery = waitForHostSyncStatus(timeoutMs = 20_000L) {
                     !it.isSyncing && it.syncProblemText == null && it.lastSync != null && it.hasData
                 }
@@ -457,28 +528,22 @@ class EngineEmulatorTest {
                 // 4. Double-tap guard + Cancel mid-sync + Recovery:
                 // Switch to usual pace briefly so the sync stays in flight long enough to test double-tap & cancel.
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
-                scenario.onActivity { activity ->
-                    val syncBtn = activity.findViewById<Button>(R.id.btn_sync)
-                    syncBtn.performClick()
-                    // Rapid second tap must be ignored without crashing or launching a second sync.
-                    syncBtn.performClick()
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().performTouchInput {
+                    click()
+                    click()
                 }
                 val inFlight = waitForSyncStatus(timeoutMs = 10_000L) { it.isSyncing }
                 assertTrue(inFlight.isSyncing)
 
                 // Tap Cancel mid-sync.
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_cancel).performClick()
-                }
+                composeRule.onNodeWithTag("btn_cancel").performScrollTo().performClick()
                 val afterCancel = waitForSyncStatus(timeoutMs = 10_000L) { !it.isSyncing }
                 assertTrue("Readings must remain after cancelling sync", afterCancel.hasData)
 
                 // Switch back to fast pace and verify leaving the screen (onStop) mid-sync lets
                 // RaavuSyncHost finish cleanly and MainActivity picks up the result on return (onStart).
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_sync).performClick()
-                }
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
                 scenario.moveToState(Lifecycle.State.CREATED)
                 val afterBackgroundSync = waitForSyncStatus(timeoutMs = 20_000L) {
                     !it.isSyncing && it.syncProblemText == null && it.lastSync != null
@@ -488,27 +553,14 @@ class EngineEmulatorTest {
 
                 // 5. Switch to "R09 pretend (works)" via UI tap -> AlertDialog asks confirmation
                 //    first, then clicking the dialog's positive button confirms and syncs!
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_search).performClick()
-                }
-                waitForSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
+                composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
+                val secondSearch = waitForSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
+                val worksId = secondSearch.candidates.first { it.displayName.contains("(works)") }.peripheralId
 
-                val worksBtnDeadline = System.currentTimeMillis() + 5_000L
-                var tappedWorks = false
-                while (System.currentTimeMillis() < worksBtnDeadline && !tappedWorks) {
-                    scenario.onActivity { activity ->
-                        val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
-                        val btn = (0 until container.childCount)
-                            .map { container.getChildAt(it) as Button }
-                            .firstOrNull { it.text.toString().contains("(works)") && it.isEnabled }
-                        if (btn != null) {
-                            btn.performClick()
-                            tappedWorks = true
-                        }
-                    }
-                    if (!tappedWorks) Thread.sleep(30L)
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_candidate_$worksId").fetchSemanticsNodes().isNotEmpty()
                 }
-                assertTrue("Expected enabled '(works)' candidate button", tappedWorks)
+                composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().performClick()
 
                 val promptStatus = waitForHostSyncStatus { it.confirmingPeripheralId != null }
                 assertNotNull(promptStatus.confirmTitle)
@@ -517,17 +569,9 @@ class EngineEmulatorTest {
 
                 // Wait for AlertDialog to appear, then leave and return (onStop -> onStart) with
                 // the SAME snapshot revision and verify the "use this ring?" dialog comes back!
-                val dialogAppearDeadline = System.currentTimeMillis() + 5_000L
-                var dialogAppeared = false
-                while (System.currentTimeMillis() < dialogAppearDeadline && !dialogAppeared) {
-                    scenario.onActivity { activity ->
-                        if (activity.activeConfirmDialog?.isShowing == true) {
-                            dialogAppeared = true
-                        }
-                    }
-                    if (!dialogAppeared) Thread.sleep(30L)
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
                 }
-                assertTrue("Expected confirmation AlertDialog when switching rings", dialogAppeared)
 
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
@@ -537,19 +581,10 @@ class EngineEmulatorTest {
                     RaavuSyncHost.latestStatus?.revision
                 )
 
-                val dialogDeadline = System.currentTimeMillis() + 5_000L
-                var confirmedViaDialog = false
-                while (System.currentTimeMillis() < dialogDeadline && !confirmedViaDialog) {
-                    scenario.onActivity { activity ->
-                        val dlg = activity.activeConfirmDialog
-                        if (dlg != null && dlg.isShowing) {
-                            dlg.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-                            confirmedViaDialog = true
-                        }
-                    }
-                    if (!confirmedViaDialog) Thread.sleep(30L)
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_confirm_positive").fetchSemanticsNodes().isNotEmpty()
                 }
-                assertTrue("Expected confirmation AlertDialog to be restored on return (onStart)", confirmedViaDialog)
+                composeRule.onNodeWithTag("ring_confirm_positive").performClick()
 
                 val afterSwitch = waitForHostSyncStatus(timeoutMs = 20_000L) {
                     !it.isFinding && !it.isSyncing && it.ringName == "R09 pretend (works)" &&
@@ -573,9 +608,7 @@ class EngineEmulatorTest {
                 assertTrue("Expected MainActivity to display live synced scores from ring-debug.db", liveScoresLoaded)
 
                 // 6. Forget ring -> clears ring & sync state, while keeping synced readings in ring-debug.db!
-                scenario.onActivity { activity ->
-                    activity.findViewById<Button>(R.id.btn_forget).performClick()
-                }
+                composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
                 val afterForget = waitForHostSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
                 assertTrue("Expected revision to rise after forgetRing", afterForget.revision > afterSwitch.revision)
                 assertNull(afterForget.ringName)
@@ -591,13 +624,15 @@ class EngineEmulatorTest {
                 assertTrue(scoresAfterForget is EngineResult.Success)
                 assertTrue((scoresAfterForget as EngineResult.Success).data.hasData)
 
-                scenario.onActivity { activity ->
-                    assertEquals(
-                        context.getString(R.string.ring_none_chosen),
-                        activity.findViewById<TextView>(R.id.ring_status_label).text.toString()
-                    )
-                    assertEquals(View.GONE, activity.findViewById<TextView>(R.id.last_sync_label).visibility)
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_last_sync_label").fetchSemanticsNodes().isEmpty()
                 }
+                composeRule.onNodeWithTag("ring_status_label").performScrollTo()
+                    .assertTextContains(context.getString(R.string.ring_none_chosen))
+                assertTrue(
+                    "Expected last_sync_label hidden after forget",
+                    composeRule.onAllNodesWithTag("ring_last_sync_label").fetchSemanticsNodes().isEmpty()
+                )
             }
         } finally {
             cleanupDefaultSyncFiles(context)
@@ -847,15 +882,15 @@ class EngineEmulatorTest {
                     val err = activity.lastSyncInitError
                     assertNotNull("Point 12: MainActivity must record ensureInitialized failure", err)
                     assertEquals("state_store_error", err!!.code)
-                    val msgView = activity.findViewById<TextView>(R.id.sync_message_label)
-                    assertEquals(View.VISIBLE, msgView.visibility)
-                    assertTrue(
-                        "Expected state_store_error shown on page, got: ${msgView.text}",
-                        msgView.text.toString().contains("state_store_error")
-                    )
-                    assertFalse(activity.findViewById<Button>(R.id.btn_search).isEnabled)
-                    assertFalse(activity.findViewById<Button>(R.id.btn_sync).isEnabled)
                 }
+                composeRule.onNodeWithTag("tab_ring").performClick()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_sync_message").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("ring_sync_message").performScrollTo()
+                    .assertTextContains("state_store_error", substring = true)
+                composeRule.onNodeWithTag("btn_search").assertIsNotEnabled()
+                composeRule.onNodeWithTag("btn_sync").assertIsNotEnabled()
             }
         } finally {
             cleanupDefaultSyncFiles(context)

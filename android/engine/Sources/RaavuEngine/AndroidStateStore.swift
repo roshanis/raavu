@@ -66,6 +66,8 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
     public var wakeMinute: Int
     /// Mirrors `RingSyncModel.phoneHasData`.
     public var phoneHasData: Bool
+    /// Mirrors `CardFolding.openKey` (`"display.open-cards"`): comma-separated open Today card keys.
+    public var openCards: String
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, pinnedRing, phoneBindingTag, ringName
@@ -73,7 +75,7 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         case clockSetLog, clockSetDay, clockSetOffsetSeconds, clockOtherRing
         case batterySinceISO, syncLog, lastSync
         case loggingSummary, loggingIsOn, loggingUnread, loggingPrefs
-        case wakeMinute, phoneHasData
+        case wakeMinute, phoneHasData, openCards
     }
 
     /// Forward-compatible decoder: missing fields take their defaults so older state files
@@ -102,6 +104,7 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         let rawWake = try c.decodeIfPresent(Int.self, forKey: .wakeMinute) ?? defaults.wakeMinute
         self.wakeMinute = AutoSyncPolicy.forWake(rawWake).wakeMinute
         self.phoneHasData = try c.decodeIfPresent(Bool.self, forKey: .phoneHasData) ?? defaults.phoneHasData
+        self.openCards = try c.decodeIfPresent(String.self, forKey: .openCards) ?? defaults.openCards
     }
 
     public init(
@@ -123,7 +126,8 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         loggingUnread: Bool = false,
         loggingPrefs: RingLoggingPreferences = .standard,
         wakeMinute: Int = AutoSyncPolicy.defaultWakeMinute,
-        phoneHasData: Bool = false
+        phoneHasData: Bool = false,
+        openCards: String = ""
     ) {
         self.schemaVersion = schemaVersion
         self.pinnedRing = pinnedRing
@@ -144,6 +148,7 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         self.loggingPrefs = loggingPrefs
         self.wakeMinute = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
         self.phoneHasData = phoneHasData
+        self.openCards = openCards
     }
 }
 
@@ -452,6 +457,16 @@ public final class AndroidStateStore: @unchecked Sendable {
         try update { s in
             s.batterySinceISO = minute.iso
         }
+    }
+
+    /// Toggles `cardKey` using `RingDiaryCore.CardFolding.toggled` and persists the resulting
+    /// open-card list atomically so folded/open Today cards survive process restart.
+    @discardableResult
+    public func toggleCardFold(_ cardKey: String) throws -> String {
+        let updated = try update { s in
+            s.openCards = CardFolding.toggled(cardKey, stored: s.openCards)
+        }
+        return updated.openCards
     }
 
     /// Creates a `RingPinStore` backed by this `AndroidStateStore`, binding pins to the phone

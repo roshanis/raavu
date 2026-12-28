@@ -1,0 +1,254 @@
+package local.example.raavu.ui
+
+import local.example.raavu.engine.SyncStatus
+import local.example.raavu.engine.TodayPageSnapshot
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+/**
+ * Pure monotonic ordering guard for asynchronous Today page loads.
+ * Guarantees that any superseded request (`requestId < latestRequestId`) is dropped immediately
+ * as soon as a newer request exists (even while the newer request is still in flight), and that
+ * an older Swift snapshot generation can never overwrite a newer one.
+ */
+class TodayPageCoordinator {
+    private var latestRequestId: Long = 0L
+    private var lastAppliedRequestId: Long = 0L
+    private var lastAppliedGeneration: Long = -1L
+
+    @Synchronized
+    fun beginRequest(): Long {
+        latestRequestId += 1L
+        return latestRequestId
+    }
+
+    @Synchronized
+    fun shouldApply(requestId: Long, snapshot: TodayPageSnapshot): Boolean {
+        if (requestId < latestRequestId) return false
+        if (requestId < lastAppliedRequestId) return false
+        if (snapshot.snapshotGeneration <= lastAppliedGeneration) return false
+        lastAppliedRequestId = requestId
+        lastAppliedGeneration = snapshot.snapshotGeneration
+        return true
+    }
+
+    @Synchronized
+    fun shouldApplyError(requestId: Long): Boolean {
+        if (requestId < latestRequestId) return false
+        if (requestId < lastAppliedRequestId) return false
+        lastAppliedRequestId = requestId
+        return true
+    }
+
+    @Synchronized
+    fun reset() {
+        latestRequestId = 0L
+        lastAppliedRequestId = 0L
+        lastAppliedGeneration = -1L
+    }
+}
+
+/**
+ * Tracks optimistic card fold taps so a page read started before a tap (or whose callback was
+ * already queued when the user tapped) never reverts the card's open state while still letting
+ * fresh readings/scores land, and always respecting forced-open cards (`foldable == false`).
+ */
+class PendingFoldOverlay {
+    private data class Entry(
+        val toggleId: Long,
+        val desiredOpen: Boolean,
+        val completedSeq: Long?
+    )
+
+    private var nextToggleId: Long = 0L
+    private var completedSeqCounter: Long = 0L
+    private val entries = HashMap<String, Entry>()
+
+    @Synchronized
+    fun recordToggle(cardKey: String, desiredOpen: Boolean): Long {
+        nextToggleId += 1L
+        entries[cardKey] = Entry(nextToggleId, desiredOpen, completedSeq = null)
+        return nextToggleId
+    }
+
+    @Synchronized
+    fun markPersisted(cardKey: String, toggleId: Long) {
+        completedSeqCounter += 1L
+        val current = entries[cardKey]
+        if (current != null && current.toggleId == toggleId) {
+            entries[cardKey] = current.copy(completedSeq = completedSeqCounter)
+        }
+    }
+
+    @Synchronized
+    fun markFailed(cardKey: String, toggleId: Long) {
+        val current = entries[cardKey]
+        if (current != null && current.toggleId == toggleId) {
+            entries.remove(cardKey)
+        }
+    }
+
+    @Synchronized
+    fun captureReadFoldSeq(): Long = completedSeqCounter
+
+    @Synchronized
+    fun applyToSnapshot(snapshot: TodayPageSnapshot, readStartFoldSeq: Long): TodayPageSnapshot {
+        if (entries.isEmpty()) return snapshot
+        val iter = entries.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next().value
+            if (e.completedSeq != null && e.completedSeq <= readStartFoldSeq) {
+                iter.remove()
+            }
+        }
+        if (entries.isEmpty()) return snapshot
+        var changed = false
+        val updatedSlots = snapshot.slots.map { slot ->
+            // Respect cards held open (`foldable == false`, e.g., Morning's Last night).
+            if (!slot.foldable) {
+                slot
+            } else {
+                val pending = entries[slot.key]
+                if (pending != null && slot.isOpen != pending.desiredOpen) {
+                    changed = true
+                    slot.copy(isOpen = pending.desiredOpen)
+                } else {
+                    slot
+                }
+            }
+        }
+        return if (changed) snapshot.copy(slots = updatedSlots) else snapshot
+    }
+}
+
+/**
+ * Process-scoped serial executor for persisting user card fold taps so closing or rotating an
+ * Activity (`onDestroy`) never drops a tap that was just queued (Addition A).
+ */
+object FoldPersistence {
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-fold-persist").apply { isDaemon = true }
+    }
+
+    fun submit(task: () -> Unit): Future<*> = executor.submit(task)
+
+    /** Waits on a background thread for any already-queued fold writes to finish on disk. */
+    fun awaitPending() {
+        try {
+            executor.submit {}.get()
+        } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * Pure Today screen state rules (day swipe anchor, live sync header overlay, held sleep need
+ * including "none", and calendar date change reset) so they can be verified directly on the JVM.
+ */
+object TodayStateLogic {
+    data class LiveHeaderStatus(
+        val subtitle: String?,
+        val showUpdating: Boolean
+    )
+
+    data class HeldSleepNeed(
+        val minutes: Int?,
+        val holdEmptyNeed: Boolean
+    )
+
+    data class PullRetryPlan(
+        val retryStartup: Boolean,
+        val preserveHeldMoment: Boolean
+    )
+
+    /**
+     * Decides whether pull-to-refresh retries startup (Round 3 Point 1).
+     * Sync initialization and initial page availability are tracked separately so a half-failed
+     * startup (readable history on Today, failed sync host init) still retries sync init on pull
+     * while preserving the held moment when a readable page is already on screen.
+     */
+    fun planPullToRefresh(
+        syncInitialized: Boolean,
+        initialPageLoaded: Boolean
+    ): PullRetryPlan = PullRetryPlan(
+        retryStartup = !syncInitialized || !initialPageLoaded,
+        preserveHeldMoment = initialPageLoaded
+    )
+
+    /**
+     * Resolves the starting day for `moveDay(delta)`. `requestedDayIso == null` means Today was
+     * asked for (even while Today is still loading over an earlier day), so swiping back steps
+     * from `todayIso` rather than skipping a day from the stale `selectedIso` (Point 1).
+     */
+    fun resolveSwipeAnchorIso(
+        requestedDayIso: String?,
+        todayIso: String,
+        selectedIso: String,
+        availableDayIsos: List<String>
+    ): String {
+        if (requestedDayIso != null) return requestedDayIso
+        return if (availableDayIsos.contains(todayIso)) todayIso else selectedIso
+    }
+
+    /**
+     * Resolves Today's header subtitle and spinner from live `SyncStatus` without triggering a
+     * database read for each sync stage tick (Point 3, mirroring `TodayView.swift:372-377`).
+     */
+    fun resolveLiveHeaderStatus(
+        snapshot: TodayPageSnapshot,
+        liveSyncStatus: SyncStatus?
+    ): LiveHeaderStatus {
+        val liveSyncing = liveSyncStatus?.isSyncing == true
+        val showUpdating = snapshot.isToday && (liveSyncing || (liveSyncStatus == null && snapshot.showUpdating))
+        val stage = liveSyncStatus?.syncStageLabel?.takeIf { it.isNotBlank() }
+        val subtitle = if (snapshot.isToday && liveSyncing && stage != null) {
+            if (snapshot.barTitle == snapshot.selectedLongDay) stage else "${snapshot.selectedLongDay} · $stage"
+        } else {
+            snapshot.headerSubtitle
+        }
+        return LiveHeaderStatus(subtitle = subtitle, showUpdating = showUpdating)
+    }
+
+    /**
+     * Encodes the held sleep need for Swift, preserving an explicitly held "none" (`null`) on the
+     * held day so the first sleep need arriving in a sync cannot shift the moment (Point 4).
+     */
+    fun resolveHeldNeed(
+        heldNeedDayIso: String?,
+        heldNeedMinutes: Int?,
+        currentTodayIso: String
+    ): HeldSleepNeed {
+        if (heldNeedDayIso != currentTodayIso) {
+            return HeldSleepNeed(minutes = null, holdEmptyNeed = false)
+        }
+        return if (heldNeedMinutes != null) {
+            HeldSleepNeed(minutes = heldNeedMinutes, holdEmptyNeed = false)
+        } else {
+            HeldSleepNeed(minutes = null, holdEmptyNeed = true)
+        }
+    }
+
+    /**
+     * Whenever the calendar date changes (midnight or time-zone shift to a different calendar day),
+     * return to the new Today — even if an earlier day or a day that was once Today was open
+     * (Point 9 & Addition F, matching `DashboardModel.swift:54-57`).
+     */
+    fun shouldResetSelectionForNewDay(
+        lastObservedDayIso: String,
+        wallTodayIso: String
+    ): Boolean = lastObservedDayIso.isNotEmpty() && wallTodayIso != lastObservedDayIso
+
+    /**
+     * Normalizes `requestedDayIso` after a Today snapshot lands so viewing Today is ALWAYS stored
+     * as `null` (never pinned to a fixed date string that happened to match Today, Addition F).
+     */
+    fun normalizeRequestedDayAfterLoad(
+        requestedDayIso: String?,
+        snapTodayIso: String,
+        snapSelectedIso: String
+    ): String? {
+        if (snapSelectedIso == snapTodayIso) return null
+        if (requestedDayIso != null && snapSelectedIso != requestedDayIso) return snapSelectedIso
+        return requestedDayIso
+    }
+}

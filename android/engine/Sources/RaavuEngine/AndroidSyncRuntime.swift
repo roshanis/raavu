@@ -33,7 +33,11 @@ public enum AndroidSyncRuntime {
             )
         }
 
-        let previous = lock.withLock { activeController }
+        let previous = lock.withLock { () -> AndroidSyncController? in
+            let current = activeController
+            activeController = nil
+            return current
+        }
         _ = previous?.cancelSync()
 
         let stateCallback: (@Sendable (SyncStatusSnapshot) -> Void)? = onStateChanged.map { emit in
@@ -75,6 +79,52 @@ public enum AndroidSyncRuntime {
             return current
         }
         _ = prev?.cancelSync()
+    }
+
+    static func activeControllerFor(storageDir: String) -> AndroidSyncController? {
+        lock.withLock {
+            guard let ctrl = activeController,
+                  ctrl.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: storageDir).path else {
+                return nil
+            }
+            return ctrl
+        }
+    }
+
+    public static func todayPageJSON(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        momentNowUnixSeconds: Int64,
+        heldNeedMinutes: Int?,
+        holdEmptyNeed: Bool = false,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        alwaysOpen: Bool
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = TodayPageBuilder.build(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            momentNowUnixSeconds: momentNowUnixSeconds,
+            heldNeedMinutes: heldNeedMinutes,
+            holdEmptyNeed: holdEmptyNeed,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits,
+            alwaysOpen: alwaysOpen,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func toggleCardFoldJSON(storageDir: String, cardKey: String) -> String {
+        let env = TodayPageBuilder.toggleCardFold(storageDir: storageDir, cardKey: cardKey)
+        return EngineBridge.encodeEnvelope(env)
     }
 
     public static func syncStatusJSON() -> String {

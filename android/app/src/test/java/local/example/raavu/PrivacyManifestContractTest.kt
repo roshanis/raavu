@@ -404,6 +404,32 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withSdk23Perm, resXmlDir())
         }
 
+        // tools:node="remove" is accepted only for AndroidX Core's synthetic API < 33 broadcast
+        // permission, never for INTERNET or any other permission, and never without tools:node="remove".
+        val internetWithRemove = tempFolder.newFile("internet-remove-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.INTERNET\" tools:node=\"remove\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(internetWithRemove, resXmlDir())
+        }
+
+        val androidxPermWithoutRemove = tempFolder.newFile("androidx-perm-no-remove-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "tools:node=\"remove\"",
+                    ""
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(androidxPermWithoutRemove, resXmlDir())
+        }
+
         // Dropping neverForLocation from BLUETOOTH_SCAN must fail the manifest verifier.
         val scanWithoutFlag = tempFolder.newFile("scan-no-flag-manifest.xml").apply {
             writeText(baseXml.replace("android:usesPermissionFlags=\"neverForLocation\"", ""))
@@ -679,7 +705,7 @@ class PrivacyManifestContractTest {
 
         // Omitting each required Release export individually must fail the JNI export check.
         val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
-        assertEquals("Expected exact 12 Release JNI exports", 12, allAllowed.size)
+        assertEquals("Expected exact 14 Release JNI exports", 14, allAllowed.size)
         for (omitted in allAllowed) {
             val remaining = allAllowed.filter { it != omitted }
             val missingNm = makeFakeLlvmNm(
@@ -809,6 +835,91 @@ class PrivacyManifestContractTest {
         assertTrue(
             "Expected AAB verifier to reject qualified backup rule variant: ${qualAabErr.message}",
             qualAabErr.message!!.contains("qualified backup rule variant")
+        )
+
+        // Compose's 16 KB-aligned libandroidx.graphics.path.so is explicitly allowed when its
+        // ELF64 PT_LOAD alignment is >= 16 KB, while a 4 KB-aligned copy or an unexpected .so fails loudly.
+        fun makeMinimalElf64(pAlign: Long): ByteArray {
+            val buf = ByteArray(128)
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[4] = 2 // ELFCLASS64
+            buf[5] = 1 // ELFDATA2LSB
+            // e_phoff = 64 (at offset 32)
+            buf[32] = 64
+            // e_phentsize = 56 (at offset 54)
+            buf[54] = 56
+            // e_phnum = 1 (at offset 56)
+            buf[56] = 1
+            // PT_LOAD = 1 (at offset 64)
+            buf[64] = 1
+            // p_align (at offset 64 + 48 = 112, 8 bytes little-endian)
+            for (i in 0 until 8) {
+                buf[112 + i] = ((pAlign ushr (i * 8)) and 0xFFL).toByte()
+            }
+            return buf
+        }
+
+        val composePathAab = tempFolder.newFile("compose-path-${System.nanoTime()}.aab")
+        ZipOutputStream(composePathAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libandroidx.graphics.path.so"))
+            zos.write(makeMinimalElf64(0x4000L))
+            zos.closeEntry()
+        }
+        ReleaseArtifactVerifier.verifyShippedBundle(composePathAab, releaseNm, manifest, cleanSrcTree)
+
+        val unalignedComposeAab = tempFolder.newFile("compose-path-4k-${System.nanoTime()}.aab")
+        ZipOutputStream(unalignedComposeAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libandroidx.graphics.path.so"))
+            zos.write(makeMinimalElf64(0x1000L))
+            zos.closeEntry()
+        }
+        val unalignedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(unalignedComposeAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject 4 KB-aligned libandroidx.graphics.path.so: ${unalignedErr.message}",
+            unalignedErr.message!!.contains("not 16 KB aligned")
+        )
+
+        val unexpectedSoAab = tempFolder.newFile("unexpected-so-${System.nanoTime()}.aab")
+        ZipOutputStream(unexpectedSoAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libunexpected.so"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+        }
+        val unexpectedSoErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(unexpectedSoAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject unexpected .so: ${unexpectedSoErr.message}",
+            unexpectedSoErr.message!!.contains("native libraries mismatch")
         )
     }
 

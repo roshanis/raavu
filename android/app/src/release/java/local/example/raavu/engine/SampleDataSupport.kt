@@ -6,7 +6,8 @@ import java.io.File
 data class LaunchDatabase(
     val path: String,
     val dayIso: String,
-    val isSample: Boolean
+    val isSample: Boolean,
+    val sampleClockUnixSeconds: Long? = null
 )
 
 /**
