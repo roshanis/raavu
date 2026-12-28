@@ -943,6 +943,8 @@ class TodayScreenEmulatorTest {
         }
 
         // 3. first_sync_running: pretend ring syncing on empty DB preserves "Keep it close to the phone." + footer.
+        // Launch MainActivity while ring-debug.db is still empty so Activity launch overhead does not
+        // consume the ~1.4s window before PretendRingLink's first sync writes early steps on a slow CI emulator.
         cleanupDefaultSyncFiles(context)
         val pretendFast = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
         assertTrue("Expected pretend ring mode on: $pretendFast", pretendFast is EngineResult.Success)
@@ -955,31 +957,36 @@ class TodayScreenEmulatorTest {
             Thread.sleep(30L)
         }
         val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
-        // Switch to normal slow pace before choosing so first_sync_running stays visible during launch.
+        // Switch to normal slow pace before choosing so first_sync_running stays visible while syncing.
         val pretendSlow = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
         assertTrue("Expected slow pretend pace: $pretendSlow", pretendSlow is EngineResult.Success)
-        RaavuSyncHost.chooseRing(worksId, confirmed = false)
         try {
-            val syncingDeadline = System.currentTimeMillis() + 10_000L
-            while (System.currentTimeMillis() < syncingDeadline && RaavuSyncHost.latestStatus?.isSyncing != true) {
-                Thread.sleep(30L)
-            }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 awaitInitialLoad(scenario)
-                composeRule.waitUntil(5_000L) {
-                    composeRule.onAllNodesWithTag("today_empty_state").fetchSemanticsNodes().isNotEmpty() ||
-                        composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+                composeRule.waitUntil(10_000L) {
+                    var state: String? = null
+                    scenario.onActivity { state = it.lastTodaySnapshot?.emptyState }
+                    state == "no_ring"
                 }
-                scenario.onActivity {
-                    val snap = it.lastTodaySnapshot
-                    assertNotNull("Expected snapshot during first sync", snap)
-                    assertEquals("first_sync_running", snap!!.emptyState)
-                    assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
-                    assertTrue(
-                        "Expected 'Keep it close to the phone.' during first sync",
-                        snap.emptyMessage?.contains("Keep it close to the phone.") == true
-                    )
+
+                RaavuSyncHost.chooseRing(worksId, confirmed = false)
+                var firstSyncSnap: local.example.raavu.engine.TodayPageSnapshot? = null
+                composeRule.waitUntil(15_000L) {
+                    scenario.onActivity {
+                        val s = it.lastTodaySnapshot
+                        if (s != null && s.emptyState == "first_sync_running") {
+                            firstSyncSnap = s
+                        }
+                    }
+                    firstSyncSnap != null
                 }
+                val snap = firstSyncSnap!!
+                assertEquals("first_sync_running", snap.emptyState)
+                assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
+                assertTrue(
+                    "Expected 'Keep it close to the phone.' during first sync",
+                    snap.emptyMessage?.contains("Keep it close to the phone.") == true
+                )
             }
         } finally {
             RaavuSyncHost.cancelSync()
@@ -1434,22 +1441,30 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("day_picker_button").fetchSemanticsNodes().isNotEmpty()
             }
             try {
+                val genBeforeSync = run {
+                    var g = -1L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                    g
+                }
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
                 RaavuSyncHost.chooseRing(worksId, confirmed = false)
 
-                // Wait until isSyncing has begun and its initial transition reload has settled,
-                // then verify >= 3 distinct live stages render while dataGeneration stays constant
-                // with ZERO extra database reads (Round 3 follow-up: stricter than <= 1 across 2 stages).
-                composeRule.waitUntil(10_000L) {
+                // Wait until isSyncing has started AND its single transition reload has landed,
+                // then verify >= 3 distinct live stages render at constant (dataGeneration, snapshotGeneration)
+                // — proving ZERO extra DB reads per live stage tick even when the entry reload for a
+                // new dataGeneration takes longer than one 200ms stage on a slow CI emulator.
+                composeRule.waitUntil(15_000L) {
+                    var g = -1L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
-                    text.contains("Checking") || text.contains("Reading")
+                    g > genBeforeSync && (text.contains("Checking") || text.contains("Reading"))
                 }
-                val observedByDataGen = LinkedHashMap<Int, MutableList<Pair<String, Long>>>()
-                val deadline = System.currentTimeMillis() + 20_000L
-                var matchedBucket: List<Pair<String, Long>>? = null
-                while (System.currentTimeMillis() < deadline && matchedBucket == null) {
+                val stagesByDataAndSnapGen = LinkedHashMap<Pair<Int, Long>, LinkedHashSet<String>>()
+                val deadline = System.currentTimeMillis() + 25_000L
+                var matchedRun: Pair<Pair<Int, Long>, List<String>>? = null
+                while (System.currentTimeMillis() < deadline && matchedRun == null) {
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
@@ -1460,28 +1475,24 @@ class TodayScreenEmulatorTest {
                             snapGen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L
                             dataGen = it.lastSyncStatus?.dataGeneration ?: -1
                         }
-                        if (snapGen > 0L && dataGen >= 0) {
-                            val list = observedByDataGen.getOrPut(dataGen) { mutableListOf() }
-                            if (list.none { it.first == text }) {
-                                list.add(text to snapGen)
-                            }
-                            if (list.size >= 3) {
-                                matchedBucket = list
+                        if (snapGen > genBeforeSync && dataGen >= 0) {
+                            val key = dataGen to snapGen
+                            val set = stagesByDataAndSnapGen.getOrPut(key) { LinkedHashSet() }
+                            set.add(text)
+                            if (set.size >= 3) {
+                                matchedRun = key to set.toList()
                             }
                         }
                     }
                     Thread.sleep(60L)
                 }
                 assertNotNull(
-                    "Expected Today header to advance across at least 3 live sync stages at constant dataGeneration, observed: $observedByDataGen",
-                    matchedBucket
+                    "Expected Today header to advance across at least 3 distinct live sync stages with ZERO extra DB reads (same dataGeneration and snapshotGeneration), observed: $stagesByDataAndSnapGen",
+                    matchedRun
                 )
-                val firstGen = matchedBucket!!.first().second
-                val lastGen = matchedBucket!!.last().second
-                assertEquals(
-                    "Live sync stage ticks at constant dataGeneration must trigger ZERO extra DB reads (observed=$matchedBucket)",
-                    firstGen,
-                    lastGen
+                assertTrue(
+                    "Expected >= 3 distinct live stages at one unchanged snapshotGeneration",
+                    matchedRun!!.second.size >= 3
                 )
             } finally {
                 RaavuSyncHost.cancelSync()
@@ -2030,7 +2041,13 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
 
+        val originalScale = readCurrentFontScale()
         runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+        assertTrue(
+            "Expected emulator font_scale >= 1.85 before launch, got ${context.resources.configuration.fontScale}",
+            context.resources.configuration.fontScale >= 1.85f
+        )
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 awaitInitialLoad(scenario)
@@ -2070,6 +2087,7 @@ class TodayScreenEmulatorTest {
                 composeRule.waitForIdle()
 
                 // Long-press Sleep and Activity to open their comparison dialogs.
+                composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
                 composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().performTouchInput { longClick() }
                 composeRule.waitUntil(5_000L) {
                     composeRule.onAllNodesWithText("About Sleep").fetchSemanticsNodes().isNotEmpty()
@@ -2085,7 +2103,7 @@ class TodayScreenEmulatorTest {
                 composeRule.waitForIdle()
             }
         } finally {
-            runShellCommand("settings put system font_scale ${initialFontScale ?: "1.0"}")
+            restoreFontScale(originalScale)
         }
     }
 }

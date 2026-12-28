@@ -91,6 +91,29 @@ class TrendsAndRingEmulatorTest {
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
+        awaitMinuteHeadroom()
+    }
+
+    /**
+     * Avoids starting a test right across Android's wall-clock `:00` `Intent.ACTION_TIME_TICK`
+     * boundary so post-startup reloads do not overlap multi-step UI checks on a slow CI emulator.
+     */
+    private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
+        val minRemainingMs = minSecondsLeft * 1000L
+        val postTickSettleMs = 2_000L
+        while (true) {
+            val msInMinute = Math.floorMod(System.currentTimeMillis(), 60_000L)
+            val remainingMs = 60_000L - msInMinute
+            if (msInMinute >= postTickSettleMs && remainingMs >= minRemainingMs) {
+                return
+            }
+            val waitMs = if (remainingMs < minRemainingMs) {
+                remainingMs + postTickSettleMs
+            } else {
+                postTickSettleMs - msInMinute
+            }
+            Thread.sleep(waitMs.coerceIn(50L, 500L))
+        }
     }
 
     @After
@@ -314,14 +337,18 @@ class TrendsAndRingEmulatorTest {
             // Data coverage dot interaction: tap dot -> explanation appears; tap again -> default caption returns.
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
             composeRule.onNodeWithTag("trends_data_coverage_card").assertIsDisplayed()
-            composeRule.onNodeWithTag("data_coverage_default_caption").assertIsDisplayed()
             val firstCell = snap30.dataCoverage!!.rows.first().cells.first()
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_footer")
+            composeRule.onNodeWithTag("data_coverage_default_caption").assertIsDisplayed()
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
             composeRule.onNodeWithTag("coverage_dot_${firstCell.id}").performClick()
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("data_coverage_explanation").fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_footer")
             composeRule.onNodeWithTag("data_coverage_explanation")
                 .assertTextContains(firstCell.explanation, substring = false)
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
             composeRule.onNodeWithTag("coverage_dot_${firstCell.id}").performClick()
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("data_coverage_default_caption").fetchSemanticsNodes().isNotEmpty()
@@ -459,11 +486,11 @@ class TrendsAndRingEmulatorTest {
                     composeRule.onAllNodesWithTag("ring_battery_stats").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("ring_status_label").performScrollTo().assertTextContains("R09 pretend (works)")
-            composeRule.onNodeWithTag("ring_last_sync_label").assertTextContains("Synced", substring = true)
-            composeRule.onNodeWithTag("ring_battery_level").assertTextContains("%", substring = true)
-            composeRule.onNodeWithTag("ring_battery_drain").assertIsDisplayed()
-            composeRule.onNodeWithTag("ring_battery_time_left").assertIsDisplayed()
-            composeRule.onNodeWithTag("ring_battery_projection").assertIsDisplayed()
+            composeRule.onNodeWithTag("ring_last_sync_label").performScrollTo().assertTextContains("Synced", substring = true)
+            composeRule.onNodeWithTag("ring_battery_level").performScrollTo().assertTextContains("%", substring = true)
+            composeRule.onNodeWithTag("ring_battery_drain").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("ring_battery_time_left").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("ring_battery_projection").performScrollTo().assertIsDisplayed()
 
             // Expand Last sync details -> Readings received is shown and not "–".
             composeRule.onNodeWithTag("ring_sync_details_toggle").performScrollTo().performClick()
@@ -569,8 +596,8 @@ class TrendsAndRingEmulatorTest {
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("ring_battery_warn_pill").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("ring_battery_warn_pill").assertTextContains("Charge soon")
-            composeRule.onNodeWithTag("ring_battery_level").assertTextContains("12%", substring = true)
+            composeRule.onNodeWithTag("ring_battery_warn_pill").performScrollTo().assertTextContains("Charge soon")
+            composeRule.onNodeWithTag("ring_battery_level").performScrollTo().assertTextContains("12%", substring = true)
         }
     }
 

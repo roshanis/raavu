@@ -79,7 +79,7 @@ object SampleDataSupport {
         val dbFile = File(context.filesDir, SAMPLE_DB_NAME)
         return when (val seeded = client.seedSampleDatabase(dbFile.absolutePath, DEFAULT_SAMPLE_DAY)) {
             is EngineResult.Success -> {
-                val cal = Calendar.getInstance(TimeZone.getDefault()).apply {
+                val cal = Calendar.getInstance(TimeZone.getTimeZone(TodayTestOverrides.currentTimeZoneId())).apply {
                     set(2026, Calendar.NOVEMBER, 16, 8, 30, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
