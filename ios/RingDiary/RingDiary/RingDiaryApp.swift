@@ -32,6 +32,7 @@ struct RingDiaryApp: App {
                     AppWithData()
                         .disabled(deletion.blocksWork)
                         .accessibilityHidden(deletion.blocksWork)
+                        .environment(\.appCovered, deletion.blocksWork || lock.cover != .none)
                         .overlay { if deletion.blocksWork { DeleteAllScreen(run: deletion) } }
                 }
             }
@@ -92,7 +93,17 @@ private struct UnitsKey: EnvironmentKey {
     static let defaultValue = UnitSystem.metric
 }
 
+private struct AppCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// App lock's cover or the deletion's screen is in front of the whole app.
+    var appCovered: Bool {
+        get { self[AppCoveredKey.self] }
+        set { self[AppCoveredKey.self] = newValue }
+    }
+
     /// The units on screen, worked out in one place (RingDiaryApp) and handed to every screen and sheet, so a
     /// change of the phone's units reaches them all without making a screen again.
     var units: UnitSystem {

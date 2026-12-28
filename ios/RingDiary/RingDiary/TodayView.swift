@@ -17,6 +17,8 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
+    @State private var news: [Feature] = []
+    @State private var showingNews = false
     @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @Environment(\.scenePhase) private var scenePhase
 
@@ -38,7 +40,7 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
-            TodayView(dash: dash, showExperiments: $showExperiments)
+            TodayView(dash: dash, showExperiments: $showExperiments, inFront: tab == .today && !showingNews)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
             TrendsScreen(dash: dash)
@@ -49,21 +51,25 @@ struct MainTabs: View {
                 .tag(AppTab.ring)
         }
         .task(id: ring.phoneDataVersion) {
-            dash.reload(store: ring.dashboardStore)
+            dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)
         }
         .task {
-            // Just set up with the ring and none chosen yet: open where Choose my ring lists the rings, unless a
-            // notification tap has already chosen the tab.
-            if !model.isDemo, tab == .today, ring.startedWithRing, !ring.hasRing, !model.hasFolder { tab = .ring }
+            // "New in Raavu", once after an update that brought something; new people have had the tour. A page that is
+            // open already stays: its features count as shown by then.
+            if !showingNews {
+                news = model.demoScreen == "whats-new" ? FeatureTour.unseen(seen: nil) : model.isDemo ? [] : ring.newFeatures
+                showingNews = !news.isEmpty
+            }
             // Sample mode only (screenshots): open the tab the screenshot shows.
             guard model.isDemo, let screen = model.demoScreen else { return }
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low", "dream-diary": tab = .trends
-            case "battery", "ring-section", "settings", "settings-display", "settings-about", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "ring-section", "settings", "settings-display", "settings-about", "features", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
+        .sheet(isPresented: $showingNews) { FeatureNewsSheet(features: news) { ring.noteFeaturesSeen() } }
         // A tap on the Monday notification (NotificationRouter): open the tab it asked for, also when the
         // tap came before the tabs appeared (a tap that launched the app), and clear the request.
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
@@ -114,9 +120,13 @@ struct TodayView: View {
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
     @Binding var showExperiments: Bool
+    /// This tab is the one on screen.
+    var inFront = true
     @State var picking = false
     /// Ask Raavu's sheet, from the toolbar.
     @State var asking = false
+    /// The made-up morning, while no ring is set up.
+    @State var showingExample = false
     @State var scrolled = false
     @State var scrubClock = ScrubClock()
     /// Score revision detail sheet when the user taps a "score changed" notice.
@@ -540,6 +550,13 @@ struct TodayView: View {
         momentNeed = dash.shownPage?.balance?.needMinutes
     }
 
+    /// Whether today's shower of sparkles may start: this page is in front, and it was read after the last sync's end.
+    /// The card asks for the rest (`SparkleShower.Moment`). In sample mode it would use up the real day's shower.
+    private var showerMayStart: Bool {
+        inFront && !ring.isDemo && !showExperiments && !asking && !picking && shownRevision == nil && newDream == nil
+            && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+    }
+
     /// The day's cards in the order of today's moment (TodayMoment.order).
     /// `live` is false for the previous day's dimmed copy while the chosen day is read: that copy never
     /// opens a sample-mode card.
@@ -691,7 +708,9 @@ struct TodayView: View {
                 FoldCard(key: "vitals", alwaysOpen: open) { VitalsCard(page: page, isToday: isToday) }.id("vitals")
             case .activity:
                 FoldCard(key: "activity", summary: CardFolding.stepsSummary(page.steps), alwaysOpen: open) {
-                    ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf)
+                    ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf,
+                                 showerMayStart: live && showerMayStart,
+                                 showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil)
                 }
                 .id("activity")
             case .day:
@@ -854,10 +873,13 @@ struct TodayView: View {
             // The banner says it: nothing loads and a sync can't start, so no other advice.
             EmptyView()
         } else if !model.hasFolder {
-            // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync.
-            dayNotice(ring.hasRing ? "No ring data yet. Keep the ring close to the phone and pull down to sync."
-                                   : "No ring chosen yet. Open the Ring tab and tap Choose my ring.",
-                      spinning: ring.isSyncing)
+            // Set up with the ring, no Mac folder: nothing to fetch, only the ring to find or sync, or the first night to wait for.
+            dayNotice(FirstSetup.firstDay(hasRing: ring.hasRing, sync: ring.firstSync), spinning: ring.isSyncing)
+            if !ring.hasRing {
+                SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
+                SetupSecondButton(ExampleMorning.open) { showingExample = true }
+                    .sheet(isPresented: $showingExample) { ExampleMorningSheet() }
+            }
         } else if case .problem(let text) = model.state {
             Banner(text: text, symbol: "exclamationmark.triangle")
             Button("Choose the folder again") { picking = true }
@@ -912,14 +934,14 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-shower", "day", "end", "evening-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if screen == "activity" || screen == "day" || screen == "chart-steps" {
+        if ["activity", "activity-shower", "day", "chart-steps"].contains(screen) {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -937,7 +959,7 @@ struct TodayView: View {
         case "note": proxy.scrollTo("Sleep", anchor: .top)
         // Today so far: the steps "As of 07:42" (the sample sync) and 07:42 to 10:15 (this screen's sample
         // "now") shaded as not synced yet.
-        case "activity-today": proxy.scrollTo("activity", anchor: .top)
+        case "activity-today", "activity-shower": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
         default: proxy.scrollTo(screen, anchor: .top)

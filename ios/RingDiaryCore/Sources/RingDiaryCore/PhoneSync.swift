@@ -668,6 +668,28 @@ public enum SyncProblem: Equatable, Sendable, CaseIterable {
     /// The phone's ring database was saved by a newer version of the app (an older build was installed
     /// over it). It was left as it is.
     case dataFromNewerVersion
+
+    /// What keeps Raavu from Bluetooth right now, nil when nothing does. `on` is nil while iOS can't tell (Bluetooth is starting or
+    /// resetting); that is never called off.
+    public static func bluetooth(allowed: Bool, on: Bool?) -> SyncProblem? {
+        allowed ? (on == false ? .bluetoothOff : nil) : .bluetoothNotAllowed
+    }
+
+    /// Whether a line on the screen that asks for Bluetooth has done its work. While iOS can't tell, "off" stays: the link says when
+    /// Bluetooth is on.
+    public func isOver(allowed: Bool, on: Bool?) -> Bool {
+        switch self {
+        case .bluetoothOff: return !allowed || on == true
+        case .bluetoothNotAllowed: return allowed
+        default: return false
+        }
+    }
+
+    /// The reason a try failed, as it is by the time the try has ended. A failed connection is known for up to 5 seconds before that,
+    /// long enough to turn Bluetooth on: then the sync only stopped early.
+    public func atTheEnd(bluetooth now: SyncProblem?) -> SyncProblem {
+        (self == .bluetoothOff || self == .bluetoothNotAllowed) ? (now ?? .interrupted) : self
+    }
 }
 
 /// Short lines for the Ring part of the app. Wellness wording only.
@@ -820,6 +842,8 @@ extension RingWording {
         case .dataFromNewerVersion?: return dataFromNewerVersion
         }
     }
+    /// A search that Bluetooth stopped, when Bluetooth is there again by its end.
+    public static let searchStopped = "The search stopped early. Try again."
     public static let nothingFound =
         "No ring showed up. Keep your ring close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
 
@@ -841,7 +865,7 @@ extension RingWording {
 
     /// The Ring tab's text above the rings that were found.
     public static func tapYourRing(_ prefs: RingLoggingPreferences) -> String {
-        (["When you tap your ring, Raavu connects to it."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
+        (["Tap only your own ring. Raavu connects to it and adds its readings to yours."] + firstSyncChanges(prefs) + [firstConnection]).joined(separator: " ")
     }
 
     /// While the ring that was tapped is being connected to.

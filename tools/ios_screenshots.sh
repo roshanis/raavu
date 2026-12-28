@@ -185,18 +185,18 @@ if [ -n "${NIGHT_ENDS:-}" ]; then
   exit 0
 fi
 
-# First start, no folder picked yet: the setup screen.
+# First start: "Do you have a ring?".
 xcrun simctl ui "$UDID" appearance light
 DEMO="" shot 01-setup
 # Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
-  for page in ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced next-unfinished next-clock-pending next-settings-pending next; do
+  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 today-no-ring today-first-day; do
     DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
   done
 done
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for page in ring another unfinished synced next-clock-pending next; do
+for page in ready ring another refused connecting unfinished synced example tour tour-4 today-no-ring; do
   DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
 done
 DEMO="" shot 01b-setup-largest
@@ -223,6 +223,7 @@ for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
   DEMO="$DATA/sample-today.json" DEMO_DB="$DATA/sample-ring.db"
   # Today tab
+  shot "02a-new-in-raavu-$look" whats-new   # "New in Raavu", once after an update, over Today
   shot "02-today-$look"                     # the day header, the three score rings, the vitals strip and the morning note
   shot "03-score-cards-$look" scores        # the Readiness, Sleep and Activity cards with their contributors
   shot "04-last-night-$look" night          # hypnogram, stage totals, overnight heart rate
@@ -231,6 +232,7 @@ for look in light dark; do
   DEMO_DB="$DATA/sample-late-night.db" shot "04d-same-order-night-$look" sleep-need -display.same-order-all-day YES
   shot "05-vitals-$look" vitals             # vitals against the 14-day baseline
   shot "06-activity-$look" activity         # yesterday (a whole day): the sparkle, steps per hour, calories estimate
+  shot "06c-activity-shower-$look" activity-shower   # the same, 1.1 s into the shower of sparkles (held still)
   # Today so far at 10:15 (the app's sample "now" for this screen too): "As of 07:42", and 07:42 to 10:15
   # shaded as not synced yet, wide enough to see.
   xcrun simctl status_bar "$UDID" override --time "10:15"
@@ -291,6 +293,7 @@ for look in light dark; do
   shot "11-settings-$look" settings         # the Settings page: Mornings and Notifications
   shot "11a-settings-display-$look" settings-display   # its Display section, with a note under a switch
   shot "11g-settings-about-$look" settings-about   # About: the version, its date and what's new
+  shot "11i-features-$look" features   # What Raavu can do: the whole list
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "11e-settings-largest-$look" settings
   shot "11f-ring-section-largest-$look" ring-section
