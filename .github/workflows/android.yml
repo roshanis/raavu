@@ -100,3 +100,7 @@ jobs:
           fi
           ./gradlew --no-daemon :app:connectedDebugAndroidTest
           "$adb" emu kill
+          # Gradle may call a run without any test a success, so count them.
+          ran=$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' -exec grep -ho '<testcase ' {} + | wc -l)
+          echo "tests run on the emulator: $ran"
+          test "$ran" -gt 0
