@@ -6,6 +6,7 @@
 
 [versions]
 agp = "9.5.3"
+buildTools = "36.0.0"
 ndk = "30.0.16248370"
 junit = "4.13.2"
 orgJson = "20240303"

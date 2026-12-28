@@ -14,20 +14,40 @@ import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
- * Verifies the actual shipped Release artifacts (merged manifest, referenced backup rules,
- * stripped Release libRaavuEngineJNI.so dynamic JNI exports, and R8-minified DEX classes/strings).
+ * Verifies the actual shipped Release artifacts:
+ * - Packaged APK manifest and every packaged variant of the referenced backup rule XML files,
+ *   read directly from the finished APK with the pinned build-tools `aapt2`.
+ * - No shadow backup rule XML files in any source folder outside `src/main`.
+ * - Stripped Release `libRaavuEngineJNI.so` dynamic `Java_*` exports via pinned NDK `llvm-nm`.
+ * - R8-minified DEX class descriptors and string table in every shipped `classes*.dex`.
+ *
+ * Known limits (documented for Part 1): inspects DEX class/string names against forbidden tokens
+ * and checks dynamic exports of `libRaavuEngineJNI.so` (not other native libraries or assets).
  */
 public final class ReleaseArtifactVerifier {
     public static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
@@ -38,6 +58,12 @@ public final class ReleaseArtifactVerifier {
     // Required domains that must be fully excluded in backup_rules.xml and data_extraction_rules.xml.
     public static final Set<String> REQUIRED_EXCLUDED_DOMAINS = Set.of(
         "root", "file", "database", "sharedpref", "external"
+    );
+
+    // Baseline backup rule XML names that may live only under src/main.
+    public static final Set<String> BASELINE_BACKUP_RULE_FILENAMES = Set.of(
+        "backup_rules.xml",
+        "data_extraction_rules.xml"
     );
 
     // Exact JNI exports permitted in Release libRaavuEngineJNI.so.
@@ -57,9 +83,21 @@ public final class ReleaseArtifactVerifier {
         "raavu.android.probe"
     );
 
+    private static final Pattern XMLTREE_ELEMENT = Pattern.compile("^E:\\s+(\\S+)(?:\\s+\\(line=\\d+\\))?$");
+    private static final Pattern XMLTREE_ATTR_KEY_ID = Pattern.compile("\\(0x[0-9a-fA-F]+\\)$");
+    private static final Pattern RES_DECLARATION = Pattern.compile("^resource\\s+(0x[0-9a-fA-F]+)\\s+(\\S+)(?:\\s+.*)?$");
+    private static final Pattern RES_CONFIG_LINE = Pattern.compile("^\\(([^)]*)\\)\\s+(.*)$");
+    private static final Pattern RES_FILE_XML = Pattern.compile("^\\(file\\)\\s+(\\S+)\\s+type=XML$");
+    private static final Pattern RES_ALIAS = Pattern.compile("^@(0x[0-9a-fA-F]+)$");
+
     private ReleaseArtifactVerifier() {}
 
-    public static void verifyManifestAndBackupRules(File mergedManifest, File resXmlDir) {
+    /**
+     * Checks the merged Release XML manifest and the source XML files it references.
+     * Enforces strict `android:debuggable` (must be absent or explicitly `"false"`).
+     * Returns the resolved XML filenames referenced by `dataExtractionRules` and `fullBackupContent`.
+     */
+    public static Set<String> verifyManifestAndBackupRules(File mergedManifest, File resXmlDir) {
         if (mergedManifest == null || !mergedManifest.isFile()) {
             throw new IllegalStateException("Merged release manifest not found at " + mergedManifest);
         }
@@ -91,15 +129,15 @@ public final class ReleaseArtifactVerifier {
             throw new IllegalStateException("No <application> element in merged release manifest");
         }
         String allowBackup = getAndroidAttr(appNode, "allowBackup");
-        if (!"false".equals(allowBackup)) {
+        if (!isExplicitFalse(allowBackup)) {
             throw new IllegalStateException(
                 "Merged release manifest must set android:allowBackup=\"false\" (was: " + allowBackup + ")"
             );
         }
         String debuggable = getAndroidAttr(appNode, "debuggable");
-        if ("true".equals(debuggable)) {
+        if (debuggable != null && !isExplicitFalse(debuggable)) {
             throw new IllegalStateException(
-                "Merged release manifest must not set android:debuggable=\"true\""
+                "Merged release manifest must omit android:debuggable or set it to \"false\" (was: " + debuggable + ")"
             );
         }
 
@@ -110,6 +148,230 @@ public final class ReleaseArtifactVerifier {
 
         verifyDataExtractionRulesXml(dataExtractionXml);
         verifyFullBackupContentXml(fullBackupXml);
+
+        Set<String> names = new LinkedHashSet<>();
+        names.add(dataExtractionXml.getName());
+        names.add(fullBackupXml.getName());
+        return names;
+    }
+
+    /**
+     * Stops the Release check if any source directory under `app/src` other than `src/main`
+     * contains a file (or symlink) matching any of the backup rule XML filenames.
+     */
+    public static void verifyNoShadowBackupRulesOutsideMain(File appSrcDir, Set<String> backupRuleFileNames) {
+        if (appSrcDir == null || !appSrcDir.isDirectory()) {
+            throw new IllegalStateException("Android app source directory not found at " + appSrcDir);
+        }
+        Set<String> watchedNames = new HashSet<>(BASELINE_BACKUP_RULE_FILENAMES);
+        if (backupRuleFileNames != null) {
+            watchedNames.addAll(backupRuleFileNames);
+        }
+        File[] sourceSetDirs = appSrcDir.listFiles(File::isDirectory);
+        if (sourceSetDirs == null) {
+            return;
+        }
+        List<String> shadows = new ArrayList<>();
+        for (File sourceSet : sourceSetDirs) {
+            if ("main".equals(sourceSet.getName())) {
+                continue;
+            }
+            Path rootPath = appSrcDir.toPath();
+            try {
+                Files.walkFileTree(sourceSet.toPath(), new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                        Path fileName = file.getFileName();
+                        if (fileName != null && watchedNames.contains(fileName.toString())) {
+                            shadows.add(rootPath.relativize(file).toString());
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                    "Failed to scan source set " + sourceSet + " for shadow backup rules: " + e.getMessage(), e
+                );
+            }
+        }
+        if (!shadows.isEmpty()) {
+            shadows.sort(String::compareTo);
+            throw new IllegalStateException(
+                "Backup rules file(s) found outside src/main (disallowed override/shadow): " + shadows
+            );
+        }
+    }
+
+    /**
+     * Reads `AndroidManifest.xml`, the resource table, and every packaged variant of the
+     * `dataExtractionRules` and `fullBackupContent` XML files directly from the finished APK
+     * using the pinned build-tools `aapt2`.
+     */
+    public static Set<String> verifyPackagedApkManifestAndBackupRules(
+        File apkFile,
+        File aapt2Exe,
+        File appSrcDir
+    ) {
+        if (apkFile == null || !apkFile.isFile()) {
+            throw new IllegalStateException("Release APK not found at " + apkFile);
+        }
+        if (aapt2Exe == null || !aapt2Exe.canExecute()) {
+            throw new IllegalStateException("aapt2 executable not found at " + aapt2Exe);
+        }
+
+        List<String> manifestLines = runCommand(List.of(
+            aapt2Exe.getAbsolutePath(), "dump", "xmltree", "--file", "AndroidManifest.xml", apkFile.getAbsolutePath()
+        ));
+        XmlTreeNode manifestRoot = parseAapt2XmlTree(manifestLines, apkFile.getName() + ":AndroidManifest.xml");
+        if (!"manifest".equals(manifestRoot.tag)) {
+            throw new IllegalStateException(
+                "Expected <manifest> root in packaged " + apkFile.getName() + ", found <" + manifestRoot.tag + ">"
+            );
+        }
+
+        List<String> unexpectedPermissions = new ArrayList<>();
+        for (XmlTreeNode node : manifestRoot.allDescendants()) {
+            if ("uses-permission".equals(node.tag) || "uses-permission-sdk-23".equals(node.tag)) {
+                String perm = node.androidAttr("name");
+                if (perm == null) {
+                    perm = "<unnamed>";
+                }
+                if (!ALLOWED_PERMISSIONS.contains(perm)) {
+                    unexpectedPermissions.add(perm);
+                }
+            }
+        }
+        if (!unexpectedPermissions.isEmpty()) {
+            throw new IllegalStateException(
+                "Unexpected permission(s) in packaged APK " + apkFile.getName()
+                    + " (allowed: " + ALLOWED_PERMISSIONS + "): " + unexpectedPermissions
+            );
+        }
+
+        List<XmlTreeNode> apps = manifestRoot.directChildren("application");
+        if (apps.size() != 1) {
+            throw new IllegalStateException(
+                "Expected exactly one <application> in packaged APK " + apkFile.getName() + ", found " + apps.size()
+            );
+        }
+        XmlTreeNode app = apps.get(0);
+
+        String allowBackup = app.androidAttr("allowBackup");
+        if (!isExplicitFalse(allowBackup)) {
+            throw new IllegalStateException(
+                "Packaged APK " + apkFile.getName()
+                    + " must set android:allowBackup=\"false\" (was: " + allowBackup + ")"
+            );
+        }
+
+        String debuggable = app.androidAttr("debuggable");
+        if (debuggable != null && !isExplicitFalse(debuggable)) {
+            throw new IllegalStateException(
+                "Packaged APK " + apkFile.getName()
+                    + " must omit android:debuggable or set it to \"false\" (was: " + debuggable + ")"
+            );
+        }
+
+        String dataExtractionRef = app.androidAttr("dataExtractionRules");
+        String fullBackupRef = app.androidAttr("fullBackupContent");
+        String dataExtractionId = parseResourceRefId(dataExtractionRef, "android:dataExtractionRules", apkFile.getName());
+        String fullBackupId = parseResourceRefId(fullBackupRef, "android:fullBackupContent", apkFile.getName());
+
+        List<String> resourceLines = runCommand(List.of(
+            aapt2Exe.getAbsolutePath(), "dump", "resources", apkFile.getAbsolutePath()
+        ));
+        Map<String, Aapt2Resource> resourceTable = parseAapt2Resources(resourceLines);
+
+        ResolvedXmlResource dataExtraction = resolvePackagedXmlResource(
+            dataExtractionId, resourceTable, "android:dataExtractionRules", apkFile.getName()
+        );
+        ResolvedXmlResource fullBackup = resolvePackagedXmlResource(
+            fullBackupId, resourceTable, "android:fullBackupContent", apkFile.getName()
+        );
+
+        Set<String> ruleFileNames = new LinkedHashSet<>();
+        ruleFileNames.add(dataExtraction.canonicalFileName);
+        ruleFileNames.add(fullBackup.canonicalFileName);
+
+        if (appSrcDir != null) {
+            verifyNoShadowBackupRulesOutsideMain(appSrcDir, ruleFileNames);
+        }
+
+        for (PackagedXmlVariant variant : dataExtraction.variants) {
+            List<String> xmlLines = runCommand(List.of(
+                aapt2Exe.getAbsolutePath(), "dump", "xmltree", "--file", variant.apkPath, apkFile.getAbsolutePath()
+            ));
+            String label = apkFile.getName() + ":" + variant.apkPath + " (" + variant.config + ")";
+            XmlTreeNode root = parseAapt2XmlTree(xmlLines, label);
+            verifyDataExtractionRulesTree(root, label);
+        }
+
+        for (PackagedXmlVariant variant : fullBackup.variants) {
+            List<String> xmlLines = runCommand(List.of(
+                aapt2Exe.getAbsolutePath(), "dump", "xmltree", "--file", variant.apkPath, apkFile.getAbsolutePath()
+            ));
+            String label = apkFile.getName() + ":" + variant.apkPath + " (" + variant.config + ")";
+            XmlTreeNode root = parseAapt2XmlTree(xmlLines, label);
+            verifyFullBackupContentTree(root, label);
+        }
+
+        return ruleFileNames;
+    }
+
+    /**
+     * Full Release APK verification: packaged manifest + every packaged backup rule variant via
+     * pinned `aapt2`, shadow source-set check outside `src/main`, exact Release JNI exports via
+     * pinned `llvm-nm`, and zero forbidden debug classes/strings in shipped DEX files.
+     */
+    public static void verifyShippedApk(
+        File apkFile,
+        File aapt2Exe,
+        File llvmNmExe,
+        File appSrcDir
+    ) {
+        verifyPackagedApkManifestAndBackupRules(apkFile, aapt2Exe, appSrcDir);
+        verifyArchiveCodeAndNativeLibs(apkFile, "lib/", "", llvmNmExe);
+    }
+
+    /**
+     * Full Release AAB verification (run in Gradle with `dependsOn(verifyReleaseApkArtifacts)`):
+     * merged manifest + backup rules, shadow source-set check outside `src/main`, presence of
+     * packaged `base/res/xml/...` rule entries inside the bundle, exact Release JNI exports via
+     * pinned `llvm-nm`, and zero forbidden debug classes/strings in shipped `base/dex/*.dex`.
+     */
+    public static void verifyShippedBundle(
+        File aabFile,
+        File llvmNmExe,
+        File mergedManifest,
+        File appSrcDir
+    ) {
+        if (aabFile == null || !aabFile.isFile()) {
+            throw new IllegalStateException("Release AAB not found at " + aabFile);
+        }
+        if (appSrcDir == null || !appSrcDir.isDirectory()) {
+            throw new IllegalStateException("Android app source directory not found at " + appSrcDir);
+        }
+        Set<String> ruleFileNames = verifyManifestAndBackupRules(mergedManifest, new File(appSrcDir, "main/res/xml"));
+        verifyNoShadowBackupRulesOutsideMain(appSrcDir, ruleFileNames);
+
+        try (ZipFile zip = new ZipFile(aabFile)) {
+            for (String ruleFile : ruleFileNames) {
+                String expectedEntry = "base/res/xml/" + ruleFile;
+                if (zip.getEntry(expectedEntry) == null) {
+                    throw new IllegalStateException(
+                        "Release AAB " + aabFile.getName() + " is missing expected packaged rule entry: " + expectedEntry
+                    );
+                }
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                "Failed to inspect Release AAB " + aabFile.getName() + ": " + e.getMessage(), e
+            );
+        }
+
+        verifyArchiveCodeAndNativeLibs(aabFile, "base/lib/", "base/dex/", llvmNmExe);
     }
 
     public static void verifyDataExtractionRulesXml(File xmlFile) {
@@ -134,6 +396,61 @@ public final class ReleaseArtifactVerifier {
             );
         }
         verifyExcludeAllSection((Element) nodes.item(0), xmlFile.getName() + " <full-backup-content>");
+    }
+
+    private static void verifyDataExtractionRulesTree(XmlTreeNode root, String label) {
+        if (!"data-extraction-rules".equals(root.tag)) {
+            throw new IllegalStateException(
+                label + " must have <data-extraction-rules> root (found <" + root.tag + ">)"
+            );
+        }
+        for (String section : List.of("cloud-backup", "device-transfer")) {
+            List<XmlTreeNode> nodes = root.directChildren(section);
+            if (nodes.size() != 1) {
+                throw new IllegalStateException(
+                    label + " must declare exactly one <" + section + "> element (found " + nodes.size() + ")"
+                );
+            }
+            verifyExcludeAllTreeSection(nodes.get(0), label + " <" + section + ">");
+        }
+    }
+
+    private static void verifyFullBackupContentTree(XmlTreeNode root, String label) {
+        if (!"full-backup-content".equals(root.tag)) {
+            throw new IllegalStateException(
+                label + " must have <full-backup-content> root (found <" + root.tag + ">)"
+            );
+        }
+        verifyExcludeAllTreeSection(root, label + " <full-backup-content>");
+    }
+
+    private static void verifyExcludeAllTreeSection(XmlTreeNode section, String label) {
+        Set<String> fullExcludes = new HashSet<>();
+        for (XmlTreeNode child : section.children) {
+            if ("include".equals(child.tag)) {
+                throw new IllegalStateException(label + " must not contain any <include> rule");
+            }
+            if ("exclude".equals(child.tag)) {
+                String domain = child.attr("domain");
+                domain = domain != null ? domain.trim() : "";
+                String path = child.attr("path");
+                path = path != null ? path.trim() : "";
+                if (!path.isEmpty() && !".".equals(path)) {
+                    throw new IllegalStateException(
+                        label + " narrowed <exclude domain=\"" + domain + "\" path=\"" + path
+                            + "\"> instead of excluding the entire domain (path=\".\")"
+                    );
+                }
+                fullExcludes.add(domain);
+            }
+        }
+        Set<String> missing = new TreeSet<>(REQUIRED_EXCLUDED_DOMAINS);
+        missing.removeAll(fullExcludes);
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException(
+                label + " does not exclude all required domains; missing: " + missing
+            );
+        }
     }
 
     private static void verifyExcludeAllSection(Element section, String label) {
@@ -283,19 +600,15 @@ public final class ReleaseArtifactVerifier {
         return sawEngineInfo && sawDayScores;
     }
 
-    public static void verifyShippedArchive(
+    public static void verifyArchiveCodeAndNativeLibs(
         File archiveFile,
         String libDirPrefix,
         String dexEntryPrefix,
-        File llvmNmExe,
-        File mergedManifest,
-        File resXmlDir
+        File llvmNmExe
     ) {
         if (archiveFile == null || !archiveFile.isFile()) {
             throw new IllegalStateException("Release archive not found at " + archiveFile);
         }
-        verifyManifestAndBackupRules(mergedManifest, resXmlDir);
-
         String expectedSoEntry = libDirPrefix + "arm64-v8a/libRaavuEngineJNI.so";
         Set<String> allowedSoEntries = Set.of(
             expectedSoEntry,
@@ -361,6 +674,232 @@ public final class ReleaseArtifactVerifier {
                 tempSo.delete();
             }
         }
+    }
+
+    private static boolean isExplicitFalse(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return "false".equals(trimmed) || "(type 0x12)0x0".equals(trimmed);
+    }
+
+    private static String parseResourceRefId(String ref, String attrName, String apkName) {
+        if (ref == null) {
+            throw new IllegalStateException("Packaged APK " + apkName + " is missing " + attrName);
+        }
+        Matcher m = RES_ALIAS.matcher(ref.trim());
+        if (!m.matches()) {
+            throw new IllegalStateException(
+                "Packaged APK " + apkName + " attribute " + attrName
+                    + " must reference a compiled @0x... XML resource (was: " + ref + ")"
+            );
+        }
+        return m.group(1).toLowerCase(Locale.ROOT);
+    }
+
+    private static XmlTreeNode parseAapt2XmlTree(List<String> lines, String label) {
+        Deque<XmlTreeNode> stack = new ArrayDeque<>();
+        XmlTreeNode root = null;
+        for (String line : lines) {
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            int indent = leadingSpaces(line);
+            String trimmed = line.substring(indent);
+            if (trimmed.startsWith("N:")) {
+                continue;
+            }
+            if (trimmed.startsWith("E:")) {
+                Matcher m = XMLTREE_ELEMENT.matcher(trimmed);
+                if (!m.matches()) {
+                    throw new IllegalStateException("Unrecognized aapt2 xmltree element in " + label + ": " + trimmed);
+                }
+                XmlTreeNode node = new XmlTreeNode(m.group(1), indent);
+                while (!stack.isEmpty() && stack.peek().indent >= indent) {
+                    stack.pop();
+                }
+                if (stack.isEmpty()) {
+                    if (root != null) {
+                        throw new IllegalStateException("Multiple root elements in aapt2 xmltree " + label);
+                    }
+                    root = node;
+                } else {
+                    stack.peek().children.add(node);
+                }
+                stack.push(node);
+            } else if (trimmed.startsWith("A:")) {
+                if (stack.isEmpty()) {
+                    throw new IllegalStateException("Orphan attribute in aapt2 xmltree " + label + ": " + trimmed);
+                }
+                String body = trimmed.substring(2).trim();
+                int eq = body.indexOf('=');
+                if (eq <= 0) {
+                    throw new IllegalStateException("Malformed attribute in aapt2 xmltree " + label + ": " + trimmed);
+                }
+                String rawKey = body.substring(0, eq).trim();
+                String key = XMLTREE_ATTR_KEY_ID.matcher(rawKey).replaceFirst("");
+                String rawVal = body.substring(eq + 1).trim();
+                String value = extractAapt2AttrValue(rawVal, label);
+                stack.peek().attrs.put(key, value);
+            }
+        }
+        if (root == null) {
+            throw new IllegalStateException("Empty aapt2 xmltree output for " + label);
+        }
+        return root;
+    }
+
+    private static String extractAapt2AttrValue(String rawVal, String label) {
+        if (rawVal.startsWith("\"")) {
+            StringBuilder sb = new StringBuilder();
+            boolean escaped = false;
+            int endIdx = -1;
+            for (int i = 1; i < rawVal.length(); i++) {
+                char c = rawVal.charAt(i);
+                if (escaped) {
+                    sb.append(c);
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    endIdx = i;
+                    break;
+                } else {
+                    sb.append(c);
+                }
+            }
+            if (endIdx < 0) {
+                throw new IllegalStateException("Unterminated string attribute in " + label + ": " + rawVal);
+            }
+            return sb.toString();
+        }
+        return rawVal;
+    }
+
+    private static Map<String, Aapt2Resource> parseAapt2Resources(List<String> lines) {
+        Map<String, Aapt2Resource> resources = new HashMap<>();
+        Aapt2Resource current = null;
+        int currentIndent = -1;
+
+        for (String line : lines) {
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            int indent = leadingSpaces(line);
+            String trimmed = line.substring(indent);
+
+            if (current != null && indent <= currentIndent) {
+                current = null;
+                currentIndent = -1;
+            }
+
+            Matcher decl = RES_DECLARATION.matcher(trimmed);
+            if (decl.matches()) {
+                String resId = decl.group(1).toLowerCase(Locale.ROOT);
+                String resName = decl.group(2);
+                current = new Aapt2Resource(resId, resName);
+                currentIndent = indent;
+                resources.put(resId, current);
+                continue;
+            }
+
+            if (current != null && trimmed.startsWith("(")) {
+                Matcher cfg = RES_CONFIG_LINE.matcher(trimmed);
+                if (!cfg.matches()) {
+                    current.values.add(Aapt2ResourceValue.unsupported("", trimmed));
+                    continue;
+                }
+                String config = cfg.group(1).isEmpty() ? "default" : cfg.group(1);
+                String rest = cfg.group(2).trim();
+                Matcher fileMatcher = RES_FILE_XML.matcher(rest);
+                if (fileMatcher.matches()) {
+                    current.values.add(Aapt2ResourceValue.xmlFile(config, fileMatcher.group(1)));
+                } else {
+                    Matcher aliasMatcher = RES_ALIAS.matcher(rest);
+                    if (aliasMatcher.matches()) {
+                        current.values.add(Aapt2ResourceValue.alias(config, aliasMatcher.group(1).toLowerCase(Locale.ROOT)));
+                    } else {
+                        current.values.add(Aapt2ResourceValue.unsupported(config, rest));
+                    }
+                }
+            }
+        }
+        return resources;
+    }
+
+    private static ResolvedXmlResource resolvePackagedXmlResource(
+        String rootResId,
+        Map<String, Aapt2Resource> table,
+        String attrName,
+        String apkName
+    ) {
+        Aapt2Resource rootRes = table.get(rootResId);
+        if (rootRes == null) {
+            throw new IllegalStateException(
+                "Packaged APK " + apkName + " " + attrName + "=@" + rootResId + " not found in resource table"
+            );
+        }
+        String canonicalName = rootRes.name;
+        int slash = canonicalName.indexOf('/');
+        String canonicalFileName = (slash >= 0 ? canonicalName.substring(slash + 1) : canonicalName) + ".xml";
+
+        List<PackagedXmlVariant> variants = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        collectXmlVariants(rootResId, table, attrName, apkName, visited, variants);
+        if (variants.isEmpty()) {
+            throw new IllegalStateException(
+                "Packaged APK " + apkName + " " + attrName + "=@" + rootResId + " (" + canonicalName
+                    + ") resolved to zero packaged XML files"
+            );
+        }
+        return new ResolvedXmlResource(canonicalFileName, variants);
+    }
+
+    private static void collectXmlVariants(
+        String resId,
+        Map<String, Aapt2Resource> table,
+        String attrName,
+        String apkName,
+        Set<String> visited,
+        List<PackagedXmlVariant> out
+    ) {
+        if (!visited.add(resId)) {
+            throw new IllegalStateException(
+                "Resource alias cycle while resolving " + attrName + "=@" + resId + " in " + apkName
+            );
+        }
+        Aapt2Resource res = table.get(resId);
+        if (res == null) {
+            throw new IllegalStateException(
+                "Missing alias target @" + resId + " for " + attrName + " in " + apkName
+            );
+        }
+        if (res.values.isEmpty()) {
+            throw new IllegalStateException(
+                "Packaged resource @" + resId + " (" + res.name + ") for " + attrName + " has no entries in " + apkName
+            );
+        }
+        for (Aapt2ResourceValue val : res.values) {
+            if (val.xmlPath != null) {
+                out.add(new PackagedXmlVariant(val.config, val.xmlPath));
+            } else if (val.aliasId != null) {
+                collectXmlVariants(val.aliasId, table, attrName, apkName, visited, out);
+            } else {
+                throw new IllegalStateException(
+                    "Unsupported resource value for " + attrName + " @" + resId + " (" + val.config + ") in "
+                        + apkName + ": " + val.unsupportedDetail
+                );
+            }
+        }
+    }
+
+    private static int leadingSpaces(String line) {
+        int i = 0;
+        while (i < line.length() && line.charAt(i) == ' ') {
+            i++;
+        }
+        return i;
     }
 
     private static String decodeDexString(byte[] dex, int offset) {
@@ -443,5 +982,105 @@ public final class ReleaseArtifactVerifier {
             );
         }
         return xmlFile;
+    }
+
+    private static final class XmlTreeNode {
+        final String tag;
+        final int indent;
+        final Map<String, String> attrs = new LinkedHashMap<>();
+        final List<XmlTreeNode> children = new ArrayList<>();
+
+        XmlTreeNode(String tag, int indent) {
+            this.tag = tag;
+            this.indent = indent;
+        }
+
+        String attr(String name) {
+            return attrs.get(name);
+        }
+
+        String androidAttr(String localName) {
+            String full = attrs.get(ANDROID_NS + ":" + localName);
+            if (full != null) {
+                return full;
+            }
+            return attrs.get("android:" + localName);
+        }
+
+        List<XmlTreeNode> directChildren(String childTag) {
+            List<XmlTreeNode> out = new ArrayList<>();
+            for (XmlTreeNode child : children) {
+                if (childTag.equals(child.tag)) {
+                    out.add(child);
+                }
+            }
+            return out;
+        }
+
+        List<XmlTreeNode> allDescendants() {
+            List<XmlTreeNode> out = new ArrayList<>();
+            for (XmlTreeNode child : children) {
+                out.add(child);
+                out.addAll(child.allDescendants());
+            }
+            return out;
+        }
+    }
+
+    private static final class Aapt2Resource {
+        final String id;
+        final String name;
+        final List<Aapt2ResourceValue> values = new ArrayList<>();
+
+        Aapt2Resource(String id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+    }
+
+    private static final class Aapt2ResourceValue {
+        final String config;
+        final String xmlPath;
+        final String aliasId;
+        final String unsupportedDetail;
+
+        private Aapt2ResourceValue(String config, String xmlPath, String aliasId, String unsupportedDetail) {
+            this.config = config;
+            this.xmlPath = xmlPath;
+            this.aliasId = aliasId;
+            this.unsupportedDetail = unsupportedDetail;
+        }
+
+        static Aapt2ResourceValue xmlFile(String config, String xmlPath) {
+            return new Aapt2ResourceValue(config, xmlPath, null, null);
+        }
+
+        static Aapt2ResourceValue alias(String config, String aliasId) {
+            return new Aapt2ResourceValue(config, null, aliasId, null);
+        }
+
+        static Aapt2ResourceValue unsupported(String config, String detail) {
+            return new Aapt2ResourceValue(config, null, null, detail);
+        }
+    }
+
+    private static final class PackagedXmlVariant {
+        final String config;
+        final String apkPath;
+
+        PackagedXmlVariant(String config, String apkPath) {
+            this.config = config;
+            this.apkPath = apkPath;
+        }
+    }
+
+    private static final class ResolvedXmlResource {
+        final String canonicalFileName;
+        final List<PackagedXmlVariant> variants;
+
+        ResolvedXmlResource(String canonicalFileName, List<PackagedXmlVariant> variants) {
+            this.canonicalFileName = canonicalFileName;
+            this.variants = variants;
+        }
     }
 }

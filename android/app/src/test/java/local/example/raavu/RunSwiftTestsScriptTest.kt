@@ -36,7 +36,8 @@ class RunSwiftTestsScriptTest {
         kernelQemu: String = "0",
         bootQemu: String = "1",
         mktempPath: String = "/data/local/tmp/raavu-tests.run123",
-        runnerExitCode: Int = 0
+        runnerExitCode: Int = 0,
+        sendTermOnPushTarget: String = ""
     ): File {
         val adb = File(tempFolder.newFolder("adb-${System.nanoTime()}"), "adb")
         adb.writeText(
@@ -47,6 +48,15 @@ class RunSwiftTestsScriptTest {
                 printf '%s\n' "List of devices attached"
                 printf '%s\n' "$devicesOutput"
                 exit 0
+            fi
+            if [ -n "$sendTermOnPushTarget" ] && [ "${'$'}{1:-}" = "-s" ] && [ "${'$'}{3:-}" = "push" ]; then
+                case "${'$'}{5:-}" in
+                    *"$sendTermOnPushTarget"*)
+                        kill -TERM ${'$'}PPID
+                        sleep 0.2
+                        exit 0
+                        ;;
+                esac
             fi
             if [ "${'$'}{1:-}" = "-s" ] && [ "${'$'}{3:-}" = "shell" ]; then
                 shift 3
@@ -76,7 +86,7 @@ class RunSwiftTestsScriptTest {
                         echo "$mktempPath"
                         exit 0
                         ;;
-                    *SyntheticTests-test-runner*)
+                    LD_LIBRARY_PATH=*SyntheticTests-test-runner*)
                         echo "Synthetic runner invoked"
                         exit $runnerExitCode
                         ;;
@@ -271,7 +281,8 @@ class RunSwiftTestsScriptTest {
             passCalls.any { it.endsWith("/data/local/tmp/raavu-tests") || it.contains("/data/local/tmp/raavu-tests'") }
         )
 
-        // Failure case: runner fails, exit trap must STILL delete ONLY the per-run directory.
+        // Failure case: chmod succeeds and ONLY the actual LD_LIBRARY_PATH runner invocation fails.
+        // Script must record the runner failure across all 3 packages, exit non-zero, and clean up ONCE.
         val failLog = tempFolder.newFile("adb-fail.log")
         val failAdb = makeFakeAdb(
             failLog,
@@ -281,13 +292,58 @@ class RunSwiftTestsScriptTest {
             mktempPath = "/data/local/tmp/raavu-tests.fail99",
             runnerExitCode = 1
         )
-        val (rcFail, _) = runScript(scriptCopy, failAdb, env + ("ANDROID_SERIAL" to "emulator-5554"))
+        val (rcFail, outFail) = runScript(scriptCopy, failAdb, env + ("ANDROID_SERIAL" to "emulator-5554"))
         assertNotEquals("Expected failure when test runner exits non-zero", 0, rcFail)
-        val failRmCalls = failLog.readLines().filter { it.contains("rm -rf") }
+        assertTrue(
+            "Expected overall failure banner after runner failure: $outFail",
+            outFail.contains("ONE OR MORE ANDROID SWIFT TEST SUITES FAILED")
+        )
+        val failCalls = failLog.readLines().filter { it.isNotBlank() }
+        val runnerInvocations = failCalls.filter { it.contains("LD_LIBRARY_PATH=") && it.contains("SyntheticTests-test-runner") }
         assertEquals(
-            "Expected exit trap on failure to delete ONLY its per-run directory: $failRmCalls",
+            "Expected all 3 packages to reach the actual runner invocation (not abort on chmod): $runnerInvocations",
+            3,
+            runnerInvocations.size
+        )
+        val failRmCalls = failCalls.filter { it.contains("rm -rf") }
+        assertEquals(
+            "Expected exit trap on failure to delete ONLY its per-run directory once: $failRmCalls",
             listOf("-s emulator-5554 shell rm -rf '/data/local/tmp/raavu-tests.fail99'"),
             failRmCalls
+        )
+    }
+
+    @Test
+    fun stopsImmediatelyAndCleansUpOnceOnTermSignal() {
+        val termDir = "/data/local/tmp/raavu-tests.term77"
+        val termLog = tempFolder.newFile("adb-term.log")
+        val termAdb = makeFakeAdb(
+            termLog,
+            devicesOutput = "emulator-5554\tdevice",
+            kernelQemu = "0",
+            bootQemu = "1",
+            mktempPath = termDir,
+            runnerExitCode = 0,
+            sendTermOnPushTarget = "libc++_shared.so"
+        )
+        val (scriptCopy, env) = buildSyntheticRepoAndToolchain()
+        val (rc, _) = runScript(scriptCopy, termAdb, env + ("ANDROID_SERIAL" to "emulator-5554"))
+        assertEquals("Expected script to exit with 143 on SIGTERM", 143, rc)
+
+        val calls = termLog.readLines().filter { it.isNotBlank() }
+        assertFalse(
+            "Script must stop immediately on SIGTERM without running any tests: $calls",
+            calls.any { it.contains("SyntheticTests-test-runner") }
+        )
+        assertFalse(
+            "Script must stop immediately on SIGTERM without pushing later Swift runtime libs: $calls",
+            calls.any { it.contains("libswiftCore.so") }
+        )
+        val rmCalls = calls.filter { it.contains("rm -rf") }
+        assertEquals(
+            "Expected SIGTERM handler + EXIT trap to clean up the per-run directory exactly once: $rmCalls",
+            listOf("-s emulator-5554 shell rm -rf '$termDir'"),
+            rmCalls
         )
     }
 }

@@ -132,6 +132,34 @@ class FetchSqliteScriptTest {
         assertTrue(outMember.contains("SHA-256 mismatch"))
         assertFalse(File(badMemberRepo.vendorDir, "sqlite3.c").exists())
         assertFalse(File(badMemberRepo.vendorDir, "sqlite3.h").exists())
+
+        val badHeaderRepo = copyScriptIntoTempRepo("repo-bad-header", zip.toURI().toString(), zipSha, cSha, wrongSha)
+        val (rcHeader, outHeader) = runScript(badHeaderRepo.script)
+        assertNotEquals("Expected non-zero exit on sqlite3.h SHA-256 mismatch", 0, rcHeader)
+        assertTrue("Expected sqlite3.h SHA-256 mismatch message: $outHeader", outHeader.contains("SHA-256 mismatch"))
+        assertTrue("Expected sqlite3.h label in error: $outHeader", outHeader.contains("sqlite3.h"))
+        assertFalse(File(badHeaderRepo.vendorDir, "sqlite3.c").exists())
+        assertFalse(File(badHeaderRepo.vendorDir, "sqlite3.h").exists())
+    }
+
+    @Test
+    fun refusesDirectoryAtTargetFilePath() {
+        val cBytes = "/* synthetic sqlite3.c */\n".toByteArray()
+        val hBytes = "/* synthetic sqlite3.h */\n".toByteArray()
+        val zip = makeZip(cBytes, hBytes)
+        val zipSha = sha256Hex(zip.readBytes())
+        val cSha = sha256Hex(cBytes)
+        val hSha = sha256Hex(hBytes)
+
+        for (blockedName in listOf("sqlite3.c", "sqlite3.h")) {
+            val repo = copyScriptIntoTempRepo("repo-dir-$blockedName", zip.toURI().toString(), zipSha, cSha, hSha)
+            val blockingDir = File(repo.vendorDir, blockedName).apply { mkdirs() }
+            val (rc, out) = runScript(repo.script)
+            assertNotEquals("Expected non-zero exit when $blockedName is a directory: $out", 0, rc)
+            assertTrue("Expected directory refusal message: $out", out.contains("is a directory"))
+            assertTrue("Blocking directory must remain a directory", blockingDir.isDirectory)
+            assertEquals("Nothing may be moved inside the blocking directory", emptyList<String>(), blockingDir.list()?.toList() ?: emptyList<String>())
+        }
     }
 
     @Test

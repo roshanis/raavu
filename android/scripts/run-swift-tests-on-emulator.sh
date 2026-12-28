@@ -126,12 +126,23 @@ if ! printf '%s\n' "$REMOTE_ROOT" | grep -Eq '^/data/local/tmp/raavu-tests\.[A-Z
     exit 1
 fi
 
+CLEANED_UP=0
 cleanup_remote() {
-    if [ -n "${REMOTE_ROOT:-}" ]; then
+    if [ "$CLEANED_UP" -eq 0 ] && [ -n "${REMOTE_ROOT:-}" ]; then
+        CLEANED_UP=1
         adb_cmd shell "rm -rf '$REMOTE_ROOT'" >/dev/null 2>&1 || true
     fi
 }
-trap cleanup_remote EXIT HUP INT TERM
+on_signal() {
+    local exit_code="$1"
+    trap - HUP INT TERM
+    cleanup_remote
+    exit "$exit_code"
+}
+trap cleanup_remote EXIT
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 echo "=== Staging runtime libraries and test fixtures on emulator ($REMOTE_ROOT) ==="
 adb_cmd shell "mkdir -p '$REMOTE_ROOT/bin' '$REMOTE_ROOT/tmp'"

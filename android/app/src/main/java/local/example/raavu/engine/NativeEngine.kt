@@ -51,7 +51,15 @@ object NativeEngine {
         }
         return try {
             Os.setenv("TMPDIR", path, overwrite)
-            null
+            val actual = Os.getenv("TMPDIR")
+            if (actual != path) {
+                EngineError(
+                    "temp_dir_failed",
+                    "TMPDIR remained set to a different path instead of the cache directory."
+                )
+            } else {
+                null
+            }
         } catch (e: ErrnoException) {
             EngineError("temp_dir_failed", e.message ?: "Failed to set TMPDIR.")
         }

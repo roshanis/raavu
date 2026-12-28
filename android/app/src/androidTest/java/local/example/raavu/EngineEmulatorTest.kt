@@ -2,6 +2,7 @@ package local.example.raavu
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.system.Os
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -143,8 +144,26 @@ class EngineEmulatorTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val client = NativeEngineClient()
 
-        val tempErr = NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
-        assertNull("Expected configureTempDirectory to succeed for cacheDir: $tempErr", tempErr)
+        val priorTmpDir = Os.getenv("TMPDIR")
+        try {
+            // When TMPDIR already holds a different path and overwrite=false, configureTempDirectory must fail.
+            Os.setenv("TMPDIR", "/nonexistent/raavu-other-tmpdir", true)
+            val conflictErr = NativeEngine.configureTempDirectory(context.cacheDir, overwrite = false)
+            assertNotNull("Expected configureTempDirectory(overwrite=false) to fail when TMPDIR differs", conflictErr)
+            assertEquals("temp_dir_failed", conflictErr!!.code)
+
+            val tempErr = NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
+            assertNull("Expected configureTempDirectory(overwrite=true) to succeed for cacheDir: $tempErr", tempErr)
+            assertEquals(context.cacheDir.absolutePath, Os.getenv("TMPDIR"))
+        } finally {
+            if (priorTmpDir == null) {
+                Os.unsetenv("TMPDIR")
+            } else {
+                Os.setenv("TMPDIR", priorTmpDir, true)
+            }
+        }
+        val resetErr = NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
+        assertNull("Expected configureTempDirectory to succeed for cacheDir: $resetErr", resetErr)
 
         val missingDirErr = NativeEngine.configureTempDirectory(File(context.cacheDir, "nonexistent-tmp-dir"))
         assertNotNull("Expected configureTempDirectory to report error for missing directory", missingDirErr)
@@ -190,5 +209,50 @@ class EngineEmulatorTest {
             0,
             context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP
         )
+    }
+
+    @Test
+    fun startScreenShowsTempDirectoryErrorWhenTmpDirCannotBeConfigured() {
+        val priorTmpDir = Os.getenv("TMPDIR")
+        try {
+            // Force NativeEngine.configureTempDirectory(cacheDir, overwrite=false) in MainActivity to fail
+            // without any test hook in production code.
+            Os.setenv("TMPDIR", "/nonexistent/raavu-blocked-tmpdir", true)
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var latch: CountDownLatch? = null
+                scenario.onActivity { activity ->
+                    latch = activity.loadLatch
+                }
+                assertNotNull("Expected MainActivity loadLatch", latch)
+                assertTrue(
+                    "MainActivity did not finish reporting temp-dir error within 15s",
+                    latch!!.await(15, TimeUnit.SECONDS)
+                )
+
+                scenario.onActivity { activity ->
+                    assertNull("Scores must not load when TMPDIR configuration fails", activity.lastScores)
+                    val err = activity.lastError
+                    assertNotNull("Expected temp_dir_failed error on MainActivity", err)
+                    assertEquals("temp_dir_failed", err!!.code)
+
+                    val statusText = activity.findViewById<TextView>(R.id.engine_status).text.toString()
+                    assertTrue(
+                        "Expected start screen status to display temp_dir_failed, got: $statusText",
+                        statusText.contains("temp_dir_failed")
+                    )
+                    assertEquals(
+                        "--",
+                        activity.findViewById<TextView>(R.id.sleep_score).text.toString()
+                    )
+                }
+            }
+        } finally {
+            if (priorTmpDir == null) {
+                Os.unsetenv("TMPDIR")
+            } else {
+                Os.setenv("TMPDIR", priorTmpDir, true)
+            }
+        }
     }
 }

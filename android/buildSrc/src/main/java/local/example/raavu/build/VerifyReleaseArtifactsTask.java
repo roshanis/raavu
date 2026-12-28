@@ -16,10 +16,17 @@ import org.gradle.api.tasks.TaskAction;
 import java.io.File;
 
 /**
- * Verifies the actual shipped Release APK or AAB produced by assembleRelease / bundleRelease:
- * exact Release JNI exports in libRaavuEngineJNI.so, zero debug classes/strings in DEX,
- * zero unapproved manifest permissions, allowBackup=false, and full domain exclusions in
- * the referenced backup rules XML files.
+ * Verifies the actual shipped Release APK or AAB produced by `assembleRelease` / `bundleRelease`:
+ * - APK mode: reads `AndroidManifest.xml` and every packaged variant of the referenced backup rules
+ *   directly from the finished APK with the pinned build-tools `aapt2`, rejects shadow backup rules
+ *   outside `src/main`, checks exact 2 Release `Java_*` exports in `libRaavuEngineJNI.so` via pinned
+ *   NDK `llvm-nm`, and checks zero debug class descriptors/strings in shipped `classes*.dex`.
+ * - Bundle mode (depends on the APK check task in Gradle): checks merged manifest, shadow rules
+ *   outside `src/main`, packaged `base/res/xml/...` entries, exact Release `Java_*` exports in
+ *   `base/lib/arm64-v8a/libRaavuEngineJNI.so`, and zero debug classes/strings in `base/dex/*.dex`.
+ *
+ * Limits: checks DEX names and `libRaavuEngineJNI.so` exports only (not other libraries or assets),
+ * and runs as a finalizer on `assembleRelease` and `bundleRelease` (not low-level `packageRelease`).
  */
 public abstract class VerifyReleaseArtifactsTask extends DefaultTask {
     @Optional
@@ -32,20 +39,22 @@ public abstract class VerifyReleaseArtifactsTask extends DefaultTask {
     public abstract DirectoryProperty getApkDirectory();
 
     @Input
-    public abstract Property<String> getLibDirPrefix();
+    public abstract Property<Boolean> getBundleMode();
 
-    @Input
-    public abstract Property<String> getDexEntryPrefix();
-
+    @Optional
     @InputFile
     public abstract RegularFileProperty getMergedManifest();
 
     @InputDirectory
     @PathSensitive(PathSensitivity.RELATIVE)
-    public abstract DirectoryProperty getResXmlDir();
+    public abstract DirectoryProperty getAppSrcDir();
 
     @Input
     public abstract Property<String> getPinnedNdkVersion();
+
+    @Optional
+    @Input
+    public abstract Property<String> getPinnedBuildToolsVersion();
 
     @Optional
     @Input
@@ -64,19 +73,31 @@ public abstract class VerifyReleaseArtifactsTask extends DefaultTask {
                 getPinnedNdkVersion().get()
             );
             File llvmNm = NdkToolLocator.resolveTool(ndkDir, "llvm-nm");
+            File appSrc = getAppSrcDir().get().getAsFile();
 
-            ReleaseArtifactVerifier.verifyShippedArchive(
-                archive,
-                getLibDirPrefix().get(),
-                getDexEntryPrefix().get(),
-                llvmNm,
-                getMergedManifest().get().getAsFile(),
-                getResXmlDir().get().getAsFile()
-            );
-            getLogger().lifecycle(
-                "Verified shipped release archive " + archive.getName()
-                    + ": exact 2 Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, full backup exclusions."
-            );
+            if (Boolean.TRUE.equals(getBundleMode().get())) {
+                if (!getMergedManifest().isPresent()) {
+                    throw new GradleException("mergedManifest is required for Release bundle verification.");
+                }
+                ReleaseArtifactVerifier.verifyShippedBundle(
+                    archive,
+                    llvmNm,
+                    getMergedManifest().get().getAsFile(),
+                    appSrc
+                );
+                getLogger().lifecycle(
+                    "Verified shipped release bundle " + archive.getName()
+                        + " (with APK aapt2 verification): exact 2 Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, full backup exclusions."
+                );
+            } else {
+                String buildToolsVersion = getPinnedBuildToolsVersion().getOrElse("");
+                File aapt2 = NdkToolLocator.resolvePinnedBuildToolsTool(sdkDir, buildToolsVersion, "aapt2");
+                ReleaseArtifactVerifier.verifyShippedApk(archive, aapt2, llvmNm, appSrc);
+                getLogger().lifecycle(
+                    "Verified shipped release APK " + archive.getName()
+                        + " via pinned aapt2 + llvm-nm: exact 2 Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, debuggable absent/false, all packaged backup rule variants excluded."
+                );
+            }
         } catch (IllegalStateException e) {
             throw new GradleException(e.getMessage(), e);
         }

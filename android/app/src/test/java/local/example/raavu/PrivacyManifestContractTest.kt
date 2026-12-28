@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -31,6 +32,40 @@ class PrivacyManifestContractTest {
     }
 
     private fun resXmlDir(): File = File(appSrcDir(), "main/res/xml")
+
+    private fun androidSdkDir(): File {
+        val sdkProp = System.getProperty("raavu.androidSdkDir")
+        assertFalse("Expected raavu.androidSdkDir system property", sdkProp.isNullOrBlank())
+        val dir = File(sdkProp!!)
+        assertTrue("Expected Android SDK directory at $dir", dir.isDirectory)
+        return dir
+    }
+
+    private fun pinnedAapt2(): File {
+        val version = System.getProperty("raavu.pinnedBuildToolsVersion")
+        assertFalse("Expected raavu.pinnedBuildToolsVersion system property", version.isNullOrBlank())
+        return NdkToolLocator.resolvePinnedBuildToolsTool(androidSdkDir(), version!!, "aapt2")
+    }
+
+    private fun pinnedLlvmNm(): File {
+        val pinnedNdk = System.getProperty("raavu.pinnedNdkVersion")
+        assertFalse("Expected raavu.pinnedNdkVersion system property", pinnedNdk.isNullOrBlank())
+        val ndkDir = NdkToolLocator.resolvePinnedNdkDir(androidSdkDir(), System.getenv("ANDROID_NDK_HOME"), pinnedNdk!!)
+        return NdkToolLocator.resolveTool(ndkDir, "llvm-nm")
+    }
+
+    private fun androidPlatformJar(): File {
+        val jar = File(androidSdkDir(), "platforms/android-36/android.jar")
+        assertTrue("Expected compileSdk 36 android.jar at $jar", jar.isFile)
+        return jar
+    }
+
+    private fun runTool(cmd: List<String>) {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val rc = proc.waitFor()
+        assertEquals("Command failed (exit $rc): ${cmd.joinToString(" ")}\n$output", 0, rc)
+    }
 
     private fun makeFakeLlvmNm(symbolLines: List<String>): File {
         val script = File(tempFolder.newFolder("nm-${System.nanoTime()}"), "llvm-nm")
@@ -88,19 +123,165 @@ class PrivacyManifestContractTest {
         return buf.array()
     }
 
+    private fun minimalCleanManifestXml(extraAppAttrs: String = ""): String =
+        """
+        <?xml version="1.0" encoding="utf-8"?>
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+            package="local.example.raavu">
+            <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+            <application
+                android:allowBackup="false"
+                android:dataExtractionRules="@xml/data_extraction_rules"
+                android:fullBackupContent="@xml/backup_rules"
+                android:label="Raavu"
+                $extraAppAttrs />
+        </manifest>
+        """.trimIndent()
+
+    /**
+     * Compiles and links a real APK with the pinned `aapt2` (including optional overlay resources
+     * and qualified resource folders), then appends DEX and native `.so` entries.
+     */
+    private fun buildPackagedApkWithAapt2(
+        name: String,
+        manifestXml: String = minimalCleanManifestXml(),
+        baseResFiles: Map<String, String> = mapOf(
+            "xml/backup_rules.xml" to File(resXmlDir(), "backup_rules.xml").readText(),
+            "xml/data_extraction_rules.xml" to File(resXmlDir(), "data_extraction_rules.xml").readText()
+        ),
+        overlayResFiles: Map<String, String> = emptyMap(),
+        dexBytes: ByteArray = buildSyntheticDex(
+            strings = listOf(
+                "Llocal/example/raavu/engine/NativeEngine;",
+                "nativeEngineInfo",
+                "nativeDayScores"
+            ),
+            typeDescriptorIndices = listOf(0)
+        ),
+        engineSoBytes: ByteArray = ByteArray(16)
+    ): File {
+        val aapt2 = pinnedAapt2()
+        val work = tempFolder.newFolder("apk-$name-${System.nanoTime()}")
+        val manifestFile = File(work, "AndroidManifest.xml").apply { writeText(manifestXml) }
+
+        val baseResDir = File(work, "base-res").apply { mkdirs() }
+        for ((rel, content) in baseResFiles) {
+            File(baseResDir, rel).apply {
+                checkNotNull(parentFile).mkdirs()
+                writeText(content)
+            }
+        }
+        val baseFlat = File(work, "base.flata")
+        runTool(listOf(aapt2.absolutePath, "compile", "--dir", baseResDir.absolutePath, "-o", baseFlat.absolutePath))
+
+        val linkedApk = File(work, "linked.apk")
+        val linkCmd = mutableListOf(
+            aapt2.absolutePath, "link",
+            "--auto-add-overlay",
+            "-I", androidPlatformJar().absolutePath,
+            "--manifest", manifestFile.absolutePath,
+            "-o", linkedApk.absolutePath
+        )
+        if (overlayResFiles.isNotEmpty()) {
+            val overlayResDir = File(work, "overlay-res").apply { mkdirs() }
+            for ((rel, content) in overlayResFiles) {
+                File(overlayResDir, rel).apply {
+                    checkNotNull(parentFile).mkdirs()
+                    writeText(content)
+                }
+            }
+            val overlayFlat = File(work, "overlay.flata")
+            runTool(listOf(aapt2.absolutePath, "compile", "--dir", overlayResDir.absolutePath, "-o", overlayFlat.absolutePath))
+            // Base resources first, overlay via -R so aapt2 overrides matching resources just like AGP build-type overlays.
+            linkCmd.add(baseFlat.absolutePath)
+            linkCmd.add("-R")
+            linkCmd.add(overlayFlat.absolutePath)
+        } else {
+            linkCmd.add(baseFlat.absolutePath)
+        }
+        runTool(linkCmd)
+
+        val finalApk = File(work, "$name.apk")
+        ZipFile(linkedApk).use { inZip ->
+            ZipOutputStream(finalApk.outputStream()).use { zos ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+                zos.putNextEntry(ZipEntry("classes.dex"))
+                zos.write(dexBytes)
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("lib/arm64-v8a/libRaavuEngineJNI.so"))
+                zos.write(engineSoBytes)
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("lib/arm64-v8a/libc++_shared.so"))
+                zos.write(ByteArray(16))
+                zos.closeEntry()
+            }
+        }
+        return finalApk
+    }
+
+    private fun buildSyntheticBundle(
+        name: String,
+        dexBytes: ByteArray = buildSyntheticDex(
+            strings = listOf(
+                "Llocal/example/raavu/engine/NativeEngine;",
+                "nativeEngineInfo",
+                "nativeDayScores"
+            ),
+            typeDescriptorIndices = listOf(0)
+        ),
+        engineSoBytes: ByteArray = ByteArray(16)
+    ): File {
+        val aab = tempFolder.newFile("$name-${System.nanoTime()}.aab")
+        ZipOutputStream(aab.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("base/res/xml/backup_rules.xml"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("base/res/xml/data_extraction_rules.xml"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libRaavuEngineJNI.so"))
+            zos.write(engineSoBytes)
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libc++_shared.so"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("base/dex/classes.dex"))
+            zos.write(dexBytes)
+            zos.closeEntry()
+        }
+        return aab
+    }
+
+    private fun makeCleanTempAppSrcTree(name: String): File {
+        val root = tempFolder.newFolder("src-$name-${System.nanoTime()}")
+        val mainXml = File(root, "main/res/xml").apply { mkdirs() }
+        File(resXmlDir(), "backup_rules.xml").copyTo(File(mainXml, "backup_rules.xml"))
+        File(resXmlDir(), "data_extraction_rules.xml").copyTo(File(mainXml, "data_extraction_rules.xml"))
+        File(root, "release/java").mkdirs()
+        return root
+    }
+
     @Test
     fun sourceAndMergedReleaseManifestsAndBackupRulesPassVerifier() {
         val src = appSrcDir()
-        ReleaseArtifactVerifier.verifyManifestAndBackupRules(
+        val names = ReleaseArtifactVerifier.verifyManifestAndBackupRules(
             File(src, "main/AndroidManifest.xml"),
             resXmlDir()
         )
+        ReleaseArtifactVerifier.verifyNoShadowBackupRulesOutsideMain(src, names)
 
         val mergedPath = System.getProperty("raavu.mergedReleaseManifest")
         assertNotNull("Expected raavu.mergedReleaseManifest system property from Gradle", mergedPath)
         val merged = File(mergedPath!!)
         assertTrue("Merged release manifest must exist at $merged", merged.isFile)
-        ReleaseArtifactVerifier.verifyManifestAndBackupRules(merged, resXmlDir())
+        val mergedNames = ReleaseArtifactVerifier.verifyManifestAndBackupRules(merged, resXmlDir())
+        ReleaseArtifactVerifier.verifyNoShadowBackupRulesOutsideMain(src, mergedNames)
     }
 
     @Test
@@ -207,17 +388,129 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withBackupTrue, resXmlDir())
         }
 
-        val withDebuggable = tempFolder.newFile("debuggable-manifest.xml").apply {
+        // Both lowercase "true" and mixed-case "True" must fail; explicit "false" passes.
+        for ((idx, badDebuggable) in listOf("true", "True", "TRUE", "1").withIndex()) {
+            val badManifest = tempFolder.newFile("debuggable-$idx-manifest.xml").apply {
+                writeText(
+                    baseXml.replace(
+                        "android:allowBackup=\"false\"",
+                        "android:allowBackup=\"false\"\n        android:debuggable=\"$badDebuggable\""
+                    )
+                )
+            }
+            val err = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyManifestAndBackupRules(badManifest, resXmlDir())
+            }
+            assertTrue("Expected debuggable refusal for '$badDebuggable': ${err.message}", err.message!!.contains("debuggable"))
+        }
+
+        val explicitFalse = tempFolder.newFile("debuggable-false-manifest.xml").apply {
             writeText(
                 baseXml.replace(
                     "android:allowBackup=\"false\"",
-                    "android:allowBackup=\"false\"\n        android:debuggable=\"true\""
+                    "android:allowBackup=\"false\"\n        android:debuggable=\"false\""
                 )
             )
         }
-        assertThrows(IllegalStateException::class.java) {
-            ReleaseArtifactVerifier.verifyManifestAndBackupRules(withDebuggable, resXmlDir())
+        ReleaseArtifactVerifier.verifyManifestAndBackupRules(explicitFalse, resXmlDir())
+    }
+
+    @Test
+    fun packagedApkVerifierReadsFinishedApkRejectsReleaseOverlayQualifiedVariantDebuggableTrueAndShadows() {
+        val aapt2 = pinnedAapt2()
+        val cleanSrcTree = makeCleanTempAppSrcTree("clean-apk")
+        val releaseNm = makeFakeLlvmNm(
+            listOf(
+                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
+                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
+            )
+        )
+
+        // 1. Clean packaged APK passes.
+        val cleanApk = buildPackagedApkWithAapt2("clean")
+        ReleaseArtifactVerifier.verifyShippedApk(cleanApk, aapt2, releaseNm, cleanSrcTree)
+
+        // 2. Release overlay narrows device-transfer file exclusion from "." to "one-file" while src/main stays intact.
+        val narrowedExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
+            .replace(
+                """
+                |    <device-transfer>
+                |        <exclude domain="root" path="." />
+                |        <exclude domain="file" path="." />
+                """.trimMargin(),
+                """
+                |    <device-transfer>
+                |        <exclude domain="root" path="." />
+                |        <exclude domain="file" path="one-file" />
+                """.trimMargin()
+            )
+        assertTrue("Expected replacement to change device-transfer file path", narrowedExtractionXml.contains("one-file"))
+        val overlayApk = buildPackagedApkWithAapt2(
+            name = "overlay-narrowed",
+            overlayResFiles = mapOf("xml/data_extraction_rules.xml" to narrowedExtractionXml)
+        )
+        val overlayErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(overlayApk, aapt2, releaseNm, cleanSrcTree)
         }
+        assertTrue(
+            "Expected packaged APK verifier to reject narrowed Release overlay: ${overlayErr.message}",
+            overlayErr.message!!.contains("narrowed") && overlayErr.message!!.contains("one-file")
+        )
+
+        // 3. Qualified variant (xml-v31/data_extraction_rules.xml) narrows a rule alongside an intact default xml/.
+        val qualifiedApk = buildPackagedApkWithAapt2(
+            name = "qualified-v31-narrowed",
+            baseResFiles = mapOf(
+                "xml/backup_rules.xml" to File(resXmlDir(), "backup_rules.xml").readText(),
+                "xml/data_extraction_rules.xml" to File(resXmlDir(), "data_extraction_rules.xml").readText(),
+                "xml-v31/data_extraction_rules.xml" to narrowedExtractionXml
+            )
+        )
+        val qualErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(qualifiedApk, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected packaged APK verifier to check every variant and reject v31 narrowing: ${qualErr.message}",
+            qualErr.message!!.contains("v31") && qualErr.message!!.contains("one-file")
+        )
+
+        // 4. Packaged APK with android:debuggable="True" must fail loudly.
+        val debuggableTrueApk = buildPackagedApkWithAapt2(
+            name = "debuggable-true",
+            manifestXml = minimalCleanManifestXml(extraAppAttrs = """android:debuggable="True"""")
+        )
+        val dbgErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(debuggableTrueApk, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected packaged APK verifier to reject android:debuggable=\"True\": ${dbgErr.message}",
+            dbgErr.message!!.contains("debuggable")
+        )
+
+        // 5. Any source folder outside src/main containing a backup rules filename stops BOTH APK and bundle checks.
+        val shadowSrcTree = makeCleanTempAppSrcTree("shadow-release")
+        val shadowFile = File(shadowSrcTree, "release/res/xml/data_extraction_rules.xml").apply {
+            checkNotNull(parentFile).mkdirs()
+            writeText(File(resXmlDir(), "data_extraction_rules.xml").readText())
+        }
+        assertTrue(shadowFile.isFile)
+        val apkShadowErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(cleanApk, aapt2, releaseNm, shadowSrcTree)
+        }
+        assertTrue(
+            "Expected APK check to stop on shadow file outside src/main: ${apkShadowErr.message}",
+            apkShadowErr.message!!.contains("outside src/main")
+        )
+
+        val cleanAab = buildSyntheticBundle("clean-shadow")
+        val manifest = File(appSrcDir(), "main/AndroidManifest.xml")
+        val aabShadowErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(cleanAab, releaseNm, manifest, shadowSrcTree)
+        }
+        assertTrue(
+            "Expected bundle check to stop on shadow file outside src/main: ${aabShadowErr.message}",
+            aabShadowErr.message!!.contains("outside src/main")
+        )
     }
 
     @Test
@@ -250,27 +543,6 @@ class PrivacyManifestContractTest {
         )
         assertThrows(IllegalStateException::class.java) {
             ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingExportNm)
-        }
-
-        // If the real cross-compiled Debug .so exists on disk alongside the pinned NDK, verify it ALSO fails loudly.
-        val appDir = checkNotNull(appSrcDir().parentFile)
-        val realDebugSo = File(appDir, "build/generated/swiftJniLibs/debug/arm64-v8a/libRaavuEngineJNI.so")
-        val pinnedNdk = System.getProperty("raavu.pinnedNdkVersion")
-        val sdkPath = System.getProperty("raavu.androidSdkDir")
-        if (realDebugSo.isFile && !pinnedNdk.isNullOrBlank()) {
-            val ndkDir = NdkToolLocator.resolvePinnedNdkDir(
-                sdkPath?.takeIf { it.isNotBlank() }?.let { File(it) },
-                System.getenv("ANDROID_NDK_HOME"),
-                pinnedNdk
-            )
-            val realLlvmNm = NdkToolLocator.resolveTool(ndkDir, "llvm-nm")
-            val realErr = assertThrows(IllegalStateException::class.java) {
-                ReleaseArtifactVerifier.verifyNativeLibrary(realDebugSo, realLlvmNm)
-            }
-            assertTrue(
-                "Expected real Debug libRaavuEngineJNI.so to fail Release JNI check: ${realErr.message}",
-                realErr.message!!.contains("DebugNativeEngine")
-            )
         }
     }
 
@@ -319,15 +591,9 @@ class PrivacyManifestContractTest {
 
     @Test
     fun archiveVerifierChecksBothApkAndAabLayoutsAndFailsOnDebugLibrary() {
+        val aapt2 = pinnedAapt2()
         val manifest = File(appSrcDir(), "main/AndroidManifest.xml")
-        val cleanDex = buildSyntheticDex(
-            strings = listOf(
-                "Llocal/example/raavu/engine/NativeEngine;",
-                "nativeEngineInfo",
-                "nativeDayScores"
-            ),
-            typeDescriptorIndices = listOf(0)
-        )
+        val cleanSrcTree = makeCleanTempAppSrcTree("archive-layouts")
         val releaseNm = makeFakeLlvmNm(
             listOf(
                 "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
@@ -343,84 +609,101 @@ class PrivacyManifestContractTest {
             )
         )
 
-        fun writeArchive(name: String, libPrefix: String, dexPrefix: String, soBytes: ByteArray = ByteArray(16)): File {
-            val zipFile = tempFolder.newFile(name)
-            ZipOutputStream(zipFile.outputStream()).use { zos ->
-                zos.putNextEntry(ZipEntry("${libPrefix}arm64-v8a/libRaavuEngineJNI.so"))
-                zos.write(soBytes)
-                zos.closeEntry()
-                zos.putNextEntry(ZipEntry("${libPrefix}arm64-v8a/libc++_shared.so"))
-                zos.write(ByteArray(16))
-                zos.closeEntry()
-                zos.putNextEntry(ZipEntry("${dexPrefix}classes.dex"))
-                zos.write(cleanDex)
-                zos.closeEntry()
-            }
-            return zipFile
-        }
+        val synthApk = buildPackagedApkWithAapt2("synth-release")
+        val synthAab = buildSyntheticBundle("synth-release")
 
-        val synthApk = writeArchive("synth-release.apk", "lib/", "")
-        val synthAab = writeArchive("synth-release.aab", "base/lib/", "base/dex/")
+        ReleaseArtifactVerifier.verifyShippedApk(synthApk, aapt2, releaseNm, cleanSrcTree)
+        ReleaseArtifactVerifier.verifyShippedBundle(synthAab, releaseNm, manifest, cleanSrcTree)
 
-        // Both APK and AAB layouts pass with clean Release JNI exports.
-        ReleaseArtifactVerifier.verifyShippedArchive(synthApk, "lib/", "", releaseNm, manifest, resXmlDir())
-        ReleaseArtifactVerifier.verifyShippedArchive(synthAab, "base/lib/", "base/dex/", releaseNm, manifest, resXmlDir())
-
-        // Both APK and AAB layouts fail loudly when libRaavuEngineJNI.so exports Debug JNI symbols.
         val apkErr = assertThrows(IllegalStateException::class.java) {
-            ReleaseArtifactVerifier.verifyShippedArchive(synthApk, "lib/", "", debugNm, manifest, resXmlDir())
+            ReleaseArtifactVerifier.verifyShippedApk(synthApk, aapt2, debugNm, cleanSrcTree)
         }
         assertTrue("Expected APK verifier to fail on Debug JNI exports: ${apkErr.message}", apkErr.message!!.contains("DebugNativeEngine"))
 
         val aabErr = assertThrows(IllegalStateException::class.java) {
-            ReleaseArtifactVerifier.verifyShippedArchive(synthAab, "base/lib/", "base/dex/", debugNm, manifest, resXmlDir())
+            ReleaseArtifactVerifier.verifyShippedBundle(synthAab, debugNm, manifest, cleanSrcTree)
         }
         assertTrue("Expected AAB verifier to fail on Debug JNI exports: ${aabErr.message}", aabErr.message!!.contains("DebugNativeEngine"))
-
-        // If the real cross-compiled Debug .so exists on disk, prove verifyShippedArchive fails on it with the real pinned llvm-nm.
-        val appDir = checkNotNull(appSrcDir().parentFile)
-        val realDebugSo = File(appDir, "build/generated/swiftJniLibs/debug/arm64-v8a/libRaavuEngineJNI.so")
-        val pinnedNdk = System.getProperty("raavu.pinnedNdkVersion")
-        val sdkPath = System.getProperty("raavu.androidSdkDir")
-        if (realDebugSo.isFile && !pinnedNdk.isNullOrBlank()) {
-            val ndkDir = NdkToolLocator.resolvePinnedNdkDir(
-                sdkPath?.takeIf { it.isNotBlank() }?.let { File(it) },
-                System.getenv("ANDROID_NDK_HOME"),
-                pinnedNdk
-            )
-            val realLlvmNm = NdkToolLocator.resolveTool(ndkDir, "llvm-nm")
-            val apkWithRealDebugSo = writeArchive("real-debug-so.apk", "lib/", "", realDebugSo.readBytes())
-            val realApkErr = assertThrows(IllegalStateException::class.java) {
-                ReleaseArtifactVerifier.verifyShippedArchive(apkWithRealDebugSo, "lib/", "", realLlvmNm, manifest, resXmlDir())
-            }
-            assertTrue(
-                "Expected archive verifier to reject real Debug libRaavuEngineJNI.so: ${realApkErr.message}",
-                realApkErr.message!!.contains("DebugNativeEngine")
-            )
-        }
     }
 
     @Test
-    fun ndkLocatorChecksPinnedRevisionOnAndroidNdkHome() {
-        val pinned = "30.0.16248370"
+    fun realDebugLibraryFailsReleaseJniAndArchiveChecks() {
+        val appDir = checkNotNull(appSrcDir().parentFile)
+        val realDebugSo = File(appDir, "build/generated/swiftJniLibs/debug/arm64-v8a/libRaavuEngineJNI.so")
+        assertTrue(
+            "Real Debug libRaavuEngineJNI.so is missing at $realDebugSo (run :app:stageSwiftEngineArm64Debug first); refusing to pass silently.",
+            realDebugSo.isFile
+        )
+
+        val realLlvmNm = pinnedLlvmNm()
+        val realAapt2 = pinnedAapt2()
+        val cleanSrcTree = makeCleanTempAppSrcTree("real-debug-so")
+        val manifest = File(appSrcDir(), "main/AndroidManifest.xml")
+
+        val directErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(realDebugSo, realLlvmNm)
+        }
+        assertTrue(
+            "Expected real Debug libRaavuEngineJNI.so to fail direct Release JNI check: ${directErr.message}",
+            directErr.message!!.contains("DebugNativeEngine")
+        )
+
+        val realDebugBytes = realDebugSo.readBytes()
+        val apkWithRealDebugSo = buildPackagedApkWithAapt2("real-debug-so", engineSoBytes = realDebugBytes)
+        val realApkErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(apkWithRealDebugSo, realAapt2, realLlvmNm, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected Release APK verifier to reject real Debug libRaavuEngineJNI.so: ${realApkErr.message}",
+            realApkErr.message!!.contains("DebugNativeEngine")
+        )
+
+        val aabWithRealDebugSo = buildSyntheticBundle("real-debug-so", engineSoBytes = realDebugBytes)
+        val realAabErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(aabWithRealDebugSo, realLlvmNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected Release AAB verifier to reject real Debug libRaavuEngineJNI.so: ${realAabErr.message}",
+            realAabErr.message!!.contains("DebugNativeEngine")
+        )
+    }
+
+    @Test
+    fun ndkAndBuildToolsLocatorChecksPinnedRevisions() {
+        val pinnedNdk = "30.0.16248370"
         val emptySdk = tempFolder.newFolder("empty-sdk")
 
         val wrongNdk = tempFolder.newFolder("wrong-ndk")
         File(wrongNdk, "source.properties").writeText("Pkg.Desc = Android NDK\nPkg.Revision = 29.0.123456\n")
         val wrongErr = assertThrows(IllegalStateException::class.java) {
-            NdkToolLocator.resolvePinnedNdkDir(emptySdk, wrongNdk.absolutePath, pinned)
+            NdkToolLocator.resolvePinnedNdkDir(emptySdk, wrongNdk.absolutePath, pinnedNdk)
         }
         assertTrue("Expected revision mismatch error: ${wrongErr.message}", wrongErr.message!!.contains("29.0.123456"))
 
         val missingPropsNdk = tempFolder.newFolder("missing-props-ndk")
         assertThrows(IllegalStateException::class.java) {
-            NdkToolLocator.resolvePinnedNdkDir(emptySdk, missingPropsNdk.absolutePath, pinned)
+            NdkToolLocator.resolvePinnedNdkDir(emptySdk, missingPropsNdk.absolutePath, pinnedNdk)
         }
 
         val matchingNdk = tempFolder.newFolder("matching-ndk")
-        File(matchingNdk, "source.properties").writeText("Pkg.Desc = Android NDK\nPkg.Revision = $pinned\n")
-        val resolved = NdkToolLocator.resolvePinnedNdkDir(emptySdk, matchingNdk.absolutePath, pinned)
-        assertEquals(matchingNdk, resolved)
+        File(matchingNdk, "source.properties").writeText("Pkg.Desc = Android NDK\nPkg.Revision = $pinnedNdk\n")
+        assertEquals(matchingNdk, NdkToolLocator.resolvePinnedNdkDir(emptySdk, matchingNdk.absolutePath, pinnedNdk))
+
+        // Build-tools revision check: reject mismatched source.properties, accept exact 36.0.0.
+        val fakeSdk = tempFolder.newFolder("fake-sdk-bt")
+        val btDir = File(fakeSdk, "build-tools/36.0.0").apply { mkdirs() }
+        val fakeAapt2 = File(btDir, "aapt2").apply {
+            writeText("#!/usr/bin/env bash\nexit 0\n")
+            setExecutable(true)
+        }
+        File(btDir, "source.properties").writeText("Pkg.Revision=35.0.0\n")
+        val wrongBtErr = assertThrows(IllegalStateException::class.java) {
+            NdkToolLocator.resolvePinnedBuildToolsTool(fakeSdk, "36.0.0", "aapt2")
+        }
+        assertTrue("Expected build-tools revision mismatch error: ${wrongBtErr.message}", wrongBtErr.message!!.contains("35.0.0"))
+
+        File(btDir, "source.properties").writeText("Pkg.Revision=36.0.0\n")
+        assertEquals(fakeAapt2, NdkToolLocator.resolvePinnedBuildToolsTool(fakeSdk, "36.0.0", "aapt2"))
     }
 
     @Test

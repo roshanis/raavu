@@ -96,6 +96,27 @@ class FetchGradleWrapperScriptTest {
     }
 
     @Test
+    fun refusesDirectoryAtTargetWrapperPath() {
+        val sourceJar = tempFolder.newFile("synthetic-dir-test.jar")
+        val content = "synthetic-gradle-wrapper-jar-bytes".toByteArray()
+        sourceJar.writeBytes(content)
+        val expectedSha = sha256Hex(content)
+
+        val tree = copyScriptIntoTempTree("android-dir-target", sourceJar.toURI().toString(), expectedSha)
+        assertTrue(tree.wrapperJar.mkdirs())
+
+        val (rc, out) = runScript(tree.script)
+        assertNotEquals("Expected non-zero exit when gradle-wrapper.jar path is a directory: $out", 0, rc)
+        assertTrue("Expected directory refusal message: $out", out.contains("is a directory"))
+        assertTrue("Blocking directory must remain a directory", tree.wrapperJar.isDirectory)
+        assertEquals(
+            "Nothing may be moved inside the blocking directory",
+            emptyList<String>(),
+            tree.wrapperJar.list()?.toList() ?: emptyList<String>()
+        )
+    }
+
+    @Test
     fun ignoresEnvironmentOverridesAndRejectsTamperedWrapperJar() {
         val checkedInText = repoScriptFile().readText()
         assertFalse(

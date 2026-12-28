@@ -37,6 +37,7 @@ fun resolveAndroidSdkPath(): String {
 android {
     namespace = "local.example.raavu"
     compileSdk = 36
+    buildToolsVersion = libs.versions.buildTools.get()
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
@@ -88,6 +89,7 @@ android {
         unitTests.all {
             it.systemProperty("raavu.appSrcDir", project.file("src").absolutePath)
             it.systemProperty("raavu.pinnedNdkVersion", libs.versions.ndk.get())
+            it.systemProperty("raavu.pinnedBuildToolsVersion", libs.versions.buildTools.get())
             it.systemProperty("raavu.androidSdkDir", resolveAndroidSdkPath())
         }
     }
@@ -119,44 +121,48 @@ androidComponents {
         val mergedReleaseManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
         val releaseApkDir = variant.artifacts.get(SingleArtifact.APK)
         val releaseBundleFile = variant.artifacts.get(SingleArtifact.BUNDLE)
-        val resXmlDir = layout.projectDirectory.dir("src/main/res/xml")
+        val appSrcDir = layout.projectDirectory.dir("src")
         val pinnedNdk = libs.versions.ndk.get()
+        val pinnedBuildTools = libs.versions.buildTools.get()
         val sdkPath = resolveAndroidSdkPath()
 
         val verifyManifestTask = tasks.register<VerifyReleaseManifestPrivacyTask>("verifyReleaseManifestPrivacy") {
             group = "verification"
-            description = "Checks merged release AndroidManifest.xml and referenced backup rules."
+            description = "Checks merged release AndroidManifest.xml, referenced backup rules, and source tree."
             mergedManifest.set(mergedReleaseManifest)
-            this.resXmlDir.set(resXmlDir)
+            this.appSrcDir.set(appSrcDir)
         }
 
         val verifyApkTask = tasks.register<VerifyReleaseArtifactsTask>("verifyReleaseApkArtifacts") {
             group = "verification"
-            description = "Checks shipped Release APK JNI exports, DEX classes/strings, manifest, and backup rules."
+            description = "Reads the finished Release APK with pinned aapt2 + llvm-nm to verify manifest, all packaged backup rule variants, JNI exports, and DEX."
+            bundleMode.set(false)
             apkDirectory.set(releaseApkDir)
-            libDirPrefix.set("lib/")
-            dexEntryPrefix.set("")
-            mergedManifest.set(mergedReleaseManifest)
-            this.resXmlDir.set(resXmlDir)
+            this.appSrcDir.set(appSrcDir)
             pinnedNdkVersion.set(pinnedNdk)
+            pinnedBuildToolsVersion.set(pinnedBuildTools)
             androidSdkDirPath.set(sdkPath)
         }
 
         val verifyBundleTask = tasks.register<VerifyReleaseArtifactsTask>("verifyReleaseBundleArtifacts") {
             group = "verification"
-            description = "Checks shipped Release AAB JNI exports, DEX classes/strings, manifest, and backup rules."
+            description = "Verifies shipped Release AAB JNI exports, DEX, manifest, and backup rules (depends on verifyReleaseApkArtifacts)."
+            dependsOn(verifyApkTask)
+            bundleMode.set(true)
             archiveFile.set(releaseBundleFile)
-            libDirPrefix.set("base/lib/")
-            dexEntryPrefix.set("base/dex/")
             mergedManifest.set(mergedReleaseManifest)
-            this.resXmlDir.set(resXmlDir)
+            this.appSrcDir.set(appSrcDir)
             pinnedNdkVersion.set(pinnedNdk)
             androidSdkDirPath.set(sdkPath)
         }
 
         tasks.configureEach {
-            if (name == "check" || name == "testDebugUnitTest") {
+            if (name == "check") {
                 dependsOn(verifyManifestTask)
+            }
+            if (name == "testDebugUnitTest") {
+                dependsOn(verifyManifestTask)
+                tasks.findByName("stageSwiftEngineArm64Debug")?.let { dependsOn(it) }
             }
             if (name == "assembleRelease") {
                 finalizedBy(verifyApkTask)

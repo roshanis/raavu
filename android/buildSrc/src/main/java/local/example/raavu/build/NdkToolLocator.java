@@ -82,4 +82,38 @@ public final class NdkToolLocator {
         }
         throw new IllegalStateException("Could not find executable " + toolName + " under " + prebuilt);
     }
+
+    public static File resolvePinnedBuildToolsTool(
+        File androidSdkDir,
+        String pinnedBuildToolsVersion,
+        String toolName
+    ) {
+        if (pinnedBuildToolsVersion == null || pinnedBuildToolsVersion.isBlank()) {
+            throw new IllegalStateException("Pinned Android build-tools version must not be empty.");
+        }
+        if (androidSdkDir == null || !androidSdkDir.isDirectory()) {
+            throw new IllegalStateException(
+                "Android SDK directory not found; cannot locate pinned build-tools " + pinnedBuildToolsVersion
+            );
+        }
+        File buildToolsDir = new File(androidSdkDir, "build-tools/" + pinnedBuildToolsVersion);
+        if (!buildToolsDir.isDirectory()) {
+            throw new IllegalStateException(
+                "Pinned Android build-tools " + pinnedBuildToolsVersion + " not found at " + buildToolsDir
+            );
+        }
+        String actualRev = readNdkRevision(buildToolsDir);
+        if (!pinnedBuildToolsVersion.equals(actualRev)) {
+            throw new IllegalStateException(
+                "Android build-tools at " + buildToolsDir + " has Pkg.Revision="
+                    + (actualRev == null ? "<missing source.properties>" : actualRev)
+                    + ", expected pinned " + pinnedBuildToolsVersion
+            );
+        }
+        File tool = new File(buildToolsDir, toolName);
+        if (!tool.canExecute()) {
+            throw new IllegalStateException("Could not find executable " + toolName + " at " + tool);
+        }
+        return tool;
+    }
 }

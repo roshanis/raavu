@@ -36,6 +36,21 @@ sha256_of() {
     fi
 }
 
+check_target_path() {
+    local out_dir
+    out_dir="$(dirname "$OUT_PATH")"
+    if [ -e "$out_dir" ] && [ ! -d "$out_dir" ]; then
+        echo "ERROR: Gradle wrapper parent path $out_dir exists and is not a directory." >&2
+        exit 1
+    fi
+    if [ -d "$OUT_PATH" ]; then
+        echo "ERROR: target Gradle wrapper path $OUT_PATH is a directory." >&2
+        exit 1
+    fi
+}
+
+check_target_path
+
 # Fast path: skip download if already present and verified.
 if [ -f "$OUT_PATH" ]; then
     if [ "$(sha256_of "$OUT_PATH")" = "$WRAPPER_SHA256" ]; then
@@ -58,6 +73,7 @@ if [ "$ACTUAL_SHA256" != "$WRAPPER_SHA256" ]; then
     exit 1
 fi
 
+check_target_path
 OUT_DIR="$(dirname "$OUT_PATH")"
 mkdir -p "$OUT_DIR"
 cp "$TMP_JAR" "$OUT_PATH.tmp.$$"

@@ -43,6 +43,21 @@ verify_file() {
     fi
 }
 
+check_target_paths() {
+    if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
+        echo "ERROR: SQLite vendor path $OUT_DIR exists and is not a directory." >&2
+        exit 1
+    fi
+    for target in "$OUT_DIR/sqlite3.c" "$OUT_DIR/sqlite3.h"; do
+        if [ -d "$target" ]; then
+            echo "ERROR: target SQLite path $target is a directory." >&2
+            exit 1
+        fi
+    done
+}
+
+check_target_paths
+
 # Fast path: skip download if already present and verified.
 if [ -f "$OUT_DIR/sqlite3.c" ] && [ -f "$OUT_DIR/sqlite3.h" ]; then
     if [ "$(sha256_of "$OUT_DIR/sqlite3.c")" = "$SQLITE_C_SHA256" ] \
@@ -72,6 +87,7 @@ EXTRACTED_H="$(find "$EXTRACT_DIR" -maxdepth 2 -name 'sqlite3.h' -type f | head 
 verify_file "${EXTRACTED_C:-}" "$SQLITE_C_SHA256" "sqlite3.c"
 verify_file "${EXTRACTED_H:-}" "$SQLITE_H_SHA256" "sqlite3.h"
 
+check_target_paths
 mkdir -p "$OUT_DIR"
 cp "$EXTRACTED_C" "$OUT_DIR/sqlite3.c.tmp.$$"
 cp "$EXTRACTED_H" "$OUT_DIR/sqlite3.h.tmp.$$"
