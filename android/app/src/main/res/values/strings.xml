@@ -7,4 +7,14 @@
     <string name="score_placeholder">--</string>
     <string name="status_loading">Loading scores…</string>
     <string name="status_no_data">No readings for this day.</string>
+    <string name="ring_section_title">Ring</string>
+    <string name="ring_none_chosen">No ring chosen</string>
+    <string name="ring_paired_suffix"> (paired to this phone)</string>
+    <string name="btn_search_rings">Search for rings</string>
+    <string name="btn_sync_now">Sync now</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_forget_ring">Forget ring</string>
+    <string name="last_sync_summary_with_battery">Last sync: %1$d readings · Battery %2$d%%</string>
+    <string name="last_sync_summary_no_battery">Last sync: %1$d readings</string>
+    <string name="status_synced_readings">Synced readings</string>
 </resources>

@@ -52,8 +52,13 @@ import javax.xml.parsers.DocumentBuilderFactory;
 public final class ReleaseArtifactVerifier {
     public static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
 
-    // Explicit permission allowlist (empty in Part 1).
-    public static final Set<String> ALLOWED_PERMISSIONS = Set.of();
+    // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
+    public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
+    public static final String PERMISSION_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    public static final Set<String> ALLOWED_PERMISSIONS = Set.of(
+        PERMISSION_BLUETOOTH_SCAN,
+        PERMISSION_BLUETOOTH_CONNECT
+    );
 
     // Required domains that must be fully excluded in backup_rules.xml and data_extraction_rules.xml.
     public static final Set<String> REQUIRED_EXCLUDED_DOMAINS = Set.of(
@@ -66,17 +71,50 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 12 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-        "Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
+        "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
+        "Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStartSearch",
+        "Java_local_example_raavu_engine_NativeEngine_nativeChooseRing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCancelChoosing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStartSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCancelSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeForgetRing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioEvent",
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket"
     );
 
-    // Debug-only symbols/classes/strings that must never ship in Release .so or .dex.
+    // Debug-only symbols/classes/strings that must never ship in Release .so exports or .dex.
     public static final List<String> FORBIDDEN_DEBUG_TOKENS = List.of(
         "DebugNativeEngine",
+        "ProcessRestartProbeService",
         "nativeSeedSampleDatabase",
         "nativeProbeRuntime",
+        "nativeSetPretendRingMode",
+        "nativeResetPretendRing",
+        "PretendRingLink",
+        "FakeRing",
+        "pretend-ring",
+        "SampleDatabase",
+        "ConcurrencyProbeActor",
+        "sample-raavu-part1.db",
+        "raavu.android.probe"
+    );
+
+    // UTF-8 marker strings that live exclusively in pretend-ring / debug-only native code
+    // (.rodata survives llvm-strip even when no debug symbols are exported).
+    public static final List<String> FORBIDDEN_NATIVE_STRINGS = List.of(
+        "R09 pretend (works)",
+        "R09 pretend (can't connect)",
+        "R09 pretend (stops once)",
+        "pretend-ring.stopped",
+        "pretend-ring.settings-changed",
+        "raavu-debug-pretend-ring-binding",
+        "PretendRingLink",
+        "FakeRing",
         "SampleDatabase",
         "ConcurrencyProbeActor",
         "sample-raavu-part1.db",
@@ -114,6 +152,13 @@ public final class ReleaseArtifactVerifier {
                 String perm = attr != null ? attr.getNodeValue() : "<unnamed>";
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
+                } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {
+                    String flags = getAndroidAttr(item, "usesPermissionFlags");
+                    if (!isNeverForLocationFlags(flags)) {
+                        throw new IllegalStateException(
+                            "Merged release manifest BLUETOOTH_SCAN must set android:usesPermissionFlags=\"neverForLocation\" (was: " + flags + ")"
+                        );
+                    }
                 }
             }
         }
@@ -238,6 +283,14 @@ public final class ReleaseArtifactVerifier {
                 }
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
+                } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {
+                    String flags = node.androidAttr("usesPermissionFlags");
+                    if (!isNeverForLocationFlags(flags)) {
+                        throw new IllegalStateException(
+                            "Packaged APK " + apkFile.getName()
+                                + " BLUETOOTH_SCAN must set android:usesPermissionFlags=\"neverForLocation\" (was: " + flags + ")"
+                        );
+                    }
                 }
             }
         }
@@ -362,6 +415,26 @@ public final class ReleaseArtifactVerifier {
                         "Release AAB " + aabFile.getName() + " is missing expected packaged rule entry: " + expectedEntry
                     );
                 }
+            }
+            // Also reject any qualified backup-rule variants (e.g. base/res/xml-v31/backup_rules.xml) in the bundle.
+            List<String> unexpectedVariants = new ArrayList<>();
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.startsWith("base/res/xml-")) {
+                    int slash = name.lastIndexOf('/');
+                    String fileName = slash >= 0 ? name.substring(slash + 1) : name;
+                    if (ruleFileNames.contains(fileName) || BASELINE_BACKUP_RULE_FILENAMES.contains(fileName)) {
+                        unexpectedVariants.add(name);
+                    }
+                }
+            }
+            if (!unexpectedVariants.isEmpty()) {
+                unexpectedVariants.sort(String::compareTo);
+                throw new IllegalStateException(
+                    "Release AAB " + aabFile.getName()
+                        + " contains unexpected qualified backup rule variant(s): " + unexpectedVariants
+                );
             }
         } catch (IllegalStateException e) {
             throw e;
@@ -524,6 +597,52 @@ public final class ReleaseArtifactVerifier {
                 "Release native library " + soFile.getName() + " contains forbidden debug symbol(s): " + forbiddenHits
             );
         }
+
+        // Point 11: scan the stripped binary bytes directly for pretend-ring / debug-only literal
+        // markers that survive `llvm-strip` even when dynamic JNI exports are exactly the 12 allowed ones.
+        byte[] rawSoBytes;
+        try {
+            rawSoBytes = Files.readAllBytes(soFile.toPath());
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to read native library bytes from " + soFile + ": " + e.getMessage(), e);
+        }
+        List<String> nativeStringHits = new ArrayList<>();
+        for (String marker : FORBIDDEN_NATIVE_STRINGS) {
+            byte[] needle = marker.getBytes(StandardCharsets.UTF_8);
+            if (containsBytes(rawSoBytes, needle)) {
+                nativeStringHits.add(marker);
+            }
+        }
+        if (!nativeStringHits.isEmpty()) {
+            throw new IllegalStateException(
+                "Release native library " + soFile.getName()
+                    + " contains forbidden debug/pretend-ring marker string(s): " + nativeStringHits
+            );
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        byte first = needle[0];
+        int limit = haystack.length - needle.length;
+        for (int i = 0; i <= limit; i++) {
+            if (haystack[i] != first) {
+                continue;
+            }
+            boolean match = true;
+            for (int j = 1; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean verifyDexBytes(String entryName, byte[] dexBytes) {
@@ -678,6 +797,28 @@ public final class ReleaseArtifactVerifier {
 
     private static boolean isExplicitFalse(String value) {
         return "false".equals(value) || "(type 0x12)0x0".equals(value);
+    }
+
+    private static boolean isNeverForLocationFlags(String value) {
+        if (value == null) {
+            return false;
+        }
+        if ("neverForLocation".equals(value)) {
+            return true;
+        }
+        String raw = value;
+        if (raw.startsWith("(type 0x11)")) {
+            raw = raw.substring("(type 0x11)".length());
+        }
+        if (raw.startsWith("0x") || raw.startsWith("0X")) {
+            try {
+                long bits = Long.parseLong(raw.substring(2), 16);
+                return (bits & 0x00010000L) != 0L;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static String parseResourceRefId(String ref, String attrName, String apkName) {

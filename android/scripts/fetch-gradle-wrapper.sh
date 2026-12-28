@@ -61,7 +61,28 @@ if [ -f "$OUT_PATH" ]; then
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/raavu-gradle-wrapper.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
+TMP_STAGE="$OUT_PATH.tmp.$$"
+CLEANED_UP=0
+
+cleanup() {
+    if [ "$CLEANED_UP" -eq 0 ]; then
+        CLEANED_UP=1
+        rm -f "$TMP_STAGE"
+        rm -rf "$TMP_DIR"
+    fi
+}
+
+on_signal() {
+    local exit_code="$1"
+    trap - HUP INT TERM
+    cleanup
+    exit "$exit_code"
+}
+
+trap cleanup EXIT
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 TMP_JAR="$TMP_DIR/gradle-wrapper.jar"
 log "Downloading Gradle $GRADLE_VERSION wrapper jar from $WRAPPER_URL..."
@@ -76,7 +97,7 @@ fi
 check_target_path
 OUT_DIR="$(dirname "$OUT_PATH")"
 mkdir -p "$OUT_DIR"
-cp "$TMP_JAR" "$OUT_PATH.tmp.$$"
-mv "$OUT_PATH.tmp.$$" "$OUT_PATH"
+cp "$TMP_JAR" "$TMP_STAGE"
+mv "$TMP_STAGE" "$OUT_PATH"
 
 log "Verified and installed Gradle $GRADLE_VERSION wrapper jar at $OUT_PATH"

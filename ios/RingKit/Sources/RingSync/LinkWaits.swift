@@ -11,33 +11,33 @@ import Foundation
 
 /// Which link call a parked waiter belongs to. A slot holds at most one waiter. `signal` is Ring nearby's
 /// signal-strength read; its waiter is a `OneShot<Int?>`, so a callback must take it with that type.
-enum LinkWaitSlot: Hashable, Sendable, CaseIterable {
+public enum LinkWaitSlot: Hashable, Sendable, CaseIterable {
     case power, connect, discover, write, ready, event, disconnect, signal
 }
 
 /// A waiter a slot can hold.
-protocol LinkWaiter: AnyObject {
+public protocol LinkWaiter: AnyObject {
     var isDone: Bool { get }
 }
 
 /// One serial queue, the waiter slots, and `perform`, which runs a start block on the queue and waits for
 /// the waiter it is given to be resumed. Slots are touched only on the queue.
-final class LinkWaits: @unchecked Sendable {
-    let queue: DispatchQueue
+public final class LinkWaits: @unchecked Sendable {
+    public let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<UInt8>()
     private var slots: [LinkWaitSlot: any LinkWaiter] = [:]
 
-    init(queue: DispatchQueue) {
+    public init(queue: DispatchQueue) {
         self.queue = queue
         queue.setSpecific(key: queueKey, value: 1)
     }
 
     /// Whether the caller is running on the queue.
-    var isOnQueue: Bool { DispatchQueue.getSpecific(key: queueKey) != nil }
+    public var isOnQueue: Bool { DispatchQueue.getSpecific(key: queueKey) != nil }
 
     /// Runs `body` on the queue and returns its result: inline when already on the queue, otherwise with
     /// `queue.sync`, so it never deadlocks on its own queue.
-    func sync<T>(_ body: () throws -> T) rethrows -> T {
+    public func sync<T>(_ body: () throws -> T) rethrows -> T {
         if isOnQueue { return try body() }
         return try queue.sync(execute: body)
     }
@@ -45,12 +45,12 @@ final class LinkWaits: @unchecked Sendable {
     // MARK: - Slots (on the queue)
 
     /// Parks `waiter` in `slot`, replacing whatever was there.
-    func park(_ waiter: any LinkWaiter, in slot: LinkWaitSlot) {
+    public func park(_ waiter: any LinkWaiter, in slot: LinkWaitSlot) {
         slots[slot] = waiter
     }
 
     /// Whether a waiter that is still waiting sits in `slot`. A finished one found there is dropped.
-    func isWaiting(_ slot: LinkWaitSlot) -> Bool {
+    public func isWaiting(_ slot: LinkWaitSlot) -> Bool {
         guard let waiter = slots[slot] else { return false }
         if waiter.isDone {
             slots[slot] = nil
@@ -61,20 +61,20 @@ final class LinkWaits: @unchecked Sendable {
 
     /// Takes the waiter out of `slot`, for the callback that resumes it. Nil when the slot is empty or holds
     /// a waiter of another type.
-    func take<T: Sendable>(_ slot: LinkWaitSlot) -> OneShot<T>? {
+    public func take<T: Sendable>(_ slot: LinkWaitSlot) -> OneShot<T>? {
         guard let waiter = slots.removeValue(forKey: slot) else { return nil }
         return waiter as? OneShot<T>
     }
 
     /// Empties every slot that holds this exact waiter.
-    func release(_ waiter: any LinkWaiter) {
+    public func release(_ waiter: any LinkWaiter) {
         for (slot, held) in slots where held === waiter {
             slots[slot] = nil
         }
     }
 
     /// The slots that hold a waiter (for tests).
-    var occupiedSlots: Set<LinkWaitSlot> {
+    public var occupiedSlots: Set<LinkWaitSlot> {
         Set(slots.keys)
     }
 
@@ -86,9 +86,9 @@ final class LinkWaits: @unchecked Sendable {
     ///
     /// With `cancellable: false` the wait ignores task cancellation: `start` runs even when the task is
     /// already cancelled, and only the callback or the timeout ends the wait. Letting the ring go uses it.
-    func perform<T: Sendable>(timeout: Duration, onTimeout: Result<T, Error>, cancellable: Bool = true,
-                              _ start: @escaping @Sendable (OneShot<T>) -> Void,
-                              cleanup: @escaping @Sendable () -> Void = {}) async throws -> T {
+    public func perform<T: Sendable>(timeout: Duration, onTimeout: Result<T, Error>, cancellable: Bool = true,
+                                     _ start: @escaping @Sendable (OneShot<T>) -> Void,
+                                     cleanup: @escaping @Sendable () -> Void = {}) async throws -> T {
         let shot = OneShot<T>()
         let wait: @Sendable () async throws -> T = {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
@@ -120,7 +120,7 @@ final class LinkWaits: @unchecked Sendable {
         shot.resume(result)
     }
 
-    static func interval(_ duration: Duration) -> DispatchTimeInterval {
+    public static func interval(_ duration: Duration) -> DispatchTimeInterval {
         let (seconds, attoseconds) = duration.components
         let nanos = seconds * 1_000_000_000 + attoseconds / 1_000_000_000
         return .nanoseconds(Int(clamping: max(0, nanos)))
@@ -138,12 +138,12 @@ final class TimeoutAction: @unchecked Sendable {
 
 /// A continuation that is resumed at most once, from the link's queue. A result that comes before the
 /// continuation is installed (a cancel racing the start) is kept and delivered on install.
-final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
+public final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
     private var continuation: CheckedContinuation<T, Error>?
     private var stored: Result<T, Error>?
     private var timer: DispatchWorkItem?
     private var timeout: TimeoutAction?
-    private(set) var isDone = false
+    public private(set) var isDone = false
 
     func attachTimer(_ workItem: DispatchWorkItem, action: TimeoutAction? = nil) {
         if isDone {
@@ -164,7 +164,7 @@ final class OneShot<T: Sendable>: LinkWaiter, @unchecked Sendable {
         }
     }
 
-    func resume(_ result: Result<T, Error>) {
+    public func resume(_ result: Result<T, Error>) {
         guard !isDone else { return }
         isDone = true
         timer?.cancel()

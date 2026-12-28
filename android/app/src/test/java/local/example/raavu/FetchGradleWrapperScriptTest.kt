@@ -176,4 +176,44 @@ class FetchGradleWrapperScriptTest {
             batText.contains("if not exist \"%WRAPPER_JAR%\"")
         )
     }
+
+    @Test
+    fun failedMoveLeavesNoTmpFileAndTermSignalExitsCleanly() {
+        val sourceJar = tempFolder.newFile("synthetic-trap.jar")
+        val content = "synthetic-gradle-wrapper-jar-bytes".toByteArray()
+        sourceJar.writeBytes(content)
+        val expectedSha = sha256Hex(content)
+
+        // 1. Failed mv must clean up gradle-wrapper.jar.tmp.<pid> via EXIT trap.
+        val mvFailTree = copyScriptIntoTempTree("android-mv-fail", sourceJar.toURI().toString(), expectedSha)
+        val fakeBinMv = tempFolder.newFolder("fake-bin-mv-gradle")
+        File(fakeBinMv, "mv").apply {
+            writeText("#!/usr/bin/env bash\nexit 1\n")
+            setExecutable(true)
+        }
+        val (rcMv, _) = runScript(
+            mvFailTree.script,
+            mapOf("PATH" to "${fakeBinMv.absolutePath}:${System.getenv("PATH") ?: "/usr/bin:/bin"}")
+        )
+        assertNotEquals("Expected non-zero exit when mv fails", 0, rcMv)
+        assertFalse(mvFailTree.wrapperJar.exists())
+        val leftoverTmp = mvFailTree.wrapperJar.parentFile?.listFiles()?.map { it.name } ?: emptyList()
+        assertEquals("Failed mv must leave no .tmp files behind: $leftoverTmp", emptyList<String>(), leftoverTmp)
+
+        // 2. SIGTERM during cp must end the script immediately (exit 143) without running mv or leaving .tmp files.
+        val termTree = copyScriptIntoTempTree("android-term-gradle", sourceJar.toURI().toString(), expectedSha)
+        val fakeBinTerm = tempFolder.newFolder("fake-bin-term-gradle")
+        File(fakeBinTerm, "cp").apply {
+            writeText("#!/usr/bin/env bash\n/bin/cp \"$@\"\nkill -TERM ${'$'}PPID\nsleep 0.2\nexit 0\n")
+            setExecutable(true)
+        }
+        val (rcTerm, _) = runScript(
+            termTree.script,
+            mapOf("PATH" to "${fakeBinTerm.absolutePath}:${System.getenv("PATH") ?: "/usr/bin:/bin"}")
+        )
+        assertEquals("Expected fetch-gradle-wrapper.sh to exit 143 on SIGTERM", 143, rcTerm)
+        assertFalse("SIGTERM must stop script before mv installs gradle-wrapper.jar", termTree.wrapperJar.exists())
+        val termLeftovers = termTree.wrapperJar.parentFile?.listFiles()?.map { it.name } ?: emptyList()
+        assertEquals("SIGTERM must leave no .tmp files behind: $termLeftovers", emptyList<String>(), termLeftovers)
+    }
 }

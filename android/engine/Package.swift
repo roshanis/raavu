@@ -19,6 +19,8 @@ let package = Package(
             name: "RaavuEngine",
             dependencies: [
                 .product(name: "RingKit", package: "RingKit"),
+                .product(name: "RingSync", package: "RingKit"),
+                .product(name: "RingHealth", package: "RingKit"),
                 .product(name: "RingDiaryCore", package: "RingDiaryCore"),
             ]
         ),
@@ -32,6 +34,8 @@ let package = Package(
                 "RaavuEngine",
                 "RaavuEngineJNI",
                 .product(name: "RingKit", package: "RingKit"),
+                .product(name: "RingSync", package: "RingKit"),
+                .product(name: "RingHealth", package: "RingKit"),
                 .product(name: "RingDiaryCore", package: "RingDiaryCore"),
             ]
         ),

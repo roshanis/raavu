@@ -72,7 +72,8 @@ class PrivacyManifestContractTest {
         val body = buildString {
             appendLine("#!/usr/bin/env bash")
             for (line in symbolLines) {
-                appendLine("echo \"$line\"")
+                val escaped = line.replace("'", "'\"'\"'")
+                appendLine("printf '%s\\n' '$escaped'")
             }
         }
         script.writeText(body)
@@ -123,12 +124,22 @@ class PrivacyManifestContractTest {
         return buf.array()
     }
 
+    private fun makeCleanReleaseLlvmNm(): File = makeFakeLlvmNm(
+        ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+            "000000000001%04x T %s".format(idx, sym)
+        }
+    )
+
     private fun minimalCleanManifestXml(extraAppAttrs: String = ""): String =
         """
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android"
             package="local.example.raavu">
             <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+            <uses-permission
+                android:name="android.permission.BLUETOOTH_SCAN"
+                android:usesPermissionFlags="neverForLocation" />
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
             <application
                 android:allowBackup="false"
                 android:dataExtractionRules="@xml/data_extraction_rules"
@@ -369,17 +380,38 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withPerm, resXmlDir())
         }
 
+        val withLocationPerm = tempFolder.newFile("location-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(withLocationPerm, resXmlDir())
+        }
+
         val withSdk23Perm = tempFolder.newFile("perm23-manifest.xml").apply {
             writeText(
                 baseXml.replace(
                     "<application",
-                    "<uses-permission-sdk-23 android:name=\"android.permission.BLUETOOTH_SCAN\" />\n    <application"
+                    "<uses-permission-sdk-23 android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />\n    <application"
                 )
             )
         }
         assertThrows(IllegalStateException::class.java) {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withSdk23Perm, resXmlDir())
         }
+
+        // Dropping neverForLocation from BLUETOOTH_SCAN must fail the manifest verifier.
+        val scanWithoutFlag = tempFolder.newFile("scan-no-flag-manifest.xml").apply {
+            writeText(baseXml.replace("android:usesPermissionFlags=\"neverForLocation\"", ""))
+        }
+        val flagErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(scanWithoutFlag, resXmlDir())
+        }
+        assertTrue("Expected neverForLocation refusal: ${flagErr.message}", flagErr.message!!.contains("neverForLocation"))
 
         val withBackupTrue = tempFolder.newFile("backup-true-manifest.xml").apply {
             writeText(baseXml.replace("android:allowBackup=\"false\"", "android:allowBackup=\"true\""))
@@ -419,16 +451,23 @@ class PrivacyManifestContractTest {
     fun packagedApkVerifierReadsFinishedApkRejectsReleaseOverlayQualifiedVariantDebuggableTrueAndShadows() {
         val aapt2 = pinnedAapt2()
         val cleanSrcTree = makeCleanTempAppSrcTree("clean-apk")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
 
         // 1. Clean packaged APK passes.
         val cleanApk = buildPackagedApkWithAapt2("clean")
         ReleaseArtifactVerifier.verifyShippedApk(cleanApk, aapt2, releaseNm, cleanSrcTree)
+
+        // 1b. Packaged APK with BLUETOOTH_SCAN missing neverForLocation fails aapt2 check.
+        val missingNeverForLocationManifest = minimalCleanManifestXml()
+            .replace("""android:usesPermissionFlags="neverForLocation"""", "")
+        val noFlagApk = buildPackagedApkWithAapt2("scan-no-flag", manifestXml = missingNeverForLocationManifest)
+        val apkFlagErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(noFlagApk, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected packaged APK verifier to require neverForLocation on BLUETOOTH_SCAN: ${apkFlagErr.message}",
+            apkFlagErr.message!!.contains("neverForLocation")
+        )
 
         // 2. Release overlay narrows device-transfer file exclusion from "." to "one-file" while src/main stays intact.
         val narrowedExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
@@ -517,12 +556,7 @@ class PrivacyManifestContractTest {
     fun rejectsTrailingSpacesInBackupRulesAndAllowBackup() {
         val aapt2 = pinnedAapt2()
         val cleanSrcTree = makeCleanTempAppSrcTree("trailing-spaces")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         val baseExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
 
         val trailingPathXml = baseExtractionXml.replace(
@@ -603,20 +637,17 @@ class PrivacyManifestContractTest {
     fun nativeLibraryVerifierChecksExactReleaseJniExportsAndRejectsDebugLibrary() {
         val dummySo = tempFolder.newFile("libRaavuEngineJNI.so").apply { writeBytes(ByteArray(16)) }
 
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, releaseNm)
 
         val debugNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
-                "0000000000010200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
-                "0000000000010300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime"
+            ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+                "000000000001%04x T %s".format(idx, sym)
+            } + listOf(
+                "0000000000011000 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
+                "0000000000011100 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime",
+                "0000000000011200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSetPretendRingMode",
+                "0000000000011300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeResetPretendRing"
             )
         )
         val debugErr = assertThrows(IllegalStateException::class.java) {
@@ -624,11 +655,43 @@ class PrivacyManifestContractTest {
         }
         assertTrue("Expected DebugNativeEngine export rejection: ${debugErr.message}", debugErr.message!!.contains("DebugNativeEngine"))
 
-        val missingExportNm = makeFakeLlvmNm(
-            listOf("0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo")
-        )
-        assertThrows(IllegalStateException::class.java) {
-            ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingExportNm)
+        // Exact allowed Release Java_* exports PLUS a non-Java_* forbidden debug/pretend symbol proves
+        // the forbidden-words scan itself runs and fails if pretend ring or sample data leaks into Release.
+        for (forbiddenSymbol in listOf(
+            "0000000000020000 T _\$s11RaavuEngine14SampleDatabaseO4seed6atPath10throughDayAA14EngineEnvelopeVyAA16SampleSeedResultVGSS_SStFZ",
+            "0000000000020100 T _\$s11RaavuEngine0A6BridgeO21ConcurrencyProbeActor33_ABCDLLC9incrementSiyYaF",
+            "0000000000020200 T _\$s8RingSync15PretendRingLinkC7connect7timeoutys8DurationV_tYaKF",
+            "0000000000020300 T _\$s8RingSync8FakeRingC5write_6onlyIfSb0A5Guard12GuardedWriteV_SbyYbctYaKF"
+        )) {
+            val forbiddenNm = makeFakeLlvmNm(
+                ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.mapIndexed { idx, sym ->
+                    "000000000001%04x T %s".format(idx, sym)
+                } + forbiddenSymbol
+            )
+            val forbiddenErr = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, forbiddenNm)
+            }
+            assertTrue(
+                "Expected forbidden debug symbol failure (not JNI export mismatch): ${forbiddenErr.message}",
+                forbiddenErr.message!!.contains("forbidden debug symbol")
+            )
+        }
+
+        // Omitting each required Release export individually must fail the JNI export check.
+        val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
+        assertEquals("Expected exact 12 Release JNI exports", 12, allAllowed.size)
+        for (omitted in allAllowed) {
+            val remaining = allAllowed.filter { it != omitted }
+            val missingNm = makeFakeLlvmNm(
+                remaining.mapIndexed { idx, sym -> "000000000001%04x T %s".format(idx, sym) }
+            )
+            val missingErr = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingNm)
+            }
+            assertTrue(
+                "Expected JNI exports mismatch when omitting $omitted: ${missingErr.message}",
+                missingErr.message!!.contains("JNI exports mismatch")
+            )
         }
     }
 
@@ -673,6 +736,23 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyDexBytes("classes.dex", debugStringDex)
         }
         assertTrue("Expected forbidden debug string error: ${strErr.message}", strErr.message!!.contains("sample-raavu-part1.db"))
+
+        // Pretend ring leaking into Release DEX (class or string) must fail loudly.
+        for (pretendToken in listOf("PretendRingLink", "FakeRing", "nativeSetPretendRingMode")) {
+            val leakedDex = buildSyntheticDex(
+                strings = listOf(
+                    "Llocal/example/raavu/MainActivity;",
+                    pretendToken,
+                    "nativeEngineInfo",
+                    "nativeDayScores"
+                ),
+                typeDescriptorIndices = listOf(0)
+            )
+            val err = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyDexBytes("classes.dex", leakedDex)
+            }
+            assertTrue("Expected pretend ring token '$pretendToken' rejection: ${err.message}", err.message!!.contains(pretendToken))
+        }
     }
 
     @Test
@@ -680,18 +760,14 @@ class PrivacyManifestContractTest {
         val aapt2 = pinnedAapt2()
         val manifest = File(appSrcDir(), "main/AndroidManifest.xml")
         val cleanSrcTree = makeCleanTempAppSrcTree("archive-layouts")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         val debugNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
-                "0000000000010200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
-                "0000000000010300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime"
+            ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+                "000000000001%04x T %s".format(idx, sym)
+            } + listOf(
+                "0000000000011000 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
+                "0000000000011100 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime",
+                "0000000000011200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSetPretendRingMode"
             )
         )
 
@@ -710,6 +786,30 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyShippedBundle(synthAab, debugNm, manifest, cleanSrcTree)
         }
         assertTrue("Expected AAB verifier to fail on Debug JNI exports: ${aabErr.message}", aabErr.message!!.contains("DebugNativeEngine"))
+
+        // Bundle containing an unexpected qualified backup rule variant must fail loudly.
+        val qualifiedVariantAab = tempFolder.newFile("qualified-variant-${System.nanoTime()}.aab")
+        ZipOutputStream(qualifiedVariantAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/res/xml-v31/data_extraction_rules.xml"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+        }
+        val qualAabErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(qualifiedVariantAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject qualified backup rule variant: ${qualAabErr.message}",
+            qualAabErr.message!!.contains("qualified backup rule variant")
+        )
     }
 
     @Test
@@ -752,6 +852,45 @@ class PrivacyManifestContractTest {
             "Expected Release AAB verifier to reject real Debug libRaavuEngineJNI.so: ${realAabErr.message}",
             realAabErr.message!!.contains("DebugNativeEngine")
         )
+
+        // Point 11: even when a stripped native library exports ONLY the exact 12 allowed Release
+        // Java_* symbols, compiling pretend-ring code into the .so must STILL fail on its binary markers!
+        val clean12ExportNm = makeCleanReleaseLlvmNm()
+        val fakeStrippedPretendSo = tempFolder.newFile("stripped-pretend.so").apply {
+            writeBytes("\u007fELF\u0000\u0001R09 pretend (works)\u0000pretend-ring.stopped\u0000".toByteArray())
+        }
+        val markerErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(fakeStrippedPretendSo, clean12ExportNm)
+        }
+        assertTrue(
+            "Expected stripped native pretend-ring marker rejection: ${markerErr.message}",
+            markerErr.message!!.contains("R09 pretend (works)")
+        )
+
+        // Also strip the REAL Debug libRaavuEngineJNI.so with pinned NDK llvm-strip and pair it
+        // with a clean 12-export llvm-nm stub: binary marker scan must STILL reject it in direct, APK, and AAB checks!
+        val realStrip = NdkToolLocator.resolveTool(
+            NdkToolLocator.resolvePinnedNdkDir(File(System.getenv("ANDROID_HOME") ?: "${System.getProperty("user.home")}/Library/Android/sdk"), System.getenv("ANDROID_NDK_HOME"), "30.0.16248370"),
+            "llvm-strip"
+        )
+        val strippedRealDebugSo = tempFolder.newFile("stripped-real-debug.so")
+        val stripProc = ProcessBuilder(
+            realStrip.absolutePath, "--strip-unneeded", "-o", strippedRealDebugSo.absolutePath, realDebugSo.absolutePath
+        ).redirectErrorStream(true).start()
+        assertEquals("llvm-strip failed: ${stripProc.inputStream.bufferedReader().readText()}", 0, stripProc.waitFor())
+
+        val realStrippedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(strippedRealDebugSo, clean12ExportNm)
+        }
+        assertTrue(
+            "Expected stripped real Debug .so with clean 12-export table to fail marker scan: ${realStrippedErr.message}",
+            realStrippedErr.message!!.contains("forbidden debug/pretend-ring marker")
+        )
+        val apkWithStrippedPretend = buildPackagedApkWithAapt2("stripped-pretend", engineSoBytes = strippedRealDebugSo.readBytes())
+        val apkStrippedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(apkWithStrippedPretend, realAapt2, clean12ExportNm, cleanSrcTree)
+        }
+        assertTrue(apkStrippedErr.message!!.contains("forbidden debug/pretend-ring marker"))
     }
 
     @Test

@@ -119,9 +119,36 @@ echo "Emulator SDK:       $(adb_cmd shell getprop ro.build.version.sdk | tr -d '
 echo "=== Fetching and verifying official SQLite amalgamation for Android ==="
 bash "$REPO_ROOT/android/scripts/fetch-sqlite.sh"
 
-# Create a fresh per-run directory on the emulator and delete ONLY that directory on exit.
-REMOTE_ROOT="$(adb_cmd shell "mktemp -d /data/local/tmp/raavu-tests.XXXXXX" | tr -d '\r\n')"
+# Create a fresh per-run directory on the emulator, immediately removing it via rmdir if mktemp
+# returns an unexpected path, and delete ONLY that directory on exit.
+RAW_REMOTE_ROOT="$(adb_cmd shell 'LC_ALL=C; d="$(mktemp -d /data/local/tmp/raavu-tests.XXXXXX)" || exit 1
+case "$d" in
+    /data/local/tmp/raavu-tests.*)
+        suffix="${d#/data/local/tmp/raavu-tests.}"
+        case "$suffix" in
+            ""|*[!A-Za-z0-9_-]*)
+                rmdir "$d" 2>/dev/null || true
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        rmdir "$d" 2>/dev/null || true
+        exit 1
+        ;;
+esac
+printf "%s\n" "$d"')" || {
+    echo "ERROR: unexpected remote staging directory from mktemp." >&2
+    exit 1
+}
+REMOTE_ROOT="$(printf '%s' "$RAW_REMOTE_ROOT" | tr -d '\r\n')"
 if ! printf '%s\n' "$REMOTE_ROOT" | grep -Eq '^/data/local/tmp/raavu-tests\.[A-Za-z0-9_-]+$'; then
+    while IFS= read -r line; do
+        line="$(printf '%s' "$line" | tr -d '\r')"
+        if printf '%s\n' "$line" | grep -Eq '^/data/local/tmp/raavu-tests\.[A-Za-z0-9_-]+$'; then
+            adb_cmd shell "rmdir '$line'" >/dev/null 2>&1 || true
+        fi
+    done <<< "$RAW_REMOTE_ROOT"
     echo "ERROR: unexpected remote staging directory '$REMOTE_ROOT'." >&2
     exit 1
 fi
