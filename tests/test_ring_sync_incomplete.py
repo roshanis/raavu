@@ -9,7 +9,7 @@ import functools
 import itertools
 import sqlite3
 import struct
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -111,7 +111,8 @@ def ring(monkeypatch, tmp_path):
     async def write_v2(_uuid, req, response=False):
         state.events.append(("v2", bytes(req)))
         if req[1] in state.big:
-            state.on_big(None, state.big[req[1]])
+            reply = state.big[req[1]]
+            state.on_big(None, reply() if callable(reply) else reply)
 
     services = SimpleNamespace(get_characteristic=lambda _u: SimpleNamespace(properties=["write"]))
 
@@ -176,6 +177,14 @@ def rows(ring, sql):
 
 def clocks(ring):
     return sum(kind == "clock" for kind, _ in ring.events)
+
+
+def replayed(ring):
+    """The history as it is, and once more after it is rebuilt from the raw replies."""
+    yield
+    with contextlib.closing(store.connect(ring.db)) as db:
+        assert "errors" not in S.ingest.reparse(db)
+    yield
 
 
 def assert_incomplete(ring, code, clock=0):
@@ -440,20 +449,18 @@ def test_after_the_clock_was_left_alone_readings_keep_the_rings_date(ring, end, 
     else:
         assert run(ring) == (S.INCOMPLETE_EXIT if end is None else 1)
     assert clocks(ring) == 0
-    before = hrv(ring)
     ring.activity[0], ring.drop_at_end = today_on_the_ring, None  # the ring's day is still Nov 30
     ring.now = datetime(2026, 12, 1, 0, 40)
     assert run(ring) == 0 and clocks(ring) == 1  # the clock is right from here on
-    with contextlib.closing(store.connect(ring.db)) as db:
-        S.ingest.reparse(db)
-    assert before and hrv(ring) == before
+    for _ in replayed(ring):
+        assert hrv(ring) == [("hrv", f"2026-11-{day}T00:00", 41) for day in range(24, 31)]
     for label in ("held:hrv:2026-12-01", "hrv:2026-11-30@ring-1440"):
         assert rows(ring, f"SELECT COUNT(*) FROM raw_packets WHERE label = '{label}'") == [(len(HRV),)]
     # The next sync, with the clock right, has the new day. The Mac's own clock may have gone back meanwhile.
     ring.activity = {n: whole(ring.now - timedelta(days=n)) for n in range(S.DAYS)}
     ring.now -= timedelta(minutes=30)
     assert run(ring) == 0
-    assert len(hrv(ring)) > len(before)
+    assert hrv(ring)[-1] == ("hrv", "2026-12-01T00:00", 41)
 
 
 STRESS = [pkt(0x37, *p[1:15]) for p in HRV]
@@ -475,11 +482,8 @@ def test_stress_is_filed_when_the_ring_is_seen_to_have_the_macs_date(ring, monke
     ring.activity = {n: whole(ring.now - timedelta(days=n)) for n in range(S.DAYS)}
     ring.activity[0] = today_on_the_ring
     assert run(ring) == 0 and not S.clock_is_due()
-    with contextlib.closing(store.connect(ring.db)) as db:
-        for replayed in (False, True):
-            if replayed:
-                S.ingest.reparse(db)
-            assert rows(ring, "SELECT DISTINCT substr(ts, 1, 10) FROM samples WHERE kind = 'stress'") == [("2026-12-01",)]
+    for _ in replayed(ring):
+        assert rows(ring, "SELECT DISTINCT substr(ts, 1, 10) FROM samples WHERE kind = 'stress'") == [("2026-12-01",)]
 
 
 def big(kind, *payload):
@@ -502,16 +506,21 @@ def test_readings_get_the_rings_own_date(ring, ring_ahead_days, activity):
     ring.replies = {0x37: STRESS, 0x39: HRV}
     ring.big = {0x2A: big(0x2A, *SPO2), 0x25: big(0x25, *TEMP), 0x27: big(0x27, *SLEEP)}
     assert run(ring) == 0 and clocks(ring) == 1
-    with contextlib.closing(store.connect(ring.db)) as db:
-        for replayed in (False, True):
-            if replayed:
-                assert "errors" not in S.ingest.reparse(db)
-            newest = rows(ring, "SELECT kind, MAX(substr(ts, 1, 10)) FROM samples WHERE kind IN "
-                                f"{KINDS} GROUP BY kind ORDER BY kind")
-            assert newest == [(kind, str(today.date())) for kind in KINDS]
-            assert rows(ring, "SELECT substr(end, 1, 10) FROM sleep_sessions") == [(str(today.date()),)]
-    if ring_ahead_days == 0 and activity == "both days":  # an everyday sync keeps every reply once
-        assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label LIKE 'held:%' OR label LIKE '%@%'") == [(0,)]
+    for _ in replayed(ring):
+        newest = rows(ring, "SELECT kind, MAX(substr(ts, 1, 10)) FROM samples WHERE kind IN "
+                            f"{KINDS} GROUP BY kind ORDER BY kind")
+        assert newest == [(kind, str(today.date())) for kind in KINDS]
+        assert rows(ring, "SELECT substr(end, 1, 10) FROM sleep_sessions") == [(str(today.date()),)]
+    # Every reply is kept as it came, and filed once.
+    held, filed = (rows(ring, f"SELECT hex FROM raw_packets WHERE {what} ORDER BY id") for what in (
+        "label LIKE 'held:%'", "label LIKE 'hrv:%' OR label LIKE 'stress:%' OR label LIKE 'big:%'"))
+    assert held == filed and len(held) == (S.DAYS + 1) * len(HRV) + 3
+    assert bool(rows(ring, "SELECT 1 FROM raw_packets WHERE label LIKE '%@%'")) == (ring_ahead_days != 0)
+
+
+def clock_was_set(ring):
+    """This Mac's last sync set the ring's clock, in the time zone it is in now."""
+    S.remember_clock(S.utc_offset_min())
 
 
 def test_a_ring_clock_no_time_zone_explains_files_nothing(ring, capsys):
@@ -524,72 +533,306 @@ def test_a_ring_clock_no_time_zone_explains_files_nothing(ring, capsys):
 
 
 def test_after_a_flight_a_ring_that_was_not_worn_is_not_dated_by_guess(ring):
-    """Without activity nothing tells the ring's date. In the same time zone the Mac's is used, as always."""
+    """Without activity nothing tells the ring's date. The Mac's is used only when it set the ring's clock last time,
+    in the time zone it is in now."""
     ring.activity = {n: [NO_DATA] for n in range(S.DAYS)}
     ring.replies = {0x39: HRV}
+    clock_was_set(ring)
     assert run(ring) == 0
     before = hrv(ring)
     assert before
     S.remember_clock(S.utc_offset_min() + 60)
-    assert S.clock_zone_changed()
+    assert not S.clock_is_known()
     ring.now += timedelta(days=1)
     assert run(ring) == S.INCOMPLETE_EXIT and hrv(ring) == before
-    assert not S.clock_zone_changed()
+    assert S.clock_is_known()
     assert run(ring) == 0 and len(hrv(ring)) > len(before)
+
+
+def test_without_activity_nothing_is_dated_right_before_midnight(ring):
+    """The ring's clock can be a few minutes off, and nothing shows on which side of its midnight it was."""
+    ring.activity = {n: [NO_DATA] for n in range(S.DAYS)}
+    ring.replies = {0x39: HRV}
+    ring.now = datetime(2026, 11, 30, 23, 30)
+    clock_was_set(ring)
+    assert run(ring) == S.INCOMPLETE_EXIT and not hrv(ring)
+    ring.now += timedelta(hours=9)
+    assert run(ring) == 0 and hrv(ring)
 
 
 def test_both_gaps_are_named(ring, capsys):
     """An older day that is missing must not hide that today's stress has to be read before midnight."""
     S.remember_clock_due()
     ring.activity[0] = ring.activity[1] = [NO_DATA]
-    ring.activity[4] = []
+    ring.activity[6] = []
     ring.replies = {0x37: STRESS}
     assert_incomplete(ring, run(ring), clock=1)
     out = capsys.readouterr().out
-    assert "activity did not arrive in full for 4 days ago. Also, the ring's clock" in out
-    assert "Sync again before midnight" in out
+    assert "activity did not arrive in full for 6 days ago. Also, the ring's date was not certain" in out
+    assert "(stress)" in out and "Sync again before midnight" in out
 
 
-def test_an_empty_reply_asks_for_no_other_sync(ring):
-    S.remember_clock_due()
-    ring.activity[0] = ring.activity[1] = [NO_DATA]
+def test_a_failed_last_check_hides_no_other_gap(ring, capsys):
+    """Codex and Antigravity on PR 264: only the activity was named, and the stress was lost with the day."""
+    S.remember_clock(S.utc_offset_min() + 60)
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+    ring.activity[4] = []
+
+    def activity(days_ago, nth):
+        if days_ago < 2 and nth > 1 or days_ago == 5 and nth > 1:
+            ring.activity[days_ago] = []
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring))
+    out = capsys.readouterr().out
+    assert "for 4 days ago. Also, today's and yesterday's activity did not arrive in full, so the ring's clock was not" in out
+    assert "(HRV, stress)" in out and "Sync again before midnight" in out
+    assert [ts[:10] for _, ts, _ in hrv(ring)] == [f"2026-11-{day}" for day in (25, 26, 27, 28, 29, 30)]
+
+
+def test_a_failed_last_check_keeps_no_dated_reading_back(ring):
+    """The same, but the last answer about today arrived: the ring's date is certain without the clock."""
+    S.remember_clock(S.utc_offset_min() + 60)
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+
+    def activity(days_ago, nth):
+        if days_ago == 1 and nth > 1:
+            ring.activity[1] = []
+
+    ring.on_activity = activity
+    assert_incomplete(ring, run(ring))
+    assert rows(ring, "SELECT ts, value FROM samples WHERE kind = 'stress'") == [("2026-11-30T00:00", 41)]
+    assert len(hrv(ring)) == S.DAYS
+
+
+@pytest.mark.parametrize("empty", [[], "no data"])
+def test_an_empty_reply_asks_for_no_other_sync(ring, empty):
+    """Codex and Antigravity on PR 264: the ring's own "no data" replies counted as readings left out."""
+    S.remember_clock(S.utc_offset_min() + 60)
+    ring.activity = {n: [NO_DATA] for n in range(S.DAYS)}
+    ring.replies = {cmd: empty and [pkt(cmd, 0xFF)] for cmd in (0x37, 0x39)}
+    ring.big = {0x27: big(0x27, 0), 0x25: big(0x25), 0x2A: big(0x2A, 0, *[0] * 48)}
     assert run(ring) == 0
 
 
-@pytest.mark.parametrize("doubt", ["clock left alone", "another time zone"])
-@pytest.mark.parametrize("ring_ahead_min", [-180, -60, -2, 0, 2, 60, 180])
-@pytest.mark.parametrize("midnight_after", range(0, 30, 2))
-@pytest.mark.parametrize("whose_midnight", ["mac", "ring"])
-def test_nothing_is_filed_under_a_day_the_ring_was_not_on(
-        ring, monkeypatch, ring_ahead_min, midnight_after, whose_midnight, doubt):
-    """A minute passes with every request, and midnight, the Mac's or the ring's, comes after any of them."""
-    midnight = datetime(2026, 12, 1)
-    ahead = timedelta(minutes=ring_ahead_min)
-    ring.now = midnight - timedelta(minutes=midnight_after) - (ahead if whose_midnight == "ring" else timedelta())
-    true_day = {}  # reply -> the ring's day it is about
-    ring_days = set()
+@pytest.mark.parametrize("fails", [RuntimeError("disconnected"), KeyboardInterrupt()])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_sync_that_breaks_off_files_what_is_certain(ring, monkeypatch, known, fails):
+    def drop(_client, _tap, _db, _counts, _errors, _heard, _missing):
+        raise fails
+
+    monkeypatch.setattr(S, "ask_missing_again", drop)
+    if known:
+        clock_was_set(ring)
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+    with contextlib.suppress(KeyboardInterrupt):
+        assert run(ring) == 1
+    # The last HRV and the stress came after the last answer that shows the ring's date.
+    assert len(hrv(ring)) == S.DAYS - (not known)
+    assert len(rows(ring, "SELECT 1 FROM samples WHERE kind = 'stress'")) == known
+
+
+def test_a_reply_is_kept_with_the_time_it_came(ring, monkeypatch):
+    real = S.uart
+
+    async def slow(client, tap, cmd, sub):
+        ring.now = datetime(2026, 11, 30, 8, 0, 59)
+        packets = await real(client, tap, cmd, sub)
+        ring.now = datetime(2026, 11, 30, 8, 1, 1)
+        return packets
+
+    monkeypatch.setattr(S, "uart", slow)
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+    assert run(ring) == 0
+    assert rows(ring, "SELECT DISTINCT synced_at FROM raw_packets WHERE label LIKE '%hrv:%' OR label LIKE '%stress:%'") \
+        == [("2026-11-30T08:01",)]
+
+
+def answer(days_ago, *days, whole=True, early=True):
+    """One answer about activity, in November 2026."""
+    return S.ActivityAnswer(days_ago, whole, {date(2026, 11, day) for day in days}, early, NOW.date(), NOW.date())
+
+
+@pytest.mark.parametrize("answers, expected", [
+    ([answer(0, 30), answer(1, 29), answer(2, 28)], [30, 30, 30]),
+    ([answer(0, 28), answer(1, 28), answer(2, 27)], [28, None, 29]),  # the ring's midnight after the first
+    ([answer(0, 30), answer(1, 28)], [None, None]),  # they contradict each other
+    ([answer(0, 30), answer(1, 28), answer(2, 28), answer(0, 30)], [None] * 4),
+    ([answer(0, 28), answer(1, 29)], [None, None]),  # two days further on
+    ([answer(0), answer(1, 28)], [29, 29]),  # not worn today: on the 28th the first would have had activity
+    ([answer(0), answer(1, 28, early=False)], [None, 29]),  # unless those steps were its last minutes
+    ([answer(0), answer(1), answer(2, 27)], [None, 29, 29]),
+    ([answer(0), answer(1)], [None, None]),
+    ([answer(0, whole=False), answer(1, 28)], [None, 29]),  # an answer that failed tells nothing
+    ([answer(0, 29, whole=False), answer(1, 28)], [None, 29]),
+    ([answer(0, 29), answer(1, 29), answer(2, 27)], [29, None, 29]),  # the first answer came again
+    ([answer(0, 28), answer(6, 22), answer(0), answer(1, 28)], [28, 28, 29, 29]),
+    ([answer(0), answer(0, 29), answer(1, 28)], [29, 29, 29]),  # the day's first steps, in between
+])
+def test_what_the_answers_tell_about_the_rings_date(answers, expected):
+    assert S.ring_dates(answers) == [day and date(2026, 11, day) for day in expected]
+
+
+def test_a_late_answer_that_is_asked_for_again_costs_no_reading(ring):
+    good, ring.activity[4] = ring.activity[4], ring.activity[3]
+
+    def activity(days_ago, nth):
+        if days_ago == 4 and nth == 2:
+            ring.activity[4] = good
+
+    ring.on_activity = activity
+    ring.replies = {0x37: STRESS, 0x39: HRV}
+    assert run(ring) == 0
+    assert len(hrv(ring)) == S.DAYS
+
+
+SECRET_DAY = {"hrv": lambda d: 20 + d.day, "stress": lambda d: 20 + d.day, "spo2": lambda d: 60 + d.day,
+              "temp": lambda d: round(30 + d.day / 10, 1)}
+
+
+def ticking(ring, monkeypatch, ahead_min, lost=(), worn=lambda day: True, seconds=60):
+    """A ring that answers by its own clock, `ahead_min` before the Mac's. Time passes with every request, and each
+    reading tells the day it is about. `lost`: which answers about activity don't come."""
+    ring.ahead = timedelta(minutes=ahead_min)
+    ring.heard = 0
+
+    def today():
+        return (ring.now + ring.ahead).date()
 
     async def uart(_client, _tap, cmd, sub):
-        ring.now += timedelta(minutes=1)
-        today = ring.now + ahead
-        ring_days.add(today.date())
+        ring.now += timedelta(seconds=seconds)
+        day = today() - timedelta(days=sub[0] if cmd != 0x15 and sub else 0)
         if cmd == 0x43:
-            return whole(today - timedelta(days=sub[0]))
-        if cmd not in (0x37, 0x39):
-            return []
-        reply = [pkt(cmd, 0xEE, len(true_day))]
-        true_day[reply[0]] = (today - timedelta(days=sub[0] if sub else 0)).date()
-        return reply
+            ring.heard += 1
+            return [] if ring.heard - 1 in lost else whole(day, 1) if worn(day) else [NO_DATA]
+        value = SECRET_DAY["hrv"](day)
+        return [] if cmd == 0x15 else [pkt(cmd, 0, 5, 30), pkt(cmd, 1, 0, value, *[0] * 11), *(pkt(cmd, n) for n in (2, 3, 4))]
+
+    def frame(kind):
+        ring.now += timedelta(seconds=seconds)
+        day = today()
+        if kind == 0x27:
+            return big(kind, 1, 0, 8, *struct.pack("<HH", 23 * 60, 6 * 60), 2, 200 + day.day, 3, 180)
+        return big(kind, 0, *([SECRET_DAY["spo2"](day)] * 48 if kind == 0x2A else [30] + [100 + day.day] * 48))
 
     monkeypatch.setattr(S, "uart", uart)
-    if doubt == "another time zone":
-        S.remember_clock(S.utc_offset_min() + 60)
-    else:
-        S.remember_clock_due()
-    run(ring)
-    filed = rows(ring, "SELECT label, hex FROM raw_packets WHERE label LIKE 'hrv:%' OR label LIKE 'stress:%'")
-    assert all(S.ingest.split_label(label)[0].split(":")[1] == str(true_day[bytes(reply)]) for label, reply in filed)
-    assert len(filed) == (len(true_day) if len(ring_days) == 1 else 0)
+    ring.big = {kind: functools.partial(frame, kind) for kind in (0x2A, 0x25, 0x27)}
+    real = S.set_clock
+
+    async def set_clock(client):
+        await real(client)
+        ring.ahead = timedelta()
+
+    monkeypatch.setattr(S, "set_clock", set_clock)
+
+
+def days_filed(ring):
+    """The days in the history, by kind. Fails when a reading is not on the ring's day it is about."""
+    days = {}
+    for kind, ts, value in rows(ring, f"SELECT kind, ts, value FROM samples WHERE kind IN {KINDS}"):
+        day = date.fromisoformat(ts[:10])
+        assert value == SECRET_DAY[kind](day), (kind, ts, value)
+        days.setdefault(kind, set()).add(day)
+    for end, minutes in rows(ring, "SELECT end, MAX(minutes) FROM sleep_sessions JOIN sleep_stages ON session = start GROUP BY start"):
+        day = date.fromisoformat(end[:10])
+        assert minutes == 200 + day.day, (end, minutes)
+        days.setdefault("sleep", set()).add(day)
+    return days
+
+
+NOV30, DEC1 = date(2026, 11, 30), date(2026, 12, 1)
+
+
+def test_an_answer_that_came_after_a_reading_does_not_date_it(ring, monkeypatch):
+    """Codex and Antigravity on PR 264: the first activity was lost, and the ring's midnight passed before the second.
+    The same HRV was saved on Nov 30 and Dec 1, and the sync said "ok"."""
+    S.remember_clock(S.utc_offset_min() - 60)
+    ring.now = datetime(2026, 12, 1, 0, 55, 30)
+    ticking(ring, monkeypatch, -60, lost=[0], seconds=90)  # HRV at 23:59 on the ring, the next activity at 00:01
+    assert_incomplete(ring, run(ring), clock=1)
+    assert days_filed(ring)["hrv"] == {DEC1 - timedelta(days=n) for n in range(1, S.DAYS)}
+    assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label = 'hrv:2026-12-01'") == [(0,)]
+
+
+def test_a_night_is_not_saved_twice_when_the_ring_passes_midnight(ring, monkeypatch):
+    """Codex on PR 264: a first Mac sync, the ring an hour ahead. Its new date showed only at the end."""
+    ring.now = datetime(2026, 11, 30, 22, 38)
+    ticking(ring, monkeypatch, 60)
+    assert_incomplete(ring, run(ring), clock=1)
+    ring.now += timedelta(hours=10)
+    assert run(ring) == 0
+    for _ in replayed(ring):
+        assert days_filed(ring)["sleep"] <= {NOV30, DEC1}
+
+
+def test_the_macs_midnight_does_not_move_a_reading(ring, monkeypatch):
+    """Antigravity on PR 264: Dec 1's HRV was saved as Nov 30's, and then replaced by it."""
+    ring.now = datetime(2026, 11, 30, 23, 57, 30)
+    ticking(ring, monkeypatch, 60)
+    assert run(ring) == 0
+    assert days_filed(ring)["hrv"] == {DEC1 - timedelta(days=n) for n in range(S.DAYS)}
+
+
+@pytest.mark.parametrize("ring_today, lost", [
+    (datetime(2000, 1, 10, 8), [1]), (datetime(2000, 1, 10, 8), []), (datetime(2026, 12, 1, 8), [0, 1])])
+def test_a_lost_answer_is_not_a_ring_that_was_not_worn(ring, monkeypatch, ring_today, lost):
+    """Antigravity on PR 264: a ring whose clock was never set, or a day ahead, was given the Mac's date."""
+    clock_was_set(ring)
+    ticking(ring, monkeypatch, (ring_today - NOW).total_seconds() / 60, lost, worn=lambda day: day.day in (9, 30))
+    assert_incomplete(ring, run(ring), clock=1)
+    assert days_filed(ring).get("stress", set()) <= {DEC1}
+
+
+def test_an_everyday_sync_over_midnight_saves_no_day_wrong(ring, monkeypatch):
+    """Antigravity on PR 264: the ring two minutes fast, its new day two minutes before the Mac's."""
+    clock_was_set(ring)
+    ring.now = datetime(2026, 11, 30, 23, 50)
+    ticking(ring, monkeypatch, 2)
+    assert_incomplete(ring, run(ring), clock=1)
+    first = days_filed(ring)
+    assert first["stress"] == {DEC1} and len(first["hrv"]) >= S.DAYS - 2
+
+
+CLOCK_STATES = {"left alone": lambda ring: S.remember_clock_due(), "first sync": lambda ring: None, "known": clock_was_set,
+                "another time zone": lambda ring: S.remember_clock(S.utc_offset_min() + 60)}
+WORN = {"every day": lambda day: True, "not today": lambda day: day not in (NOV30, DEC1), "never": lambda day: False}
+SYNCS = list(itertools.product(CLOCK_STATES, WORN, [(), (0,), (0, 1), (7, 8, 9, 10)], [-180, -60, -2, 0, 2, 60, 180],
+                               range(0, 32), ["mac", "ring"]))
+
+
+@pytest.mark.parametrize("clock, worn, lost, ahead_min, midnight_after, whose_midnight", [
+    case for case in SYNCS[::83]
+    # A clock that this Mac set is right, or shows that it isn't.
+    if case[0] != "known" or abs(case[3]) < 60 or case[1:3] == ("every day", ())])
+def test_no_reading_is_filed_under_a_day_the_ring_was_not_on(
+        ring, monkeypatch, capsys, clock, worn, lost, ahead_min, midnight_after, whose_midnight):
+    """A minute passes with every request, and midnight, the Mac's or the ring's, comes after any of them."""
+    CLOCK_STATES[clock](ring)
+    ring.now = datetime(2026, 12, 1) - timedelta(minutes=midnight_after)
+    if whose_midnight == "ring":
+        ring.now -= timedelta(minutes=ahead_min)
+    ticking(ring, monkeypatch, ahead_min, lost, WORN[worn])
+    started = (ring.now + ring.ahead).date()
+    code = run(ring)
+    out = capsys.readouterr().out
+    filed = days_filed(ring)
+    # What is not in the history is named, and only then.
+    held = {name: rows(ring, f"SELECT COUNT(DISTINCT batch) FROM raw_packets WHERE label LIKE 'held:{kind}%'")[0][0]
+            - rows(ring, f"SELECT COUNT(DISTINCT batch) FROM raw_packets WHERE label LIKE '{kind}%'")[0][0]
+            for kind, name in S.RELATIVE_KINDS.items()}
+    left = [name for name, count in held.items() if count]
+    assert (f"({', '.join(left)})" in out) if left else "not in your history yet" not in out
+    assert code == (S.INCOMPLETE_EXIT if left or not clocks(ring) else 0)
+    same_day = started == (ring.now + timedelta(minutes=ahead_min)).date()
+    if worn == "every day" and not lost:
+        assert not left if same_day else sum(held.values()) <= 6  # those around the midnight
+    # With the clock right, one more sync brings what the ring still has.
+    if clocks(ring):
+        ring.now += timedelta(hours=9)
+        assert run(ring) == 0
+        today = ring.now.date()
+        assert days_filed(ring)["hrv"] >= {today - timedelta(days=n) for n in range(S.DAYS)}
+        assert all(today in days and filed.get(kind, set()) <= days for kind, days in days_filed(ring).items())
 
 
 def test_the_note_about_the_clock_keeps_the_time_zone(ring):
