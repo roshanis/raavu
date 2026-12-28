@@ -76,6 +76,9 @@ fun RaavuApp(
     onMarkWeekSeen: (String) -> Unit = {},
     syncStatus: SyncStatus?,
     syncInitError: EngineError?,
+    ringBattery: local.example.raavu.engine.RingBatteryInfo? = null,
+    isRefreshingRing: Boolean = false,
+    onRefreshRing: () -> Unit = {},
     onSetTestMode: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onSync: () -> Unit,
@@ -83,6 +86,8 @@ fun RaavuApp(
     onForget: () -> Unit,
     onChooseCandidate: (String, Boolean) -> Unit,
     onCancelChoosing: () -> Unit,
+    onSetLoggingPreferences: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onTurnOnLogging: () -> Unit = {},
     forceDarkOverride: Boolean? = null
 ) {
     val showingNightPage = selectedTab == AppTab.TODAY &&
@@ -231,13 +236,18 @@ fun RaavuApp(
                         RingTabScreen(
                             status = syncStatus,
                             initError = syncInitError,
+                            ringBattery = ringBattery,
+                            isRefreshing = isRefreshingRing,
+                            onRefresh = onRefreshRing,
                             onSetTestMode = onSetTestMode,
                             onSearch = onSearch,
                             onSync = onSync,
                             onCancel = onCancel,
                             onForget = onForget,
                             onChooseCandidate = onChooseCandidate,
-                            onCancelChoosing = onCancelChoosing
+                            onCancelChoosing = onCancelChoosing,
+                            onSetLoggingPreferences = onSetLoggingPreferences,
+                            onTurnOnLogging = onTurnOnLogging
                         )
                     }
                 }

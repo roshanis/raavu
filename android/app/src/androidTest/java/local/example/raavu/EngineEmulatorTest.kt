@@ -887,8 +887,15 @@ class EngineEmulatorTest {
                 composeRule.waitUntil(timeoutMillis = 5_000L) {
                     composeRule.onAllNodesWithTag("ring_sync_message").fetchSemanticsNodes().isNotEmpty()
                 }
-                composeRule.onNodeWithTag("ring_sync_message").performScrollTo()
-                    .assertTextContains("state_store_error", substring = true)
+                composeRule.onNodeWithTag("ring_sync_message").performScrollTo().assertIsDisplayed()
+                composeRule.onNode(
+                    hasText("Raavu couldn't start your ring settings just now. Pull down on Today to try again.") and
+                        hasAnyAncestor(hasTestTag("ring_sync_message"))
+                ).assertIsDisplayed()
+                assertTrue(
+                    "Ring startup error must show plain words, not raw error codes",
+                    composeRule.onAllNodesWithText("state_store_error", substring = true).fetchSemanticsNodes().isEmpty()
+                )
                 composeRule.onNodeWithTag("btn_search").assertIsNotEnabled()
                 composeRule.onNodeWithTag("btn_sync").assertIsNotEnabled()
             }

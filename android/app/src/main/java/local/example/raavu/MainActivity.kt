@@ -46,10 +46,11 @@ import java.util.concurrent.Executors
  * thread; Kotlin lays out values and drives Android lifecycle, permissions, and broadcasts.
  */
 class MainActivity : ComponentActivity() {
-    private enum class PendingAction {
+    internal enum class PendingAction {
         NONE,
         SEARCH,
-        SYNC
+        SYNC,
+        TURN_ON_LOGGING
     }
 
     private data class TodayLoadParams(
@@ -130,6 +131,7 @@ class MainActivity : ComponentActivity() {
     private var trendsLoadErrorState by mutableStateOf<EngineError?>(null)
     private var trendsStaleWarningState by mutableStateOf<String?>(null)
     private var isRefreshingTrends by mutableStateOf(false)
+    private var isRefreshingRing by mutableStateOf(false)
     private var pendingDaySwitch by mutableStateOf(false)
     private var nightNumbersDay by mutableStateOf<String?>(null)
     private var morningOpen by mutableStateOf(false)
@@ -142,6 +144,18 @@ class MainActivity : ComponentActivity() {
     internal val isInitialPageLoaded: Boolean get() = initialPageLoaded
     internal val isInitialLoadDone: Boolean get() = syncInitialized && initialPageLoaded
     internal fun triggerPullToRefreshForTest() = onPullToRefreshToday()
+    internal fun setPendingPermissionActionForTest(actionName: String) {
+        pendingPermissionAction = parsePendingPermissionAction(actionName)
+    }
+    internal fun pendingPermissionActionNameForTest(): String = pendingPermissionAction.name
+    internal fun dispatchBluetoothPermissionResultForTest() {
+        @Suppress("DEPRECATION")
+        onRequestPermissionsResult(
+            REQ_BLUETOOTH_PERMISSIONS,
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+            intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED, android.content.pm.PackageManager.PERMISSION_GRANTED)
+        )
+    }
 
     /**
      * Explicit day asked for by the user, or `null` when following "Today" (Point 2 & 3).
@@ -204,6 +218,9 @@ class MainActivity : ComponentActivity() {
             val savedTab = savedInstanceState.getString(STATE_TAB)
             selectedTab = AppTab.allTabs.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
             trendsRangeDays = if (savedInstanceState.getInt(STATE_TRENDS_RANGE_DAYS, 7) == 30) 30 else 7
+            pendingPermissionAction = parsePendingPermissionAction(
+                savedInstanceState.getString(STATE_PENDING_PERMISSION_ACTION)
+            )
             val savedToday = savedInstanceState.getString(STATE_SAVED_TODAY)
             if (savedToday != null && savedToday != wallTodayOnCreate) {
                 // App was restored on a new calendar day (overnight): open on the new Today with
@@ -283,6 +300,9 @@ class MainActivity : ComponentActivity() {
                 onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
+                ringBattery = todaySnapshotState?.ringBattery ?: trendsSnapshotState?.ringBattery,
+                isRefreshingRing = isRefreshingRing,
+                onRefreshRing = { onPullToRefreshRing() },
                 onSetTestMode = { enabled -> RaavuSyncHost.setTestMode(enabled) },
                 onSearch = { onSearchClicked() },
                 onSync = { onSyncClicked() },
@@ -290,6 +310,10 @@ class MainActivity : ComponentActivity() {
                 onForget = { RaavuSyncHost.forgetRing() },
                 onChooseCandidate = { id, confirmed -> RaavuSyncHost.chooseRing(id, confirmed) },
                 onCancelChoosing = { RaavuSyncHost.cancelChoosing() },
+                onSetLoggingPreferences = { hr, spo2, stress ->
+                    RaavuSyncHost.setLoggingPreferences(hr, spo2, stress)
+                },
+                onTurnOnLogging = { onTurnOnLoggingClicked() },
                 forceDarkOverride = TodayTestOverrides.forceDarkTheme
             )
         }
@@ -448,6 +472,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 if (syncStatusState?.isSyncing != true) {
                                     isRefreshingToday = false
+                                    isRefreshingRing = false
                                 }
                             }
                             is EngineResult.Failure -> {
@@ -456,6 +481,7 @@ class MainActivity : ComponentActivity() {
                                     todayLoadErrorState = initialResult.error
                                 }
                                 isRefreshingToday = false
+                                isRefreshingRing = false
                             }
                         }
                     }
@@ -525,6 +551,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_HELD_NEED_HAS_VALUE, heldNeedMinutes != null)
         heldNeedMinutes?.let { outState.putInt(STATE_HELD_NEED_MINUTES, it) }
         outState.putInt(STATE_TRENDS_RANGE_DAYS, trendsRangeDays)
+        outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
     }
 
     override fun onStart() {
@@ -569,6 +596,7 @@ class MainActivity : ComponentActivity() {
         when (action) {
             PendingAction.SEARCH -> RaavuSyncHost.startSearch()
             PendingAction.SYNC -> RaavuSyncHost.startSync()
+            PendingAction.TURN_ON_LOGGING -> RaavuSyncHost.turnOnLogging()
             PendingAction.NONE -> RaavuSyncHost.refreshStatus()
         }
     }
@@ -677,6 +705,10 @@ class MainActivity : ComponentActivity() {
         private const val STATE_HELD_NEED_HAS_VALUE = "raavu.heldNeedHasValue"
         private const val STATE_HELD_NEED_MINUTES = "raavu.heldNeedMinutes"
         private const val STATE_TRENDS_RANGE_DAYS = "raavu.trendsRangeDays"
+        private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
+
+        internal fun parsePendingPermissionAction(savedName: String?): PendingAction =
+            PendingAction.entries.firstOrNull { it.name == savedName } ?: PendingAction.NONE
 
         fun <T> runAfterConfiguringTempDir(
             configureTempDir: () -> EngineError?,
@@ -712,7 +744,14 @@ class MainActivity : ComponentActivity() {
                 !isDialogShowing
 
         fun formatSyncInitError(error: EngineError): String =
-            "${error.code}: ${error.message}"
+            when (error.code) {
+                "newer_format", "dataFromNewerVersion" ->
+                    "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
+                "storage_unwritable", "temp_dir_failed" ->
+                    "Raavu couldn't reach its storage folder on this phone. Pull down on Today to try again."
+                else ->
+                    "Raavu couldn't start your ring settings just now. Pull down on Today to try again."
+            }
 
         /**
          * Tracks the sync fields that require a Today page read (Point 3, Point 7, Addition C).
@@ -801,6 +840,9 @@ class MainActivity : ComponentActivity() {
         }
         if (!status.isSyncing && isRefreshingTrends) {
             isRefreshingTrends = false
+        }
+        if (!status.isSyncing && isRefreshingRing) {
+            isRefreshingRing = false
         }
 
         if (!initialPageLoaded || !reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
@@ -911,6 +953,7 @@ class MainActivity : ComponentActivity() {
                     applyTodayResult(next.requestId, readStartFoldSeq, result)
                     if (syncStatusState?.isSyncing != true) {
                         isRefreshingToday = false
+                        isRefreshingRing = false
                     }
                 }
             }
@@ -1108,6 +1151,26 @@ class MainActivity : ComponentActivity() {
         enqueueTrendsReload()
     }
 
+    private fun onPullToRefreshRing() {
+        isRefreshingRing = true
+        val plan = TodayStateLogic.planPullToRefresh(
+            syncInitialized = syncInitialized,
+            initialPageLoaded = initialPageLoaded
+        )
+        if (plan.retryStartup) {
+            runInitialStartup(isRetry = true, preserveHeldMoment = plan.preserveHeldMoment)
+            return
+        }
+        val status = syncStatusState
+        if (status?.canSync == true) {
+            onSyncClicked()
+        }
+        enqueueTodayReload()
+        if (trendsSnapshotState != null) {
+            enqueueTrendsReload()
+        }
+    }
+
     private fun enqueueTrendsReload() {
         val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
         val tzId = TodayTestOverrides.currentTimeZoneId()
@@ -1223,6 +1286,20 @@ class MainActivity : ComponentActivity() {
             RaavuSyncHost.startSync()
         } else {
             pendingPermissionAction = PendingAction.SYNC
+            requestPermissions(
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+                REQ_BLUETOOTH_PERMISSIONS
+            )
+        }
+    }
+
+    private fun onTurnOnLoggingClicked() {
+        val status = syncStatusState
+        if (status != null && (status.isSyncing || status.isFinding)) return
+        if (status?.pretendRingEnabled == true || RaavuSyncHost.hasBluetoothPermissions(this)) {
+            RaavuSyncHost.turnOnLogging()
+        } else {
+            pendingPermissionAction = PendingAction.TURN_ON_LOGGING
             requestPermissions(
                 arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
                 REQ_BLUETOOTH_PERMISSIONS

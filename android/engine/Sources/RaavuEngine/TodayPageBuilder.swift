@@ -297,6 +297,17 @@ public enum TodayPageBuilder {
                 stateKey = "no_data_yet"
                 actionLabel = nil
             }
+            let emptyRingBattery = formatLock.withLock {
+                let previousStyle = ClockText.style
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
+                return RingBatteryBuilder.build(
+                    battery: historyData.battery,
+                    lastSync: syncContext.lastSync,
+                    now: now,
+                    timeZone: timeZone
+                )
+            }
             return .success(buildEmptySnapshot(
                 emptyState: stateKey,
                 emptyTitle: "Today",
@@ -307,7 +318,8 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
-                syncProblemText: syncContext.syncProblemText
+                syncProblemText: syncContext.syncProblemText,
+                ringBattery: emptyRingBattery
             ))
         }
 
@@ -436,7 +448,8 @@ public enum TodayPageBuilder {
         now: Date,
         timeZone: TimeZone,
         use24HourClock: Bool,
-        syncProblemText: String?
+        syncProblemText: String?,
+        ringBattery: RingBatteryPayload? = nil
     ) -> TodayPageSnapshot {
         let todayISO = WallClock.today(timeZone: timeZone, now: now)
         return formatLock.withLock {
@@ -490,7 +503,7 @@ public enum TodayPageBuilder {
                 vitals: nil,
                 activity: nil,
                 throughTheDay: nil,
-                ringBattery: nil,
+                ringBattery: ringBattery,
                 explainers: AndroidExplainers.allPayloads(),
                 footerLines: Self.footerLines
             )

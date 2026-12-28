@@ -1138,8 +1138,8 @@ class TodayScreenEmulatorTest {
                 composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertIsDisplayed()
                 composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertIsDisplayed()
 
-                // Verify bottom bar labels "Today" and "Ring" are NOT cut off or overflowing at 200%!
-                for (tabTag in listOf("tab_today", "tab_ring")) {
+                // Verify bottom bar labels "Today", "Trends", and "Ring" are NOT cut off or overflowing at 200%!
+                for (tabTag in listOf("tab_today", "tab_trends", "tab_ring")) {
                     val labelTag = "${tabTag}_label"
                     val labelNode = composeRule.onNodeWithTag(labelTag, useUnmergedTree = true).fetchSemanticsNode()
                     val tabNode = composeRule.onNodeWithTag(tabTag).fetchSemanticsNode()
