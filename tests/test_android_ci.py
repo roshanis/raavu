@@ -1,10 +1,16 @@
 """The Android check on GitHub builds with the versions the Android project pins, and can only read."""
 import re
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import count_android_tests  # noqa: E402
+
 WORKFLOW = ROOT / ".github" / "workflows" / "android.yml"
 
 
@@ -31,15 +37,63 @@ def test_the_workflow_runs_for_the_app_and_the_shared_swift_code_and_only_reads(
     assert set(triggers) == {"pull_request", "push"}
     assert set(triggers["pull_request"]["paths"]) == wanted
     assert set(triggers["push"]["paths"]) == wanted
+    assert triggers["push"]["branches"] == ["main"]
     assert data["permissions"] == {"contents": "read"}
     assert "secrets." not in WORKFLOW.read_text(encoding="utf-8")
 
 
+def _commands():
+    """Every command of the job, one per line: without comment lines, and with continued lines joined."""
+    text = "\n".join(step.get("run", "") for step in _workflow()["jobs"]["android"]["steps"])
+    joined = re.sub(r"[ \t]*\\\n[ \t]*", " ", text)
+    return [line.strip() for line in joined.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
 def test_no_android_step_can_be_skipped_or_fail_quietly():
-    job = _workflow()["jobs"]["android"]
+    data = _workflow()
+    job = data["jobs"]["android"]
+    assert "defaults" not in data and "defaults" not in job
     assert "if" not in job and not job.get("continue-on-error")
     for step in job["steps"]:
-        assert "if" not in step and not step.get("continue-on-error")
-    commands = "\n".join(step.get("run", "") for step in job["steps"])
-    for task in ("testDebugUnitTest", "assembleRelease", "bundleRelease", "connectedDebugAndroidTest"):
-        assert f":app:{task}" in commands
+        assert "if" not in step and "shell" not in step and not step.get("continue-on-error")
+    assert not [line for line in _commands() if "||" in line or "set +e" in line]
+
+
+def test_the_android_check_runs_every_test_and_release_check():
+    commands = _commands()
+    for wanted in (
+        '"$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift test --package-path android/engine',
+        "./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease"
+        " :app:verifyReleaseManifestPrivacy :app:verifyReleaseApkArtifacts :app:verifyReleaseBundleArtifacts"
+        " :app:assembleDebugAndroidTest",
+        "./gradlew --no-daemon :app:connectedDebugAndroidTest",
+        "python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected",
+    ):
+        assert commands.count(wanted) == 1, wanted
+
+
+PASS = '<testcase name="a" classname="T"/>'
+SKIP = '<testcase name="b" classname="T"><skipped/></testcase>'
+FAIL = '<testcase name="c" classname="T"><failure>no</failure></testcase>'
+ERROR = '<testcase name="d" classname="T"><error>no</error></testcase>'
+
+
+@pytest.mark.parametrize("cases, counts, code", [
+    (PASS + PASS, (2, 0, 0), 0),
+    ("", (0, 0, 0), 1),
+    (SKIP + SKIP, (0, 0, 2), 1),
+    (PASS + SKIP, (1, 0, 1), 1),
+    (PASS + FAIL, (1, 1, 0), 1),
+    (PASS + ERROR, (1, 1, 0), 1),
+])
+def test_the_counter_accepts_only_a_run_in_which_every_test_passed(tmp_path, cases, counts, code):
+    folder = tmp_path / "debug"
+    folder.mkdir()
+    (folder / "TEST-ci.xml").write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+    assert count_android_tests.count(tmp_path) == counts
+    assert count_android_tests.main(tmp_path) == code
+
+
+def test_the_counter_refuses_a_run_without_result_files(tmp_path):
+    assert count_android_tests.main(tmp_path) == 1
+    assert count_android_tests.main(tmp_path / "missing") == 1

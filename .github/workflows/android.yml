@@ -78,7 +78,10 @@ jobs:
         working-directory: android
         run: |
           ./scripts/fetch-gradle-wrapper.sh
-          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease :app:assembleDebugAndroidTest
+          # The three release checks run with the builds anyway. Named here, they can't drop out unnoticed.
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease \
+            :app:verifyReleaseManifestPrivacy :app:verifyReleaseApkArtifacts :app:verifyReleaseBundleArtifacts \
+            :app:assembleDebugAndroidTest
       - name: Test the app on an emulator
         working-directory: android
         run: |
@@ -100,7 +103,5 @@ jobs:
           fi
           ./gradlew --no-daemon :app:connectedDebugAndroidTest
           "$adb" emu kill
-          # Gradle may call a run without any test a success, so count them.
-          ran=$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' -exec grep -ho '<testcase ' {} + | wc -l)
-          echo "tests run on the emulator: $ran"
-          test "$ran" -gt 0
+          # Gradle calls a run a success when every test was skipped, or when there was none.
+          python3 ../tools/count_android_tests.py app/build/outputs/androidTest-results/connected
