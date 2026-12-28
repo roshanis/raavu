@@ -52,3 +52,22 @@ xcuserdata/
 ios/**/.build/
 tools/**/.build/
 *.xcresult
+
+# Android app: local overrides, Gradle caches, build outputs, and fetched Android-only SQLite source
+android/.gradle/
+android/.kotlin/
+android/.build-swift-tests/
+android/build/
+android/buildSrc/.gradle/
+android/buildSrc/build/
+android/app/build/
+android/gradle/wrapper/gradle-wrapper.jar
+android/local.properties
+android/local-app-id.properties
+android/engine/.build/
+android/engine/.build-android*/
+android/engine/.swiftpm/
+ios/RingKit/Sources/CSQLiteAndroid/vendor/sqlite3.c
+ios/RingKit/Sources/CSQLiteAndroid/vendor/sqlite3.h
+android/app/src/debug/jniLibs/
+android/app/src/release/jniLibs/

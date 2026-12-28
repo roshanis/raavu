@@ -72,7 +72,14 @@ struct GoldenCase: Decodable {
 }
 
 enum Golden {
-    static let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+    static var directory: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Golden")
+        if FileManager.default.fileExists(atPath: primary.path) { return primary }
+        if let root = ProcessInfo.processInfo.environment["RAAVU_TEST_ROOT"], !root.isEmpty {
+            return URL(fileURLWithPath: root).appendingPathComponent("ios/RingKit/Tests/RingDecodeTests/Golden")
+        }
+        return primary
+    }
 
     static func load(_ file: String) throws -> [GoldenCase] {
         let data = try Data(contentsOf: directory.appendingPathComponent(file))

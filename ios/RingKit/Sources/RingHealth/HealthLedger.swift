@@ -3,6 +3,9 @@
 // last, or a mark (value -1) left by a group plan that was marked and not recorded. Values always go in as
 // bound parameters through RingStore's SQLiteConnection.
 // Source of truth: the health_samples table below and `HealthGroupPlan`.
+#if canImport(Android)
+import Android
+#endif
 import Foundation
 import RingStore
 import RingTime

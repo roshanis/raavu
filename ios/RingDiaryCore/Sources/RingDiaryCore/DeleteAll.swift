@@ -1,6 +1,9 @@
 // RingDiaryCore: Ring tab > Settings > Delete all my data (issue 178, section C). What it deletes, in which order the
 // app may go on, and its words. The app part (closing the database, the widget's keychain entry, the
 // notifications, Apple Health) is DeleteAllRun in the app.
+#if canImport(Android)
+import Android
+#endif
 import Foundation
 
 /// Whether a file is there. `unknown` when the phone could not say: `FileManager.fileExists` answers "no" then,
