@@ -224,7 +224,7 @@ public enum AndroidExplainers {
                     .text("It feeds Readiness (25 out of 100) through its 7-night average."),
                 ],
                 howSure: [
-                    .text("The ring reads your heart rate every 30 minutes, so this is the lowest of only a few readings and can miss your true lowest point."),
+                    .text("The ring reads your heart rate at the interval set in Ring's sensor logging settings (every 30 minutes by default), and Raavu takes the middle of the three lowest overnight readings rather than a single spike or dip, so it can differ from your single lowest moment."),
                     .text("Your 14-day average appears once there are readings on 3 of the 14 nights before. Your usual range needs readings on 21 of the 28 nights before the last week."),
                 ]
             )

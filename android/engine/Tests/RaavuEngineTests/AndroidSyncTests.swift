@@ -1,6 +1,6 @@
 import Foundation
-import RaavuEngine
-import RaavuEngineJNI
+@testable import RaavuEngine
+@testable import RaavuEngineJNI
 import RingDiaryCore
 import RingGuard
 import RingKit
@@ -2673,6 +2673,62 @@ final class AndroidSyncTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
 
         XCTAssertEqual(tracker.leakedCount(), 0, "Retired controller must emit 0 callbacks after forced reconfiguration")
+    }
+
+    func testApplyEarlyTodayDisplayFailureRestoresPreviousInFlightStepsReadAt() async throws {
+        // Small S4: If `store.showStoredSoFar()` returns false while a sync is running,
+        // `inFlightStepsReadAt` must be restored to its previous value instead of keeping the
+        // new sync's start time without advancing the WAL snapshot.
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let dbPath = tempDir.appendingPathComponent("early-fail-restore.db").path
+        let priorStepsReadAt = Date(timeIntervalSince1970: 1_794_800_000)
+        let syncNow = Date(timeIntervalSince1970: 1_794_810_000)
+
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+        radio.onStartScan = { _, _ in nil } // Hold sync open during scan so `isSyncing == true`.
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { syncNow }
+        )
+        radio.controller = controller
+        try controller.stateStore.savePinnedRing(
+            RingPin(address: nil, peripheralID: UUID()),
+            phoneBindingTag: "phone-a",
+            ringName: "R09 Test"
+        )
+        try controller.stateStore.update { s in
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: priorStepsReadAt,
+                lastFullSync: priorStepsReadAt,
+                stepsReadAt: priorStepsReadAt,
+                yesterdaysStepsReadAt: priorStepsReadAt
+            )
+        }
+
+        // Start a real sync so `isSyncing == true` and `activeSyncStartedAt == syncNow`.
+        _ = controller.startSync(timeZone: zone)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing)
+        let gen = controller.currentOpGeneration
+        let dataGenBefore = controller.currentDataGeneration()
+
+        // Create a non-syncing AndroidRingStore whose `showStoredSoFar()` returns false.
+        let nonSyncingStore = try AndroidRingStore(dbPath: tempDir.appendingPathComponent("idle-store.db").path)
+        await controller.applyEarlyTodayDisplay(gen: gen, store: nonSyncingStore)
+
+        // Because showStoredSoFar() returned false, inFlightStepsReadAt must revert to nil (leaving
+        // the persisted priorStepsReadAt intact) and dataGeneration must not advance.
+        XCTAssertEqual(controller.todaySyncContext().syncLog.stepsReadAt, priorStepsReadAt)
+        XCTAssertEqual(controller.trendsSyncContext().syncLog.stepsReadAt, priorStepsReadAt)
+        XCTAssertEqual(controller.currentDataGeneration(), dataGenBefore)
+
+        _ = controller.cancelSync()
+        await controller.waitForIdle()
     }
     #endif
 }

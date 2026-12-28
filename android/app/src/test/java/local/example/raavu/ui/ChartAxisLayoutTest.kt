@@ -212,4 +212,66 @@ class ChartAxisLayoutTest {
         assertEquals(0, placed30.first().index)
         assertEquals(29, placed30.last().index)
     }
+
+    @Test
+    fun trendsBarTouchMapsLeftMiddleAndRightOfEveryBarExactly() {
+        // Blocking 1: Bar charts divide width into `n` slots (`slotW = width / n`).
+        // Left edge, middle, and right edge of EVERY bar must map to that exact bar index.
+        for (plotWidth in listOf(280f, 180f)) {
+            for (dayCount in listOf(7, 30)) {
+                val slotW = plotWidth / dayCount.toFloat()
+                val barW = (slotW * 0.6f).coerceAtLeast(2f).coerceAtMost(slotW)
+                for (i in 0 until dayCount) {
+                    val left = i * slotW + (slotW - barW) / 2f
+                    val mid = left + barW / 2f
+                    val right = (left + barW) - 0.01f
+                    assertEquals(
+                        "Bar left edge failed (n=$dayCount, w=$plotWidth, i=$i, x=$left)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(left, plotWidth, dayCount)
+                    )
+                    assertEquals(
+                        "Bar middle failed (n=$dayCount, w=$plotWidth, i=$i, x=$mid)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(mid, plotWidth, dayCount)
+                    )
+                    assertEquals(
+                        "Bar right edge failed (n=$dayCount, w=$plotWidth, i=$i, x=$right)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(right, plotWidth, dayCount)
+                    )
+                }
+            }
+        }
+        // Concrete regression check from Codex review (n=7, width=280 -> slotW=40, bar 0=[8,32], bar 6=[248,272]).
+        assertEquals(0, TrendsAxisLayout.barIndexForTouchX(26f, 280f, 7))
+        assertEquals(6, TrendsAxisLayout.barIndexForTouchX(254f, 280f, 7))
+        assertEquals(0, TrendsAxisLayout.barIndexForTouchX(0f, 280f, 7))
+        assertEquals(6, TrendsAxisLayout.barIndexForTouchX(280f, 280f, 7))
+    }
+
+    @Test
+    fun trendsLineTouchMapsEveryDrawnPointIncludingFirstAndLastWithHorizontalInset() {
+        // Blocking 1: Line charts draw with 4 dp horizontal inset (`hPadPx`), so touching any drawn
+        // point (especially first and last on 7-day and 30-day narrow plots) must map back to it.
+        for (plotWidth in listOf(280f, 180f)) {
+            for (hPad in listOf(12f, 16f)) {
+                for (dayCount in listOf(7, 30)) {
+                    for (i in 0 until dayCount) {
+                        val x = TrendsAxisLayout.linePointX(i, plotWidth, dayCount, hPad)
+                        assertEquals(
+                            "Drawn point failed (n=$dayCount, w=$plotWidth, pad=$hPad, i=$i, x=$x)",
+                            i,
+                            TrendsAxisLayout.lineIndexForTouchX(x, plotWidth, dayCount, hPad)
+                        )
+                    }
+                    // Outer inset gutters clamp cleanly to first and last day.
+                    assertEquals(0, TrendsAxisLayout.lineIndexForTouchX(0f, plotWidth, dayCount, hPad))
+                    assertEquals(0, TrendsAxisLayout.lineIndexForTouchX(hPad * 0.5f, plotWidth, dayCount, hPad))
+                    assertEquals(dayCount - 1, TrendsAxisLayout.lineIndexForTouchX(plotWidth - hPad * 0.5f, plotWidth, dayCount, hPad))
+                    assertEquals(dayCount - 1, TrendsAxisLayout.lineIndexForTouchX(plotWidth, plotWidth, dayCount, hPad))
+                }
+            }
+        }
+    }
 }

@@ -207,6 +207,7 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
     public var projectionLine: String?
     public var warn: Bool
     public var chargeSoonLabel: String
+    public var lastSyncedText: String
 
     public init(
         hasReadings: Bool,
@@ -223,7 +224,8 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
         timeLeftUnit: String,
         projectionLine: String?,
         warn: Bool,
-        chargeSoonLabel: String
+        chargeSoonLabel: String,
+        lastSyncedText: String = "Not synced from this phone yet"
     ) {
         self.hasReadings = hasReadings
         self.emptyMessage = emptyMessage
@@ -240,6 +242,7 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
         self.projectionLine = projectionLine
         self.warn = warn
         self.chargeSoonLabel = chargeSoonLabel
+        self.lastSyncedText = lastSyncedText
     }
 }
 

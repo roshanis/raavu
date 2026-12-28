@@ -1,5 +1,6 @@
 package local.example.raavu.engine
 
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -15,6 +16,9 @@ object TodayTestOverrides {
 
     @Volatile
     var timeZoneIdOverride: String? = null
+
+    @Volatile
+    var localeIdOverride: String? = null
 
     @Volatile
     var use24HourClockOverride: Boolean? = null
@@ -66,10 +70,14 @@ object TodayTestOverrides {
     fun currentTimeZoneId(): String =
         timeZoneIdOverride ?: TimeZone.getDefault().id
 
+    fun currentLocaleId(): String =
+        localeIdOverride ?: Locale.getDefault().toLanguageTag()
+
     fun reset() {
         autoSampleEnabled = true
         clockUnixSecondsProvider = null
         timeZoneIdOverride = null
+        localeIdOverride = null
         use24HourClockOverride = null
         useImperialUnitsOverride = null
         alwaysOpenCards = false

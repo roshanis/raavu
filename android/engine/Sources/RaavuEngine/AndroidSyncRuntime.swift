@@ -115,7 +115,8 @@ public enum AndroidSyncRuntime {
         holdEmptyNeed: Bool = false,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        alwaysOpen: Bool
+        alwaysOpen: Bool,
+        localeID: String = ""
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TodayPageBuilder.build(
@@ -130,6 +131,7 @@ public enum AndroidSyncRuntime {
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
+            localeID: localeID,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -147,7 +149,8 @@ public enum AndroidSyncRuntime {
         timeZoneID: String,
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
-        useImperialUnits: Bool
+        useImperialUnits: Bool,
+        localeID: String = ""
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TrendsPageBuilder.build(
@@ -158,6 +161,7 @@ public enum AndroidSyncRuntime {
             nowUnixSeconds: nowUnixSeconds,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
+            localeID: localeID,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -191,9 +195,9 @@ public enum AndroidSyncRuntime {
     }
 
     public static func setLoggingPreferencesJSON(
-        hrIntervalMinutes: Int,
-        spo2Enabled: Bool,
-        stressEnabled: Bool
+        hrIntervalMinutes: Int?,
+        spo2Enabled: Bool?,
+        stressEnabled: Bool?
     ) -> String {
         guard let controller = lock.withLock({ activeController }) else {
             return notConfiguredJSON()

@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
         val use24HourClock: Boolean,
         val useImperialUnits: Boolean,
         val alwaysOpen: Boolean,
+        val localeId: String,
         val syncingAtEnqueue: Boolean = false,
         val dataGenerationAtEnqueue: Int = -1
     )
@@ -76,7 +77,8 @@ class MainActivity : ComponentActivity() {
         val timeZoneId: String,
         val nowUnixSeconds: Long,
         val use24HourClock: Boolean,
-        val useImperialUnits: Boolean
+        val useImperialUnits: Boolean,
+        val localeId: String
     )
 
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
+    internal val currentHeldNeedDayIso: String? get() = heldNeedDayIso
+    internal val currentHeldNeedMinutes: Int? get() = heldNeedMinutes
     internal val isSyncInitialized: Boolean get() = syncInitialized
     internal val isInitialPageLoaded: Boolean get() = initialPageLoaded
     internal val isInitialLoadDone: Boolean get() = syncInitialized && initialPageLoaded
@@ -154,12 +158,17 @@ class MainActivity : ComponentActivity() {
         pendingPermissionAction = parsePendingPermissionAction(actionName)
     }
     internal fun pendingPermissionActionNameForTest(): String = pendingPermissionAction.name
-    internal fun dispatchBluetoothPermissionResultForTest() {
+    internal fun dispatchBluetoothPermissionResultForTest(granted: Boolean = true) {
+        val result = if (granted) {
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            android.content.pm.PackageManager.PERMISSION_DENIED
+        }
         @Suppress("DEPRECATION")
         onRequestPermissionsResult(
             REQ_BLUETOOTH_PERMISSIONS,
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
-            intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED, android.content.pm.PackageManager.PERMISSION_GRANTED)
+            intArrayOf(result, result)
         )
     }
 
@@ -269,12 +278,16 @@ class MainActivity : ComponentActivity() {
                 onSelectTab = { tab ->
                     val returningToToday = (tab == AppTab.TODAY && selectedTab != AppTab.TODAY)
                     val enteringTrends = (tab == AppTab.TRENDS && selectedTab != AppTab.TRENDS)
+                    val enteringRing = (tab == AppTab.RING && selectedTab != AppTab.RING)
                     selectedTab = tab
                     if (returningToToday) {
                         // Returning from Ring/Trends to Today re-reads the moment & sleep need (Point 4 / C3).
                         holdMoment(reload = true)
                     } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
                         enqueueTrendsReload()
+                    } else if (enteringRing && !synchronized(reloadLock) { startupInFlight }) {
+                        // Blocking 5: Refresh ringBattery.lastSyncedText for current clock/zone/12-24h/locale.
+                        enqueueTodayReload()
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -349,6 +362,7 @@ class MainActivity : ComponentActivity() {
         val use24h = resolveUse24HourClock()
         val useImperial = resolveUseImperialUnits()
         val alwaysOpen = TodayTestOverrides.alwaysOpenCards
+        val localeId = TodayTestOverrides.currentLocaleId()
         val priorHeldDayIso = if (preserveHeldMoment) heldNeedDayIso else null
         val priorHeldMinutes = if (preserveHeldMoment) heldNeedMinutes else null
         val priorMomentSec = momentNowUnixSeconds
@@ -416,7 +430,8 @@ class MainActivity : ComponentActivity() {
                             holdEmptyNeed = heldNeed.holdEmptyNeed,
                             use24HourClock = use24h,
                             useImperialUnits = useImperial,
-                            alwaysOpen = alwaysOpen
+                            alwaysOpen = alwaysOpen,
+                            localeId = localeId
                         )
                     }
                     InitialLoadPayload(
@@ -601,6 +616,10 @@ class MainActivity : ComponentActivity() {
         if (requestCode != REQ_BLUETOOTH_PERMISSIONS) return
         val action = pendingPermissionAction
         pendingPermissionAction = PendingAction.NONE
+        if (grantResults.isEmpty()) {
+            RaavuSyncHost.refreshStatus()
+            return
+        }
         when (action) {
             PendingAction.SEARCH -> RaavuSyncHost.startSearch()
             PendingAction.SYNC -> RaavuSyncHost.startSync()
@@ -907,6 +926,7 @@ class MainActivity : ComponentActivity() {
             use24HourClock = resolveUse24HourClock(),
             useImperialUnits = resolveUseImperialUnits(),
             alwaysOpen = TodayTestOverrides.alwaysOpenCards,
+            localeId = TodayTestOverrides.currentLocaleId(),
             syncingAtEnqueue = syncStatusState?.isSyncing == true,
             dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
@@ -956,7 +976,8 @@ class MainActivity : ComponentActivity() {
                 holdEmptyNeed = next.holdEmptyNeed,
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
-                alwaysOpen = next.alwaysOpen
+                alwaysOpen = next.alwaysOpen,
+                localeId = next.localeId
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -1011,8 +1032,15 @@ class MainActivity : ComponentActivity() {
                 if (snap.emptyState == null) {
                     lastScores = snap.toDayScores()
                 }
-                // Capture the held sleep need (including "none" = null!) once per appearance/day (Point 4).
-                if (snap.emptyState == null && heldNeedDayIso != snap.todayIso) {
+                // Capture the held sleep need (including "none" = null!) once per appearance/day (Point 4),
+                // but NEVER from a stale pre-midnight startup result when clock/day already changed (Small S5).
+                if (TodayStateLogic.shouldCaptureHeldNeed(
+                        preserveClockSelection = preserveClockSelection,
+                        emptyState = snap.emptyState,
+                        heldNeedDayIso = heldNeedDayIso,
+                        snapTodayIso = snap.todayIso
+                    )
+                ) {
                     heldNeedDayIso = snap.todayIso
                     heldNeedMinutes = snap.momentSleepNeedMinutes
                 }
@@ -1202,7 +1230,8 @@ class MainActivity : ComponentActivity() {
             timeZoneId = tzId,
             nowUnixSeconds = nowSec,
             use24HourClock = resolveUse24HourClock(),
-            useImperialUnits = resolveUseImperialUnits()
+            useImperialUnits = resolveUseImperialUnits(),
+            localeId = TodayTestOverrides.currentLocaleId()
         )
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
@@ -1237,7 +1266,8 @@ class MainActivity : ComponentActivity() {
                 timeZoneId = next.timeZoneId,
                 nowUnixSeconds = next.nowUnixSeconds,
                 use24HourClock = next.use24HourClock,
-                useImperialUnits = next.useImperialUnits
+                useImperialUnits = next.useImperialUnits,
+                localeId = next.localeId
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {

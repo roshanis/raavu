@@ -542,9 +542,9 @@ fun TodayScreen(
                                             ) {
                                                 LastNightSectionCard(
                                                     lastNight = ln,
-                                                    onOpenExplainer = { id, _ ->
+                                                    onOpenExplainer = { id, source ->
                                                         activeExplainerId = id
-                                                        activeExplainerSource = "last_night_hr"
+                                                        activeExplainerSource = source ?: "last_night_hr"
                                                     }
                                                 )
                                             }

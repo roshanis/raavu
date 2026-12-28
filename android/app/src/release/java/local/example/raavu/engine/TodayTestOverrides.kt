@@ -1,5 +1,6 @@
 package local.example.raavu.engine
 
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -26,4 +27,6 @@ object TodayTestOverrides {
     fun currentUnixSeconds(): Long = System.currentTimeMillis() / 1000L
 
     fun currentTimeZoneId(): String = TimeZone.getDefault().id
+
+    fun currentLocaleId(): String = Locale.getDefault().toLanguageTag()
 }

@@ -86,7 +86,7 @@ fun RaavuApp(
     onForget: () -> Unit,
     onChooseCandidate: (String, Boolean) -> Unit,
     onCancelChoosing: () -> Unit,
-    onSetLoggingPreferences: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onTurnOnLogging: () -> Unit = {},
     forceDarkOverride: Boolean? = null
 ) {

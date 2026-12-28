@@ -14,7 +14,8 @@ public enum RingBatteryBuilder {
         battery: BatteryOverview,
         lastSync: StoredLastSync?,
         now: Date,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        locale: Locale = .current
     ) -> RingBatteryPayload {
         let syncAt = lastSync.map { Date(timeIntervalSince1970: $0.atUnixSeconds) }
         let syncBatteryAt = lastSync?.batteryAtUnixSeconds.map { Date(timeIntervalSince1970: $0) }
@@ -36,7 +37,7 @@ public enum RingBatteryBuilder {
         let levelUnit: String
         let symbol: String?
         if let shown {
-            let suffix = shown.at.flatMap { whenLine($0, now: now, timeZone: timeZone) }.map { " " + $0 } ?? ""
+            let suffix = shown.at.flatMap { whenLine($0, now: now, timeZone: timeZone, locale: locale) }.map { " " + $0 } ?? ""
             levelLabel = "Level" + suffix
             levelValue = "\(shown.percent)"
             levelUnit = "%"
@@ -55,6 +56,12 @@ public enum RingBatteryBuilder {
             daysLeft: battery.projection.daysLeft,
             warn: battery.projection.warn
         )
+        let lastSyncedText = AndroidWording.lastSyncedHeaderText(
+            lastSync?.atUnixSeconds,
+            now: now,
+            timeZone: timeZone,
+            locale: locale
+        )
         return RingBatteryPayload(
             hasReadings: !noReadings,
             emptyMessage: "No battery readings yet. The ring's level is read at every sync.",
@@ -70,16 +77,32 @@ public enum RingBatteryBuilder {
             timeLeftUnit: left.unit,
             projectionLine: projectionLine,
             warn: !noReadings && battery.projection.warn,
-            chargeSoonLabel: "Charge soon"
+            chargeSoonLabel: "Charge soon",
+            lastSyncedText: lastSyncedText
         )
     }
 
-    private static func whenLine(_ iso: String, now: Date, timeZone: TimeZone) -> String? {
+    public static func buildEmpty(
+        lastSync: StoredLastSync?,
+        now: Date,
+        timeZone: TimeZone,
+        locale: Locale = .current
+    ) -> RingBatteryPayload {
+        let empty = BatteryOverview(
+            latest: nil,
+            label: "—",
+            lastPercent: nil,
+            projection: BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil, warn: false)
+        )
+        return build(battery: empty, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+    }
+
+    private static func whenLine(_ iso: String, now: Date, timeZone: TimeZone, locale: Locale) -> String? {
         guard let clock = WallClock.shown(iso) else { return nil }
         let day = String(iso.prefix(10))
         let todayISO = String(WallClock.isoMinute(now, timeZone: timeZone).prefix(10))
         if day == todayISO { return "at " + clock }
-        return "at \(DashboardWording.shortDate(day)) \(clock)"
+        return "at \(DashboardWording.shortDate(day, locale: locale)) \(clock)"
     }
 
     private static func batterySymbol(_ percent: Int) -> String {
@@ -168,6 +191,7 @@ public enum TrendsPageBuilder {
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
         useImperialUnits: Bool,
+        localeID: String = "",
         liveController: AndroidSyncController? = nil
     ) -> EngineEnvelope<TrendsPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
@@ -185,6 +209,7 @@ public enum TrendsPageBuilder {
         let clampedRange = (rangeDays == 30) ? 30 : 7
         let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
         let units: UnitSystem = useImperialUnits ? .imperial : .metric
+        let locale = AndroidWording.resolveLocale(localeID)
         let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
 
         func readContext() -> SyncContext {
@@ -207,6 +232,8 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg,
                 ringBattery: nil
             ))
@@ -252,6 +279,8 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg,
                 ringBattery: nil
             ))
@@ -267,6 +296,8 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg,
                 ringBattery: nil
             ))
@@ -280,6 +311,8 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: syncContext.syncProblemText,
                 ringBattery: nil
             ))
@@ -295,6 +328,8 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg,
                 ringBattery: nil
             ))
@@ -313,7 +348,8 @@ public enum TrendsPageBuilder {
                 battery: historyData.battery,
                 lastSync: syncContext.lastSync,
                 now: now,
-                timeZone: timeZone
+                timeZone: timeZone,
+                locale: locale
             )
 
             if !historyData.hasReadings {
@@ -351,6 +387,7 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 units: units,
+                locale: locale,
                 ringBattery: ringBattery,
                 isStandaloneSample: isStandaloneSample
             )
@@ -413,6 +450,8 @@ public enum TrendsPageBuilder {
         now: Date,
         timeZone: TimeZone,
         use24HourClock: Bool,
+        locale: Locale,
+        lastSync: StoredLastSync?,
         syncProblemText: String?,
         ringBattery: RingBatteryPayload?
     ) -> TrendsPageSnapshot {
@@ -420,6 +459,12 @@ public enum TrendsPageBuilder {
             let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
             defer { ClockText.style = previousStyle }
+            let resolvedBattery = ringBattery ?? RingBatteryBuilder.buildEmpty(
+                lastSync: lastSync,
+                now: now,
+                timeZone: timeZone,
+                locale: locale
+            )
             return buildEmptySnapshotLocked(
                 emptyState: emptyState,
                 emptyMessage: emptyMessage,
@@ -429,7 +474,7 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 syncProblemText: syncProblemText,
-                ringBattery: ringBattery
+                ringBattery: resolvedBattery
             )
         }
     }
@@ -496,10 +541,10 @@ public enum TrendsPageBuilder {
         let hrvBand: ClosedRange<Double>?
         let tempBand: ClosedRange<Double>?
 
-        init(_ d: DashboardDay) {
+        init(_ d: DashboardDay, locale: Locale) {
             let m = d.scores.metrics
             iso = d.date.iso
-            label = DashboardWording.shortDate(d.date.iso)
+            label = DashboardWording.shortDate(d.date.iso, locale: locale)
             sleep = d.scores.sleep.score
             readiness = d.scores.readiness.score
             activity = d.scores.activity.score
@@ -536,11 +581,12 @@ public enum TrendsPageBuilder {
         now: Date,
         timeZone: TimeZone,
         units: UnitSystem,
+        locale: Locale,
         ringBattery: RingBatteryPayload,
         isStandaloneSample: Bool
     ) -> (TrendsPageSnapshot, String?) {
         let todayISO = data.today.iso
-        let allTrends = data.dashboardDays.map(InternalTrendDay.init)
+        let allTrends = data.dashboardDays.map { InternalTrendDay($0, locale: locale) }
         let shown = Array(allTrends.suffix(rangeDays))
         let labels = shown.map(\.label)
 
@@ -572,16 +618,16 @@ public enum TrendsPageBuilder {
                     settledWeekToRecord = review.weekEnd
                 }
             }
-            let mainRows = WeekReviewWording.mainRows(review).map {
+            let mainRows = WeekReviewWording.mainRows(review, locale: locale).map {
                 WeekReviewRowPayload(id: $0.id, title: $0.title, value: $0.value, caption: $0.caption, spoken: $0.spoken)
             }
-            let moreRows = WeekReviewWording.moreRows(review).map {
+            let moreRows = WeekReviewWording.moreRows(review, locale: locale).map {
                 WeekReviewRowPayload(id: $0.id, title: $0.title, value: $0.value, caption: $0.caption, spoken: $0.spoken)
             }
             let shouldMarkSeen = !isStandaloneSample && settled && review.enoughDays && (sync.seenWeekEnd != review.weekEnd)
             return WeekReviewPayload(
                 title: WeekReviewWording.title,
-                rangeLabel: WeekReviewWording.range(review),
+                rangeLabel: WeekReviewWording.range(review, locale: locale),
                 weekStart: review.weekStart,
                 weekEnd: review.weekEnd,
                 settled: settled,
@@ -592,20 +638,22 @@ public enum TrendsPageBuilder {
                 mainRows: mainRows,
                 moreTitle: WeekReviewWording.moreTitle,
                 moreRows: moreRows,
-                coverage: WeekReviewWording.coverage(review),
+                coverage: WeekReviewWording.coverage(review, locale: locale),
                 caption: WeekReviewWording.caption,
                 shouldMarkSeen: shouldMarkSeen
             )
         }
 
         // Check whether shown days have any trend numbers (`TrendsScreen.swift:188-193`).
+        // Return `"no_trends_in_range"` rather than `"no_data_yet"` when history has readings so
+        // the 7/30 range picker stays on the page (matching iOS `TrendsScreen.swift:67-73`).
         let noTrends = shown.allSatisfy {
             $0.sleep == nil && $0.readiness == nil && $0.activity == nil && $0.steps == nil && $0.restingHR == nil
         }
         if noTrends {
             return (TrendsPageSnapshot(
                 snapshotGeneration: nextGeneration(),
-                emptyState: "no_data_yet",
+                emptyState: "no_trends_in_range",
                 emptyTitle: "Trends",
                 emptyMessage: "No trends yet. They fill in as the ring records more days.",
                 emptyDetail: nil,
@@ -631,8 +679,10 @@ public enum TrendsPageBuilder {
             ), settledWeekToRecord)
         }
 
-        // Today in-progress status (`TrendsScreen.swift:179-184`, matching Today screen).
-        let stepsAsOfDate: Date? = sync.syncLog.stepsReadAt ?? sync.lastSync.map { Date(timeIntervalSince1970: $0.atUnixSeconds) }
+        // Today in-progress status (`TrendsScreen.swift:179-184`, matching Today screen):
+        // use `syncLog.stepsReadAt` alone — never fall back to a general sync timestamp so a
+        // partial sync without steps never marks today's Activity or steps as finished.
+        let stepsAsOfDate: Date? = sync.syncLog.stepsReadAt
         let stepsAsOfWall: WallMinute? = stepsAsOfDate.flatMap { WallMinute(instant: $0, timeZone: timeZone) }
         let todayInProgress = DashboardWording.activityInProgress(
             day: todayISO,

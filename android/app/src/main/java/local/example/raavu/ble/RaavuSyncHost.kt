@@ -292,9 +292,9 @@ object RaavuSyncHost {
     }
 
     fun setLoggingPreferences(
-        hrIntervalMinutes: Int,
-        spo2Enabled: Boolean,
-        stressEnabled: Boolean,
+        hrIntervalMinutes: Int? = null,
+        spo2Enabled: Boolean? = null,
+        stressEnabled: Boolean? = null,
         onResult: ((EngineResult<SyncStatus>) -> Unit)? = null
     ) {
         runAction({ engineClient.setLoggingPreferences(hrIntervalMinutes, spo2Enabled, stressEnabled) }, onResult)

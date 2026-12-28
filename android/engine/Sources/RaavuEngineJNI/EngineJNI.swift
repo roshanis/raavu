@@ -24,7 +24,8 @@ public enum EngineJNIDispatch {
         holdEmptyNeed: Bool = false,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        alwaysOpen: Bool
+        alwaysOpen: Bool,
+        localeID: String = ""
     ) -> String {
         AndroidSyncRuntime.todayPageJSON(
             storageDir: storageDir,
@@ -37,7 +38,8 @@ public enum EngineJNIDispatch {
             holdEmptyNeed: holdEmptyNeed,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
-            alwaysOpen: alwaysOpen
+            alwaysOpen: alwaysOpen,
+            localeID: localeID
         )
     }
 
@@ -52,7 +54,8 @@ public enum EngineJNIDispatch {
         timeZoneID: String,
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
-        useImperialUnits: Bool
+        useImperialUnits: Bool,
+        localeID: String = ""
     ) -> String {
         AndroidSyncRuntime.trendsPageJSON(
             storageDir: storageDir,
@@ -61,7 +64,8 @@ public enum EngineJNIDispatch {
             timeZoneID: timeZoneID,
             nowUnixSeconds: nowUnixSeconds,
             use24HourClock: use24HourClock,
-            useImperialUnits: useImperialUnits
+            useImperialUnits: useImperialUnits,
+            localeID: localeID
         )
     }
 
@@ -70,9 +74,9 @@ public enum EngineJNIDispatch {
     }
 
     public static func setLoggingPreferences(
-        hrIntervalMinutes: Int,
-        spo2Enabled: Bool,
-        stressEnabled: Bool
+        hrIntervalMinutes: Int?,
+        spo2Enabled: Bool?,
+        stressEnabled: Bool?
     ) -> String {
         AndroidSyncRuntime.setLoggingPreferencesJSON(
             hrIntervalMinutes: hrIntervalMinutes,
@@ -222,6 +226,20 @@ public enum JNIBridgeCore {
         return makeString(in: env, string: dispatch())
     }
 
+    public static func handleSetLoggingPreferences(
+        env: JNIBridgeEnv,
+        hrIntervalMinutes: Int32,
+        spo2State: Int32,
+        stressState: Int32,
+        dispatch: (Int?, Bool?, Bool?) -> String = EngineJNIDispatch.setLoggingPreferences
+    ) -> OpaquePointer? {
+        if env.exceptionCheck() { return nil }
+        let hr: Int? = hrIntervalMinutes >= 0 ? Int(hrIntervalMinutes) : nil
+        let spo2: Bool? = spo2State < 0 ? nil : (spo2State != 0)
+        let stress: Bool? = stressState < 0 ? nil : (stressState != 0)
+        return makeString(in: env, string: dispatch(hr, spo2, stress))
+    }
+
     public static func handleTrendsPage(
         env: JNIBridgeEnv,
         storageDir: OpaquePointer?,
@@ -231,15 +249,17 @@ public enum JNIBridgeCore {
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        dispatch: (String, String, Int, String, Int64, Bool, Bool) -> String = EngineJNIDispatch.trendsPage
+        localeId: OpaquePointer? = nil,
+        dispatch: (String, String, Int, String, Int64, Bool, Bool, String) -> String = EngineJNIDispatch.trendsPage
     ) -> OpaquePointer? {
         if env.exceptionCheck() { return nil }
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath),
-              let tz = readString(from: env, jstr: timeZoneId) else {
+              let tz = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
             return nil
         }
-        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits))
+        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits, loc))
     }
 
     public static func handleTwoStrings(
@@ -294,18 +314,20 @@ public enum JNIBridgeCore {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
-        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool) -> String = EngineJNIDispatch.todayPage
+        localeId: OpaquePointer? = nil,
+        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool, String) -> String = EngineJNIDispatch.todayPage
     ) -> OpaquePointer? {
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath),
               let day = readString(from: env, jstr: dayIso),
-              let zone = readString(from: env, jstr: timeZoneId) else {
+              let zone = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
             return nil
         }
         return makeString(in: env, string: dispatch(
             storage, db, day, zone,
             nowUnixSeconds, momentNowUnixSeconds, heldNeedMinutes, holdEmptyNeed,
-            use24HourClock, useImperialUnits, alwaysOpen
+            use24HourClock, useImperialUnits, alwaysOpen, loc
         ))
     }
 
@@ -669,7 +691,8 @@ public func raavu_nativeTodayPage(
     heldNeedMinutes: jint,
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
-    alwaysOpen: jboolean
+    alwaysOpen: jboolean,
+    localeId: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     let resolvedHeldNeed: Int? = heldNeedMinutes >= 0 ? Int(heldNeedMinutes) : nil
@@ -686,7 +709,8 @@ public func raavu_nativeTodayPage(
         holdEmptyNeed: holdEmptyNeed,
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
-        alwaysOpen: alwaysOpen != 0
+        alwaysOpen: alwaysOpen != 0,
+        localeId: localeId.map { OpaquePointer($0) }
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -835,7 +859,8 @@ public func raavu_nativeTrendsPage(
     timeZoneId: jstring?,
     nowUnixSeconds: jlong,
     use24HourClock: jboolean,
-    useImperialUnits: jboolean
+    useImperialUnits: jboolean,
+    localeId: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     return JNIBridgeCore.handleTrendsPage(
@@ -846,7 +871,8 @@ public func raavu_nativeTrendsPage(
         timeZoneId: timeZoneId.map { OpaquePointer($0) },
         nowUnixSeconds: Int64(nowUnixSeconds),
         use24HourClock: use24HourClock != 0,
-        useImperialUnits: useImperialUnits != 0
+        useImperialUnits: useImperialUnits != 0,
+        localeId: localeId.map { OpaquePointer($0) }
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -871,17 +897,16 @@ public func raavu_nativeSetLoggingPreferences(
     env: UnsafeMutablePointer<JNIEnv?>?,
     clazz: jclass?,
     hrIntervalMinutes: jint,
-    spo2Enabled: jboolean,
-    stressEnabled: jboolean
+    spo2State: jint,
+    stressState: jint
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
-    return JNIBridgeCore.handleNoArg(env: bridgeEnv) {
-        EngineJNIDispatch.setLoggingPreferences(
-            hrIntervalMinutes: Int(hrIntervalMinutes),
-            spo2Enabled: spo2Enabled != 0,
-            stressEnabled: stressEnabled != 0
-        )
-    }.map { UnsafeMutableRawPointer($0) }
+    return JNIBridgeCore.handleSetLoggingPreferences(
+        env: bridgeEnv,
+        hrIntervalMinutes: hrIntervalMinutes,
+        spo2State: spo2State,
+        stressState: stressState
+    ).map { UnsafeMutableRawPointer($0) }
 }
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeTurnOnLogging")

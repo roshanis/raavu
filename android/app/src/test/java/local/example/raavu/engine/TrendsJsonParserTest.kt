@@ -182,7 +182,8 @@ class TrendsJsonParserTest {
                   "timeLeftUnit": "days",
                   "projectionLine": "About 4.1 days left at the recent rate of 0.8% an hour (an estimate from the last 48 hours).",
                   "warn": false,
-                  "chargeSoonLabel": "Charge soon"
+                  "chargeSoonLabel": "Charge soon",
+                  "lastSyncedText": "Synced 8:00 AM"
                 },
                 "explainers": {},
                 "footerLines": [
@@ -213,6 +214,7 @@ class TrendsJsonParserTest {
         assertEquals("recorded", snap.dataCoverage?.rows?.first()?.cells?.first()?.state)
         assertEquals("78", snap.ringBattery?.levelValue)
         assertEquals("4.1", snap.ringBattery?.timeLeftValue)
+        assertEquals("Synced 8:00 AM", snap.ringBattery?.lastSyncedText)
         assertFalse(snap.ringBattery?.warn == true)
     }
 

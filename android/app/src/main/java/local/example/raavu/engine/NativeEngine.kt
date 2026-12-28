@@ -4,6 +4,7 @@ import android.system.ErrnoException
 import android.system.Os
 import local.example.raavu.ble.RadioBridgeHost
 import java.io.File
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -68,6 +69,7 @@ object NativeEngine {
 
     const val HELD_NEED_UNHELD = -1
     const val HELD_NEED_NONE = -2
+    const val LOGGING_PREF_UNCHANGED = -1
 
     // Exact 18 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
@@ -82,7 +84,8 @@ object NativeEngine {
         heldNeedMinutes: Int,
         use24HourClock: Boolean,
         useImperialUnits: Boolean,
-        alwaysOpen: Boolean
+        alwaysOpen: Boolean,
+        localeId: String
     ): String?
     external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
     external fun nativeTrendsPage(
@@ -92,13 +95,14 @@ object NativeEngine {
         timeZoneId: String,
         nowUnixSeconds: Long,
         use24HourClock: Boolean,
-        useImperialUnits: Boolean
+        useImperialUnits: Boolean,
+        localeId: String
     ): String?
     external fun nativeMarkWeekSeen(storageDir: String, weekEnd: String): String?
     external fun nativeSetLoggingPreferences(
         hrIntervalMinutes: Int,
-        spo2Enabled: Boolean,
-        stressEnabled: Boolean
+        spo2State: Int,
+        stressState: Int
     ): String?
     external fun nativeTurnOnLogging(timeZoneId: String): String?
     external fun nativeConfigureSync(
@@ -148,7 +152,8 @@ class NativeEngineClient {
         holdEmptyNeed: Boolean = false,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
-        alwaysOpen: Boolean = false
+        alwaysOpen: Boolean = false,
+        localeId: String = Locale.getDefault().toLanguageTag()
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
             val encodedNeed = heldNeedMinutes
@@ -163,7 +168,8 @@ class NativeEngineClient {
                 encodedNeed,
                 use24HourClock,
                 useImperialUnits,
-                alwaysOpen
+                alwaysOpen,
+                localeId
             )
         },
         parse = TodayJsonParser::parseTodayPage
@@ -184,7 +190,8 @@ class NativeEngineClient {
         timeZoneId: String = TimeZone.getDefault().id,
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         use24HourClock: Boolean = true,
-        useImperialUnits: Boolean = false
+        useImperialUnits: Boolean = false,
+        localeId: String = Locale.getDefault().toLanguageTag()
     ): EngineResult<TrendsPageSnapshot> = callNative(
         invoke = {
             NativeEngine.nativeTrendsPage(
@@ -194,7 +201,8 @@ class NativeEngineClient {
                 timeZoneId,
                 nowUnixSeconds,
                 use24HourClock,
-                useImperialUnits
+                useImperialUnits,
+                localeId
             )
         },
         parse = TrendsJsonParser::parseTrendsPage
@@ -209,11 +217,24 @@ class NativeEngineClient {
     )
 
     fun setLoggingPreferences(
-        hrIntervalMinutes: Int,
-        spo2Enabled: Boolean,
-        stressEnabled: Boolean
+        hrIntervalMinutes: Int? = null,
+        spo2Enabled: Boolean? = null,
+        stressEnabled: Boolean? = null
     ): EngineResult<SyncStatus> = callNative(
-        invoke = { NativeEngine.nativeSetLoggingPreferences(hrIntervalMinutes, spo2Enabled, stressEnabled) },
+        invoke = {
+            val hrArg = hrIntervalMinutes ?: NativeEngine.LOGGING_PREF_UNCHANGED
+            val spo2Arg = when (spo2Enabled) {
+                null -> NativeEngine.LOGGING_PREF_UNCHANGED
+                false -> 0
+                true -> 1
+            }
+            val stressArg = when (stressEnabled) {
+                null -> NativeEngine.LOGGING_PREF_UNCHANGED
+                false -> 0
+                true -> 1
+            }
+            NativeEngine.nativeSetLoggingPreferences(hrArg, spo2Arg, stressArg)
+        },
         parse = EngineJsonParser::parseSyncStatus
     )
 

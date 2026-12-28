@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -92,7 +93,7 @@ fun RingTabScreen(
     onForget: () -> Unit,
     onChooseCandidate: (String, Boolean) -> Unit,
     onCancelChoosing: () -> Unit,
-    onSetLoggingPreferences: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onTurnOnLogging: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -105,6 +106,7 @@ fun RingTabScreen(
     var showLoggingPrefs by rememberSaveable { mutableStateOf(false) }
     var showSyncDetails by rememberSaveable { mutableStateOf(false) }
     var confirmLogging by rememberSaveable { mutableStateOf(false) }
+    var confirmForget by rememberSaveable { mutableStateOf(false) }
 
     val outlinedColors = ButtonDefaults.outlinedButtonColors(
         contentColor = colors.inkPrimary,
@@ -210,8 +212,13 @@ fun RingTabScreen(
                                         .testTag("ring_status_label")
                                 )
                                 val hasLastSync = status?.lastSync != null
-                                val syncedLine = status?.lastSyncedText?.takeIf { it.isNotBlank() }
-                                    ?: "Not synced from this phone yet"
+                                val syncedLine = if (!hasLastSync) {
+                                    "Not synced from this phone yet"
+                                } else {
+                                    ringBattery?.lastSyncedText?.takeIf { it.isNotBlank() }
+                                        ?: status?.lastSyncedText?.takeIf { it.isNotBlank() }
+                                        ?: "Not synced from this phone yet"
+                                }
                                 Text(
                                     text = syncedLine,
                                     style = RaavuType.footnote,
@@ -716,11 +723,7 @@ fun RingTabScreen(
                                             choices = choices,
                                             selectedMinutes = status.loggingPrefs.hrIntervalMinutes,
                                             onSelect = { minutes ->
-                                                onSetLoggingPreferences(
-                                                    minutes,
-                                                    status.loggingPrefs.spo2Enabled,
-                                                    status.loggingPrefs.stressEnabled
-                                                )
+                                                onSetLoggingPreferences(minutes, null, null)
                                             }
                                         )
                                         if (status.loggingIntervalDescription.isNotBlank()) {
@@ -736,11 +739,7 @@ fun RingTabScreen(
                                             label = "Blood oxygen (SpO2)",
                                             checked = status.loggingPrefs.spo2Enabled,
                                             onCheckedChange = { on ->
-                                                onSetLoggingPreferences(
-                                                    status.loggingPrefs.hrIntervalMinutes,
-                                                    on,
-                                                    status.loggingPrefs.stressEnabled
-                                                )
+                                                onSetLoggingPreferences(null, on, null)
                                             },
                                             switchTag = "switch_logging_spo2"
                                         )
@@ -748,11 +747,7 @@ fun RingTabScreen(
                                             label = "Daytime stress",
                                             checked = status.loggingPrefs.stressEnabled,
                                             onCheckedChange = { on ->
-                                                onSetLoggingPreferences(
-                                                    status.loggingPrefs.hrIntervalMinutes,
-                                                    status.loggingPrefs.spo2Enabled,
-                                                    on
-                                                )
+                                                onSetLoggingPreferences(null, null, on)
                                             },
                                             switchTag = "switch_logging_stress"
                                         )
@@ -812,7 +807,7 @@ fun RingTabScreen(
                                 }
                                 val forgetEnabled = initError == null && !busy && hasRing
                                 OutlinedButton(
-                                    onClick = onForget,
+                                    onClick = { confirmForget = true },
                                     enabled = forgetEnabled,
                                     shape = RoundedCornerShape(RaavuRadius.inner),
                                     colors = outlinedColors,
@@ -932,6 +927,55 @@ fun RingTabScreen(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .testTag("ring_logging_confirm_cancel")
+                ) {
+                    Text(text = stringResource(R.string.btn_cancel), color = colors.inkSecondary)
+                }
+            }
+        )
+    }
+
+    // Small S3: Ask confirmation once before forgetting the chosen ring.
+    if (confirmForget && status != null && status.hasRing && !busy) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            containerColor = colors.card,
+            modifier = Modifier.testTag("ring_forget_confirm_dialog"),
+            title = {
+                Text(
+                    text = "Forget this ring?",
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "Raavu will stop syncing with this ring. Your saved readings stay on this phone, and you can choose a ring again anytime.",
+                    style = RaavuType.body,
+                    color = colors.inkPrimary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmForget = false
+                        onForget()
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("ring_forget_confirm_positive")
+                ) {
+                    Text(
+                        text = stringResource(R.string.btn_forget_ring),
+                        color = colors.readinessInk
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmForget = false },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("ring_forget_confirm_cancel")
                 ) {
                     Text(text = stringResource(R.string.btn_cancel), color = colors.inkSecondary)
                 }
@@ -1226,10 +1270,20 @@ private fun LoggingSwitchRow(
     switchTag: String
 ) {
     val colors = LocalRaavuColors.current
+    // Blocking 6: Make the entire row one labelled toggle control (Role.Switch) for TalkBack and
+    // touch accessibility, with the Switch itself visual-only (`onCheckedChange = null`).
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(RaavuRadius.inner))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(vertical = 4.dp)
+            .testTag(switchTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1243,14 +1297,13 @@ private fun LoggingSwitchRow(
         )
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colors.onProminent,
                 checkedTrackColor = colors.statusGood,
                 uncheckedThumbColor = colors.inkSecondary,
                 uncheckedTrackColor = colors.track
-            ),
-            modifier = Modifier.testTag(switchTag)
+            )
         )
     }
 }

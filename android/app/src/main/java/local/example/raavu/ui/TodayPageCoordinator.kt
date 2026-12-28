@@ -333,12 +333,30 @@ object TodayStateLogic {
     ): String? = when (source) {
         "hero_score" -> snapshot.hero?.scores?.firstOrNull { it.explainerId == explainerId }?.explainerCurrent
         "hero_vital" -> snapshot.hero?.vitalsStrip?.firstOrNull { it.explainerId == explainerId }?.spoken
-        "last_night_hr" -> snapshot.lastNight?.overnightHR?.valueText
+        "last_night_stages" -> null
+        "last_night_hr" -> if (explainerId == snapshot.lastNight?.overnightHR?.explainerId) {
+            snapshot.lastNight.overnightHR.valueText
+        } else {
+            null
+        }
         "vitals" -> snapshot.vitals?.rows?.firstOrNull { it.explainerId == explainerId }?.spoken
         "activity", "through_the_day" -> null
         else -> snapshot.hero?.scores?.firstOrNull { it.explainerId == explainerId }?.explainerCurrent
             ?: snapshot.vitals?.rows?.firstOrNull { it.explainerId == explainerId }?.spoken
     }
+
+    /**
+     * Decides whether a loaded Today snapshot may capture `heldNeedDayIso`/`heldNeedMinutes`.
+     * When `preserveClockSelection` is true (a midnight/zone/clock change landed while startup was
+     * in flight), the stale startup snapshot must NOT repopulate held sleep need for the old day
+     * before the deferred new-day reload runs (Round 1 Small S5).
+     */
+    fun shouldCaptureHeldNeed(
+        preserveClockSelection: Boolean,
+        emptyState: String?,
+        heldNeedDayIso: String?,
+        snapTodayIso: String
+    ): Boolean = !preserveClockSelection && emptyState == null && heldNeedDayIso != snapTodayIso
 
     /**
      * Encodes the held sleep need for Swift, preserving an explicitly held "none" (`null`) on the

@@ -604,8 +604,12 @@ class EngineEmulatorTest {
                 }
                 assertTrue("Expected MainActivity to display live synced scores from ring-debug.db", liveScoresLoaded)
 
-                // 6. Forget ring -> clears ring & sync state, while keeping synced readings in ring-debug.db!
+                // 6. Forget ring -> asks confirmation once, then clears ring & sync state while keeping readings!
                 composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_forget_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("ring_forget_confirm_positive").performClick()
                 val afterForget = waitForHostSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
                 assertTrue("Expected revision to rise after forgetRing", afterForget.revision > afterSwitch.revision)
                 assertNull(afterForget.ringName)

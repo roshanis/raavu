@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -233,6 +234,18 @@ fun TrendsScreen(
                             }
                         }
                     } else if (snapshot.emptyState != null) {
+                        // Small S1: Keep the 7/30 range picker visible when history has readings but
+                        // the chosen range has no trend numbers, matching iOS TrendsScreen.swift:67-73.
+                        if (snapshot.emptyState == "no_trends_in_range") {
+                            item(key = "trends_range_picker") {
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    TrendsRangeSegmentedControl(
+                                        selectedRangeDays = rangeDays,
+                                        onSelectRange = onSelectRange
+                                    )
+                                }
+                            }
+                        }
                         if (snapshot.emptyState != "newer_version") {
                             item(key = "trends_empty") {
                                 Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -675,65 +688,77 @@ private fun DataCoverageSectionCard(coverage: DataCoverageInfo) {
         modifier = Modifier.testTag("trends_data_coverage_card")
     ) {
         Text(text = coverage.summaryLine, style = RaavuType.body, color = colors.inkPrimary)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Spacer(modifier = Modifier.width(64.dp))
-                for (h in coverage.dayHeaders) {
-                    Text(
-                        text = h.weekdayShort,
-                        style = RaavuType.axis,
-                        color = colors.inkSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            for (row in coverage.rows) {
+        // Blocking 6: Keep every coverage dot target 48 dp tall with zero overlap; when the card is
+        // narrower than 400 dp (64 dp label + 7 × 48 dp), stack each metric label above its 7 dots
+        // so the dots share the full card width (~49 dp on a 411 dp phone, ~36 dp on a 320 dp phone).
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sideBySide = maxWidth >= 400.dp
+            Column(verticalArrangement = Arrangement.spacedBy(if (sideBySide) 2.dp else RaavuSpace.xs)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = row.metricLabel,
-                        style = RaavuType.caption,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.width(64.dp)
-                    )
-                    for (cell in row.cells) {
-                        val isSelected = selectedCellId == cell.id
-                        val dotColor = when (cell.state) {
-                            "recorded" -> colors.statusGoodInk
-                            "partial" -> colors.statusFairInk
-                            else -> colors.inkSecondary.copy(alpha = 0.35f)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(RaavuRadius.mark))
-                                .clickable(role = Role.Button) {
-                                    selectedCellId = if (isSelected) null else cell.id
-                                }
-                                .semantics {
-                                    contentDescription = cell.accessibilityLabel
-                                    selected = isSelected
-                                }
-                                .testTag("coverage_dot_${cell.id}"),
-                            contentAlignment = Alignment.Center
+                    if (sideBySide) {
+                        Spacer(modifier = Modifier.width(64.dp))
+                    }
+                    for (h in coverage.dayHeaders) {
+                        Text(
+                            text = h.weekdayShort,
+                            style = RaavuType.axis,
+                            color = colors.inkSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                for (row in coverage.rows) {
+                    if (sideBySide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                                    .then(
-                                        if (isSelected) Modifier.border(1.5.dp, colors.inkPrimary, CircleShape)
-                                        else Modifier
-                                    )
+                            Text(
+                                text = row.metricLabel,
+                                style = RaavuType.caption,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.width(64.dp)
                             )
+                            for (cell in row.cells) {
+                                DataCoverageDotCell(
+                                    cell = cell,
+                                    isSelected = selectedCellId == cell.id,
+                                    onToggle = {
+                                        selectedCellId = if (selectedCellId == cell.id) null else cell.id
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = row.metricLabel,
+                                style = RaavuType.caption,
+                                color = colors.inkSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                for (cell in row.cells) {
+                                    DataCoverageDotCell(
+                                        cell = cell,
+                                        isSelected = selectedCellId == cell.id,
+                                        onToggle = {
+                                            selectedCellId = if (selectedCellId == cell.id) null else cell.id
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -754,5 +779,43 @@ private fun DataCoverageSectionCard(coverage: DataCoverageInfo) {
                 modifier = Modifier.testTag("data_coverage_default_caption")
             )
         }
+    }
+}
+
+@Composable
+private fun DataCoverageDotCell(
+    cell: local.example.raavu.engine.DataCoverageCell,
+    isSelected: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalRaavuColors.current
+    val dotColor = when (cell.state) {
+        "recorded" -> colors.statusGoodInk
+        "partial" -> colors.statusFairInk
+        else -> colors.inkSecondary.copy(alpha = 0.35f)
+    }
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(RaavuRadius.mark))
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics {
+                contentDescription = cell.accessibilityLabel
+                selected = isSelected
+            }
+            .testTag("coverage_dot_${cell.id}"),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+                .then(
+                    if (isSelected) Modifier.border(1.5.dp, colors.inkPrimary, CircleShape)
+                    else Modifier
+                )
+        )
     }
 }

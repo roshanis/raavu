@@ -18,14 +18,17 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
@@ -1892,12 +1895,14 @@ class TodayScreenEmulatorTest {
                 var today = ""
                 var selected = ""
                 var isToday = false
+                var heldDay: String? = null
                 scenario.onActivity {
                     today = it.lastTodaySnapshot?.todayIso ?: ""
                     selected = it.lastTodaySnapshot?.selectedIso ?: ""
                     isToday = it.lastTodaySnapshot?.isToday == true
+                    heldDay = it.currentHeldNeedDayIso
                 }
-                today == "2026-11-17" && selected == "2026-11-17" && isToday
+                today == "2026-11-17" && selected == "2026-11-17" && isToday && heldDay == "2026-11-17"
             }
         }
     }
@@ -2123,6 +2128,148 @@ class TodayScreenEmulatorTest {
             }
         } finally {
             restoreFontScale(originalScale)
+        }
+    }
+
+    @Test
+    fun everyTodayInfoButtonOpensExpectedExplainerAndSleepStagesShowsNoYoursLine() {
+        // Blocking 3: Every info button on Today opens its matching explainer with the right
+        // "Yours" line — and "About Sleep stages" in Last night MUST show NO "Yours" line.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.alwaysOpenCards = true
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val snap = run {
+                var s: local.example.raavu.engine.TodayPageSnapshot? = null
+                scenario.onActivity { s = it.lastTodaySnapshot }
+                s!!
+            }
+
+            fun verifyOpenSheet(expectedTitle: String, expectedYoursLine: String?) {
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("explainer_sheet_title")
+                    .assertTextContains(expectedTitle, substring = false)
+                if (expectedYoursLine != null) {
+                    composeRule.onNodeWithText("Yours").assertIsDisplayed()
+                    composeRule.onNode(
+                        hasText(expectedYoursLine, substring = false) and
+                            hasAnyAncestor(hasTestTag("metric_explainer_sheet"))
+                    ).assertIsDisplayed()
+                } else {
+                    assertTrue(
+                        "Explainer '$expectedTitle' must NOT display a 'Yours' line",
+                        composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().isEmpty()
+                    )
+                }
+                composeRule.onNodeWithText("Done").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty()
+                }
+            }
+
+            fun clickInTodayList(slotKey: String, matcher: androidx.compose.ui.test.SemanticsMatcher) {
+                composeRule.onNodeWithTag("today_list").performScrollToKey(slotKey)
+                composeRule.waitForIdle()
+                var lastListBounds: androidx.compose.ui.geometry.Rect? = null
+                var lastUnclipped: String = "none"
+                repeat(20) {
+                    val listBounds = composeRule.onNodeWithTag("today_list").fetchSemanticsNode().boundsInRoot
+                    lastListBounds = listBounds
+                    val nodes = composeRule.onAllNodes(matcher).fetchSemanticsNodes()
+                    val node = nodes.firstOrNull()
+                    if (node == null) {
+                        composeRule.onNodeWithTag("today_list").performScrollToKey(slotKey)
+                        composeRule.waitForIdle()
+                    } else {
+                        val pos = node.positionInRoot
+                        val sz = node.size
+                        val top = pos.y
+                        val bottom = pos.y + sz.height
+                        lastUnclipped = "pos=$pos size=$sz bounds=${node.boundsInRoot}"
+                        if (sz.width > 0 && sz.height > 0 && top >= listBounds.top + 4f && bottom <= listBounds.bottom - 4f) {
+                            composeRule.onNode(matcher).performClick()
+                            return
+                        }
+                        val moveUp = bottom > listBounds.bottom - 4f
+                        composeRule.onNodeWithTag("today_list").performTouchInput {
+                            val step = (height * 0.35f).coerceAtLeast(80f)
+                            val startY = if (moveUp) centerY + step / 2f else centerY - step / 2f
+                            val endY = if (moveUp) centerY - step / 2f else centerY + step / 2f
+                            down(androidx.compose.ui.geometry.Offset(centerX, startY))
+                            val chunks = 10
+                            for (k in 1..chunks) {
+                                val y = startY + (endY - startY) * (k.toFloat() / chunks.toFloat())
+                                moveTo(androidx.compose.ui.geometry.Offset(centerX, y), delayMillis = 16L)
+                            }
+                            advanceEventTime(200L)
+                            up()
+                        }
+                        composeRule.waitForIdle()
+                    }
+                }
+                throw AssertionError(
+                    "Could not scroll matcher into visible today_list viewport ($slotKey): listBounds=$lastListBounds, node=$lastUnclipped"
+                )
+            }
+
+            // 1. Last night: "About Sleep stages" -> NO "Yours" line!
+            clickInTodayList("slot_${SAMPLE_DAY}_night", androidx.compose.ui.test.hasContentDescription("About Sleep stages"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.lastNight!!.hypnogram!!.explainerId]!!.title,
+                expectedYoursLine = null
+            )
+
+            // 2. Last night: "About Resting heart rate" -> shows overnightHR.valueText as "Yours".
+            clickInTodayList("slot_${SAMPLE_DAY}_night", androidx.compose.ui.test.hasContentDescription("About Resting heart rate"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.lastNight!!.overnightHR.explainerId]!!.title,
+                expectedYoursLine = snap.lastNight!!.overnightHR.valueText
+            )
+
+            // 3. Activity: "About Steps, distance and calories" -> NO "Yours" line.
+            clickInTodayList("slot_${SAMPLE_DAY}_activity", androidx.compose.ui.test.hasContentDescription("About Steps, distance and calories"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.activity!!.hourlyChart!!.explainerId]!!.title,
+                expectedYoursLine = null
+            )
+
+            // 4. Through the day: every series info button -> NO "Yours" line.
+            for (series in snap.throughTheDay!!.series) {
+                clickInTodayList("slot_${SAMPLE_DAY}_day", androidx.compose.ui.test.hasContentDescription("About ${series.title}"))
+                verifyOpenSheet(
+                    expectedTitle = snap.explainers[series.explainerId]!!.title,
+                    expectedYoursLine = null
+                )
+            }
+
+            // 5. Vitals: first vital row -> shows its spoken line as "Yours".
+            val firstVital = snap.vitals!!.rows.first()
+            clickInTodayList(
+                "slot_${SAMPLE_DAY}_vitals",
+                androidx.compose.ui.test.hasContentDescription("${firstVital.spoken} ${firstVital.why} Opens a card that explains it.")
+            )
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[firstVital.explainerId]!!.title,
+                expectedYoursLine = firstVital.spoken
+            )
+
+            // 6. Hero Readiness score -> shows explainerCurrent as "Yours".
+            val readinessHero = snap.hero!!.scores.first { it.title == "Readiness" }
+            clickInTodayList("slot_${SAMPLE_DAY}_hero", hasTestTag("hero_score_Readiness"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[readinessHero.explainerId]!!.title,
+                expectedYoursLine = readinessHero.explainerCurrent
+            )
         }
     }
 }

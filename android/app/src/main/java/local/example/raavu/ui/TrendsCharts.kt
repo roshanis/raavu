@@ -44,6 +44,7 @@ import local.example.raavu.engine.TodayAxisTick
 import local.example.raavu.engine.TrendsMetricChart
 import local.example.raavu.engine.TrendsScoreRow
 import local.example.raavu.engine.TrendsStepsChart
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -113,11 +114,33 @@ object TrendsAxisLayout {
         return listOf(PlacedDayLabel(n - 1, labels.last(), leftFor(n - 1)))
     }
 
-    fun dayIndexForTouchX(touchX: Float, plotWidthPx: Float, dayCount: Int): Int {
+    /** Drawn X position of day `dayIndex` on a line chart with horizontal inset `hPadPx`. */
+    fun linePointX(dayIndex: Int, plotWidthPx: Float, dayCount: Int, hPadPx: Float): Float {
+        if (dayCount <= 1) return plotWidthPx / 2f
+        val clampedPad = hPadPx.coerceIn(0f, (plotWidthPx / 2f).coerceAtLeast(0f))
+        val usableW = (plotWidthPx - clampedPad * 2f).coerceAtLeast(1f)
+        val clampedIdx = dayIndex.coerceIn(0, dayCount - 1)
+        return clampedPad + (clampedIdx.toFloat() / (dayCount - 1).toFloat()) * usableW
+    }
+
+    /** Exact inverse of [linePointX] for tap/drag scrubbing on line charts. */
+    fun lineIndexForTouchX(touchX: Float, plotWidthPx: Float, dayCount: Int, hPadPx: Float): Int {
         if (dayCount <= 1 || plotWidthPx <= 0f) return 0
-        val frac = (touchX / plotWidthPx).coerceIn(0f, 1f)
+        val clampedPad = hPadPx.coerceIn(0f, (plotWidthPx / 2f).coerceAtLeast(0f))
+        val usableW = (plotWidthPx - clampedPad * 2f).coerceAtLeast(1f)
+        val frac = ((touchX - clampedPad) / usableW).coerceIn(0f, 1f)
         return (frac * (dayCount - 1)).roundToInt().coerceIn(0, dayCount - 1)
     }
+
+    /** Exact slot-based hit mapping for bar charts (`slotW = plotWidthPx / dayCount`). */
+    fun barIndexForTouchX(touchX: Float, plotWidthPx: Float, dayCount: Int): Int {
+        if (dayCount <= 1 || plotWidthPx <= 0f) return 0
+        val slotW = plotWidthPx / dayCount.toFloat()
+        return floor(touchX / slotW).toInt().coerceIn(0, dayCount - 1)
+    }
+
+    fun dayIndexForTouchX(touchX: Float, plotWidthPx: Float, dayCount: Int): Int =
+        lineIndexForTouchX(touchX, plotWidthPx, dayCount, hPadPx = 0f)
 }
 
 /**
@@ -133,13 +156,15 @@ fun ScoreTrendRowCanvas(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
     val lineColor = colors.metricMark(row.colorKey)
     val inkColor = colors.metricInk(row.colorKey)
     val chartHeight = (58f * fontScale.coerceIn(1f, 1.7f)).dp
     val yColWidth = rememberYAxisWidth(row.yTicks.map { it.label }, minWidth = 34.dp)
     val topPad = 6.dp
     val botPad = 6.dp
+    val hPadPx = with(density) { 4.dp.toPx() }
     var scrubIdx by remember(row) { mutableStateOf<Int?>(null) }
     val currentScrub by rememberUpdatedState(scrubIdx)
     var plotWidthPx by remember { mutableStateOf(1f) }
@@ -180,18 +205,18 @@ fun ScoreTrendRowCanvas(
                         .weight(1f)
                         .height(chartHeight)
                         .onSizeChanged { plotWidthPx = it.width.coerceAtLeast(1).toFloat() }
-                        .pointerInput(row.title, dayCount) {
+                        .pointerInput(row.title, dayCount, hPadPx) {
                             detectTapGestures { offset ->
-                                val idx = TrendsAxisLayout.dayIndexForTouchX(offset.x, plotWidthPx, dayCount)
+                                val idx = TrendsAxisLayout.lineIndexForTouchX(offset.x, plotWidthPx, dayCount, hPadPx)
                                 scrubIdx = if (currentScrub == idx) null else idx
                             }
                         }
-                        .pointerInput(row.title, dayCount) {
+                        .pointerInput(row.title, dayCount, hPadPx) {
                             detectHorizontalDragGestures(
                                 onDragEnd = { scrubIdx = null },
                                 onDragCancel = { scrubIdx = null }
                             ) { change, _ ->
-                                scrubIdx = TrendsAxisLayout.dayIndexForTouchX(change.position.x, plotWidthPx, dayCount)
+                                scrubIdx = TrendsAxisLayout.lineIndexForTouchX(change.position.x, plotWidthPx, dayCount, hPadPx)
                             }
                         }
                 ) {
@@ -200,13 +225,9 @@ fun ScoreTrendRowCanvas(
                     val plotH = (size.height - topPadPx - botPadPx).coerceAtLeast(1f)
                     val ySpan = (row.yMax - row.yMin).coerceAtLeast(1.0)
                     val hPad = 4.dp.toPx()
-                    val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
 
-                    fun xPx(dayIdx: Int): Float = if (dayCount <= 1) {
-                        size.width / 2f
-                    } else {
-                        hPad + (dayIdx.toFloat() / (dayCount - 1).toFloat()) * usableW
-                    }
+                    fun xPx(dayIdx: Int): Float =
+                        TrendsAxisLayout.linePointX(dayIdx, size.width, dayCount, hPad)
                     fun yPx(v: Double): Float =
                         (topPadPx + (1.0 - ((v - row.yMin) / ySpan).coerceIn(0.0, 1.0)) * plotH).toFloat()
 
@@ -286,13 +307,15 @@ fun TrendsMetricChartCanvas(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
     val lineColor = colors.metricMark(chart.colorKey)
     val inkColor = colors.metricInk(chart.colorKey)
     val chartHeight = (120f * fontScale.coerceIn(1f, 1.7f)).dp
     val yColWidth = rememberYAxisWidth(chart.yTicks.map { it.label }, minWidth = 36.dp)
     val topPad = 8.dp
     val botPad = 8.dp
+    val hPadPx = with(density) { 4.dp.toPx() }
     var scrubIdx by remember(chart) { mutableStateOf<Int?>(null) }
     val currentScrub by rememberUpdatedState(scrubIdx)
     var plotWidthPx by remember { mutableStateOf(1f) }
@@ -329,18 +352,18 @@ fun TrendsMetricChartCanvas(
                         .weight(1f)
                         .height(chartHeight)
                         .onSizeChanged { plotWidthPx = it.width.coerceAtLeast(1).toFloat() }
-                        .pointerInput(chart.title, dayCount) {
+                        .pointerInput(chart.title, dayCount, hPadPx) {
                             detectTapGestures { offset ->
-                                val idx = TrendsAxisLayout.dayIndexForTouchX(offset.x, plotWidthPx, dayCount)
+                                val idx = TrendsAxisLayout.lineIndexForTouchX(offset.x, plotWidthPx, dayCount, hPadPx)
                                 scrubIdx = if (currentScrub == idx) null else idx
                             }
                         }
-                        .pointerInput(chart.title, dayCount) {
+                        .pointerInput(chart.title, dayCount, hPadPx) {
                             detectHorizontalDragGestures(
                                 onDragEnd = { scrubIdx = null },
                                 onDragCancel = { scrubIdx = null }
                             ) { change, _ ->
-                                scrubIdx = TrendsAxisLayout.dayIndexForTouchX(change.position.x, plotWidthPx, dayCount)
+                                scrubIdx = TrendsAxisLayout.lineIndexForTouchX(change.position.x, plotWidthPx, dayCount, hPadPx)
                             }
                         }
                 ) {
@@ -349,13 +372,9 @@ fun TrendsMetricChartCanvas(
                     val plotH = (size.height - topPadPx - botPadPx).coerceAtLeast(1f)
                     val ySpan = (chart.yMax - chart.yMin).coerceAtLeast(0.01)
                     val hPad = 4.dp.toPx()
-                    val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
 
-                    fun xPx(dayIdx: Int): Float = if (dayCount <= 1) {
-                        size.width / 2f
-                    } else {
-                        hPad + (dayIdx.toFloat() / (dayCount - 1).toFloat()) * usableW
-                    }
+                    fun xPx(dayIdx: Int): Float =
+                        TrendsAxisLayout.linePointX(dayIdx, size.width, dayCount, hPad)
                     fun yPx(v: Double): Float =
                         (topPadPx + (1.0 - ((v - chart.yMin) / ySpan).coerceIn(0.0, 1.0)) * plotH).toFloat()
 
@@ -493,7 +512,7 @@ fun TrendsStepsChartCanvas(
                         .onSizeChanged { plotWidthPx = it.width.coerceAtLeast(1).toFloat() }
                         .pointerInput(chart.title, dayCount) {
                             detectTapGestures { offset ->
-                                val idx = TrendsAxisLayout.dayIndexForTouchX(offset.x, plotWidthPx, dayCount)
+                                val idx = TrendsAxisLayout.barIndexForTouchX(offset.x, plotWidthPx, dayCount)
                                 scrubIdx = if (currentScrub == idx) null else idx
                             }
                         }
@@ -502,7 +521,7 @@ fun TrendsStepsChartCanvas(
                                 onDragEnd = { scrubIdx = null },
                                 onDragCancel = { scrubIdx = null }
                             ) { change, _ ->
-                                scrubIdx = TrendsAxisLayout.dayIndexForTouchX(change.position.x, plotWidthPx, dayCount)
+                                scrubIdx = TrendsAxisLayout.barIndexForTouchX(change.position.x, plotWidthPx, dayCount)
                             }
                         }
                 ) {

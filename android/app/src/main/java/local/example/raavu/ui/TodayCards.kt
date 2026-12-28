@@ -1619,7 +1619,7 @@ fun LastNightSectionCard(
             lastNight.hasNight && lastNight.hypnogram != null -> {
                 ModuleHeaderRow(
                     title = "Sleep stages",
-                    onInfoTap = { onOpenExplainer(lastNight.hypnogram.explainerId, null) },
+                    onInfoTap = { onOpenExplainer(lastNight.hypnogram.explainerId, "last_night_stages") },
                     infoLabel = "About Sleep stages"
                 )
                 SleepHypnogramCanvas(hypnogram = lastNight.hypnogram)
@@ -1716,7 +1716,7 @@ fun LastNightSectionCard(
             title = hr.title,
             value = hr.valueText,
             valueColor = colors.heartRateInk,
-            onInfoTap = { onOpenExplainer(hr.explainerId, hr.valueText) },
+            onInfoTap = { onOpenExplainer(hr.explainerId, "last_night_hr") },
             infoLabel = "About Resting heart rate"
         )
         if (hr.points.isEmpty()) {

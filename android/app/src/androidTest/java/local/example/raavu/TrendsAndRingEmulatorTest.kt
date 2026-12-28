@@ -3,12 +3,16 @@ package local.example.raavu
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -23,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -560,6 +565,48 @@ class TrendsAndRingEmulatorTest {
                     RaavuSyncHost.latestStatus?.confirmingPeripheralId == null
             }
 
+            // Blocking 6: Verify logging switches expose Role.Switch + ToggleableState + label on ONE node.
+            for ((tag, expectedLabel) in listOf(
+                "switch_logging_spo2" to "Blood oxygen (SpO2)",
+                "switch_logging_stress" to "Daytime stress"
+            )) {
+                val node = composeRule.onNodeWithTag(tag).performScrollTo().fetchSemanticsNode()
+                assertEquals(
+                    "Switch row $tag must expose Role.Switch on the labelled row node",
+                    Role.Switch,
+                    node.config.getOrNull(SemanticsProperties.Role)
+                )
+                val toggleState = node.config.getOrNull(SemanticsProperties.ToggleableState)
+                assertTrue(
+                    "Switch row $tag must expose ToggleableState (got $toggleState)",
+                    toggleState == ToggleableState.On || toggleState == ToggleableState.Off
+                )
+                val combinedText = node.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+                    .joinToString(" ") { it.text }
+                assertTrue(
+                    "Switch row $tag must include its visible label '$expectedLabel' (got '$combinedText')",
+                    combinedText.contains(expectedLabel)
+                )
+                assertTrue(
+                    "Switch row $tag must have no separate nested toggleable descendant",
+                    node.children.none { child ->
+                        child.config.contains(SemanticsProperties.ToggleableState)
+                    }
+                )
+            }
+
+            // Small S3: Forget ring asks confirmation once; Cancel keeps ring, Confirm forgets it.
+            composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_forget_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("Ring must remain chosen until Forget is confirmed", RaavuSyncHost.latestStatus?.hasRing == true)
+            composeRule.onNodeWithTag("ring_forget_confirm_cancel").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_forget_confirm_dialog").fetchSemanticsNodes().isEmpty()
+            }
+            assertTrue("Cancelling Forget dialog must keep the chosen ring", RaavuSyncHost.latestStatus?.hasRing == true)
+
             // "Wait for the current sync..." clears automatically once the sync ends!
             RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
             composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
@@ -574,6 +621,16 @@ class TrendsAndRingEmulatorTest {
                 st != null && !st.isSyncing && st.message == null
             }
             assertNull("Wait-for-sync message must clear automatically after sync ends", RaavuSyncHost.latestStatus?.message)
+
+            // Confirming Forget ring removes the chosen ring cleanly.
+            composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_forget_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_forget_confirm_positive").performClick()
+            composeRule.waitUntil(10_000L) {
+                RaavuSyncHost.latestStatus?.hasRing == false
+            }
         }
 
         // Part C: Low battery + rapid drain shows "Charge soon" capsule pill.
@@ -603,31 +660,92 @@ class TrendsAndRingEmulatorTest {
 
     @Test
     fun bluetoothPermissionPendingActionSurvivesActivityRotationAndDispatchesOnResult() {
+        // Small S7: Verify SEARCH, SYNC, and TURN_ON_LOGGING survive rotation and dispatch on grant,
+        // AND verify permission DENIED surfaces bluetoothNotAllowed without starting a sync.
         val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
         assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
         RaavuSyncHost.engineClient.resetPretendRing()
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            scenario.onActivity { it.setPendingPermissionActionForTest("SEARCH") }
 
-            // Rotate / recreate Activity while the Android permission dialog is up.
+            // 1. SEARCH survives rotation and dispatches on grant.
+            scenario.onActivity { it.setPendingPermissionActionForTest("SEARCH") }
             scenario.recreate()
             awaitInitialLoad(scenario)
-
             scenario.onActivity { activity ->
-                assertEquals(
-                    "pendingPermissionAction must survive Activity rotation",
-                    "SEARCH",
-                    activity.pendingPermissionActionNameForTest()
-                )
-                activity.dispatchBluetoothPermissionResultForTest()
+                assertEquals("SEARCH", activity.pendingPermissionActionNameForTest())
+                activity.dispatchBluetoothPermissionResultForTest(granted = true)
                 assertEquals("NONE", activity.pendingPermissionActionNameForTest())
             }
-
             composeRule.waitUntil(15_000L) {
                 val st = RaavuSyncHost.latestStatus
                 st != null && !st.isFinding && st.searched && st.candidates.size == 3
+            }
+
+            // Pin the pretend "(works)" ring so SYNC and TURN_ON_LOGGING can run.
+            val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+            RaavuSyncHost.chooseRing(worksId, confirmed = false)
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && !st.isSyncing && st.hasRing && st.lastSync != null
+            }
+
+            // 2. SYNC survives rotation and dispatches a real sync on grant.
+            val revBeforeSync = RaavuSyncHost.latestStatus!!.revision
+            scenario.onActivity { it.setPendingPermissionActionForTest("SYNC") }
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            scenario.onActivity { activity ->
+                assertEquals("SYNC", activity.pendingPermissionActionNameForTest())
+                activity.dispatchBluetoothPermissionResultForTest(granted = true)
+                assertEquals("NONE", activity.pendingPermissionActionNameForTest())
+            }
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && st.revision > revBeforeSync && !st.isSyncing && st.lastSync != null
+            }
+
+            // 3. TURN_ON_LOGGING (Apply) survives rotation and writes updated logging prefs on grant.
+            RaavuSyncHost.setLoggingPreferences(hrIntervalMinutes = 10, spo2Enabled = false, stressEnabled = null)
+            composeRule.waitUntil(5_000L) {
+                RaavuSyncHost.latestStatus?.loggingPrefs?.hrIntervalMinutes == 10 &&
+                    RaavuSyncHost.latestStatus?.loggingIsOn == false
+            }
+            scenario.onActivity { it.setPendingPermissionActionForTest("TURN_ON_LOGGING") }
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            scenario.onActivity { activity ->
+                assertEquals("TURN_ON_LOGGING", activity.pendingPermissionActionNameForTest())
+                activity.dispatchBluetoothPermissionResultForTest(granted = true)
+                assertEquals("NONE", activity.pendingPermissionActionNameForTest())
+            }
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isSyncing && st.loggingIsOn == true &&
+                    (st.loggingSummary?.contains("10 min") == true)
+            }
+
+            // 4. Permission DENIED with pretend mode OFF surfaces bluetoothNotAllowed cleanly
+            //    without starting a sync or leaving pendingPermissionAction stuck.
+            RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
+            composeRule.waitUntil(5_000L) { RaavuSyncHost.latestStatus?.pretendRingEnabled == false }
+
+            for (action in listOf("SYNC", "TURN_ON_LOGGING")) {
+                val revBeforeDeny = RaavuSyncHost.latestStatus!!.revision
+                scenario.onActivity { it.setPendingPermissionActionForTest(action) }
+                scenario.recreate()
+                awaitInitialLoad(scenario)
+                scenario.onActivity { activity ->
+                    assertEquals(action, activity.pendingPermissionActionNameForTest())
+                    activity.dispatchBluetoothPermissionResultForTest(granted = false)
+                    assertEquals("NONE", activity.pendingPermissionActionNameForTest())
+                }
+                composeRule.waitUntil(10_000L) {
+                    val st = RaavuSyncHost.latestStatus
+                    st != null && st.revision > revBeforeDeny && !st.isSyncing &&
+                        st.syncProblemCode == "bluetoothNotAllowed"
+                }
             }
         }
     }
@@ -752,6 +870,199 @@ class TrendsAndRingEmulatorTest {
                 }
                 today == "2026-11-17" && selected == "2026-11-17" && nightDay == null && !morningOpen
             }
+        }
+    }
+
+    @Test
+    fun ringLastSyncedTextUpdatesAcrossDayZoneAnd12HourWithoutNewSync() {
+        // Blocking 5: Ring's "Synced ..." line must follow clock, time zone, 12/24h setting, and
+        // locale via RingBatteryBuilder without waiting for a new SyncStatus.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempSeed = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        tempSeed.copyTo(syncDb, overwrite = true)
+
+        val syncAtUnix = unixSeconds(2026, 11, 16, 21, 5, TIME_ZONE_CHICAGO)
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
+        val stateJson = JSONObject().apply {
+            put("schemaVersion", 1)
+            put("wakeMinute", 7 * 60 + 30)
+            put("phoneHasData", true)
+            put("zoneOpen", false)
+            put("ringName", "R09 Test")
+            put("phoneBindingTag", "test-ring-sync-header")
+            put(
+                "pinnedRing",
+                JSONObject().apply {
+                    put("peripheralID", UUID.randomUUID().toString())
+                }
+            )
+            put(
+                "lastSync",
+                JSONObject().apply {
+                    put("atUnixSeconds", syncAtUnix.toDouble())
+                    put("battery", 80)
+                    put("batteryAtUnixSeconds", syncAtUnix.toDouble())
+                    put("rows", 42)
+                }
+            )
+        }
+        stateFile.writeText(stateJson.toString())
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reconfigure: $reinit", reinit is EngineResult.Success)
+
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 21, 30, TIME_ZONE_CHICAGO))
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.use24HourClockOverride = false
+        TodayTestOverrides.localeIdOverride = "en-US"
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_last_sync_label").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Same evening, 12-hour clock: must match 9:05 PM (not stale 24-hour 21:05!).
+            composeRule.onNodeWithTag("ring_last_sync_label")
+                .assertTextContains("Synced 9:05\u00A0PM", substring = false)
+
+            // Next morning with NO new SyncStatus -> updates to "Synced yesterday 9:05 PM".
+            controlledNow.set(unixSeconds(2026, 11, 17, 8, 30, TIME_ZONE_CHICAGO))
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            composeRule.waitUntil(10_000L) {
+                val node = composeRule.onAllNodesWithTag("ring_last_sync_label").fetchSemanticsNodes().firstOrNull()
+                val text = node?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }?.joinToString("") ?: ""
+                text == "Synced yesterday 9:05\u00A0PM"
+            }
+
+            // Switch time zone to America/New_York (+1 hour) with NO new SyncStatus -> "Synced 10:05 PM".
+            controlledNow.set(unixSeconds(2026, 11, 16, 21, 30, TIME_ZONE_CHICAGO))
+            TodayTestOverrides.timeZoneIdOverride = "America/New_York"
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            composeRule.waitUntil(10_000L) {
+                val node = composeRule.onAllNodesWithTag("ring_last_sync_label").fetchSemanticsNodes().firstOrNull()
+                val text = node?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }?.joinToString("") ?: ""
+                text == "Synced 10:05\u00A0PM"
+            }
+        }
+    }
+
+    @Test
+    fun dataCoverageDotsHaveAccessibleHeightZeroOverlapAndFullCardWidthAndRangePickerStaysWhen7dHasNoTrends() {
+        // Blocking 6 (Data coverage touch geometry) + Small S1 (no_trends_in_range keeps 7/30 picker)
+        // + Small S8 (en-US vs en-GB locale formatting on Today and Trends).
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // Part A: Full 30-day DB -> check Data coverage dot bounds & TalkBack descriptions, plus US locale.
+        val sampleDb = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = sampleDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.localeIdOverride = "en-US"
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            scenario.onActivity { activity ->
+                assertTrue(
+                    "en-US Today selectedLongDay must use month-day order: ${activity.lastTodaySnapshot?.selectedLongDay}",
+                    activity.lastTodaySnapshot?.selectedLongDay?.contains("Nov 16") == true
+                )
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var loaded = false
+                scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                loaded && composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty()
+            }
+            val snap = run {
+                var s: local.example.raavu.engine.TrendsPageSnapshot? = null
+                scenario.onActivity { s = it.lastTrendsSnapshot }
+                s!!
+            }
+            assertEquals("en-US Trends day label must be 'Nov 16'", "Nov 16", snap.dayLabels.last())
+
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
+            val firstRow = snap.dataCoverage!!.rows.first()
+            assertEquals(7, firstRow.cells.size)
+            val dotBounds = firstRow.cells.map { cell ->
+                val node = composeRule.onNodeWithTag("coverage_dot_${cell.id}").fetchSemanticsNode()
+                val desc = node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString(" ")
+                assertEquals(cell.accessibilityLabel, desc)
+                composeRule.onNodeWithTag("coverage_dot_${cell.id}").getUnclippedBoundsInRoot()
+            }
+            for (i in dotBounds.indices) {
+                val b = dotBounds[i]
+                val heightDp = b.bottom - b.top
+                val widthDp = b.right - b.left
+                assertTrue("Coverage dot $i height ($heightDp) must be >= 48.dp", heightDp >= 47.5.dp)
+                assertTrue("Coverage dot $i width ($widthDp) must share full card width (>= 34.dp)", widthDp >= 34.dp)
+                if (i > 0) {
+                    assertTrue(
+                        "Coverage dot ${i - 1} (${dotBounds[i - 1].right}) must not overlap dot $i (${b.left})",
+                        dotBounds[i - 1].right <= b.left + 0.5.dp
+                    )
+                }
+            }
+        }
+
+        // Part B: Small S8 en-GB locale renders "16 Nov".
+        TodayTestOverrides.localeIdOverride = "en-GB"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            scenario.onActivity { activity ->
+                assertTrue(
+                    "en-GB Today selectedLongDay must use day-month order: ${activity.lastTodaySnapshot?.selectedLongDay}",
+                    activity.lastTodaySnapshot?.selectedLongDay?.contains("16 Nov") == true
+                )
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var last = ""
+                scenario.onActivity { last = it.lastTrendsSnapshot?.dayLabels?.lastOrNull() ?: "" }
+                last == "16 Nov"
+            }
+        }
+
+        // Part C: Small S1 — 7 recent stress-only days + 2 older step days keeps 7/30 range picker on 7d!
+        TodayTestOverrides.reset()
+        val partialDb = seedTempSampleDb(context, SAMPLE_DAY)
+        SQLiteDatabase.openDatabase(partialDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            // Clear everything except older steps (2026-11-04..05) and recent stress-only (2026-11-10..16).
+            db.execSQL("DELETE FROM sleep_sessions")
+            db.execSQL("DELETE FROM sleep_stages")
+            db.execSQL("DELETE FROM battery_log")
+            db.execSQL(
+                "DELETE FROM samples WHERE NOT ((kind = 'steps' AND ts >= '2026-11-04T00:00' AND ts < '2026-11-06T00:00') OR (kind = 'stress' AND ts >= '2026-11-10T00:00'))"
+            )
+        }
+        TodayTestOverrides.dbPathOverride = partialDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var emptyState: String? = null
+                scenario.onActivity { emptyState = it.lastTrendsSnapshot?.emptyState }
+                emptyState == "no_trends_in_range" &&
+                    composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Range picker MUST remain visible on "no_trends_in_range" alongside trends_empty_state!
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_empty")
+            composeRule.onNodeWithTag("trends_empty_state").assertIsDisplayed()
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_range_picker")
+            composeRule.onNodeWithTag("trends_range_picker").assertIsDisplayed()
+            composeRule.onNodeWithTag("trends_range_30").performClick()
+            composeRule.waitUntil(15_000L) {
+                var hasData = false
+                scenario.onActivity { hasData = it.lastTrendsSnapshot?.hasData == true }
+                hasData && composeRule.onAllNodesWithTag("trends_empty_state").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_stress_steps")
+            composeRule.onNodeWithTag("trends_stress_steps_card").assertIsDisplayed()
         }
     }
 }

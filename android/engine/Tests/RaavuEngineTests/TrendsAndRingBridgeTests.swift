@@ -120,6 +120,18 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             XCTAssertEqual(scores.rows[0].yTicks.map(\.position), refReadiness.ticks)
             XCTAssertEqual(scores.rows[0].scrubValueTexts, expectedLabels.map { refReadiness.title(chosen: $0) ?? "" })
 
+            let refSleep = ScoreTrend(
+                scores: expectedShown.map { $0.scores.sleep.score },
+                labels: expectedLabels,
+                inProgress: false
+            )
+            XCTAssertEqual(scores.rows[1].defaultValueText, refSleep.title(chosen: nil))
+            XCTAssertEqual(scores.rows[1].spokenSummary, refSleep.spoken)
+            XCTAssertEqual(scores.rows[1].yMin, refSleep.domain.lowerBound)
+            XCTAssertEqual(scores.rows[1].yMax, refSleep.domain.upperBound)
+            XCTAssertEqual(scores.rows[1].yTicks.map(\.position), refSleep.ticks)
+            XCTAssertEqual(scores.rows[1].scrubValueTexts, expectedLabels.map { refSleep.title(chosen: $0) ?? "" })
+
             let refActivity = ScoreTrend(
                 scores: expectedShown.map { $0.scores.activity.score },
                 labels: expectedLabels,
@@ -132,7 +144,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             XCTAssertEqual(scores.rows[2].spokenSummary, refActivity.spoken)
             XCTAssertTrue(scores.rows[2].showsXAxis)
 
-            // Verify all 4 Recovery charts (RHR, HRV, Skin temp in C/F, SpO2).
+            // Verify all 4 Recovery charts (RHR, HRV, Skin temp in C/F, SpO2) with exact spoken summaries and 14-day RHR bands.
             XCTAssertEqual(snap.recovery.map(\.title), [
                 "Resting heart rate",
                 "HRV",
@@ -143,7 +155,30 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             let refRhrValues = expectedShown.compactMap { $0.scores.metrics.restingHR }
             XCTAssertEqual(rhrChart.points.map(\.value), refRhrValues)
             XCTAssertEqual(rhrChart.spokenSummary, DashboardWording.rangeSummary(refRhrValues, unit: "bpm", decimals: 0))
-            XCTAssertFalse(rhrChart.bands.isEmpty, "Expected 14-day usual bands on 30-day sample RHR")
+            // Independently compute expected 14-day usual bands directly from RingHistory baseline.restingHR.
+            var expectedRhrBands: [(dayIndex: Int, low: Double, high: Double, segment: Int)] = []
+            var bandSegment = 0
+            for (idx, day) in expectedShown.enumerated() {
+                if let stat = day.baseline.restingHR {
+                    let sd = max(stat.sd, 0.0001)
+                    expectedRhrBands.append((idx, stat.mean - sd, stat.mean + sd, bandSegment))
+                } else if let prev = expectedRhrBands.last, prev.segment == bandSegment {
+                    bandSegment += 1
+                }
+            }
+            XCTAssertFalse(expectedRhrBands.isEmpty, "Expected 14-day usual bands on 30-day sample RHR")
+            XCTAssertEqual(rhrChart.bands.count, expectedRhrBands.count)
+            for (got, want) in zip(rhrChart.bands, expectedRhrBands) {
+                XCTAssertEqual(got.dayIndex, want.dayIndex)
+                XCTAssertEqual(got.low, want.low, accuracy: 0.0001)
+                XCTAssertEqual(got.high, want.high, accuracy: 0.0001)
+                XCTAssertEqual(got.segment, want.segment)
+            }
+
+            let hrvChart = snap.recovery[1]
+            let refHrvValues = expectedShown.compactMap { $0.scores.metrics.hrvNight }
+            XCTAssertEqual(hrvChart.points.map(\.value), refHrvValues)
+            XCTAssertEqual(hrvChart.spokenSummary, DashboardWording.rangeSummary(refHrvValues, unit: "ms", decimals: 0))
 
             let tempChart = snap.recovery[2]
             let units: UnitSystem = useImperial ? .imperial : .metric
@@ -161,20 +196,24 @@ final class TrendsAndRingBridgeTests: XCTestCase {
                 DashboardWording.rangeSummary(refTempValues, unit: tempUnit, decimals: 1)
             )
 
-            // Blood oxygen fixed domain spo2Low...100.
+            // Blood oxygen fixed domain spo2Low...100 and exact spoken summary.
             let spo2Chart = snap.recovery[3]
-            let minSpo2 = expectedShown.compactMap { $0.scores.metrics.spo2Night }.min() ?? 90.0
+            let refSpo2Values = expectedShown.compactMap { $0.scores.metrics.spo2Night }
+            let minSpo2 = refSpo2Values.min() ?? 90.0
             let expectedSpo2Low = min(90.0, (((minSpo2 - 2.0) / 5.0).rounded(.down)) * 5.0)
             XCTAssertEqual(spo2Chart.yMin, expectedSpo2Low)
             XCTAssertEqual(spo2Chart.yMax, 100.0)
             XCTAssertEqual(spo2Chart.yTicks.map(\.position), [expectedSpo2Low, 100.0])
+            XCTAssertEqual(spo2Chart.spokenSummary, DashboardWording.rangeSummary(refSpo2Values, unit: "%", decimals: 0))
 
-            // Stress chart fixed 0...100 with ticks [0, 50, 100].
+            // Stress chart fixed 0...100 with ticks [0, 50, 100] and exact spoken summary.
             let stress = try XCTUnwrap(snap.stress)
+            let refStressValues = expectedShown.compactMap { $0.scores.metrics.stressDay }
             XCTAssertEqual(stress.yMin, 0.0)
             XCTAssertEqual(stress.yMax, 100.0)
             XCTAssertEqual(stress.yTicks.map(\.position), [0.0, 50.0, 100.0])
             XCTAssertEqual(stress.yTicks.map(\.label), ["0", "50", "100"])
+            XCTAssertEqual(stress.spokenSummary, DashboardWording.rangeSummary(refStressValues, unit: "", decimals: 0))
 
             // Steps chart via StepsTrendDays.
             let steps = try XCTUnwrap(snap.steps)
@@ -530,13 +569,375 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             applied.loggingSummary,
             "Heart rate every 10 min · SpO2 off · Stress on · HRV on · Temperature on"
         )
-        XCTAssertEqual(applied.message, updated.loggingPrefs.appliedMessage)
+        XCTAssertEqual(applied.message, AndroidWording.loggingAppliedMessage(for: updated.loggingPrefs))
+        XCTAssertTrue(applied.message?.contains("after your next sync") == true)
         XCTAssertTrue(applied.readingsReceivedText != "–")
         XCTAssertFalse(applied.footerText.contains("iPhone"))
         #endif
     }
 
-    // MARK: - 7. JNI dispatch & pending-exception short-circuiting for new Trends/Ring entry points
+    // MARK: - 7. Round 1 review fixes (Blocking 2, 4, 5 & Small S1, S2, S6, S8)
+
+    func testTrendsPartialSyncWithoutStepsReadAtKeepsActivityAndStepsInProgress() throws {
+        #if DEBUG
+        // Blocking 2: A partial sync at 21:05 with stepsReadAt == nil must NOT mark Activity or
+        // Steps as finished (TrendsPageBuilder must use syncLog.stepsReadAt alone, never lastSync).
+        let dbPath = tempDir.appendingPathComponent("sample-trends-partial-2105.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let sync2105Sec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 5, timeZoneID: "America/Chicago")
+        let sync2105Date = Date(timeIntervalSince1970: Double(sync2105Sec))
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 15, timeZoneID: "America/Chicago")
+
+        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
+        try stateStore.update { s in
+            s.phoneHasData = true
+            s.lastSync = StoredLastSync(atUnixSeconds: Double(sync2105Sec), battery: 80, batteryAtUnixSeconds: Double(sync2105Sec), rows: 12)
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: sync2105Date,
+                lastFullSync: sync2105Date,
+                stepsReadAt: nil,
+                yesterdaysStepsReadAt: nil
+            )
+        }
+
+        let snap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: true,
+            useImperialUnits: false
+        ).data)
+        let activityRow = try XCTUnwrap(snap.scores?.rows[2])
+        XCTAssertTrue(activityRow.inProgress, "Partial 21:05 sync with nil stepsReadAt must keep Activity in progress")
+        XCTAssertEqual(activityRow.todayDotIndex, 6)
+        XCTAssertTrue(activityRow.defaultValueText?.hasSuffix("so far") == true)
+        XCTAssertEqual(snap.steps?.bars.last?.faded, true, "Partial 21:05 sync with nil stepsReadAt must keep Steps bar faded")
+        XCTAssertTrue(snap.steps?.defaultValueText?.contains("so far") == true)
+        #endif
+    }
+
+    func testAndroidWordingAndExplainerInaccuraciesFixed() {
+        // Blocking 4: Check all 4 Android wording/explainer fixes.
+        let desc5 = AndroidWording.intervalDescription(5)
+        let desc10 = AndroidWording.intervalDescription(10)
+        XCTAssertFalse(desc5.localizedCaseInsensitiveContains("cardio"), "5 min description must not promise Cardio load: \(desc5)")
+        XCTAssertFalse(desc10.localizedCaseInsensitiveContains("cardio"), "10 min description must not promise Cardio load: \(desc10)")
+        XCTAssertTrue(desc5.localizedCaseInsensitiveContains("battery"))
+        XCTAssertTrue(desc10.localizedCaseInsensitiveContains("battery"))
+        XCTAssertEqual(AndroidWording.intervalDescription(15), RingLoggingPreferences.intervalDescription(15))
+        XCTAssertEqual(AndroidWording.intervalDescription(30), RingLoggingPreferences.intervalDescription(30))
+
+        let rhr = AndroidExplainers.payload(for: .restingHeartRate)
+        let rhrAllText = rhr.sections.flatMap(\.lines).map(\.text).joined(separator: " ")
+        XCTAssertFalse(
+            rhrAllText.contains("every 30 minutes, so this is the lowest"),
+            "Resting HR explainer must not claim fixed 30 min / single lowest: \(rhrAllText)"
+        )
+        XCTAssertTrue(rhrAllText.contains("interval"))
+        XCTAssertTrue(rhrAllText.contains("middle of the three lowest"))
+
+        XCTAssertTrue(AndroidWording.ringFooter.contains("the ring you chose"))
+        XCTAssertFalse(AndroidWording.ringFooter.contains("paired to this phone"))
+
+        XCTAssertTrue(AndroidWording.loggingSettingsNote.contains("next sync that isn't steps-only"))
+        XCTAssertFalse(AndroidWording.loggingSettingsNote.contains("next full sync"))
+
+        let appliedMsg = AndroidWording.loggingAppliedMessage(for: RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: true, stressEnabled: true))
+        XCTAssertTrue(appliedMsg.contains("10 minutes"))
+        XCTAssertTrue(appliedMsg.contains("after your next sync"))
+    }
+
+    func testRingBatteryLastSyncedTextTracksClockZoneAnd12HourWithoutNewSync() throws {
+        #if DEBUG
+        // Blocking 5: Ring "Synced ..." text must follow the page clock, time zone, 12/24h setting,
+        // and locale without waiting for a new SyncStatus.
+        let dbPath = tempDir.appendingPathComponent("sample-ring-synced.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let syncAtSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 5, timeZoneID: "America/Chicago")
+
+        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
+        try stateStore.update { s in
+            s.phoneHasData = true
+            s.lastSync = StoredLastSync(atUnixSeconds: Double(syncAtSec), battery: 80, batteryAtUnixSeconds: Double(syncAtSec), rows: 42)
+        }
+
+        // Same evening in Chicago: 24h vs 12h.
+        let sameEvening = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 30, timeZoneID: "America/Chicago")
+        let today24 = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/Chicago", nowUnixSeconds: sameEvening, momentNowUnixSeconds: sameEvening,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        let today12 = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/Chicago", nowUnixSeconds: sameEvening, momentNowUnixSeconds: sameEvening,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: false, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        XCTAssertEqual(today24.ringBattery?.lastSyncedText, "Synced 21:05")
+        XCTAssertEqual(today12.ringBattery?.lastSyncedText, "Synced 9:05\u{00A0}PM")
+
+        // Next morning in Chicago (no new sync!): must become "Synced yesterday ...".
+        let nextMorning = try unixSeconds(year: 2026, month: 11, day: 17, hour: 8, minute: 30, timeZoneID: "America/Chicago")
+        let nextDay24 = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/Chicago", nowUnixSeconds: nextMorning, momentNowUnixSeconds: nextMorning,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        let nextDay12 = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nextMorning,
+            use24HourClock: false, useImperialUnits: false, localeID: "en-US"
+        ).data)
+        XCTAssertEqual(nextDay24.ringBattery?.lastSyncedText, "Synced yesterday 21:05")
+        XCTAssertEqual(nextDay12.ringBattery?.lastSyncedText, "Synced yesterday 9:05\u{00A0}PM")
+
+        // Different time zone (America/New_York, +1 hour) with no new sync: 21:05 CST -> 22:05 EST / 10:05 PM.
+        let ny24 = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/New_York", nowUnixSeconds: sameEvening, momentNowUnixSeconds: sameEvening,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        let ny12 = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/New_York", nowUnixSeconds: sameEvening, momentNowUnixSeconds: sameEvening,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: false, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        XCTAssertEqual(ny24.ringBattery?.lastSyncedText, "Synced 22:05")
+        XCTAssertEqual(ny12.ringBattery?.lastSyncedText, "Synced 10:05\u{00A0}PM")
+
+        // Three days later: US vs UK date order in lastSyncedText.
+        let threeDaysLater = try unixSeconds(year: 2026, month: 11, day: 19, hour: 8, minute: 30, timeZoneID: "America/Chicago")
+        let usEarlier = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/Chicago", nowUnixSeconds: threeDaysLater, momentNowUnixSeconds: threeDaysLater,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: false, useImperialUnits: false, alwaysOpen: false, localeID: "en-US"
+        ).data)
+        let gbEarlier = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "",
+            timeZoneID: "America/Chicago", nowUnixSeconds: threeDaysLater, momentNowUnixSeconds: threeDaysLater,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false, localeID: "en-GB"
+        ).data)
+        XCTAssertEqual(usEarlier.ringBattery?.lastSyncedText, "Synced Nov 16 9:05\u{00A0}PM")
+        XCTAssertEqual(gbEarlier.ringBattery?.lastSyncedText, "Synced 16 Nov 21:05")
+        #endif
+    }
+
+    func testTrendsNoTrendsInChosenRangeKeepsRangePickerState() throws {
+        // Small S1: When the database has readings, but the 7 chosen days have no trend metrics
+        // (e.g. 7 recent stress-only days while 2 older days hold steps), 7-day Trends must return
+        // emptyState == "no_trends_in_range" so the 7/30 picker stays visible, and 30-day Trends
+        // must reveal those older step bars.
+        let dbPath = tempDir.appendingPathComponent("stress-only-7d.db").path
+        let history = try RingHistory(path: dbPath)
+        let db = history.database
+        let endDay = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        try db.connection.transaction {
+            // 2 older days (12 and 11 days ago) with steps.
+            for back in [12, 11] {
+                let day = try XCTUnwrap(endDay.adding(days: -back))
+                let ts = try XCTUnwrap(day.midnight.adding(minutes: 10 * 60))
+                _ = try db.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: ts, value: 4200)])
+            }
+            // 7 recent days (2026-11-10 .. 2026-11-16) with stress only (no sleep, scores, steps, or RHR).
+            for back in (0..<7).reversed() {
+                let day = try XCTUnwrap(endDay.adding(days: -back))
+                let ts = try XCTUnwrap(day.midnight.adding(minutes: 12 * 60))
+                _ = try db.upsertSeries(kind: "stress", rows: [SeriesPoint(ts: ts, value: 32)])
+            }
+        }
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 14, minute: 0, timeZoneID: "America/Chicago")
+
+        let snap7 = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false
+        ).data)
+        XCTAssertEqual(snap7.emptyState, "no_trends_in_range", "7-day empty slice of a populated DB must keep range picker")
+        XCTAssertFalse(snap7.hasData)
+
+        let snap30 = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, rangeDays: 30,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false
+        ).data)
+        XCTAssertNil(snap30.emptyState, "30-day range must reveal the older step days")
+        XCTAssertTrue(snap30.hasData)
+        XCTAssertEqual(snap30.steps?.bars.count, 2)
+    }
+
+    func testSetLoggingPreferencesPatchesOnlyChangedFields() throws {
+        // Small S2: Updating one logging preference must never clobber another field changed concurrently.
+        let dbPath = tempDir.appendingPathComponent("ring-patch-prefs.db").path
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            searchDuration: .milliseconds(30)
+        )
+        // Defaults: 15 min, SpO2 on, Stress on.
+        let s1 = controller.setLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: nil, stressEnabled: nil)
+        XCTAssertEqual(s1.loggingPrefs, RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: true, stressEnabled: true))
+
+        // Rapid second edit touches ONLY SpO2 -> HR must remain 10.
+        let s2 = controller.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: false, stressEnabled: nil)
+        XCTAssertEqual(s2.loggingPrefs, RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: false, stressEnabled: true))
+
+        // Rapid third edit touches ONLY Stress -> HR remains 10, SpO2 remains false.
+        let s3 = controller.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: nil, stressEnabled: false)
+        XCTAssertEqual(s3.loggingPrefs, RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: false, stressEnabled: false))
+
+        // JNI sentinel mapping via JNIBridgeCore.handleSetLoggingPreferences (-1 = unchanged, 0 = false, 1 = true).
+        let cfg = AndroidSyncRuntime.configure(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZoneID: "America/Chicago",
+            radio: DummyIdleRadio(),
+            onStateChanged: { _ in }
+        )
+        XCTAssertTrue(cfg.contains("\"ok\":true"))
+        var captured: (Int?, Bool?, Bool?)? = nil
+        let okEnv = JNIBridgeEnv(
+            exceptionCheck: { false },
+            getStringLength: { _ in 0 },
+            getStringChars: { _ in nil },
+            releaseStringChars: { _, _ in },
+            newString: { _, _ in OpaquePointer(bitPattern: 1) }
+        )
+        _ = JNIBridgeCore.handleSetLoggingPreferences(
+            env: okEnv,
+            hrIntervalMinutes: -1,
+            spo2State: 1,
+            stressState: -1,
+            dispatch: { hr, spo2, stress in
+                captured = (hr, spo2, stress)
+                return EngineJNIDispatch.setLoggingPreferences(
+                    hrIntervalMinutes: hr,
+                    spo2Enabled: spo2,
+                    stressEnabled: stress
+                )
+            }
+        )
+        XCTAssertNil(captured?.0)
+        XCTAssertEqual(captured?.1, true)
+        XCTAssertNil(captured?.2)
+        let jniJson = EngineJNIDispatch.setLoggingPreferences(
+            hrIntervalMinutes: nil,
+            spo2Enabled: true,
+            stressEnabled: nil
+        )
+        let decoded = try JSONDecoder().decode(EngineEnvelope<SyncStatusSnapshot>.self, from: Data(jniJson.utf8))
+        XCTAssertEqual(
+            decoded.data?.loggingPrefs,
+            RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: true, stressEnabled: false)
+        )
+    }
+
+    func testTurnOnLoggingWithMissingPhoneIdentityWhileIdleDoesNotSayWaitForSync() throws {
+        // Small S6: When phoneBindingTag is unavailable while idle, turnOnLogging must report the
+        // phone identity problem and must NOT set "Wait for the sync to finish".
+        final class NoBindingRadio: AndroidRadioTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var writeCount = 0
+            func writes() -> Int { lock.withLock { writeCount } }
+            func queryState() -> RadioStateSnapshot {
+                RadioStateSnapshot(
+                    bluetoothSupported: true,
+                    bluetoothOn: true,
+                    scanPermissionGranted: true,
+                    connectPermissionGranted: true,
+                    phoneBindingTag: nil,
+                    phoneIdentityError: nil,
+                    heldDevices: []
+                )
+            }
+            func startScan(scanID: Int64) -> String? { nil }
+            func stopScan(scanID: Int64) {}
+            func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? { nil }
+            func discover(connGen: Int64, timeoutMs: Int64) -> String? { nil }
+            func write(connGen: Int64, opID: Int64, characteristicUUID: String, writeKind: WriteKind, bytes: [UInt8], timeoutMs: Int64) -> String? {
+                lock.withLock { writeCount += 1 }
+                return nil
+            }
+            func disconnect(connGen: Int64) {}
+        }
+        let dbPath = tempDir.appendingPathComponent("ring-no-binding.db").path
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let radio = NoBindingRadio()
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: radio,
+            searchDuration: .milliseconds(30)
+        )
+        try controller.stateStore.savePinnedRing(
+            RingPin(address: nil, peripheralID: UUID()),
+            phoneBindingTag: "expected-phone-tag",
+            ringName: "R09 Test"
+        )
+
+        let snap = controller.turnOnLogging(timeZone: tz)
+        XCTAssertFalse(snap.isSyncing)
+        XCTAssertEqual(snap.syncProblemText, AndroidRingLink.defaultPhoneIdentityUnavailableMessage)
+        XCTAssertNil(snap.message, "Idle phone identity failure must not tell the user to wait for a sync")
+        XCTAssertEqual(radio.writes(), 0)
+    }
+
+    func testLocaleIdFormatsDatesForUSAndUKLocales() throws {
+        #if DEBUG
+        // Small S8: Passing Android's locale tag formats Today and Trends dates in US vs UK order.
+        let dbPath = tempDir.appendingPathComponent("sample-locale.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 10, minute: 0, timeZoneID: "America/Chicago")
+        let usLocale = Locale(identifier: "en-US")
+        let gbLocale = Locale(identifier: "en-GB")
+
+        let todayUS = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-15",
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: false, useImperialUnits: false, alwaysOpen: false,
+            localeID: "en-US"
+        ).data)
+        let todayGB = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-15",
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            localeID: "en-GB"
+        ).data)
+        XCTAssertEqual(
+            todayUS.headerSubtitle,
+            DashboardWording.daySubtitle("2026-11-15", today: "2026-11-16", synced: nil, updating: false, locale: usLocale)
+        )
+        XCTAssertEqual(
+            todayGB.headerSubtitle,
+            DashboardWording.daySubtitle("2026-11-15", today: "2026-11-16", synced: nil, updating: false, locale: gbLocale)
+        )
+        XCTAssertTrue(todayUS.selectedLongDay.contains("Nov 15") || todayUS.selectedLongDay.contains("November 15"))
+        XCTAssertTrue(todayGB.selectedLongDay.contains("15 Nov") || todayGB.selectedLongDay.contains("15 November"))
+
+        let trendsUS = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+            use24HourClock: false, useImperialUnits: false, localeID: "en-US"
+        ).data)
+        let trendsGB = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, localeID: "en-GB"
+        ).data)
+        XCTAssertEqual(trendsUS.dayLabels.last, DashboardWording.shortDate("2026-11-16", locale: usLocale))
+        XCTAssertEqual(trendsGB.dayLabels.last, DashboardWording.shortDate("2026-11-16", locale: gbLocale))
+        XCTAssertEqual(trendsUS.dayLabels.last, "Nov 16")
+        XCTAssertEqual(trendsGB.dayLabels.last, "16 Nov")
+        XCTAssertNotEqual(trendsUS.weekReview?.rangeLabel, trendsGB.weekReview?.rangeLabel)
+        #endif
+    }
+
+    // MARK: - 8. JNI dispatch & pending-exception short-circuiting for new Trends/Ring entry points
 
     func testNewTrendsAndRingJNIBridgeDispatchAndExceptionSafety() throws {
         #if DEBUG
@@ -574,7 +975,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             nowUnixSeconds: nowSec,
             use24HourClock: true,
             useImperialUnits: false,
-            dispatch: { _, _, _, _, _, _, _ in
+            dispatch: { _, _, _, _, _, _, _, _ in
                 dispatchCalled = true
                 return "{}"
             }

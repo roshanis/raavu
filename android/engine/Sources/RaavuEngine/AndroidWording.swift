@@ -20,14 +20,47 @@ public enum AndroidWording {
     public static let noRingChosen =
         "Choose your ring first: open the Ring tab and tap Choose my ring."
 
-    /// Ring tab footer matching `RingSettingsSection.swift:238` with Android wording ("this phone").
+    /// Ring tab footer matching `RingSettingsSection.swift:238` with Android wording ("the ring you chose").
     public static let ringFooter =
-        "Raavu syncs with the ring paired to this phone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time, usually once a day, and again if travel or daylight saving changes it, or after an update or an interrupted sync."
+        "Raavu syncs with the ring you chose. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time, usually once a day, and again if travel or daylight saving changes it, or after an update or an interrupted sync."
 
     public static let loggingConfirmTitle = "Update ring logging settings?"
 
     public static let loggingSettingsNote =
-        "HRV and skin temperature stay on for overnight Readiness. Changes are written to the ring and verified by read-back when you tap Apply or at the next full sync."
+        "HRV and skin temperature stay on for overnight Readiness. Changes are written to the ring and verified by read-back when you tap Apply or at the next sync that isn't steps-only."
+
+    /// Android-accurate interval descriptions (no 0–21 Cardio load claim on 5 min, nothing waiting for #273).
+    public static func intervalDescription(_ minutes: Int) -> String {
+        switch minutes {
+        case 5: return "Every 5 min gives finer overnight heart rate curves, with noticeably shorter battery life."
+        case 10: return "Every 10 min gives sharper overnight heart rate curves, with moderate extra battery use."
+        case 15: return "Every 15 min balances detail and battery life."
+        default: return "Every 30 min is the standard profile with the longest battery life."
+        }
+    }
+
+    /// Confirmation message shown after Apply succeeds (mentions the required next sync).
+    public static func loggingAppliedMessage(for prefs: RingLoggingPreferences) -> String {
+        var extras: [String] = []
+        if prefs.spo2Enabled { extras.append("SpO2") }
+        if prefs.stressEnabled { extras.append("stress") }
+        extras.append("HRV")
+        extras.append("temperature")
+        let sensorList: String
+        switch extras.count {
+        case 0: sensorList = ""
+        case 1: sensorList = extras[0]
+        case 2: sensorList = "\(extras[0]) and \(extras[1])"
+        default: sensorList = extras.dropLast().joined(separator: ", ") + " and " + extras.last!
+        }
+        return "Overnight logging is on: heart rate every \(prefs.hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show after your next sync."
+    }
+
+    public static func resolveLocale(_ identifier: String) -> Locale {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .current }
+        return Locale(identifier: trimmed)
+    }
 
     /// Plain-language startup error for the Ring tab (never exposes raw error codes).
     public static func startupErrorText(code: String?) -> String {
@@ -53,12 +86,13 @@ public enum AndroidWording {
     public static func lastSyncedHeaderText(
         _ atUnixSeconds: Double?,
         now: Date,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        locale: Locale = .current
     ) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
         let date = atUnixSeconds.map { Date(timeIntervalSince1970: $0) }
-        return RingWording.lastSynced(date, battery: nil, now: now, calendar: cal)
+        return RingWording.lastSynced(date, battery: nil, now: now, calendar: cal, locale: locale)
             .replacingOccurrences(of: "Last synced", with: "Synced")
     }
 

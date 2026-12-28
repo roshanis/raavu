@@ -562,4 +562,168 @@ class TodayPageCoordinatorTest {
         assertFalse(afterSync.showUpdating)
         assertEquals("The last 30 days with data", afterSync.subtitle)
     }
+
+    @Test
+    fun explainerResolutionCoversEveryTodaySourceAndSleepStagesHasNoYoursLine() {
+        // Blocking 3: Sleep stages in Last night must pass source "last_night_stages" and show NO
+        // "Yours" line, while overnight HR shows its own valueText and never leaks into stages.
+        val heroScore = local.example.raavu.engine.TodayHeroScore(
+            title = "Readiness",
+            score = 88,
+            displayValue = "88",
+            colorKey = "readiness",
+            band = "Good",
+            bandKind = "good",
+            inProgress = false,
+            stepsSoFarText = null,
+            stepsSoFarCaption = null,
+            leadLine = null,
+            shortUsualLine = null,
+            explainerId = "readiness",
+            explainerCurrent = "88 · Good",
+            comparisonLines = emptyList(),
+            spokenLabel = "Readiness 88"
+        )
+        val heroVital = local.example.raavu.engine.TodayVital(
+            kind = "restingHR",
+            label = "Resting heart rate",
+            shortLabel = "RHR",
+            valueText = "54",
+            unitText = "bpm",
+            missingText = "–",
+            comparisonText = "1 bpm below average",
+            tone = "good",
+            arrowDirection = "down",
+            shortDelta = "↓1",
+            why = "",
+            isCalibrating = false,
+            spoken = "Resting heart rate 54 bpm",
+            explainerId = "resting-heart-rate"
+        )
+        val snap = stubSnapshot(generation = 25L).copy(
+            hero = local.example.raavu.engine.TodayHero(
+                heading = "Good morning",
+                scores = listOf(heroScore),
+                ambientMood = "warm",
+                isPersonalBest = false,
+                personalBestLine = null,
+                dayLine = null,
+                leadPoints = null,
+                vitalsStrip = listOf(heroVital),
+                noteFirstSentence = null,
+                noteFullText = null,
+                noteAuthor = null,
+                calibratingShort = null,
+                calibratingFull = null,
+                spokenLabel = ""
+            ),
+            lastNight = local.example.raavu.engine.TodayLastNight(
+                title = "Last night",
+                hasNight = true,
+                emptyNightMessage = "",
+                inBedLine = "23:00–06:30",
+                asleepText = "7 h 00 m",
+                stages = emptyList(),
+                hypnogram = local.example.raavu.engine.TodayHypnogram(
+                    domainMinutes = 450.0,
+                    spans = emptyList(),
+                    connectors = emptyList(),
+                    xTicks = emptyList(),
+                    caption = "",
+                    spokenSummary = "",
+                    explainerId = "sleep-stages"
+                ),
+                stagesUnreadableLine = null,
+                partialUnreadableLine = null,
+                correctedLine = null,
+                sleepBalance = null,
+                tonightBedtime = null,
+                overnightHR = local.example.raavu.engine.TodayOvernightHR(
+                    title = "Resting heart rate",
+                    valueText = "Lowest 54 bpm at 03:30",
+                    curveSentence = null,
+                    emptyMessage = "",
+                    domainMinutes = 450.0,
+                    yMin = 45.0,
+                    yMax = 75.0,
+                    yTicks = emptyList(),
+                    xTicks = emptyList(),
+                    points = emptyList(),
+                    lowestPoint = null,
+                    lowestLabel = null,
+                    usualMean = null,
+                    usualKeyText = null,
+                    usualKeySpoken = null,
+                    caption = "",
+                    spokenSummary = "",
+                    explainerId = "resting-heart-rate"
+                )
+            ),
+            vitals = local.example.raavu.engine.TodayVitals(
+                title = "Vitals",
+                allMissing = false,
+                allCalibrating = false,
+                calibratingBanner = null,
+                emptyMessage = "",
+                rows = listOf(heroVital),
+                caption = ""
+            )
+        )
+
+        assertEquals("88 · Good", TodayStateLogic.resolveExplainerCurrent(snap, "hero_score", "readiness"))
+        assertEquals("Resting heart rate 54 bpm", TodayStateLogic.resolveExplainerCurrent(snap, "hero_vital", "resting-heart-rate"))
+        assertNull(
+            "About Sleep stages must NOT display a Yours line",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_stages", "sleep-stages")
+        )
+        assertNull(
+            "last_night_hr must NOT leak overnight HR text when explainerId is sleep-stages",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_hr", "sleep-stages")
+        )
+        assertEquals(
+            "Lowest 54 bpm at 03:30",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_hr", "resting-heart-rate")
+        )
+        assertEquals("Resting heart rate 54 bpm", TodayStateLogic.resolveExplainerCurrent(snap, "vitals", "resting-heart-rate"))
+        assertNull(TodayStateLogic.resolveExplainerCurrent(snap, "activity", "steps-calories"))
+        assertNull(TodayStateLogic.resolveExplainerCurrent(snap, "through_the_day", "resting-heart-rate"))
+    }
+
+    @Test
+    fun staleStartupResultNeverCapturesHeldSleepNeedWhenClockChangedDuringStartup() {
+        // Small S5: When preserveClockSelection is true (midnight/clock change landed while startup
+        // was in flight), the old startup snapshot must NOT repopulate heldNeedDayIso/heldNeedMinutes.
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = true,
+                emptyState = null,
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertTrue(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = null,
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = null,
+                heldNeedDayIso = "2026-11-16",
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = "no_data_yet",
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+    }
 }
