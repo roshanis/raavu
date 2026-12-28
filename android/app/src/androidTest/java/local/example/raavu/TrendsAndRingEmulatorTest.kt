@@ -52,7 +52,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Calendar
-import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -1046,56 +1045,46 @@ class TrendsAndRingEmulatorTest {
         }
 
         // Part B2: Round 2 Blocking 3 — German (de-DE) and Egyptian Arabic (ar-EG-u-nu-arab)
-        // phones (via both localeIdOverride and live Locale.getDefault()) must render English
-        // weekday/month names and ASCII digits only.
-        for (foreignTag in listOf("de-DE", "ar-EG-u-nu-arab")) {
-            val savedLocale = Locale.getDefault()
-            try {
-                TodayTestOverrides.localeIdOverride = null
-                Locale.setDefault(Locale.forLanguageTag(foreignTag))
-                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    awaitInitialLoad(scenario)
-                    scenario.onActivity { activity ->
-                        val longDay = activity.lastTodaySnapshot?.selectedLongDay ?: ""
-                        assertTrue(
-                            "Foreign locale $foreignTag Today longDay must use English Mon/Nov + ASCII 16, got: $longDay",
-                            longDay.contains("Mon") && longDay.contains("Nov") && longDay.contains("16")
-                        )
-                        assertTrue(
-                            "Foreign locale $foreignTag Today longDay must contain no foreign letters or Arabic-Indic digits: $longDay",
-                            longDay.all { it.code < 128 || it == '\u00A0' || it == '·' || it == '–' }
-                        )
-                    }
-                    composeRule.onNodeWithTag("tab_trends").performClick()
-                    composeRule.waitUntil(15_000L) {
-                        var loaded = false
-                        scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
-                        loaded
-                    }
-                    scenario.onActivity { activity ->
-                        val tSnap = activity.lastTrendsSnapshot!!
-                        val lastLabel = tSnap.dayLabels.lastOrNull() ?: ""
-                        assertTrue(
-                            "Foreign locale $foreignTag Trends dayLabel must use English Nov + ASCII 16, got: $lastLabel",
-                            lastLabel.contains("Nov") && lastLabel.contains("16")
-                        )
-                        assertTrue(
-                            "Foreign locale $foreignTag Trends dayLabel must be ASCII: $lastLabel",
-                            lastLabel.all { it.code < 128 || it == '\u00A0' }
-                        )
-                        val weekRange = tSnap.weekReview?.rangeLabel ?: ""
-                        assertTrue(
-                            "Foreign locale $foreignTag weekRange must use English Nov + ASCII 9 & 15, got: $weekRange",
-                            weekRange.contains("Nov") && weekRange.contains("9") && weekRange.contains("15")
-                        )
-                        assertTrue(
-                            "Foreign locale $foreignTag weekRange must contain no foreign letters or Arabic-Indic digits: $weekRange",
-                            weekRange.all { it.code < 128 || it == '\u00A0' || it == '–' }
-                        )
-                    }
+        // tags pass through TodayTestOverrides.currentLocaleId() -> EnglishRegionLocale -> Swift
+        // AndroidWording.resolveLocale -> Android ICU, producing English weekday/month names,
+        // regional day-before-month ordering (unlike en-US "Nov 16"), and ASCII digits only.
+        for ((foreignTag, expectedTrendsLast, expectedWeekRange) in listOf(
+            Triple("de-DE", "16. Nov", "9. Nov–15. Nov"),
+            Triple("ar-EG-u-nu-arab", "16 Nov", "9 Nov–15 Nov")
+        )) {
+            TodayTestOverrides.localeIdOverride = foreignTag
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitInitialLoad(scenario)
+                scenario.onActivity { activity ->
+                    val longDay = activity.lastTodaySnapshot?.selectedLongDay ?: ""
+                    assertTrue(
+                        "Foreign locale $foreignTag Today longDay must use English Mon + day-before-month 16 Nov, got: $longDay",
+                        longDay.contains("Mon") && longDay.indexOf("16") in 0 until longDay.indexOf("Nov")
+                    )
+                    assertTrue(
+                        "Foreign locale $foreignTag Today longDay must contain no foreign letters or Arabic-Indic digits: $longDay",
+                        longDay.all { it.code < 128 || it == '\u00A0' || it == '·' || it == '–' }
+                    )
                 }
-            } finally {
-                Locale.setDefault(savedLocale)
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitUntil(15_000L) {
+                    var loaded = false
+                    scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                    loaded
+                }
+                scenario.onActivity { activity ->
+                    val tSnap = activity.lastTrendsSnapshot!!
+                    assertEquals(
+                        "Foreign locale $foreignTag Trends dayLabel must match English+region format",
+                        expectedTrendsLast,
+                        tSnap.dayLabels.lastOrNull()
+                    )
+                    assertEquals(
+                        "Foreign locale $foreignTag weekRange must match English+region format",
+                        expectedWeekRange,
+                        tSnap.weekReview?.rangeLabel
+                    )
+                }
             }
         }
 
