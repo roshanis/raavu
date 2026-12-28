@@ -149,6 +149,36 @@ public actor AndroidRingStore {
             }
         }
 
+        // Point 5: if persisting the clock's `.sending` mark fails, suppress the `.setTime` write
+        // right between `onlyIf` and `radio.write` so the ring's clock is never changed without
+        // uncertainty saved on disk (no changes needed in shared `SyncEngine`).
+        final class ClockMarkFailureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var failed = false
+            func markFailed() { lock.withLock { failed = true } }
+            func consumeFailed() -> Bool {
+                lock.withLock {
+                    let was = failed
+                    failed = false
+                    return was
+                }
+            }
+        }
+        let clockMarkFailure = ClockMarkFailureBox()
+        if let androidLink = link as? AndroidRingLink {
+            androidLink.setPreWriteGuard { request in
+                if case .setTime = request.command, clockMarkFailure.consumeFailed() {
+                    return "clock_state_save_failed"
+                }
+                return nil
+            }
+        }
+        defer {
+            if let androidLink = link as? AndroidRingLink {
+                androidLink.setPreWriteGuard(nil)
+            }
+        }
+
         let engine = SyncEngine(
             link: link,
             history: history,
@@ -163,12 +193,18 @@ public actor AndroidRingStore {
             timeouts: timeouts,
             onProgress: progress,
             onClockWrite: { write in
-                try? stateStore.recordClockWrite(
-                    write,
-                    before: clockBefore,
-                    pin: pin,
-                    currentPhoneBindingTag: bindingTag
-                )
+                do {
+                    try stateStore.recordClockWrite(
+                        write,
+                        before: clockBefore,
+                        pin: pin,
+                        currentPhoneBindingTag: bindingTag
+                    )
+                } catch {
+                    if write.outcome == .sending {
+                        clockMarkFailure.markFailed()
+                    }
+                }
             },
             onZoneLost: {
                 try? stateStore.forgetRingZone()

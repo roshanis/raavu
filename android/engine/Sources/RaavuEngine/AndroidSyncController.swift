@@ -607,8 +607,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             // Fail clearly if keystore is transiently unavailable without claiming "no ring chosen".
             if !isPretend, let rs = radioState, rs.phoneBindingTag == nil {
                 syncProblem = .interrupted
-                customProblemText = rs.phoneIdentityError
-                    ?? "Phone ring identity key is temporarily unavailable. Try again later."
+                customProblemText = AndroidRingLink.defaultPhoneIdentityUnavailableMessage
                 return (nil, buildSnapshotLocked())
             }
 
