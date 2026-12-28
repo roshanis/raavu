@@ -21,7 +21,7 @@ def read(folder):
     for file in sorted(Path(folder).rglob("TEST-*.xml")):
         try:
             cases += ET.parse(file).getroot().iter("testcase")
-        except ET.ParseError:
+        except (ET.ParseError, OSError, LookupError, ValueError):  # broken, locked, or in an unknown encoding
             unreadable.append(file.name)
     return cases, unreadable
 

@@ -29,7 +29,7 @@ def test_the_workflow_uses_the_versions_the_android_project_pins():
     env = _workflow()["env"]
     assert env["NDK_VERSION"] == _pinned("NDK", "gradle/libs.versions.toml", r'^ndk = "([^"]+)"$')
     assert env["SWIFT_VERSION"] == _pinned("Swift", "swift-engine.gradle.kts", r'^val pinnedSwiftVersion = "([^"]+)"$')
-    # What the two downloads are checked against, in full: a shortened value or a pattern would be a weaker check.
+    # What the two downloads are checked against, which has to be the whole value, spelled out.
     assert re.fullmatch(r"[0-9A-F]{40}", env["SWIFTLY_SIGNER"])
     assert re.fullmatch(r"[0-9a-f]{64}", env["SWIFT_ANDROID_SDK_SHA256"])
 
@@ -136,10 +136,24 @@ def test_a_long_reason_is_cut_and_says_so(tmp_path, capsys):
     assert max(map(len, printed.splitlines())) < 400
 
 
-def test_a_broken_result_file_fails_the_run_and_hides_no_other(tmp_path, capsys):
-    printed = _printed(tmp_path, capsys, f"<testsuite>{PASS}", f"<testsuite>{PASS}{FAIL}</testsuite>")
-    assert "UNREADABLE TEST-0.xml" in printed and "FAILED T.c\n    | no\n" in printed
-    (tmp_path / "TEST-1.xml").write_text(f"<testsuite>{PASS}</testsuite>", encoding="utf-8")
+@pytest.mark.parametrize("broken", [
+    f"<testsuite>{PASS}",
+    f'<?xml version="1.0" encoding="MadeUpCharset"?><testsuite>{PASS}</testsuite>',
+    f'<?xml version="1.0" encoding="shift_jis"?><testsuite>{PASS}</testsuite>',
+    None,  # a folder instead of a file: opening it fails, also for a user who may read everything
+])
+def test_a_broken_result_file_fails_the_run_and_hides_no_other(tmp_path, capfd, broken):
+    file, other = tmp_path / "TEST-0##[warning]x.xml", tmp_path / "TEST-1.xml"
+    if broken is None:
+        file.mkdir()
+    else:
+        file.write_text(broken, encoding="utf-8")
+    other.write_text(f"<testsuite>{PASS}{FAIL}</testsuite>", encoding="utf-8")
+    assert count_android_tests.main(tmp_path) == 1
+    printed = capfd.readouterr()
+    assert "UNREADABLE TEST-0# #[warning]x.xml\n" in printed.out and "FAILED T.c\n    | no\n" in printed.out
+    assert "##[" not in printed.out and printed.err == ""
+    other.write_text(f"<testsuite>{PASS}</testsuite>", encoding="utf-8")
     assert count_android_tests.main(tmp_path) == 1
 
 
@@ -182,8 +196,9 @@ def test_the_emulator_step_keeps_gradles_exit_code_and_still_counts(tmp_path, gr
     done = subprocess.run(["bash", "-e", "-c", "adb=true\n" + step[step.index("trap '"):]], cwd=app,
                           capture_output=True, text=True)
     assert done.returncode == code, done.stdout + done.stderr
-    if report == PASS + FAIL:
-        assert "FAILED T.c" in done.stdout
+    if counter is None:  # said once, not again by the trap when the script itself is what fails
+        assert done.stdout.count("emulator tests:") == 1 and done.stderr == ""
+        assert done.stdout.count("FAILED T.c") == (1 if report == PASS + FAIL else 0)
 
 
 def test_the_counter_refuses_a_run_without_result_files(tmp_path):
