@@ -9,9 +9,10 @@ public struct RaisedHeartRate: Equatable, Sendable {
     /// Minutes at `highFrom` and up.
     public let highMinutes: Int
 
-    /// Where moderate and vigorous effort usually begin, as shares of the heart rate reserve.
+    /// Where moderate and vigorous effort usually begin, as shares of the heart rate reserve (docs/SCORES.md names the source).
     public static let raisedFrom = 0.40, highFrom = 0.60
-    /// The fixed maximum: Raavu doesn't ask for an age.
+    /// The same maximum for everyone, as Raavu doesn't ask for an age. A person's own can be higher or lower, so the
+    /// minutes can be too few or too many.
     public static let maxHR = 185.0
     /// Readings typically further apart than this can't tell minutes from a single moment.
     public static let widestGap = 10
@@ -26,28 +27,31 @@ public struct RaisedHeartRate: Equatable, Sendable {
         }
     }
 
-    /// Nil when the readings are too few or too far apart, as with the ring's usual one every 30 minutes. A reading
-    /// stands for the time until the next one, but never for longer than the day's typical gap, so an hour without
-    /// the ring adds nothing.
+    /// Nil when the readings are too few or typically too far apart, as with the ring's usual one every 30 minutes.
+    /// A reading stands for the time since the reading before it, but for no longer than until the next one, and for
+    /// nothing after more than `widestGap` minutes. So only time between two readings counts: nothing still to come today
+    /// and nothing from an hour without the ring.
     public static func compute(_ readings: [Reading], restingHR: Double) -> RaisedHeartRate? {
-        guard restingHR.isFinite else { return nil }
-        let day = readings.filter { $0.bpm.isFinite && (35...220).contains($0.bpm) && (0..<1440).contains($0.minuteOfDay) }
-            .sorted { $0.minuteOfDay < $1.minuteOfDay }
-        let toNext = zip(day, day.dropFirst()).map { $1.minuteOfDay - $0.minuteOfDay }
-        let gaps = toNext.filter { $0 > 0 }.sorted()
-        guard !gaps.isEmpty, gaps[gaps.count / 2] <= widestGap else { return nil }
-        let typical = gaps[gaps.count / 2]
+        guard restingHR.isFinite, restingHR > 0 else { return nil }
+        var lowest: [Int: Double] = [:]   // one reading a minute, the lower of two
+        for r in readings where r.bpm.isFinite && (35...220).contains(r.bpm) && (0..<1440).contains(r.minuteOfDay) {
+            lowest[r.minuteOfDay] = min(r.bpm, lowest[r.minuteOfDay] ?? r.bpm)
+        }
+        let day = lowest.sorted { $0.key < $1.key }
+        let gaps = zip(day, day.dropFirst()).map { $1.key - $0.key }   // gaps[i]: from day[i] to day[i + 1]
+        guard !gaps.isEmpty, gaps.sorted()[(gaps.count - 1) / 2] <= widestGap else { return nil }
         let reserve = max(30, maxHR - restingHR)
         var raised = 0, high = 0
-        for (reading, gap) in zip(day, toNext + [1440 - (day.last?.minuteOfDay ?? 0)]) {
-            let share = (reading.bpm - restingHR) / reserve
-            if share >= raisedFrom { raised += min(gap, typical) }
-            if share >= highFrom { high += min(gap, typical) }
+        for (i, sinceLast) in gaps.enumerated() where sinceLast <= widestGap {
+            let minutes = i + 1 < gaps.count ? min(sinceLast, gaps[i + 1]) : sinceLast
+            let share = (day[i + 1].value - restingHR) / reserve
+            if share >= raisedFrom { raised += minutes }
+            if share >= highFrom { high += minutes }
         }
         return RaisedHeartRate(minutes: raised, highMinutes: high)
     }
 
-    /// "Heart rate raised for 38 m, high for 12 m of it." Nil without a raised minute: nothing to point out.
+    /// "Heart rate raised for 40 m, high for 20 m of it." Nil without a raised minute: nothing to point out.
     public var line: String? {
         guard minutes > 0 else { return nil }
         let high = highMinutes > 0 ? ", high for \(DashboardWording.shortDuration(highMinutes)) of it" : ""

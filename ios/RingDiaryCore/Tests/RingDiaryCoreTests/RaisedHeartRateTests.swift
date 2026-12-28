@@ -21,9 +21,11 @@ final class RaisedHeartRateTests: XCTestCase {
 
     func testWhereRaisedAndHighBegin() throws {
         for (bpm, minutes, high) in [(109, 0, 0), (110, 10, 0), (134, 10, 0), (135, 10, 10)] {
-            let raised = try XCTUnwrap(RaisedHeartRate.compute(day([Double(bpm), Double(bpm)], gap: 5), restingHR: 60))
+            let raised = try XCTUnwrap(RaisedHeartRate.compute(day([72, Double(bpm), Double(bpm)], gap: 5), restingHR: 60))
             XCTAssertEqual([raised.minutes, raised.highMinutes], [minutes, high], "\(bpm)")
         }
+        // The person's own resting heart rate moves both: from 70, 110 bpm is under 40% of the reserve.
+        XCTAssertEqual(try XCTUnwrap(RaisedHeartRate.compute(day([72, 110, 110], gap: 5), restingHR: 70)).minutes, 0)
     }
 
     func testReadingsFarApartGiveNoMinutes() {
@@ -34,14 +36,50 @@ final class RaisedHeartRateTests: XCTestCase {
         XCTAssertNotNil(RaisedHeartRate.compute(day([72, 140, 140, 72], gap: 10), restingHR: 60))
     }
 
+    private func minutes(_ readings: [RaisedHeartRate.Reading]) throws -> [Int] {
+        let raised = try XCTUnwrap(RaisedHeartRate.compute(readings, restingHR: 60))
+        return [raised.minutes, raised.highMinutes]
+    }
+
+    private func at(_ readings: (Int, Double)...) -> [RaisedHeartRate.Reading] {
+        readings.map { .init(minuteOfDay: 480 + $0.0, bpm: $0.1) }
+    }
+
     func testTimeWithoutTheRingAddsNothing() throws {
-        // Off from 08:15 to 12:00: the last reading before it still counts for 5 minutes only.
-        let readings = day([72, 120, 120], gap: 5) + day([72, 72, 72], gap: 5, from: 720)
-        XCTAssertEqual(try XCTUnwrap(RaisedHeartRate.compute(readings, restingHR: 60)).minutes, 10)
-        // Two readings in one minute count once, and the day ends at midnight.
-        let twice = day([120, 120, 120], gap: 5) + [.init(minuteOfDay: 485, bpm: 120)]
-        XCTAssertEqual(try XCTUnwrap(RaisedHeartRate.compute(twice, restingHR: 60)).minutes, 15)
-        XCTAssertEqual(try XCTUnwrap(RaisedHeartRate.compute(day([120, 120], gap: 5, from: 1433), restingHR: 60)).minutes, 7)
+        // Off from 08:15 to 12:00, with a raised heart rate before and after: 08:05 to 08:10 and 12:00 to 12:05 count.
+        let readings = day([72, 72, 120], gap: 5) + day([120, 120, 72], gap: 5, from: 720)
+        XCTAssertEqual(try minutes(readings), [10, 0])
+        // Codex on PR 273: a missed reading at 08:10 made 15 minutes out of two high readings, 10 minutes.
+        XCTAssertEqual(try minutes(at((-5, 72), (0, 140), (5, 140), (15, 72))), [10, 10])
+        XCTAssertEqual(try minutes(at((0, 72), (10, 140), (15, 72))), [5, 5])
+        // A first day with two readings, and one more after four hours off.
+        XCTAssertEqual(try minutes(at((0, 120), (5, 120), (245, 72))), [5, 0])
+    }
+
+    /// Codex on PR 273: at 08:11, a reading from 08:10 had counted until 08:20.
+    func testNothingCountsBeyondTheLastReadingOrBeforeTheFirst() throws {
+        XCTAssertEqual(try minutes(at((0, 140), (10, 72))), [0, 0])
+        XCTAssertEqual(try minutes(at((0, 72), (10, 140))), [10, 10])
+        for count in 2...12 {
+            XCTAssertEqual(try minutes(day([Double](repeating: 140, count: count), gap: 5)), [5 * (count - 1), 5 * (count - 1)])
+        }
+        // The whole day raised is the day from its first reading to its last.
+        XCTAssertEqual(try minutes(day([Double](repeating: 140, count: 288), gap: 5, from: 0)), [1435, 1435])
+    }
+
+    func testAnIntervalChangedDuringTheDay() throws {
+        // 30 high minutes read every 10, then usual ones every 5; and the other way round.
+        XCTAssertEqual(try minutes(at((-10, 72), (0, 140), (10, 140), (20, 140), (30, 72), (35, 72), (40, 72), (45, 72), (50, 72))), [30, 30])
+        XCTAssertEqual(try minutes(at((0, 72), (5, 72), (10, 140), (15, 140), (25, 140), (35, 140), (45, 72))), [30, 30])
+        // Two high readings half an hour apart are two moments. They add nothing to the minutes read every 5 after them.
+        XCTAssertEqual(try minutes(at((0, 140), (30, 140), (60, 72), (65, 72), (70, 120), (75, 72), (80, 72))), [5, 0])
+    }
+
+    func testTwoReadingsInOneMinuteCountOnceAndTheLowerOneCounts() throws {
+        XCTAssertEqual(try minutes(at((0, 72), (5, 120), (5, 120), (10, 120))), [10, 0])
+        for pair in [(72.0, 140.0), (140.0, 72.0)] {
+            XCTAssertEqual(try minutes(at((0, 72), (5, pair.0), (5, pair.1), (10, 72))), [0, 0])
+        }
     }
 
     func testImpossibleReadingsAreLeftOut() throws {
@@ -50,7 +88,9 @@ final class RaisedHeartRateTests: XCTestCase {
         let raised = try XCTUnwrap(RaisedHeartRate.compute(day([72, 72, 72], gap: 5) + odd, restingHR: 60))
         XCTAssertEqual(raised.minutes, 0)
         XCTAssertNil(raised.line)
-        XCTAssertNil(RaisedHeartRate.compute(day([120, 120], gap: 5), restingHR: .nan))
+        for resting in [Double.nan, .infinity, 0, -5] {
+            XCTAssertNil(RaisedHeartRate.compute(day([120, 120], gap: 5), restingHR: resting), "\(resting)")
+        }
         XCTAssertNotNil(RaisedHeartRate.compute(day([120, 120], gap: 5), restingHR: 300))
     }
 

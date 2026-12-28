@@ -21,6 +21,9 @@ final class DailyTargetTests: XCTestCase {
         let t = DynamicDailyTarget.forDay(readiness: 94, flagged: true)
         XCTAssertEqual(t.tier, .steady)
         XCTAssertEqual(DailyTargetWording.line(raised: nil, target: t), "Steady day target: 9,000 steps.")
+        XCTAssertEqual(DailyTargetWording.line(raised: RaisedHeartRate(minutes: 40, highMinutes: 20), target: .forDay(readiness: 90)),
+                       "Heart rate raised for 40\u{00A0}m, high for 20\u{00A0}m of it. Push day target: 11,000 steps. "
+                       + "The minutes are a rough estimate from the day's heart rate readings.")
     }
 
     /// Issue 23 (0.5.2): a day with no Readiness score has no target at all, so nothing shows 9,000.

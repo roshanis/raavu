@@ -18,7 +18,13 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert 'Text("of \\(Wording.steps(target.stepGoal)' in src
     assert "steps * 100 / DashboardWording.stepGoal" not in src
     assert "Text(targetLine(target))" in src
-    assert "return DailyTargetWording.line(raised: raised, target: target)" in src
+    # The minutes come from the day's own readings and the person's own resting heart rate, and reach the line.
+    line = src[src.index("private func targetLine(_ target: DynamicDailyTarget?) -> String {"):]
+    line = line[:line.index("\n    }\n")]
+    assert "let resting = page.vitals.first { $0.kind == .restingHR }" in line
+    assert "let readings = page.dayHR.map { p -> RaisedHeartRate.Reading in" in line
+    assert "let raised = RaisedHeartRate.compute(readings, restingHR: resting?.mean ?? resting?.value ?? 60)" in line
+    assert line.rstrip().endswith("return DailyTargetWording.line(raised: raised, target: target)")
     # No Readiness score, no target: no bar, no "of 9,000 steps", the no-target line (issue 23, 0.5.2).
     assert "DynamicDailyTarget.forDayIfReady(" in src and "DynamicDailyTarget.forDay(" not in src
     card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
@@ -115,9 +121,11 @@ def test_the_guide_matches_the_minutes_and_the_target():
     doc = SCORES_DOC.read_text(encoding="utf-8")
     section = doc[doc.index("## Raised heart rate and daily target"):doc.index("## Overnight heart rate sentence")]
     assert "from 40 % of it above resting is raised, and from 60 % high: 110 and 135 bpm" in section
+    assert "for nothing after a gap of more than 10 minutes" in section
     assert "body-signals rule fires (D9)" in section
     assert "The steps bar above the line and its \"of 9,000 steps\" use the same target" in section
     # The load from 0 to 21 is gone, from the app and from the guide.
     app = CARDS.read_text(encoding="utf-8") + "".join(p.read_text(encoding="utf-8") for p in CORE.glob("*.swift"))
+    assert "\N{EM DASH}" not in raised + (CORE / "DailyTarget.swift").read_text(encoding="utf-8")
     for text in (app, section):
         assert "ardio load" not in text and "CardioStrain" not in text and "load range" not in text
