@@ -12,13 +12,55 @@ public enum AndroidWording {
         "Raavu isn't allowed to use Bluetooth. Allow Nearby devices for Raavu in Android Settings > Apps > Raavu > Permissions."
 
     public static let anotherRingPaired =
-        "Another ring is paired to this phone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Android Settings > Connected devices, tap the gear next to it, then Forget. If it is the ring you wear, tap Search for rings and choose it again."
+        "Another ring is paired to this phone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. If it isn't the ring you wear, open Android Settings > Connected devices, tap the gear next to it, then Forget. If it is the ring you wear, tap Choose my ring and choose it again."
 
     public static let ringNotRecognised =
-        "Raavu saw a ring that looks like yours, but this phone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then open the Ring tab, tap Search for rings again and pick yours."
+        "Raavu saw a ring that looks like yours, but this phone can't confirm it's the one you chose, so it didn't connect. Go somewhere with no other rings nearby, then open the Ring tab, tap Choose my ring again and pick yours."
 
     public static let noRingChosen =
-        "Choose your ring first: open the Ring tab and tap Search for rings."
+        "Choose your ring first: open the Ring tab and tap Choose my ring."
+
+    /// Ring tab footer matching `RingSettingsSection.swift:238` with Android wording ("this phone").
+    public static let ringFooter =
+        "Raavu syncs with the ring paired to this phone. Steps-only syncs skip the clock and logging settings. Other syncs check the settings and can restore your choices during that sync or a later one. After reading the history, Raavu can send the ring the local time, usually once a day, and again if travel or daylight saving changes it, or after an update or an interrupted sync."
+
+    public static let loggingConfirmTitle = "Update ring logging settings?"
+
+    public static let loggingSettingsNote =
+        "HRV and skin temperature stay on for overnight Readiness. Changes are written to the ring and verified by read-back when you tap Apply or at the next full sync."
+
+    /// Plain-language startup error for the Ring tab (never exposes raw error codes).
+    public static func startupErrorText(code: String?) -> String {
+        if code == "newer_format" {
+            return RingWording.dataFromNewerVersion
+        }
+        return "Raavu couldn't start your ring settings just now. Pull down on Today to try again."
+    }
+
+    public static func loggingButtonLabel(prefs: RingLoggingPreferences) -> String {
+        prefs == .standard ? "Turn on overnight logging" : "Apply logging settings to ring"
+    }
+
+    public static func loggingNotReadText(newerVersion: Bool) -> String {
+        newerVersion ? "Not read yet." : "Not read yet. Sync now to see it."
+    }
+
+    public static func readingsReceivedText(_ rows: Int?) -> String {
+        rows.flatMap { Wording.steps($0) } ?? "–"
+    }
+
+    /// "Synced 07:42" / "Synced yesterday 21:10" / "Not synced from this phone yet" (mirrors `RingScreen.swift:124`).
+    public static func lastSyncedHeaderText(
+        _ atUnixSeconds: Double?,
+        now: Date,
+        timeZone: TimeZone
+    ) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let date = atUnixSeconds.map { Date(timeIntervalSince1970: $0) }
+        return RingWording.lastSynced(date, battery: nil, now: now, calendar: cal)
+            .replacingOccurrences(of: "Last synced", with: "Synced")
+    }
 
     /// Android-appropriate line for a sync problem, replacing only the iPhone-specific messages
     /// while reusing shared platform-neutral sentences from `RingDiaryCore.RingWording`.

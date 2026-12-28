@@ -62,6 +62,7 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
     public let vitals: TodayVitalsPayload?
     public let activity: TodayActivityPayload?
     public let throughTheDay: TodayThroughTheDayPayload?
+    public let ringBattery: RingBatteryPayload?
     public let explainers: [String: TodayExplainerPayload]
     public let footerLines: [String]
 }

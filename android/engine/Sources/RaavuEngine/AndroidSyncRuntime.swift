@@ -140,6 +140,87 @@ public enum AndroidSyncRuntime {
         return EngineBridge.encodeEnvelope(env)
     }
 
+    public static func trendsPageJSON(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = TrendsPageBuilder.build(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            rangeDays: rangeDays,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func markWeekSeenJSON(storageDir: String, weekEnd: String) -> String {
+        guard !storageDir.utf8.contains(0), !weekEnd.utf8.contains(0) else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "invalid_path", message: "Path or week end contains an embedded NUL byte.")
+            )
+        }
+        let trimmedWeek = weekEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedWeek.isEmpty else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "invalid_day", message: "Week end must use YYYY-MM-DD format.")
+            )
+        }
+        if let ctrl = activeControllerFor(storageDir: storageDir) {
+            let saved = ctrl.markWeekSeen(trimmedWeek)
+            return EngineBridge.encodeEnvelope(EngineEnvelope.success(MarkWeekSeenPayload(weekEnd: trimmedWeek, saved: saved)))
+        }
+        do {
+            let store = try AndroidStateStore(storageDir: storageDir)
+            try store.update { s in s.seenWeekEnd = trimmedWeek }
+            return EngineBridge.encodeEnvelope(EngineEnvelope.success(MarkWeekSeenPayload(weekEnd: trimmedWeek, saved: true)))
+        } catch {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "state_store_error", message: String(describing: error))
+            )
+        }
+    }
+
+    public static func setLoggingPreferencesJSON(
+        hrIntervalMinutes: Int,
+        spo2Enabled: Bool,
+        stressEnabled: Bool
+    ) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(
+                controller.setLoggingPreferences(
+                    hrIntervalMinutes: hrIntervalMinutes,
+                    spo2Enabled: spo2Enabled,
+                    stressEnabled: stressEnabled
+                )
+            )
+        )
+    }
+
+    public static func turnOnLoggingJSON(timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(controller.turnOnLogging(timeZone: zone))
+        )
+    }
+
     public static func syncStatusJSON() -> String {
         guard let controller = lock.withLock({ activeController }) else {
             return notConfiguredJSON()

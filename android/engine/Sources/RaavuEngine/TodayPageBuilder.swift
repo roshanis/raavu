@@ -20,7 +20,8 @@ import RingTime
 /// - `niceDomain` / `threeTicks`: mirrors `ios/RingDiary/RingDiary/DesignSystem.swift`.
 public enum TodayPageBuilder {
     /// Serializes `ClockText.style` updates while formatting strings for one snapshot.
-    private static let formatLock = NSLock()
+    /// Strictly a leaf lock: never acquire `AndroidSyncController.lock` while holding `formatLock`.
+    internal static let formatLock = NSLock()
     private static let generationLock = NSLock()
     private static var generationCounter: Int64 = 0
 
@@ -489,6 +490,7 @@ public enum TodayPageBuilder {
                 vitals: nil,
                 activity: nil,
                 throughTheDay: nil,
+                ringBattery: nil,
                 explainers: AndroidExplainers.allPayloads(),
                 footerLines: Self.footerLines
             )
@@ -916,6 +918,12 @@ public enum TodayPageBuilder {
             }
 
         let momentGlow: String? = (moment == nil || moment == .night) ? nil : moment?.rawValue
+        let ringBattery = RingBatteryBuilder.build(
+            battery: data.battery,
+            lastSync: sync.lastSync,
+            now: now,
+            timeZone: timeZone
+        )
 
         return TodayPageSnapshot(
             snapshotGeneration: nextGeneration(),
@@ -964,6 +972,7 @@ public enum TodayPageBuilder {
             vitals: vitalsPayload,
             activity: activityPayload,
             throughTheDay: throughTheDayPayload,
+            ringBattery: ringBattery,
             explainers: AndroidExplainers.allPayloads(),
             footerLines: footerLines
         )

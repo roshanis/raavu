@@ -68,6 +68,10 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
     public var phoneHasData: Bool
     /// Mirrors `CardFolding.openKey` (`"display.open-cards"`): comma-separated open Today card keys.
     public var openCards: String
+    /// Mirrors `RingSyncModel.Key.weekSettled` (`"YYYY-MM-DD"` Sunday of the latest settled week).
+    public var settledWeekEnd: String?
+    /// Mirrors `RingSyncModel.Key.weekSeen` (`"YYYY-MM-DD"` Sunday of the latest seen week).
+    public var seenWeekEnd: String?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, pinnedRing, phoneBindingTag, ringName
@@ -76,6 +80,7 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         case batterySinceISO, syncLog, lastSync
         case loggingSummary, loggingIsOn, loggingUnread, loggingPrefs
         case wakeMinute, phoneHasData, openCards
+        case settledWeekEnd, seenWeekEnd
     }
 
     /// Forward-compatible decoder: missing fields take their defaults so older state files
@@ -105,6 +110,8 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         self.wakeMinute = AutoSyncPolicy.forWake(rawWake).wakeMinute
         self.phoneHasData = try c.decodeIfPresent(Bool.self, forKey: .phoneHasData) ?? defaults.phoneHasData
         self.openCards = try c.decodeIfPresent(String.self, forKey: .openCards) ?? defaults.openCards
+        self.settledWeekEnd = try c.decodeIfPresent(String.self, forKey: .settledWeekEnd)
+        self.seenWeekEnd = try c.decodeIfPresent(String.self, forKey: .seenWeekEnd)
     }
 
     public init(
@@ -127,7 +134,9 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         loggingPrefs: RingLoggingPreferences = .standard,
         wakeMinute: Int = AutoSyncPolicy.defaultWakeMinute,
         phoneHasData: Bool = false,
-        openCards: String = ""
+        openCards: String = "",
+        settledWeekEnd: String? = nil,
+        seenWeekEnd: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.pinnedRing = pinnedRing
@@ -149,6 +158,8 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         self.wakeMinute = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
         self.phoneHasData = phoneHasData
         self.openCards = openCards
+        self.settledWeekEnd = settledWeekEnd
+        self.seenWeekEnd = seenWeekEnd
     }
 }
 

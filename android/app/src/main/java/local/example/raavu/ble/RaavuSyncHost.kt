@@ -291,6 +291,24 @@ object RaavuSyncHost {
         runAction({ engineClient.forgetRing(TimeZone.getDefault().id) }, onResult)
     }
 
+    fun setLoggingPreferences(
+        hrIntervalMinutes: Int,
+        spo2Enabled: Boolean,
+        stressEnabled: Boolean,
+        onResult: ((EngineResult<SyncStatus>) -> Unit)? = null
+    ) {
+        runAction({ engineClient.setLoggingPreferences(hrIntervalMinutes, spo2Enabled, stressEnabled) }, onResult)
+    }
+
+    fun turnOnLogging(onResult: ((EngineResult<SyncStatus>) -> Unit)? = null) {
+        val current = latestStatus
+        if (current != null && (current.isSyncing || current.isFinding)) {
+            onResult?.invoke(EngineResult.Success(current))
+            return
+        }
+        runAction({ engineClient.turnOnLogging(TimeZone.getDefault().id) }, onResult)
+    }
+
     fun setTestMode(
         enabled: Boolean,
         fastPace: Boolean = false,

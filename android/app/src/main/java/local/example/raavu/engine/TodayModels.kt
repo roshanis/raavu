@@ -55,6 +55,7 @@ data class TodayPageSnapshot(
     val vitals: TodayVitals?,
     val activity: TodayActivity?,
     val throughTheDay: TodayThroughTheDay?,
+    val ringBattery: RingBatteryInfo? = null,
     val explainers: Map<String, TodayExplainer>,
     val footerLines: List<String>
 ) {
@@ -604,6 +605,7 @@ object TodayJsonParser {
             vitals = optObj(d, "vitals")?.let(::parseVitals),
             activity = optObj(d, "activity")?.let(::parseActivity),
             throughTheDay = optObj(d, "throughTheDay")?.let(::parseThroughTheDay),
+            ringBattery = optObj(d, "ringBattery")?.let(EngineJsonParser::parseRingBattery),
             explainers = explainersMap,
             footerLines = stringList(d.optJSONArray("footerLines"))
         )

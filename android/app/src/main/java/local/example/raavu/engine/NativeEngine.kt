@@ -69,7 +69,7 @@ object NativeEngine {
     const val HELD_NEED_UNHELD = -1
     const val HELD_NEED_NONE = -2
 
-    // Exact 14 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    // Exact 18 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
     external fun nativeTodayPage(
@@ -85,6 +85,22 @@ object NativeEngine {
         alwaysOpen: Boolean
     ): String?
     external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
+    external fun nativeTrendsPage(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneId: String,
+        nowUnixSeconds: Long,
+        use24HourClock: Boolean,
+        useImperialUnits: Boolean
+    ): String?
+    external fun nativeMarkWeekSeen(storageDir: String, weekEnd: String): String?
+    external fun nativeSetLoggingPreferences(
+        hrIntervalMinutes: Int,
+        spo2Enabled: Boolean,
+        stressEnabled: Boolean
+    ): String?
+    external fun nativeTurnOnLogging(timeZoneId: String): String?
     external fun nativeConfigureSync(
         storageDir: String,
         dbPath: String,
@@ -159,6 +175,51 @@ class NativeEngineClient {
     ): EngineResult<CardFoldResult> = callNative(
         invoke = { NativeEngine.nativeToggleCardFold(storageDir, cardKey) },
         parse = TodayJsonParser::parseCardFold
+    )
+
+    fun trendsPage(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneId: String = TimeZone.getDefault().id,
+        nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
+        use24HourClock: Boolean = true,
+        useImperialUnits: Boolean = false
+    ): EngineResult<TrendsPageSnapshot> = callNative(
+        invoke = {
+            NativeEngine.nativeTrendsPage(
+                storageDir,
+                dbPath,
+                rangeDays,
+                timeZoneId,
+                nowUnixSeconds,
+                use24HourClock,
+                useImperialUnits
+            )
+        },
+        parse = TrendsJsonParser::parseTrendsPage
+    )
+
+    fun markWeekSeen(
+        storageDir: String,
+        weekEnd: String
+    ): EngineResult<MarkWeekSeenResult> = callNative(
+        invoke = { NativeEngine.nativeMarkWeekSeen(storageDir, weekEnd) },
+        parse = TrendsJsonParser::parseMarkWeekSeen
+    )
+
+    fun setLoggingPreferences(
+        hrIntervalMinutes: Int,
+        spo2Enabled: Boolean,
+        stressEnabled: Boolean
+    ): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeSetLoggingPreferences(hrIntervalMinutes, spo2Enabled, stressEnabled) },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun turnOnLogging(timeZoneId: String = TimeZone.getDefault().id): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeTurnOnLogging(timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
     )
 
     fun configureSync(

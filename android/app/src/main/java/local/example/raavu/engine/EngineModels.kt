@@ -65,6 +65,30 @@ data class LoggingPrefsInfo(
     val stressEnabled: Boolean
 )
 
+data class LoggingIntervalOption(
+    val minutes: Int,
+    val label: String,
+    val description: String
+)
+
+data class RingBatteryInfo(
+    val hasReadings: Boolean,
+    val emptyMessage: String,
+    val levelLabel: String,
+    val levelValue: String,
+    val levelUnit: String,
+    val batterySymbol: String?,
+    val drainLabel: String,
+    val drainValue: String,
+    val drainUnit: String,
+    val timeLeftLabel: String,
+    val timeLeftValue: String,
+    val timeLeftUnit: String,
+    val projectionLine: String?,
+    val warn: Boolean,
+    val chargeSoonLabel: String
+)
+
 data class SyncCandidate(
     val peripheralId: String,
     val displayName: String,
@@ -73,7 +97,9 @@ data class SyncCandidate(
     val subtitle: String?,
     val isChosenRing: Boolean?,
     val needsConfirmation: Boolean,
-    val mustBeAlone: Boolean
+    val mustBeAlone: Boolean,
+    val looksTheSameNote: String? = null,
+    val modelNote: String? = null
 )
 
 data class SyncStatus(
@@ -105,7 +131,22 @@ data class SyncStatus(
     val loggingPrefs: LoggingPrefsInfo,
     val hasData: Boolean,
     val dataGeneration: Int,
-    val pretendRingEnabled: Boolean
+    val pretendRingEnabled: Boolean,
+    val canSync: Boolean = hasRing && !isSyncing && !isFinding && syncProblemCode != "dataFromNewerVersion",
+    val showsSyncProblem: Boolean = syncProblemCode != null && !isFinding && !(searched && syncProblemCode == "notFound"),
+    val pairedToThisPhoneText: String = "Paired to this phone",
+    val sameNamesNote: String? = null,
+    val lastSyncedText: String = "Not synced from this phone yet",
+    val readingsReceivedText: String = "–",
+    val loggingButtonLabel: String = "Turn on overnight logging",
+    val loggingNotReadText: String = "Not read yet. Sync now to see it.",
+    val loggingConfirmTitle: String = "Update ring logging settings?",
+    val loggingConfirmMessage: String = "",
+    val loggingIntervalLabel: String = "30 min (Standard)",
+    val loggingIntervalDescription: String = "",
+    val loggingIntervalChoices: List<LoggingIntervalOption> = emptyList(),
+    val loggingSettingsNote: String = "",
+    val footerText: String = ""
 )
 
 /**
@@ -152,7 +193,9 @@ object EngineJsonParser {
                         subtitle = optionalString(c, "subtitle"),
                         isChosenRing = optionalBoolean(c, "isChosenRing"),
                         needsConfirmation = c.getBoolean("needsConfirmation"),
-                        mustBeAlone = c.getBoolean("mustBeAlone")
+                        mustBeAlone = c.getBoolean("mustBeAlone"),
+                        looksTheSameNote = optionalString(c, "looksTheSameNote"),
+                        modelNote = optionalString(c, "modelNote")
                     )
                 )
             }
@@ -175,20 +218,41 @@ object EngineJsonParser {
             stressEnabled = prefsObj.getBoolean("stressEnabled")
         )
 
+        val choicesArr = data.optJSONArray("loggingIntervalChoices")
+        val intervalChoices = ArrayList<LoggingIntervalOption>()
+        if (choicesArr != null) {
+            for (i in 0 until choicesArr.length()) {
+                val o = choicesArr.getJSONObject(i)
+                intervalChoices.add(
+                    LoggingIntervalOption(
+                        minutes = o.getInt("minutes"),
+                        label = o.getString("label"),
+                        description = o.getString("description")
+                    )
+                )
+            }
+        }
+
+        val hasRingVal = data.getBoolean("hasRing")
+        val isFindingVal = data.getBoolean("isFinding")
+        val isSyncingVal = data.getBoolean("isSyncing")
+        val problemCodeVal = optionalString(data, "syncProblemCode")
+        val searchedVal = data.getBoolean("searched")
+
         SyncStatus(
             revision = data.optLong("revision", 0L),
-            hasRing = data.getBoolean("hasRing"),
+            hasRing = hasRingVal,
             ringName = optionalString(data, "ringName"),
             pairedToThisPhone = data.getBoolean("pairedToThisPhone"),
-            isFinding = data.getBoolean("isFinding"),
+            isFinding = isFindingVal,
             connectingToName = optionalString(data, "connectingToName"),
             connectingMessage = optionalString(data, "connectingMessage"),
-            isSyncing = data.getBoolean("isSyncing"),
+            isSyncing = isSyncingVal,
             syncFraction = optionalDouble(data, "syncFraction"),
             syncStageLabel = optionalString(data, "syncStageLabel"),
-            syncProblemCode = optionalString(data, "syncProblemCode"),
+            syncProblemCode = problemCodeVal,
             syncProblemText = optionalString(data, "syncProblemText"),
-            searched = data.getBoolean("searched"),
+            searched = searchedVal,
             nothingFoundText = optionalString(data, "nothingFoundText"),
             tapYourRingText = data.optString("tapYourRingText", ""),
             candidates = candidates,
@@ -204,9 +268,44 @@ object EngineJsonParser {
             loggingPrefs = prefs,
             hasData = data.getBoolean("hasData"),
             dataGeneration = data.optInt("dataGeneration", 0),
-            pretendRingEnabled = data.getBoolean("pretendRingEnabled")
+            pretendRingEnabled = data.getBoolean("pretendRingEnabled"),
+            canSync = if (data.has("canSync")) data.getBoolean("canSync")
+            else (hasRingVal && !isSyncingVal && !isFindingVal && problemCodeVal != "dataFromNewerVersion"),
+            showsSyncProblem = if (data.has("showsSyncProblem")) data.getBoolean("showsSyncProblem")
+            else (problemCodeVal != null && !isFindingVal && !(searchedVal && problemCodeVal == "notFound")),
+            pairedToThisPhoneText = data.optString("pairedToThisPhoneText", "Paired to this phone"),
+            sameNamesNote = optionalString(data, "sameNamesNote"),
+            lastSyncedText = data.optString("lastSyncedText", "Not synced from this phone yet"),
+            readingsReceivedText = data.optString("readingsReceivedText", "–"),
+            loggingButtonLabel = data.optString("loggingButtonLabel", "Turn on overnight logging"),
+            loggingNotReadText = data.optString("loggingNotReadText", "Not read yet. Sync now to see it."),
+            loggingConfirmTitle = data.optString("loggingConfirmTitle", "Update ring logging settings?"),
+            loggingConfirmMessage = data.optString("loggingConfirmMessage", ""),
+            loggingIntervalLabel = data.optString("loggingIntervalLabel", "30 min (Standard)"),
+            loggingIntervalDescription = data.optString("loggingIntervalDescription", ""),
+            loggingIntervalChoices = intervalChoices,
+            loggingSettingsNote = data.optString("loggingSettingsNote", ""),
+            footerText = data.optString("footerText", "")
         )
     }
+
+    internal fun parseRingBattery(obj: JSONObject): RingBatteryInfo = RingBatteryInfo(
+        hasReadings = obj.getBoolean("hasReadings"),
+        emptyMessage = obj.getString("emptyMessage"),
+        levelLabel = obj.getString("levelLabel"),
+        levelValue = obj.getString("levelValue"),
+        levelUnit = obj.getString("levelUnit"),
+        batterySymbol = optionalString(obj, "batterySymbol"),
+        drainLabel = obj.getString("drainLabel"),
+        drainValue = obj.getString("drainValue"),
+        drainUnit = obj.getString("drainUnit"),
+        timeLeftLabel = obj.getString("timeLeftLabel"),
+        timeLeftValue = obj.getString("timeLeftValue"),
+        timeLeftUnit = obj.getString("timeLeftUnit"),
+        projectionLine = optionalString(obj, "projectionLine"),
+        warn = obj.getBoolean("warn"),
+        chargeSoonLabel = obj.getString("chargeSoonLabel")
+    )
 
     fun parseRuntimeProbe(rawJson: String): EngineResult<RuntimeProbe> = parseEnvelope(rawJson) { data ->
         RuntimeProbe(

@@ -45,6 +45,46 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.toggleCardFoldJSON(storageDir: storageDir, cardKey: cardKey)
     }
 
+    public static func trendsPage(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool
+    ) -> String {
+        AndroidSyncRuntime.trendsPageJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            rangeDays: rangeDays,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits
+        )
+    }
+
+    public static func markWeekSeen(storageDir: String, weekEnd: String) -> String {
+        AndroidSyncRuntime.markWeekSeenJSON(storageDir: storageDir, weekEnd: weekEnd)
+    }
+
+    public static func setLoggingPreferences(
+        hrIntervalMinutes: Int,
+        spo2Enabled: Bool,
+        stressEnabled: Bool
+    ) -> String {
+        AndroidSyncRuntime.setLoggingPreferencesJSON(
+            hrIntervalMinutes: hrIntervalMinutes,
+            spo2Enabled: spo2Enabled,
+            stressEnabled: stressEnabled
+        )
+    }
+
+    public static func turnOnLogging(timeZoneID: String) -> String {
+        AndroidSyncRuntime.turnOnLoggingJSON(timeZoneID: timeZoneID)
+    }
+
     public static func syncStatus() -> String {
         AndroidSyncRuntime.syncStatusJSON()
     }
@@ -180,6 +220,40 @@ public enum JNIBridgeCore {
     ) -> OpaquePointer? {
         if env.exceptionCheck() { return nil }
         return makeString(in: env, string: dispatch())
+    }
+
+    public static func handleTrendsPage(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        rangeDays: Int,
+        timeZoneId: OpaquePointer?,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        dispatch: (String, String, Int, String, Int64, Bool, Bool) -> String = EngineJNIDispatch.trendsPage
+    ) -> OpaquePointer? {
+        if env.exceptionCheck() { return nil }
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let tz = readString(from: env, jstr: timeZoneId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits))
+    }
+
+    public static func handleTwoStrings(
+        env: JNIBridgeEnv,
+        first: OpaquePointer?,
+        second: OpaquePointer?,
+        dispatch: (String, String) -> String
+    ) -> OpaquePointer? {
+        if env.exceptionCheck() { return nil }
+        guard let a = readString(from: env, jstr: first),
+              let b = readString(from: env, jstr: second) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(a, b))
     }
 
     public static func handleSingleString(
@@ -748,6 +822,79 @@ public func raavu_nativeForgetRing(
         env: bridgeEnv,
         arg: timeZoneId.map { OpaquePointer($0) },
         dispatch: EngineJNIDispatch.forgetRing
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeTrendsPage")
+public func raavu_nativeTrendsPage(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    rangeDays: jint,
+    timeZoneId: jstring?,
+    nowUnixSeconds: jlong,
+    use24HourClock: jboolean,
+    useImperialUnits: jboolean
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleTrendsPage(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        rangeDays: Int(rangeDays),
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        nowUnixSeconds: Int64(nowUnixSeconds),
+        use24HourClock: use24HourClock != 0,
+        useImperialUnits: useImperialUnits != 0
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeMarkWeekSeen")
+public func raavu_nativeMarkWeekSeen(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    weekEnd: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleTwoStrings(
+        env: bridgeEnv,
+        first: storageDir.map { OpaquePointer($0) },
+        second: weekEnd.map { OpaquePointer($0) },
+        dispatch: EngineJNIDispatch.markWeekSeen
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeSetLoggingPreferences")
+public func raavu_nativeSetLoggingPreferences(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    hrIntervalMinutes: jint,
+    spo2Enabled: jboolean,
+    stressEnabled: jboolean
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleNoArg(env: bridgeEnv) {
+        EngineJNIDispatch.setLoggingPreferences(
+            hrIntervalMinutes: Int(hrIntervalMinutes),
+            spo2Enabled: spo2Enabled != 0,
+            stressEnabled: stressEnabled != 0
+        )
+    }.map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeTurnOnLogging")
+public func raavu_nativeTurnOnLogging(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    timeZoneId: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleSingleString(
+        env: bridgeEnv,
+        arg: timeZoneId.map { OpaquePointer($0) },
+        dispatch: EngineJNIDispatch.turnOnLogging
     ).map { UnsafeMutableRawPointer($0) }
 }
 

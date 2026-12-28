@@ -28,6 +28,18 @@ public struct TodayHistoryData: Sendable {
     public let noteText: String?
 }
 
+/// Raw Trends and Last-week inputs read atomically from a `RingHistory` (or concurrent WAL
+/// snapshot reader during sync), mirroring `PhoneRingStore.dashboardIndex(now:)` and
+/// `PhoneRingStore.weekReview(now:)` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`).
+public struct TrendsHistoryData: Sendable {
+    public let hasReadings: Bool
+    public let today: RingDay
+    public let dashboardDays: [DashboardDay]
+    public let wholeStepDays: Set<RingDay>
+    public let battery: BatteryOverview
+    public let weekReview: WeekReview?
+}
+
 /// Android database actor mirroring `PhoneRingStore` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`),
 /// using `AndroidStateStore` instead of `UserDefaults.standard` and explicit `TimeZone` instead of
 /// Android's unset `TimeZone.current`.
@@ -54,6 +66,7 @@ public actor AndroidRingStore {
     private var syncing = false
     private var cacheGeneration = 0
     private var dashboardCache: (today: RingDay, generation: Int, sleepTimes: SleepTimes, days: [DashboardDay])?
+    private var weekCache: (end: RingDay, generation: Int, sleepTimes: SleepTimes, review: WeekReview?)?
     private var currentSleepTimes: SleepTimes
 
     public nonisolated let running = AndroidRunningEngine()
@@ -101,6 +114,7 @@ public actor AndroidRingStore {
     private func dataChanged() {
         cacheGeneration += 1
         dashboardCache = nil
+        weekCache = nil
     }
 
     /// Reloads `sleep-times.json` ONLY when idle (never while a sync is running, because `SyncEngine`
@@ -280,6 +294,141 @@ public actor AndroidRingStore {
             recordedNightStartISO: recordedStartISO,
             recordedNightEndISO: recordedEndISO,
             noteText: noteText
+        )
+    }
+
+    /// Reads the 30-day Trends index, battery overview, and Last-week review (`WeekReview`) off
+    /// the main thread using the concurrent WAL snapshot reader whenever a sync runs, mirroring
+    /// `PhoneRingStore.dashboardIndex(now:)` and `PhoneRingStore.weekReview(now:)`.
+    public func readTrendsData(
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?
+    ) throws -> TrendsHistoryData {
+        reloadSleepTimesIfIdle()
+        let store = try readHistory()
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        let today = minute.ringDay
+        let cachedDays: [DashboardDay]? = {
+            if let cached = dashboardCache,
+               cached.today == today,
+               cached.generation == cacheGeneration,
+               cached.sleepTimes == currentSleepTimes {
+                return cached.days
+            }
+            return nil
+        }()
+        let weekEndDay: RingDay? = WeekReview.weekEnd(today: today.iso).flatMap(RingDay.init(iso:))
+        let hasCachedWeek: Bool
+        let cachedWeek: WeekReview?
+        if let end = weekEndDay,
+           let cached = weekCache,
+           cached.end == end,
+           cached.generation == cacheGeneration,
+           cached.sleepTimes == currentSleepTimes {
+            hasCachedWeek = true
+            cachedWeek = cached.review
+        } else {
+            hasCachedWeek = false
+            cachedWeek = nil
+        }
+        let result = try Self.extractTrendsData(
+            from: store,
+            now: now,
+            timeZone: timeZone,
+            batterySince: batterySince,
+            preloadedDashboardDays: cachedDays,
+            cachedWeekReview: hasCachedWeek ? .some(cachedWeek) : .none
+        )
+        if !syncing {
+            if cachedDays == nil {
+                dashboardCache = (today, cacheGeneration, currentSleepTimes, result.dashboardDays)
+            }
+            if let end = weekEndDay, !hasCachedWeek {
+                weekCache = (end, cacheGeneration, currentSleepTimes, result.weekReview)
+            }
+        }
+        return result
+    }
+
+    /// Pure extraction helper shared between `AndroidRingStore` (live WAL actor) and standalone
+    /// database reads (tests and debug sample databases).
+    public static func extractTrendsData(
+        from store: RingHistory,
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?,
+        preloadedDashboardDays: [DashboardDay]? = nil,
+        cachedWeekReview: WeekReview?? = nil
+    ) throws -> TrendsHistoryData {
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        let today = minute.ringDay
+        let hasReadings = try store.hasReadings()
+        let days = try preloadedDashboardDays ?? store.dashboardDays(through: today)
+        let wholeSteps = try store.wholeStepDays(from: days.first?.date ?? today, through: today)
+        let battery = try store.batteryOverview(through: today, now: minute, ringSince: batterySince)
+
+        let weekReview: WeekReview?
+        if let cached = cachedWeekReview {
+            weekReview = cached
+        } else if let endISO = WeekReview.weekEnd(today: today.iso), let end = RingDay(iso: endISO) {
+            let weekDays = try store.dashboardDays(through: end, count: WeekReview.windowDays)
+            if weekDays.contains(where: { $0.hasData }) {
+                let balance = try store.sleepBalance(for: end)
+                weekReview = WeekReview.compute(
+                    weekEnd: endISO,
+                    days: weekDays.map(Self.weekDay(from:)),
+                    regularity: balance.regularity,
+                    regularityNights: balance.nights
+                )
+            } else {
+                weekReview = nil
+            }
+        } else {
+            weekReview = nil
+        }
+
+        return TrendsHistoryData(
+            hasReadings: hasReadings,
+            today: today,
+            dashboardDays: days,
+            wholeStepDays: wholeSteps,
+            battery: battery,
+            weekReview: weekReview
+        )
+    }
+
+    /// Exact mirror of `WeekDay.init(_ d: DashboardDay)` in `ios/RingDiary/RingDiary/DashboardData.swift:338-361`.
+    public static func weekDay(from d: DashboardDay) -> WeekDay {
+        let m = d.scores.metrics
+        let methods = [
+            "hrv": d.scores.readiness.ranges?.hrv.method,
+            "resting_hr": d.scores.readiness.ranges?.restingHR.method,
+        ]
+        let readinessParts = Set(d.scores.readiness.parts.map {
+            (methods[$0.name] ?? nil) == ContributorMethod.normalRange ? ScoreBasis.rangePart($0.name) : $0.name
+        })
+        return WeekDay(
+            iso: d.date.iso,
+            hasData: d.hasData,
+            sleep: d.scores.sleep.score,
+            sleepOwnHours: d.scores.ownYardsticks.contains(.sleepHours),
+            sleepWithFixedHours: d.scores.sleepWithOnly[[]],
+            sleepCouldBe: d.scores.sleepCouldBe[[.sleepHours]],
+            readiness: d.scores.readiness.score,
+            readinessCalibrating: d.scores.readiness.calibrating,
+            readinessLearning: d.scores.readiness.ranges.map { $0.hrv.state == .learning || $0.restingHR.state == .learning } ?? true,
+            readinessParts: readinessParts,
+            activity: d.scores.activity.score,
+            steps: m.steps,
+            restingHR: m.restingHR,
+            hrvNight: m.hrvNight,
+            nightMinutes: d.night?.lengthMinutes,
+            nightStartMinute: d.night?.start.minuteOfDay,
+            nightEndMinute: d.night?.end.minuteOfDay,
+            stageMinutes: Dictionary(d.stageTotals.map { ($0.stage, $0.minutes) }, uniquingKeysWith: +)
         )
     }
 
