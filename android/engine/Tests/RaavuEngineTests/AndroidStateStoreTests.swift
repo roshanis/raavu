@@ -322,4 +322,92 @@ final class AndroidStateStoreTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: target), newerBytes)
     }
+
+    func testForwardCompatibleDecodeAppliesDefaultsForMissingFieldsAndRejectsWrongTypes() throws {
+        let target = tempDir.appendingPathComponent(AndroidStateStore.defaultFileName)
+
+        // Minimal state file missing nearly all fields (as from an earlier release) must load with defaults.
+        try Data(#"{"schemaVersion":1,"ringName":"R09 older"}"#.utf8).write(to: target)
+        let loaded = try AndroidStateStore(directoryURL: tempDir)
+        let defaults = AndroidSyncState()
+        XCTAssertEqual(loaded.state.schemaVersion, 1)
+        XCTAssertEqual(loaded.state.ringName, "R09 older")
+        XCTAssertEqual(loaded.state.zoneOpen, defaults.zoneOpen)
+        XCTAssertEqual(loaded.state.clockSetLog, [])
+        XCTAssertEqual(loaded.state.syncLog, PhoneSyncLog())
+        XCTAssertEqual(loaded.state.loggingPrefs, .standard)
+        XCTAssertEqual(loaded.state.wakeMinute, defaults.wakeMinute)
+        XCTAssertFalse(loaded.state.phoneHasData)
+
+        // Empty JSON object also decodes to full defaults.
+        try Data("{}".utf8).write(to: target)
+        let emptyObj = try AndroidStateStore(directoryURL: tempDir)
+        XCTAssertEqual(emptyObj.state, defaults)
+
+        // Wrong field type must still fail loudly as .corrupt.
+        try Data(#"{"schemaVersion":1,"zoneOpen":"not-a-bool"}"#.utf8).write(to: target)
+        XCTAssertThrowsError(try AndroidStateStore(directoryURL: tempDir)) { error in
+            guard case AndroidStateStoreError.corrupt = error else {
+                XCTFail("Expected .corrupt for invalid type, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testCommitReachedRingAtomicallyCommitsResetAndPinOrLeavesOldStateUntouchedOnFailure() throws {
+        let store = try AndroidStateStore(directoryURL: tempDir)
+        let addrA = try XCTUnwrap(RingAddress(bytes: [0x02, 0x00, 0x00, 0x00, 0x0A, 0x01]))
+        let addrB = try XCTUnwrap(RingAddress(bytes: [0x02, 0x00, 0x00, 0x00, 0x0B, 0x02]))
+        let pinA = RingPin(address: addrA, peripheralID: UUID())
+        let pinB = RingPin(address: addrB, peripheralID: UUID())
+        let now = Date(timeIntervalSince1970: 1_794_840_000)
+        try store.update { s in
+            s.pinnedRing = pinA
+            s.phoneBindingTag = "tag-phone-a"
+            s.ringName = "R09 A"
+            s.zoneOpen = false
+            s.clockSetPin = pinA
+            s.lastSync = StoredLastSync(atUnixSeconds: now.timeIntervalSince1970, battery: 90, batteryAtUnixSeconds: now.timeIntervalSince1970, rows: 100)
+            s.loggingIsOn = true
+            s.loggingSummary = "Heart rate every 5 min"
+        }
+
+        // Make storage directory read-only so atomic temp-file creation fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: tempDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempDir.path) }
+
+        let wall = try XCTUnwrap(WallSecond(iso: "2026-11-16T09:15:30"))
+        XCTAssertThrowsError(
+            try store.commitReachedRing(
+                pinB,
+                phoneBindingTag: "tag-phone-a",
+                ringName: "R09 B",
+                switchedRing: true,
+                wallNow: wall
+            )
+        )
+        // Neither reset nor new pin may have taken effect on failure!
+        XCTAssertEqual(store.state.pinnedRing, pinA)
+        XCTAssertEqual(store.state.ringName, "R09 A")
+        XCTAssertNotNil(store.state.lastSync)
+        XCTAssertFalse(store.state.zoneOpen)
+
+        // Restore write permission -> single atomic step resets old ring state AND saves pinB together.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempDir.path)
+        try store.commitReachedRing(
+            pinB,
+            phoneBindingTag: "tag-phone-a",
+            ringName: "R09 B",
+            switchedRing: true,
+            wallNow: wall
+        )
+        let reloaded = try AndroidStateStore(directoryURL: tempDir).state
+        XCTAssertEqual(reloaded.pinnedRing, pinB)
+        XCTAssertEqual(reloaded.ringName, "R09 B")
+        XCTAssertNil(reloaded.lastSync)
+        XCTAssertNil(reloaded.loggingIsOn)
+        XCTAssertTrue(reloaded.zoneOpen)
+        XCTAssertTrue(reloaded.clockOtherRing)
+        XCTAssertEqual(reloaded.batterySinceISO, "2026-11-16T09:16")
+    }
 }

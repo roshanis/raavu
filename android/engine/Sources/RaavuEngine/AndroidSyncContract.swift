@@ -173,6 +173,9 @@ public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
 /// Immutable UI snapshot returned from Swift to Kotlin so Kotlin keeps zero wording,
 /// scoring, decoding, or sync-policy rules of its own. Never carries any ring address.
 public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
+    /// Strictly increasing process-wide revision assigned under `AndroidSyncController`'s lock.
+    /// Hosts and UI drop any snapshot whose `revision` is older than what they already hold.
+    public var revision: Int64
     public var hasRing: Bool
     public var ringName: String?
     public var pairedToThisPhone: Bool
@@ -203,6 +206,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var pretendRingEnabled: Bool
 
     public init(
+        revision: Int64 = 0,
         hasRing: Bool,
         ringName: String?,
         pairedToThisPhone: Bool,
@@ -232,6 +236,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         dataGeneration: Int = 0,
         pretendRingEnabled: Bool
     ) {
+        self.revision = revision
         self.hasRing = hasRing
         self.ringName = ringName
         self.pairedToThisPhone = pairedToThisPhone

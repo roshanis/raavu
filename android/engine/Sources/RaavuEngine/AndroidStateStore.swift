@@ -67,6 +67,43 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
     /// Mirrors `RingSyncModel.phoneHasData`.
     public var phoneHasData: Bool
 
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, pinnedRing, phoneBindingTag, ringName
+        case zoneOpen, clockSetPin
+        case clockSetLog, clockSetDay, clockSetOffsetSeconds, clockOtherRing
+        case batterySinceISO, syncLog, lastSync
+        case loggingSummary, loggingIsOn, loggingUnread, loggingPrefs
+        case wakeMinute, phoneHasData
+    }
+
+    /// Forward-compatible decoder: missing fields take their defaults so older state files
+    /// continue to load cleanly as later parts add fields, while invalid types or malformed
+    /// JSON still fail loudly as `.corrupt`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AndroidSyncState()
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
+        self.pinnedRing = try c.decodeIfPresent(RingPin.self, forKey: .pinnedRing)
+        self.phoneBindingTag = try c.decodeIfPresent(String.self, forKey: .phoneBindingTag)
+        self.ringName = try c.decodeIfPresent(String.self, forKey: .ringName)
+        self.zoneOpen = try c.decodeIfPresent(Bool.self, forKey: .zoneOpen) ?? defaults.zoneOpen
+        self.clockSetPin = try c.decodeIfPresent(RingPin.self, forKey: .clockSetPin)
+        self.clockSetLog = try c.decodeIfPresent([String].self, forKey: .clockSetLog) ?? defaults.clockSetLog
+        self.clockSetDay = try c.decodeIfPresent(String.self, forKey: .clockSetDay)
+        self.clockSetOffsetSeconds = try c.decodeIfPresent(Int.self, forKey: .clockSetOffsetSeconds)
+        self.clockOtherRing = try c.decodeIfPresent(Bool.self, forKey: .clockOtherRing) ?? defaults.clockOtherRing
+        self.batterySinceISO = try c.decodeIfPresent(String.self, forKey: .batterySinceISO)
+        self.syncLog = try c.decodeIfPresent(PhoneSyncLog.self, forKey: .syncLog) ?? defaults.syncLog
+        self.lastSync = try c.decodeIfPresent(StoredLastSync.self, forKey: .lastSync)
+        self.loggingSummary = try c.decodeIfPresent(String.self, forKey: .loggingSummary)
+        self.loggingIsOn = try c.decodeIfPresent(Bool.self, forKey: .loggingIsOn)
+        self.loggingUnread = try c.decodeIfPresent(Bool.self, forKey: .loggingUnread) ?? defaults.loggingUnread
+        self.loggingPrefs = try c.decodeIfPresent(RingLoggingPreferences.self, forKey: .loggingPrefs) ?? defaults.loggingPrefs
+        let rawWake = try c.decodeIfPresent(Int.self, forKey: .wakeMinute) ?? defaults.wakeMinute
+        self.wakeMinute = AutoSyncPolicy.forWake(rawWake).wakeMinute
+        self.phoneHasData = try c.decodeIfPresent(Bool.self, forKey: .phoneHasData) ?? defaults.phoneHasData
+    }
+
     public init(
         schemaVersion: Int = AndroidSyncState.currentSchemaVersion,
         pinnedRing: RingPin? = nil,
@@ -231,6 +268,45 @@ public final class AndroidStateStore: @unchecked Sendable {
                 s.ringName = ringName
             } else if pin == nil {
                 s.ringName = nil
+            }
+        }
+    }
+
+    /// Commits a newly reached ring AND its device-sync reset (when switching rings) or sync-log
+    /// cleanup (when re-selecting the same ring) in **one** atomic POSIX write.
+    /// If writing fails, neither the old pin nor the old sync state changes on disk or in memory.
+    public func commitReachedRing(
+        _ pin: RingPin,
+        phoneBindingTag: String?,
+        ringName: String?,
+        switchedRing: Bool,
+        wallNow: WallSecond
+    ) throws {
+        let nextMinute = (wallNow.minute.adding(minutes: 1) ?? wallNow.minute).iso
+        try update { s in
+            if switchedRing {
+                Self.applyDeviceSyncReset(to: &s, nextBatterySinceISO: nextMinute)
+            } else {
+                if s.pinnedRing == nil {
+                    s.zoneOpen = true
+                    s.clockSetPin = nil
+                    s.clockOtherRing = true
+                }
+                let currentLog = s.syncLog
+                s.syncLog = PhoneSyncLog(
+                    lastGoodSync: currentLog.lastGoodSync,
+                    lastFullSync: currentLog.lastFullSync,
+                    stepsReadAt: currentLog.stepsReadAt,
+                    yesterdaysStepsReadAt: currentLog.yesterdaysStepsReadAt,
+                    nightRereads: currentLog.nightRereads,
+                    nightTriedAt: currentLog.nightTriedAt,
+                    nightEndBeforeReread: currentLog.nightEndBeforeReread
+                )
+            }
+            s.pinnedRing = pin
+            s.phoneBindingTag = phoneBindingTag
+            if let ringName {
+                s.ringName = ringName
             }
         }
     }

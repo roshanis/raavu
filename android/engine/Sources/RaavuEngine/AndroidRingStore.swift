@@ -27,9 +27,13 @@ public actor AndroidRingStore {
     private var syncing = false
 
     public nonisolated let running = AndroidRunningEngine()
+    /// Whether `ring.db` already held readings when opened (so a process killed mid-sync still
+    /// reports `hasData = true` on the very next launch without waiting for a finished sync).
+    public nonisolated let initialHasReadings: Bool
 
     public init(dbPath: String) throws {
         let history = try RingHistory(path: dbPath)
+        let alreadyHasReadings = (try? history.hasReadings()) ?? false
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
             do {
@@ -42,6 +46,7 @@ public actor AndroidRingStore {
         }
         self.history = history
         self.reader = reader
+        self.initialHasReadings = alreadyHasReadings
     }
 
     public static let buildMode: GuardMode = .owner

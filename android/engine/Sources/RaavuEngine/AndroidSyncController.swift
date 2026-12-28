@@ -51,19 +51,36 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var choiceMessage: String?
     private var message: String?
     private final class BindingTagBox: @unchecked Sendable {
+        #if DEBUG
         private let lock = NSLock()
         private var pretendEnabled = false
         func setPretendEnabled(_ enabled: Bool) { lock.withLock { pretendEnabled = enabled } }
+        #endif
         func current(radio: any AndroidRadioTransport) -> String? {
+            #if DEBUG
             if lock.withLock({ pretendEnabled }) {
                 return AndroidSyncController.pretendBindingTag
             }
+            #endif
             return radio.queryState().phoneBindingTag
+        }
+    }
+
+    /// Process-wide strictly increasing snapshot revision so snapshots stay ordered even across
+    /// controller reconfigurations (`AndroidSyncRuntime.configure`).
+    private static let revisionLock = NSLock()
+    private static var globalRevision: Int64 = 0
+
+    private static func nextRevision() -> Int64 {
+        revisionLock.withLock {
+            globalRevision += 1
+            return globalRevision
         }
     }
 
     private let bindingTagBox = BindingTagBox()
     private var pairedToThisPhone = false
+    private var dbHasReadings = false
     private var dataGeneration = 0
     private var lastTimeZone: TimeZone
 
@@ -182,9 +199,11 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Starts an 8-second search for nearby rings (and connected/bonded rings).
     /// Ignored while a search, first connection, or sync is already running.
     public func startSearch(timeZone: TimeZone) -> SyncStatusSnapshot {
-        let setup: (asked: Int, gen: Int64, link: any RingLink, isPretend: Bool)? = lock.withLock {
+        let (setup, initialSnap): ((asked: Int, gen: Int64, link: any RingLink, isPretend: Bool)?, SyncStatusSnapshot) = lock.withLock {
             lastTimeZone = timeZone
-            guard !isFinding, !isSyncing, activeTask == nil else { return nil }
+            guard !isFinding, !isSyncing, activeTask == nil else {
+                return (nil, buildSnapshotLocked())
+            }
             opGeneration += 1
             let gen = opGeneration
             isFinding = true
@@ -196,12 +215,12 @@ public final class AndroidSyncController: @unchecked Sendable {
             choiceMessage = nil
             let asked = searchTracker.begin()
             let (link, isPretend) = activeLinkLocked()
-            return (asked, gen, link, isPretend)
+            return ((asked, gen, link, isPretend), buildSnapshotLocked())
         }
         guard let setup else {
-            return statusSnapshot()
+            return initialSnap
         }
-        notify(statusSnapshot())
+        notify(initialSnap)
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -250,18 +269,24 @@ public final class AndroidSyncController: @unchecked Sendable {
                 self.activeTask = task
             }
         }
-        return statusSnapshot()
+        return initialSnap
     }
 
     /// Picks a candidate from the search list. Asks confirmation first when `RingPin.choice`
     /// returns `.confirm` and `confirmed == false`; otherwise connects via `RingTryout.run`,
     /// saves the pin only once it answers, and starts the first sync over the open connection.
     public func chooseRing(peripheralID: UUID, confirmed: Bool, timeZone: TimeZone) -> SyncStatusSnapshot {
-        let decision: (gen: Int64, candidate: RingCandidate, nextPin: RingPin, link: any RingLink, isPretend: Bool)? = lock.withLock {
+        let (decision, initialSnap): ((gen: Int64, candidate: RingCandidate, nextPin: RingPin, link: any RingLink, isPretend: Bool)?, SyncStatusSnapshot) = lock.withLock {
             lastTimeZone = timeZone
-            guard !isFinding, !isSyncing, activeTask == nil else { return nil }
-            guard let candidate = candidates.first(where: { $0.peripheralID == peripheralID }) else { return nil }
-            guard !mustBeAloneLocked(candidate) else { return nil }
+            guard !isFinding, !isSyncing, activeTask == nil else {
+                return (nil, buildSnapshotLocked())
+            }
+            guard let candidate = candidates.first(where: { $0.peripheralID == peripheralID }) else {
+                return (nil, buildSnapshotLocked())
+            }
+            guard !mustBeAloneLocked(candidate) else {
+                return (nil, buildSnapshotLocked())
+            }
 
             let currentPin = currentEffectivePinLocked()
             let nextPin: RingPin
@@ -271,11 +296,11 @@ public final class AndroidSyncController: @unchecked Sendable {
             case .confirm(let pin):
                 guard confirmed else {
                     confirming = candidate
-                    return nil
+                    return (nil, buildSnapshotLocked())
                 }
                 nextPin = pin
             case .cannotPin:
-                return nil
+                return (nil, buildSnapshotLocked())
             }
 
             opGeneration += 1
@@ -286,12 +311,11 @@ public final class AndroidSyncController: @unchecked Sendable {
             isFinding = true
             connectingTo = candidate
             let (link, isPretend) = activeLinkLocked()
-            return (gen, candidate, nextPin, link, isPretend)
+            return ((gen, candidate, nextPin, link, isPretend), buildSnapshotLocked())
         }
 
-        let snap = statusSnapshot()
-        notify(snap)
-        guard let decision else { return snap }
+        notify(initialSnap)
+        guard let decision else { return initialSnap }
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -324,16 +348,22 @@ public final class AndroidSyncController: @unchecked Sendable {
                 return
             }
 
-            // Reached! Save the pin (and reset old ring's sync state if switching rings), then
-            // take the open connection straight into the first sync.
-            self.keepReachedRing(gen: decision.gen, candidate: decision.candidate, isPretend: decision.isPretend, timeZone: timeZone)
+            // Reached! Atomically save the reset + new pin first; if saving fails, disconnect the
+            // reached ring, start NO sync, keep the old state untouched, and report the failure.
+            await self.keepReachedRing(
+                gen: decision.gen,
+                candidate: decision.candidate,
+                link: decision.link,
+                isPretend: decision.isPretend,
+                timeZone: timeZone
+            )
         }
         lock.withLock {
             if self.opGeneration == decision.gen && self.isFinding {
                 self.activeTask = task
             }
         }
-        return statusSnapshot()
+        return initialSnap
     }
 
     /// Cancels an open confirmation dialog or an in-progress first connection.
@@ -360,24 +390,23 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Starts "Sync now". A second tap while any search, tryout, or sync runs is ignored cleanly
     /// and never starts a second sync.
     public func startSync(timeZone: TimeZone, trigger: SyncTrigger = .manual) -> SyncStatusSnapshot {
-        _ = runSyncInternal(
+        runSyncInternal(
             stepsOnly: false,
             userActive: true,
             onOpening: false,
             profile: nil,
             trigger: trigger,
             timeZone: timeZone
-        )
-        return statusSnapshot()
+        ).snapshot
     }
 
     /// Cancels any active search, first connection, or sync cleanly, disconnecting the ring and
     /// leaving the controller ready for the next sync.
     public func cancelSync() -> SyncStatusSnapshot {
-        let (task, store) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?) in
+        let (task, store, snap) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?, SyncStatusSnapshot) in
             searchTracker.leave()
             confirming = nil
-            return (activeTask, ringStore)
+            return (activeTask, ringStore, buildSnapshotLocked())
         }
         store?.running.cancel()
         task?.cancel()
@@ -385,17 +414,40 @@ public final class AndroidSyncController: @unchecked Sendable {
         #if DEBUG
         lock.withLock { pretendLink?.cancelConnectionNow() }
         #endif
-        let snap = statusSnapshot()
         notify(snap)
         return snap
     }
 
     /// Forgets the saved ring and clears device-specific sync state (`resetDeviceSyncState`),
     /// leaving all historical readings in `ring.db` untouched.
+    /// Refuses while a sync, search, or first connection is still running/ending so an ending sync
+    /// can never write the old ring's settings back after forgetting, and reports disk save errors.
     public func forgetRing(timeZone: TimeZone) -> SyncStatusSnapshot {
-        _ = cancelSync()
+        let refusedSnap: SyncStatusSnapshot? = lock.withLock {
+            lastTimeZone = timeZone
+            if isSyncing || isFinding || activeTask != nil {
+                message = "Wait for the current sync to finish before forgetting the ring."
+                return buildSnapshotLocked()
+            }
+            return nil
+        }
+        if let refusedSnap {
+            notify(refusedSnap)
+            return refusedSnap
+        }
+
         let wall = AndroidRingStore.phoneNow(at: nowProvider(), timeZone: timeZone).wall
-        try? stateStore.forgetRing(wallNow: wall)
+        do {
+            try stateStore.forgetRing(wallNow: wall)
+        } catch {
+            let errSnap = lock.withLock { () -> SyncStatusSnapshot in
+                message = "Could not forget the saved ring because settings could not be saved on this phone. Try again."
+                return buildSnapshotLocked()
+            }
+            notify(errSnap)
+            return errSnap
+        }
+
         let snap = lock.withLock { () -> SyncStatusSnapshot in
             lastTimeZone = timeZone
             pairedToThisPhone = false
@@ -432,42 +484,58 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     // MARK: - Internal sync lifecycle
 
-    private func keepReachedRing(gen: Int64, candidate: RingCandidate, isPretend: Bool, timeZone: TimeZone) {
+    private func keepReachedRing(
+        gen: Int64,
+        candidate: RingCandidate,
+        link: any RingLink,
+        isPretend: Bool,
+        timeZone: TimeZone
+    ) async {
         let prior = stateStore.state
         let switchedRing = trialPins.triesAnotherRing() ?? (prior.lastSync != nil || prior.loggingIsOn != nil)
         let wall = AndroidRingStore.phoneNow(at: nowProvider(), timeZone: timeZone).wall
-        if switchedRing {
-            try? stateStore.resetDeviceSyncState(wallNow: wall)
-        } else {
-            if stateStore.state.pinnedRing == nil {
-                try? stateStore.forgetRingZone()
-                try? stateStore.forgetClockSet()
-            }
-            let currentLog = stateStore.state.syncLog
-            let cleanedLog = PhoneSyncLog(
-                lastGoodSync: currentLog.lastGoodSync,
-                lastFullSync: currentLog.lastFullSync,
-                stepsReadAt: currentLog.stepsReadAt,
-                yesterdaysStepsReadAt: currentLog.yesterdaysStepsReadAt,
-                nightRereads: currentLog.nightRereads,
-                nightTriedAt: currentLog.nightTriedAt,
-                nightEndBeforeReread: currentLog.nightEndBeforeReread
-            )
-            _ = try? stateStore.update { $0.syncLog = cleanedLog }
-        }
 
-        // Persist the reached pin bound to this phone's AndroidKeyStore tag (or pretend tag in Debug).
-        let tag = isPretend ? Self.pretendBindingTag : radio.queryState().phoneBindingTag
-        if let reachedPin = trialPins.load() {
-            try? stateStore.savePinnedRing(
-                reachedPin,
-                phoneBindingTag: tag,
-                ringName: RingWording.candidateName(candidate.name)
-            )
+        #if DEBUG
+        let tag: String? = isPretend ? Self.pretendBindingTag : radio.queryState().phoneBindingTag
+        #else
+        let tag: String? = radio.queryState().phoneBindingTag
+        #endif
+        let reachedPin = trialPins.load()
+
+        var saveErrorMessage: String?
+        if let reachedPin, let tag, !tag.isEmpty {
+            do {
+                try stateStore.commitReachedRing(
+                    reachedPin,
+                    phoneBindingTag: tag,
+                    ringName: RingWording.candidateName(candidate.name),
+                    switchedRing: switchedRing,
+                    wallNow: wall
+                )
+            } catch {
+                saveErrorMessage = "Could not save the chosen ring on this phone. Nothing was changed; try again."
+            }
+        } else {
+            saveErrorMessage = "Could not save the chosen ring on this phone. Nothing was changed; try again."
         }
         trialPins.drop()
 
-        lock.withLock {
+        if let saveErrorMessage {
+            // Never start a sync or keep an open connection if saving the new pin failed (R3).
+            await link.disconnect()
+            let failedSnap = lock.withLock { () -> SyncStatusSnapshot in
+                isFinding = false
+                connectingTo = nil
+                if opGeneration == gen { activeTask = nil }
+                choiceMessage = saveErrorMessage
+                return buildSnapshotLocked()
+            }
+            refreshPairing()
+            notify(failedSnap)
+            return
+        }
+
+        let readySnap = lock.withLock { () -> SyncStatusSnapshot in
             isFinding = false
             connectingTo = nil
             if opGeneration == gen { activeTask = nil }
@@ -478,8 +546,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncProblem = nil
                 customProblemText = nil
             }
+            return buildSnapshotLocked()
         }
-        notify(statusSnapshot())
+        notify(readySnap)
 
         if !runSyncInternal(
             stepsOnly: false,
@@ -488,11 +557,8 @@ public final class AndroidSyncController: @unchecked Sendable {
             profile: nil,
             trigger: .manual,
             timeZone: timeZone
-        ) {
-            realLink.cancelConnectionNow()
-            #if DEBUG
-            lock.withLock { pretendLink?.cancelConnectionNow() }
-            #endif
+        ).started {
+            await link.disconnect()
         }
     }
 
@@ -504,9 +570,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         profile: SettingsProfile?,
         trigger: SyncTrigger,
         timeZone: TimeZone
-    ) -> Bool {
+    ) -> (started: Bool, snapshot: SyncStatusSnapshot) {
         openStoreIfNeeded()
-        let launch: (
+        let (launch, initialSnap): ((
             gen: Int64,
             store: AndroidRingStore,
             link: any RingLink,
@@ -518,32 +584,38 @@ public final class AndroidSyncController: @unchecked Sendable {
             engineScope: SyncScope,
             writeProfile: SettingsProfile?,
             openedEarly: Bool
-        )? = lock.withLock {
+        )?, SyncStatusSnapshot) = lock.withLock {
             lastTimeZone = timeZone
-            guard !isSyncing, !isFinding, activeTask == nil else { return nil }
+            guard !isSyncing, !isFinding, activeTask == nil else {
+                return (nil, buildSnapshotLocked())
+            }
             guard let store = ringStore else {
                 if syncProblem != .dataFromNewerVersion {
                     syncProblem = .cannotOpenData
                     customProblemText = nil
                 }
-                return nil
+                return (nil, buildSnapshotLocked())
             }
             let (link, isPretend) = activeLinkLocked()
             let radioState = isPretend ? nil : radio.queryState()
+            #if DEBUG
             let bindingTag = isPretend ? Self.pretendBindingTag : radioState?.phoneBindingTag
+            #else
+            let bindingTag = radioState?.phoneBindingTag
+            #endif
 
             // Fail clearly if keystore is transiently unavailable without claiming "no ring chosen".
             if !isPretend, let rs = radioState, rs.phoneBindingTag == nil {
                 syncProblem = .interrupted
                 customProblemText = rs.phoneIdentityError
                     ?? "Phone ring identity key is temporarily unavailable. Try again later."
-                return nil
+                return (nil, buildSnapshotLocked())
             }
 
             guard stateStore.state.pinnedRing != nil else {
                 syncProblem = .noRingChosen
                 customProblemText = nil
-                return nil
+                return (nil, buildSnapshotLocked())
             }
 
             let state = stateStore.state
@@ -572,11 +644,12 @@ public final class AndroidSyncController: @unchecked Sendable {
             searched = false
             message = nil
 
-            return (gen, store, link, isPretend, bindingTag, startedAt, policy, scope, engineScope, writeProfile, openedEarly)
+            let info = (gen, store, link, isPretend, bindingTag, startedAt, policy, scope, engineScope, writeProfile, openedEarly)
+            return (info, buildSnapshotLocked())
         }
 
-        notify(statusSnapshot())
-        guard let launch else { return false }
+        notify(initialSnap)
+        guard let launch else { return (false, initialSnap) }
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -625,7 +698,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 self.activeTask = task
             }
         }
-        return true
+        return (true, initialSnap)
     }
 
     private func handleProgress(_ progress: SyncProgress, store: AndroidRingStore) {
@@ -645,12 +718,19 @@ public final class AndroidSyncController: @unchecked Sendable {
         if progress.showsTodayEarly {
             Task { [weak self] in
                 let advanced = await store.showStoredSoFar()
+                let hasReadingsNow = advanced ? await store.hasReadings() : false
                 if advanced, let self {
-                    let earlySnap = self.lock.withLock { () -> SyncStatusSnapshot in
+                    let earlySnap = self.lock.withLock { () -> SyncStatusSnapshot? in
+                        guard self.isSyncing else { return nil }
+                        if hasReadingsNow {
+                            self.dbHasReadings = true
+                        }
                         self.dataGeneration += 1
                         return self.buildSnapshotLocked()
                     }
-                    self.notify(earlySnap)
+                    if let earlySnap {
+                        self.notify(earlySnap)
+                    }
                 }
             }
         }
@@ -675,6 +755,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             isSyncing = false
             syncFraction = nil
             syncStageLabel = nil
+            dbHasReadings = hasDataNow
 
             guard let result else {
                 return buildSnapshotLocked()
@@ -766,13 +847,17 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     // MARK: - Helpers
 
+    #if DEBUG
     private static let pretendBindingTag = "raavu-debug-pretend-ring-binding"
+    #endif
 
     private func openStoreIfNeeded() {
         lock.withLock {
             guard ringStore == nil else { return }
             do {
-                ringStore = try AndroidRingStore(dbPath: dbPath)
+                let opened = try AndroidRingStore(dbPath: dbPath)
+                ringStore = opened
+                dbHasReadings = opened.initialHasReadings
                 if syncProblem == .cannotOpenData || syncProblem == .dataFromNewerVersion {
                     syncProblem = nil
                     customProblemText = nil
@@ -927,6 +1012,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let pretendOn = false
         #endif
         return SyncStatusSnapshot(
+            revision: Self.nextRevision(),
             hasRing: s.pinnedRing != nil,
             ringName: s.ringName,
             pairedToThisPhone: pairedToThisPhone,
@@ -952,7 +1038,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             loggingSummary: s.loggingSummary,
             loggingIsOn: s.loggingIsOn,
             loggingPrefs: s.loggingPrefs,
-            hasData: s.phoneHasData,
+            hasData: s.phoneHasData || dbHasReadings,
             dataGeneration: dataGeneration,
             pretendRingEnabled: pretendOn
         )
