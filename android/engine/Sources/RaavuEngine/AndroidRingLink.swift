@@ -53,53 +53,38 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
 
     private struct InFlightWrite {
         let opID: Int64
-        let writeKind: WriteKind
-        let expectedChannel: RadioPacketChannel
-        let expectedUartCommandID: UInt8?
+        let waitsForCallback: Bool
         let expectedV2Type: UInt8?
-        let isSetTime: Bool
         var v2HeaderScratch: [UInt8] = []
-        var receivedMatchingReply: Bool = false
+        var receivedMatchingV2Reply: Bool = false
         var timer: WriteTimer?
 
-        /// For `.setTime`, an error or timeout ALWAYS remains an error (never trusted as sent).
-        /// For every other command, only a valid reply matching the command's channel and command/type
-        /// ID lets SyncEngine drain and persist already-received replies before observing the failure.
+        /// True ONLY for a V2 write (`expectedV2Type != nil`) that has already received a matching
+        /// V2 header. Never true for `.setTime` (which always keeps write errors as errors) or
+        /// non-`.setTime` UART writes (which return as soon as Android accepts them).
         var completedByMatchingReply: Bool {
-            !isSetTime && receivedMatchingReply
+            expectedV2Type != nil && receivedMatchingV2Reply
         }
 
-        mutating func recordPacket(channel: RadioPacketChannel, bytes: [UInt8]) {
-            guard !isSetTime, !receivedMatchingReply, channel == expectedChannel else { return }
-            switch expectedChannel {
-            case .uart:
-                guard let expected = expectedUartCommandID,
-                      let packet = try? RingPacket(validating: bytes),
-                      !packet.isUnsolicited,
-                      packet.commandID == expected else {
-                    return
-                }
-                receivedMatchingReply = true
-            case .v2:
-                guard let expectedType = expectedV2Type, !bytes.isEmpty else { return }
-                v2HeaderScratch.append(contentsOf: bytes)
-                while !v2HeaderScratch.isEmpty {
-                    if v2HeaderScratch[0] != BigDataFrame.marker {
-                        if let idx = v2HeaderScratch.firstIndex(of: BigDataFrame.marker) {
-                            v2HeaderScratch.removeFirst(idx)
-                        } else {
-                            v2HeaderScratch.removeAll()
-                            return
-                        }
-                    }
-                    guard v2HeaderScratch.count >= BigDataFrame.headerLength else { return }
-                    if v2HeaderScratch[1] == expectedType {
-                        receivedMatchingReply = true
+        mutating func recordV2Packet(_ bytes: [UInt8]) {
+            guard let expectedType = expectedV2Type, !receivedMatchingV2Reply, !bytes.isEmpty else { return }
+            v2HeaderScratch.append(contentsOf: bytes)
+            while !v2HeaderScratch.isEmpty {
+                if v2HeaderScratch[0] != BigDataFrame.marker {
+                    if let idx = v2HeaderScratch.firstIndex(of: BigDataFrame.marker) {
+                        v2HeaderScratch.removeFirst(idx)
+                    } else {
                         v2HeaderScratch.removeAll()
                         return
                     }
-                    v2HeaderScratch.removeFirst()
                 }
+                guard v2HeaderScratch.count >= BigDataFrame.headerLength else { return }
+                if v2HeaderScratch[1] == expectedType {
+                    receivedMatchingV2Reply = true
+                    v2HeaderScratch.removeAll()
+                    return
+                }
+                v2HeaderScratch.removeFirst()
             }
         }
     }
@@ -505,13 +490,21 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             func markSent() { lock.withLock { value = true } }
             var isSent: Bool { lock.withLock { value } }
         }
+        final class OpIDBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Int64?
+            func set(_ id: Int64) { lock.withLock { value = id } }
+            func get() -> Int64? { lock.withLock { value } }
+        }
         let sent = SentFlag()
+        let startedOpID = OpIDBox()
         let timeoutMs = Self.durationMillis(_writeTimeout)
-        // Give Kotlin's exact `timeoutMs` watchdog a tiny head start to clear Kotlin's in-flight
-        // marker and report `write_timed_out` cleanly before Swift's backup timer fires.
-        // Swift's own backup timer (`WriteTimer`) handles timeout on `queue` so already-received
-        // matching replies are still drained by SyncEngine while retiring the connection and keeping
-        // the failure result; `waits.perform` still handles task cancellation cleanly.
+        // Give Kotlin's exact `timeoutMs` watchdog a tiny head start to retire the session and
+        // report `write_timed_out` cleanly before Swift's backup timer fires.
+        // Non-`.setTime` UART writes without response return as soon as Android accepts them (like
+        // `CoreBluetoothLink`), while remaining tracked in `activeWrite` until their callback or
+        // timeout so the next write waits before asking `onlyIf`. `.setTime` and V2 writes wait
+        // for their callback.
         let swiftWriteBudget = _writeTimeout + .milliseconds(100)
         let outerSafetyBudget = swiftWriteBudget + .seconds(5)
 
@@ -539,24 +532,23 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             sent.markSent()
             self.nextOpID += 1
             let opID = self.nextOpID
-            let expectedChannel: RadioPacketChannel = (request.target == .uartWrite) ? .uart : .v2
-            let expectedUartCmd: UInt8? = (request.target == .uartWrite) ? request.bytes.first : nil
-            let expectedV2Type: UInt8? = (request.target == .v2Write && request.bytes.count >= 2) ? request.bytes[1] : nil
+            startedOpID.set(opID)
             let isSetTime = (request.target == .uartWrite && request.bytes.first == PacketGuard.setTime)
+            let waitsForCallback = (request.writeKind == .withResponse || isSetTime)
+            let expectedV2Type: UInt8? = (request.target == .v2Write && request.bytes.count >= 2) ? request.bytes[1] : nil
             let weakSelf = WeakBox(self)
             let timer = WriteTimer(queue: self.queue, after: swiftWriteBudget) {
                 weakSelf.value?.handleSwiftWriteTimeoutLocked(opID: opID)
             }
             self.activeWrite = InFlightWrite(
                 opID: opID,
-                writeKind: request.writeKind,
-                expectedChannel: expectedChannel,
-                expectedUartCommandID: expectedUartCmd,
+                waitsForCallback: waitsForCallback,
                 expectedV2Type: expectedV2Type,
-                isSetTime: isSetTime,
                 timer: timer
             )
-            self.waits.park(shot, in: .write)
+            if waitsForCallback {
+                self.waits.park(shot, in: .write)
+            }
 
             if let error = self.radio.write(
                 connGen: gen,
@@ -568,14 +560,22 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             ) {
                 self.activeWrite?.timer?.cancel()
                 self.activeWrite = nil
-                self.waits.release(shot)
+                if waitsForCallback {
+                    self.waits.release(shot)
+                }
                 self.resume(.ready, .success(()))
                 shot.resume(.failure(Self.mapImmediateWriteError(error)))
+                return
+            }
+            if !waitsForCallback {
+                shot.resume(.success(()))
             }
         } cleanup: {
-            self.activeWrite?.timer?.cancel()
-            self.activeWrite = nil
-            self.resume(.ready, .success(()))
+            if let opID = startedOpID.get(), self.activeWrite?.opID == opID {
+                self.activeWrite?.timer?.cancel()
+                self.activeWrite = nil
+                self.resume(.ready, .success(()))
+            }
         }
         return sent.isSent
     }
@@ -648,11 +648,16 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
     }
 
     /// Synchronous disconnect helper (e.g., when cancelling or forgetting a ring).
+    /// When `disconnectAndDrain()` is already waiting for the connection to finish disconnecting
+    /// and draining late packets (such as `0x81`), leave the in-progress disconnect untouched.
     public func cancelConnectionNow() {
         waits.sync {
             stopActiveScanLocked()
             scanningForPin = nil
             scanOnlyMode = false
+            if waits.isWaiting(.disconnect) {
+                return
+            }
             if let gen = activeConnGen {
                 activeConnGen = nil
                 radio.disconnect(connGen: gen)
@@ -702,7 +707,9 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
         let arrivedAt = readArrivalClock()
         queue.async {
             guard connGen == self.activeConnGen, self.isConnected else { return }
-            self.activeWrite?.recordPacket(channel: channel, bytes: bytes)
+            if channel == .v2 {
+                self.activeWrite?.recordV2Packet(bytes)
+            }
             let linkEvent: RingLinkEvent = (channel == .uart) ? .uart(bytes) : .bigData(bytes)
             self.deliverLocked(linkEvent, arrivedAt: arrivedAt)
         }
@@ -712,8 +719,8 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
         guard let current = activeWrite, current.opID == opID else { return }
         current.timer?.cancel()
         let completedByReplies = current.completedByMatchingReply
+        let waited = current.waitsForCallback
         activeWrite = nil
-        resume(.ready, .success(()))
         if let gen = activeConnGen {
             activeConnGen = nil
             isConnected = false
@@ -721,10 +728,13 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             radio.disconnect(connGen: gen)
         }
         deliverLocked(.disconnected("write_timed_out"), arrivedAt: readArrivalClock())
-        if completedByReplies {
-            resume(.write, .success(()))
-        } else {
-            resume(.write, .failure(RingLinkError.writeFailed("write_timed_out")))
+        resume(.ready, .failure(RingLinkError.notConnected))
+        if waited {
+            if completedByReplies {
+                resume(.write, .success(()))
+            } else {
+                resume(.write, .failure(RingLinkError.writeFailed("write_timed_out")))
+            }
         }
     }
 
@@ -890,6 +900,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             guard connGen == activeConnGen else { return }
             activeWrite?.timer?.cancel()
             let completedByReplies = activeWrite?.completedByMatchingReply == true
+            let waited = activeWrite?.waitsForCallback == true
             activeConnGen = nil
             isConnected = false
             isDiscovered = false
@@ -899,10 +910,12 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             resume(.disconnect, .success(()))
             resume(.connect, .failure(err))
             resume(.discover, .failure(RingLinkError.discoveryFailed(Self.unexpectedBondingMessage)))
-            if completedByReplies {
-                resume(.write, .success(()))
-            } else {
-                resume(.write, .failure(RingLinkError.notConnected))
+            if waited {
+                if completedByReplies {
+                    resume(.write, .success(()))
+                } else {
+                    resume(.write, .failure(RingLinkError.notConnected))
+                }
             }
             resume(.ready, .failure(RingLinkError.notConnected))
 
@@ -910,33 +923,48 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             guard connGen == activeConnGen, let current = activeWrite, current.opID == opID else { return }
             current.timer?.cancel()
             let completedByReplies = current.completedByMatchingReply
+            let waited = current.waitsForCallback
             activeWrite = nil
-            resume(.ready, .success(()))
             if let error {
                 let safeCode = Self.sanitizeErrorCode(error, fallback: "write_failed")
-                if safeCode == "write_timed_out" || completedByReplies {
+                if safeCode == "write_timed_out" {
+                    // Write time limit ends the connection after already-received packets.
                     activeConnGen = nil
                     isConnected = false
                     isDiscovered = false
                     radio.disconnect(connGen: connGen)
                     deliverLocked(.disconnected(safeCode), arrivedAt: receivedAt)
+                    resume(.ready, .failure(RingLinkError.notConnected))
+                    if waited {
+                        if completedByReplies {
+                            resume(.write, .success(()))
+                        } else {
+                            resume(.write, .failure(RingLinkError.writeFailed(safeCode)))
+                        }
+                    }
+                    return
                 }
-                if completedByReplies {
-                    resume(.write, .success(()))
-                } else {
-                    resume(.write, .failure(RingLinkError.writeFailed(safeCode)))
+                // Non-timeout write error: do NOT disconnect or discard queued/subsequent packets.
+                resume(.ready, .success(()))
+                if waited {
+                    if completedByReplies {
+                        resume(.write, .success(()))
+                    } else {
+                        resume(.write, .failure(RingLinkError.writeFailed(safeCode)))
+                    }
                 }
             } else {
-                resume(.write, .success(()))
+                resume(.ready, .success(()))
+                if waited {
+                    resume(.write, .success(()))
+                }
             }
 
         case .disconnected(let connGen, let reason):
             guard connGen == activeConnGen else { return }
-            // Points 1 & 2 (D1): a non-setTime write (UART or V2) that already received a valid
-            // matching reply counts as sent so SyncEngine drains and commits every queued packet
-            // before seeing `.disconnected`. `.setTime` never counts as sent on error/disconnect.
             activeWrite?.timer?.cancel()
             let completedByReplies = activeWrite?.completedByMatchingReply == true
+            let waited = activeWrite?.waitsForCallback == true
             activeConnGen = nil
             isConnected = false
             isDiscovered = false
@@ -950,10 +978,12 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
             let failure = RingLinkError.connectFailed(safeReason ?? "disconnected")
             resume(.connect, .failure(failure))
             resume(.discover, .failure(RingLinkError.discoveryFailed(safeReason ?? "disconnected")))
-            if completedByReplies {
-                resume(.write, .success(()))
-            } else {
-                resume(.write, .failure(RingLinkError.notConnected))
+            if waited {
+                if completedByReplies {
+                    resume(.write, .success(()))
+                } else {
+                    resume(.write, .failure(RingLinkError.notConnected))
+                }
             }
             resume(.ready, .failure(RingLinkError.notConnected))
 
@@ -1010,6 +1040,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
         scanOnlyMode = false
         activeWrite?.timer?.cancel()
         let completedByReplies = activeWrite?.completedByMatchingReply == true
+        let waited = activeWrite?.waitsForCallback == true
         if let gen = activeConnGen {
             activeConnGen = nil
             radio.disconnect(connGen: gen)
@@ -1021,10 +1052,12 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
         resume(.disconnect, .success(()))
         resume(.connect, .failure(err))
         resume(.discover, .failure(err))
-        if completedByReplies {
-            resume(.write, .success(()))
-        } else {
-            resume(.write, .failure(err))
+        if waited {
+            if completedByReplies {
+                resume(.write, .success(()))
+            } else {
+                resume(.write, .failure(err))
+            }
         }
         resume(.ready, .failure(err))
     }
