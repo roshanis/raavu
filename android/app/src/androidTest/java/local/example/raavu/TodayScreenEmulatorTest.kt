@@ -1546,7 +1546,10 @@ class TodayScreenEmulatorTest {
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
-            val syncUnix = unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO)
+            val seededSyncUnix = minOf(
+                unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO),
+                System.currentTimeMillis() / 1000L - 3600L
+            )
             val identity = AndroidKeyStoreIdentity()
             val bindingTag = (identity.status() as PhoneIdentityStatus.Available).bindingTag
             val validState = JSONObject().apply {
@@ -1560,9 +1563,9 @@ class TodayScreenEmulatorTest {
                 put(
                     "lastSync",
                     JSONObject().apply {
-                        put("atUnixSeconds", syncUnix.toDouble())
+                        put("atUnixSeconds", seededSyncUnix.toDouble())
                         put("battery", 78)
-                        put("batteryAtUnixSeconds", syncUnix.toDouble())
+                        put("batteryAtUnixSeconds", seededSyncUnix.toDouble())
                         put("rows", 120)
                     }
                 )
@@ -1580,6 +1583,11 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("today_hero_card").assertIsDisplayed()
 
+            val preSyncStatus = RaavuSyncHost.latestStatus!!
+            val preSyncGeneration = preSyncStatus.dataGeneration
+            assertEquals(120, preSyncStatus.lastSync?.rows)
+            assertEquals(seededSyncUnix.toDouble(), preSyncStatus.lastSync?.atUnixSeconds ?: -1.0, 0.001)
+
             // Switch to Ring tab: init error is gone, and BOTH Search and Sync are enabled!
             composeRule.onNodeWithTag("tab_ring").performClick()
             composeRule.waitUntil(5_000L) {
@@ -1596,7 +1604,8 @@ class TodayScreenEmulatorTest {
             assertTrue("Round 3 Point 1: Sync button must be enabled after pull recovers sync init", syncEnabled)
             assertTrue("Round 3 Point 1: Search button must be enabled after pull recovers sync init", searchEnabled)
 
-            // Prove Search and Sync actually work end-to-end with the pretend ring after recovery!
+            // Prove Search, Choose + Confirm transfer, and a follow-up Sync button transfer all
+            // actually complete against the pretend ring (strictly newer lastSync & generation).
             val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
             assertTrue("Expected pretend mode enabled after recovery: $pretendOn", pretendOn is EngineResult.Success)
             composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
@@ -1610,12 +1619,50 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().performClick()
             composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("ring_confirm_positive").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithTag("ring_confirm_positive").fetchSemanticsNodes().isNotEmpty() &&
+                    RaavuSyncHost.latestStatus?.confirmingPeripheralId == worksId
             }
             composeRule.onNodeWithTag("ring_confirm_positive").performClick()
-            composeRule.waitUntil(20_000L) {
+            composeRule.waitUntil(25_000L) {
                 val st = RaavuSyncHost.latestStatus
-                st != null && !st.isSyncing && st.hasRing && st.syncProblemCode == null && (st.lastSync?.rows ?: 0) > 0
+                val ls = st?.lastSync
+                st != null &&
+                    !st.isFinding &&
+                    !st.isSyncing &&
+                    st.confirmingPeripheralId == null &&
+                    st.hasRing &&
+                    st.syncProblemCode == null &&
+                    st.dataGeneration > preSyncGeneration &&
+                    ls != null &&
+                    ls.atUnixSeconds > seededSyncUnix.toDouble()
+            }
+            val afterConfirm = RaavuSyncHost.latestStatus!!
+            assertTrue(
+                "Confirm sync must record a newer lastSync time than seeded $seededSyncUnix",
+                (afterConfirm.lastSync?.atUnixSeconds ?: 0.0) > seededSyncUnix.toDouble()
+            )
+            assertTrue(
+                "Confirm sync must advance dataGeneration past $preSyncGeneration",
+                afterConfirm.dataGeneration > preSyncGeneration
+            )
+            assertTrue(
+                "Confirm sync must write fresh rows beyond seeded 120 (got ${afterConfirm.lastSync?.rows})",
+                (afterConfirm.lastSync?.rows ?: 0) > 120
+            )
+
+            // Also tap Sync directly and confirm a second fresh sync completes.
+            val afterConfirmAt = afterConfirm.lastSync!!.atUnixSeconds
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
+            composeRule.waitUntil(25_000L) {
+                val st = RaavuSyncHost.latestStatus
+                val ls = st?.lastSync
+                st != null &&
+                    !st.isFinding &&
+                    !st.isSyncing &&
+                    st.hasRing &&
+                    st.syncProblemCode == null &&
+                    ls != null &&
+                    ls.atUnixSeconds > afterConfirmAt
             }
         }
     }
