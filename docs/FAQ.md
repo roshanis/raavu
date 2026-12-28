@@ -57,7 +57,7 @@ No by default. There is no account, no cloud server, and no analytics, and the i
 
 1. **Your backups (off by default):** saves AES-256-GCM-encrypted `ring-phone-YYYY-MM-DD.db.gz` copies of `ring.db`, with your tags, morning check-ins and experiments, to a folder you choose, sealed with a 256-bit key stored in your iCloud Keychain.
 2. **Apple Health (off by default):** writes sleep stages and/or 15-minute steps to Apple Health on the same iPhone when authorized.
-3. **Report for your doctor & Share plain data (manual share only):** generates PDF/FHIR R4 or JSON/CSV files locally and hands them to the iOS share sheet only when you tap **Share report** or **Share plain data**.
+3. **Report for your doctor, Share plain data & All your days in one file (manual share only):** generates PDF/FHIR R4 or JSON/CSV files locally and hands them to the iOS share sheet only when you tap **Share report**, **Share plain data** or the button on the **All your days in one file** page.
 
 The morning note the phone writes is always the plain one, from fixed rules (its Apple Intelligence wording was retired in 0.6.0). A summary saved earlier, such as one from the Mac, keeps the note and author it had.
 

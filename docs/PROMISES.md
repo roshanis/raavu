@@ -102,8 +102,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   holds every day since your first, so it has no such limit.
 - **D7** Restoring a backup only adds history: it never overwrites or deletes, and a locked backup
   without its key is refused with "nothing was changed".
-- **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone, or says
-  what is left. Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
+- **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone except one
+  date, or says what is left. The date holds no readings and keeps later exports away from older entries in
+  Health. Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
   so it never deletes anything you added later. If removing from Apple Health does not finish, none of
   your data on the phone is deleted until you choose; sending to Health is off from then on. What is
   in Health then is not changed or removed by a later export, also what Raavu has no record of. If you
@@ -116,7 +117,8 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   or turn on a setting, and turning it off stops later transfers.
 - **P2** Privacy mode hides readings everywhere: text, charts, colours, animations, notifications,
   VoiceOver and the widget. (The readings are not drawn at all while it is on: a "Readings hidden"
-  cover stands in their place.)
+  cover stands in their place.) If iOS refuses both to update the widget and to remove its
+  entry, the widget may still show earlier scores, and Settings says so.
 - **P3** Diagnostics and the repository's files carry no personal readings or identifiers.
 - **P4** Every optional extra is off until you turn it on: sharing, reminders, check-in first,
   Ask Raavu's Apple Intelligence suggestions and the early-warning notice. (The look, Ambient or Plain, is a display choice,

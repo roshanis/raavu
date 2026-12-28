@@ -15,6 +15,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Fixed
 
 - **The note under Readiness's "about your usual"** in "Why this score?" names fixed sleep hours or a fixed temperature swing only when one of the compared days used it ([#252](https://github.com/roshanis/raavu/issues/252)).
+- **Six statements in the guides that misled people.** Your backups and the widget come with the app. The app also writes your heart rate interval, SpO2 and daytime stress choices to the ring. Delete all my data leaves one date and no readings. The widget may keep earlier scores in Privacy mode if iOS refuses to update it. All your days in one file is one of the ways to share. Your backups includes tags, check-ins and experiments.
 
 ## 0.7.2 - 2026-12-27
 

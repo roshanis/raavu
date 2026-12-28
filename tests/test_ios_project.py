@@ -1615,8 +1615,25 @@ def test_privacy_lists_every_backup_file():
     privacy = (HERE / "docs" / "PRIVACY.md").read_text()
     for name in ("ring-phone-<date>.db", "roshi-ring-backups.json"):
         assert name in privacy, name
-    for doc in ("docs/PRIVACY.md", "docs/IPHONE.md", "CHANGELOG.md"):
-        assert "not on any phone yet" in (HERE / doc).read_text(), doc
+
+
+def test_docs_do_not_call_a_shipped_feature_missing():
+    # Your backups and the widget come with the app. The guides said for weeks that neither was on a phone.
+    for doc in [HERE / "README.md", HERE / "SECURITY.md", *sorted((HERE / "docs").glob("*.md"))]:
+        assert "not on any phone yet" not in doc.read_text(), doc.name
+
+
+def test_the_guides_name_what_leaves_or_stays():
+    # Six statements that misled people until 0.7.3: each guide must name the exception or the missing item.
+    read = lambda name: (HERE / name).read_text()
+    for doc in ("docs/FAQ.md", "SECURITY.md", "docs/PRIVACY.md"):
+        assert "all your days" in read(doc).lower(), doc
+    assert "the file with all your days" in read("docs/BUILD-FAQ.md")
+    assert "The copies Your backups makes include the tags, check-ins and experiments" in read("docs/BUILD-FAQ.md")
+    assert "heart rate interval, SpO2 and daytime stress" in read("docs/PRIVACY.md")
+    assert "except one date" in read("README.md") and "gone except one" in read("docs/PROMISES.md")
+    for doc in ("docs/PRIVACY.md", "docs/PROMISES.md"):
+        assert "the widget may still show" in read(doc), doc
 
 
 
