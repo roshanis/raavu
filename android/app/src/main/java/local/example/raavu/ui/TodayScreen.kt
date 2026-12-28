@@ -3,7 +3,8 @@ package local.example.raavu.ui
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +27,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,35 +111,67 @@ fun TodayScreen(
         )
     }
 
-    // Keep horizontal day-change swipe active on Good night too (Point 13 / C5).
+    // Keep horizontal day-change swipe active on Good night AND while another day is loading
+    // (Points 2, 13, 19). Observes Initial pass so old-day touch blocking never eats rapid swipes,
+    // and consumes clear horizontal swipes on Main pass (after children like IntradayLineCanvas)
+    // so swiping across a clickable row never fires an accidental tap. Keyed only on
+    // `swipeThresholdPx` (never `snapshot.selectedIso`) so an arriving snapshot never cancels a drag.
+    val canSwipe = snapshot != null && snapshot.emptyState == null && snapshot.availableDays.size > 1
+    val currentOnMoveDay by rememberUpdatedState(onMoveDay)
+    val currentIsLoadingDay by rememberUpdatedState(isLoadingDifferentDay)
     val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
-    val swipeModifier = if (snapshot != null && snapshot.emptyState == null && snapshot.availableDays.size > 1) {
-        var totalDrag by remember { mutableFloatStateOf(0f) }
-        Modifier.pointerInput(snapshot.selectedIso, snapshot.availableDays.size, swipeThresholdPx) {
-            detectHorizontalDragGestures(
-                onDragStart = { totalDrag = 0f },
-                onDragEnd = {
-                    val sinceScrub = SystemClock.elapsedRealtime() - lastScrubMs
-                    if (sinceScrub > 600L) {
-                        if (totalDrag > swipeThresholdPx) {
-                            onMoveDay(-1)
-                        } else if (totalDrag < -swipeThresholdPx) {
-                            onMoveDay(1)
-                        }
+    val swipeModifier = if (canSwipe) {
+        Modifier.pointerInput(swipeThresholdPx) {
+            awaitEachGesture {
+                val touchSlop = viewConfiguration.touchSlop
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val startPos = down.position
+                var lastPos = startPos
+                var horizontalCommitted = false
+                var childClaimedDrag = false
+                while (true) {
+                    val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
+                    val initialChange = initialEvent.changes.firstOrNull { it.id == down.id } ?: break
+                    lastPos = initialChange.position
+
+                    val mainEvent = awaitPointerEvent(PointerEventPass.Main)
+                    val mainChange = mainEvent.changes.firstOrNull { it.id == down.id } ?: break
+                    val curDx = mainChange.position.x - startPos.x
+                    val curDy = mainChange.position.y - startPos.y
+                    if (!currentIsLoadingDay && mainChange.isConsumed && mainChange.pressed) {
+                        childClaimedDrag = true
+                    } else if (!horizontalCommitted &&
+                        !mainChange.isConsumed &&
+                        kotlin.math.abs(curDx) > touchSlop &&
+                        kotlin.math.abs(curDx) > kotlin.math.abs(curDy) * 2f
+                    ) {
+                        horizontalCommitted = true
                     }
-                    totalDrag = 0f
-                },
-                onDragCancel = { totalDrag = 0f }
-            ) { _, dragAmount ->
-                totalDrag += dragAmount
+                    if (horizontalCommitted && !mainChange.isConsumed) {
+                        mainChange.consume()
+                    }
+                    if (!initialChange.pressed || !mainChange.pressed) break
+                }
+                val dx = lastPos.x - startPos.x
+                val dy = lastPos.y - startPos.y
+                val sinceScrub = SystemClock.elapsedRealtime() - lastScrubMs
+                if (!childClaimedDrag &&
+                    sinceScrub > 600L &&
+                    kotlin.math.abs(dx) > swipeThresholdPx &&
+                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 2f
+                ) {
+                    if (dx > 0f) currentOnMoveDay(-1) else currentOnMoveDay(1)
+                }
             }
         }
     } else {
         Modifier
     }
 
-    // Point 19: While another day loads, dim the previous day, block touches, and hide from TalkBack.
-    val loadingDayModifier = if (isLoadingDifferentDay) {
+    // Point 19: While another day loads, dim the previous day's cards, turn touches off on those
+    // cards, and hide them from TalkBack (matching `TodayView.swift:404-411`) while keeping the
+    // day header and outer horizontal swipe active.
+    val loadingDayCardModifier = if (isLoadingDifferentDay) {
         Modifier
             .alpha(0.42f)
             .pointerInput(Unit) {
@@ -205,7 +238,6 @@ fun TodayScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(swipeModifier)
-                    .then(loadingDayModifier)
             ) {
                 LazyColumn(
                     state = listState,
@@ -305,7 +337,12 @@ fun TodayScreen(
                         }
 
                         item(key = "night_page") {
-                            Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = RaavuSpace.maxPageWidth)
+                                    .fillMaxWidth()
+                                    .then(loadingDayCardModifier)
+                            ) {
                                 NightMomentFullPage(
                                     night = snapshot.nightPage,
                                     selectedLongDay = snapshot.selectedLongDay,
@@ -320,7 +357,12 @@ fun TodayScreen(
 
                         if (snapshot.footerLines.isNotEmpty()) {
                             item(key = "night_footer") {
-                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = RaavuSpace.maxPageWidth)
+                                        .fillMaxWidth()
+                                        .then(loadingDayCardModifier)
+                                ) {
                                     FooterLinesBlock(
                                         lines = snapshot.footerLines,
                                         color = colors.nightAmberDim,
@@ -383,7 +425,12 @@ fun TodayScreen(
                             key = { idx -> "slot_${snapshot.selectedIso}_${snapshot.slots[idx].key}" }
                         ) { idx ->
                             val slot = snapshot.slots[idx]
-                            Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = RaavuSpace.maxPageWidth)
+                                    .fillMaxWidth()
+                                    .then(loadingDayCardModifier)
+                            ) {
                                 when (slot.key) {
                                     "hero" -> {
                                         val hero = snapshot.hero
@@ -537,7 +584,12 @@ fun TodayScreen(
                         // Footer lines (wellness & non-medical disclosure).
                         if (snapshot.footerLines.isNotEmpty()) {
                             item(key = "footer") {
-                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = RaavuSpace.maxPageWidth)
+                                        .fillMaxWidth()
+                                        .then(loadingDayCardModifier)
+                                ) {
                                     FooterLinesBlock(lines = snapshot.footerLines, color = colors.inkSecondary)
                                 }
                             }

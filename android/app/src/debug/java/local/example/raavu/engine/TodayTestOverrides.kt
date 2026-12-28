@@ -34,6 +34,9 @@ object TodayTestOverrides {
     @Volatile
     var initialDayOverride: String? = null
 
+    @Volatile
+    var loadDelayMs: Long = 0L
+
     fun overrideUnixSecondsOrNull(): Long? = clockUnixSecondsProvider?.invoke()
 
     fun currentUnixSeconds(): Long =
@@ -52,5 +55,6 @@ object TodayTestOverrides {
         forceDarkTheme = null
         dbPathOverride = null
         initialDayOverride = null
+        loadDelayMs = 0L
     }
 }

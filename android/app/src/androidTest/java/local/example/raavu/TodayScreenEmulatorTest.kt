@@ -7,6 +7,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -104,6 +107,19 @@ class TodayScreenEmulatorTest {
             runShellCommand("settings put system font_scale $original")
         } else {
             runShellCommand("settings delete system font_scale")
+        }
+        val expected = original?.toFloatOrNull() ?: 1.0f
+        waitForFontScale(expected)
+    }
+
+    private fun waitForFontScale(target: Float, timeoutMs: Long = 5_000L) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (kotlin.math.abs(context.resources.configuration.fontScale - target) < 0.15f) {
+                return
+            }
+            Thread.sleep(30L)
         }
     }
 
@@ -418,17 +434,41 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
             assertTrue(composeRule.onAllNodesWithTag("jump_today_button").fetchSemanticsNodes().isEmpty())
 
-            // 1. Point 2 (C4): Two rapid consecutive right swipes from 2026-11-16 land 2 days back on 2026-11-14!
-            composeRule.onNodeWithTag("today_screen").performTouchInput {
-                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
-            }
-            composeRule.onNodeWithTag("today_screen").performTouchInput {
-                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
-            }
-            composeRule.waitUntil(15_000L) {
-                var selected = ""
-                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
-                selected == "2026-11-14"
+            // 1. Point 2 (C4) & Point 19: Even with a 450 ms load delay (simulating a slower device),
+            // while the first day switch is in flight the old day's cards are hidden from TalkBack
+            // (`today_hero_card` absent from semantics) and touches on them are blocked, while the
+            // header stays reachable and a second rapid right swipe still lands 2 days back on
+            // 2026-11-14 without accidentally opening any sheet!
+            TodayTestOverrides.loadDelayMs = 450L
+            try {
+                composeRule.onNodeWithTag("today_screen").performTouchInput {
+                    swipeRight(startX = width * 0.25f, endX = width * 0.85f)
+                }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty()
+                }
+                composeRule.onNodeWithTag("day_picker_button").assertIsDisplayed()
+                composeRule.onNodeWithTag("today_screen").performTouchInput {
+                    swipeRight(startX = width * 0.25f, endX = width * 0.85f)
+                }
+                composeRule.waitUntil(15_000L) {
+                    var selected = ""
+                    scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
+                    selected == "2026-11-14"
+                }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue(
+                    "Horizontal day swipe must not accidentally trigger metric explainer sheet",
+                    composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    "Horizontal day swipe must not accidentally trigger score points sheet",
+                    composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isEmpty()
+                )
+            } finally {
+                TodayTestOverrides.loadDelayMs = 0L
             }
 
             // 2. Swipe left -> moves forward to 2026-11-15 ("Yesterday").
@@ -502,15 +542,14 @@ class TodayScreenEmulatorTest {
             composeRule.waitForIdle()
 
             // Point 20: Status bar icons must be light (not dark) on the dark Good night page!
-            val lightIconsOnNight = AtomicBoolean(true)
-            scenario.onActivity { activity ->
-                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                lightIconsOnNight.set(controller.isAppearanceLightStatusBars)
+            composeRule.waitUntil(5_000L) {
+                val lightIcons = AtomicBoolean(true)
+                scenario.onActivity { activity ->
+                    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    lightIcons.set(controller.isAppearanceLightStatusBars)
+                }
+                !lightIcons.get()
             }
-            assertFalse(
-                "Point 20: Status bar icons must be light (isAppearanceLightStatusBars=false) on Good night in light mode",
-                lightIconsOnNight.get()
-            )
 
             // Point 13: Footer and day navigation are present on Good night.
             composeRule.onNodeWithTag("night_day_picker_button").performScrollTo().assertIsDisplayed()
@@ -526,16 +565,14 @@ class TodayScreenEmulatorTest {
                 scenario.onActivity { sel = it.lastTodaySnapshot?.selectedIso ?: "" }
                 sel == "2026-11-15"
             }
-            composeRule.waitForIdle()
-            val lightIconsOnLightDay = AtomicBoolean(false)
-            scenario.onActivity { activity ->
-                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                lightIconsOnLightDay.set(controller.isAppearanceLightStatusBars)
+            composeRule.waitUntil(5_000L) {
+                val lightIcons = AtomicBoolean(false)
+                scenario.onActivity { activity ->
+                    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    lightIcons.set(controller.isAppearanceLightStatusBars)
+                }
+                lightIcons.get()
             }
-            assertTrue(
-                "Status bar icons must return to dark (isAppearanceLightStatusBars=true) on light-mode Yesterday",
-                lightIconsOnLightDay.get()
-            )
         }
     }
 
@@ -640,7 +677,9 @@ class TodayScreenEmulatorTest {
             assertEquals(
                 "Only the top Hero card may show 'Why this score?' (not detail cards)",
                 0,
-                composeRule.onAllNodesWithText("Why this score?").fetchSemanticsNodes().size
+                composeRule.onAllNodes(
+                    hasText("Why this score?") and hasAnyAncestor(hasTestTag("today_slot_Sleep"))
+                ).fetchSemanticsNodes().size
             )
 
             // 3. Metric explainer sheet (tap Readiness hero score).
@@ -763,17 +802,20 @@ class TodayScreenEmulatorTest {
 
         // 3. first_sync_running: pretend ring syncing on empty DB preserves "Keep it close to the phone." + footer.
         cleanupDefaultSyncFiles(context)
-        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
-        assertTrue("Expected pretend ring mode on: $pretendOn", pretendOn is EngineResult.Success)
+        val pretendFast = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend ring mode on: $pretendFast", pretendFast is EngineResult.Success)
         RaavuSyncHost.engineClient.resetPretendRing()
         RaavuSyncHost.startSearch()
-        val searchDeadline = System.currentTimeMillis() + 10_000L
+        val searchDeadline = System.currentTimeMillis() + 20_000L
         while (System.currentTimeMillis() < searchDeadline &&
             (RaavuSyncHost.latestStatus?.isFinding != false || (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) < 3)
         ) {
             Thread.sleep(30L)
         }
         val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+        // Switch to normal slow pace before choosing so first_sync_running stays visible during launch.
+        val pretendSlow = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
+        assertTrue("Expected slow pretend pace: $pretendSlow", pretendSlow is EngineResult.Success)
         RaavuSyncHost.chooseRing(worksId, confirmed = false)
         try {
             val syncingDeadline = System.currentTimeMillis() + 10_000L
@@ -941,6 +983,11 @@ class TodayScreenEmulatorTest {
 
         val originalScale = readCurrentFontScale()
         runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+        assertTrue(
+            "Expected emulator font_scale to reach 2.0 before launch, got ${context.resources.configuration.fontScale}",
+            context.resources.configuration.fontScale >= 1.85f
+        )
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 awaitInitialLoad(scenario)

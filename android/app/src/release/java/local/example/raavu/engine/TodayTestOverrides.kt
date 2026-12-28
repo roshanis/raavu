@@ -14,6 +14,7 @@ object TodayTestOverrides {
     val forceDarkTheme: Boolean? = null
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
+    const val loadDelayMs: Long = 0L
 
     fun overrideUnixSecondsOrNull(): Long? = null
 

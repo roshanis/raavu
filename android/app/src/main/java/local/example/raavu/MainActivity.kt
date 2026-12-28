@@ -629,6 +629,13 @@ class MainActivity : ComponentActivity() {
                 }
                 p
             }
+            val delayMs = TodayTestOverrides.loadDelayMs
+            if (delayMs > 0L) {
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                }
+            }
             val result = engineClient.todayPage(
                 storageDir = filesDir.absolutePath,
                 dbPath = next.dbPath,
