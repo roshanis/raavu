@@ -514,6 +514,92 @@ class PrivacyManifestContractTest {
     }
 
     @Test
+    fun rejectsTrailingSpacesInBackupRulesAndAllowBackup() {
+        val aapt2 = pinnedAapt2()
+        val cleanSrcTree = makeCleanTempAppSrcTree("trailing-spaces")
+        val releaseNm = makeFakeLlvmNm(
+            listOf(
+                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
+                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
+            )
+        )
+        val baseExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
+
+        val trailingPathXml = baseExtractionXml.replace(
+            """
+            |    <device-transfer>
+            |        <exclude domain="root" path="." />
+            |        <exclude domain="file" path="." />
+            """.trimMargin(),
+            """
+            |    <device-transfer>
+            |        <exclude domain="root" path="." />
+            |        <exclude domain="file" path=". " />
+            """.trimMargin()
+        )
+        assertTrue(trailingPathXml.contains("""path=". """"))
+
+        val trailingDomainXml = baseExtractionXml.replace(
+            """
+            |    <device-transfer>
+            |        <exclude domain="root" path="." />
+            |        <exclude domain="file" path="." />
+            """.trimMargin(),
+            """
+            |    <device-transfer>
+            |        <exclude domain="root" path="." />
+            |        <exclude domain="file " path="." />
+            """.trimMargin()
+        )
+        assertTrue(trailingDomainXml.contains("""domain="file """"))
+
+        // Source XML files with trailing space in path or domain must fail.
+        val srcTrailingPath = tempFolder.newFile("trailing-path-extraction.xml").apply { writeText(trailingPathXml) }
+        val srcPathErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyDataExtractionRulesXml(srcTrailingPath)
+        }
+        assertTrue("Expected narrowed path refusal for path=\". \": ${srcPathErr.message}", srcPathErr.message!!.contains("narrowed"))
+
+        val srcTrailingDomain = tempFolder.newFile("trailing-domain-extraction.xml").apply { writeText(trailingDomainXml) }
+        val srcDomainErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyDataExtractionRulesXml(srcTrailingDomain)
+        }
+        assertTrue("Expected missing file domain refusal for domain=\"file \": ${srcDomainErr.message}", srcDomainErr.message!!.contains("file"))
+
+        // Linked APKs with trailing space in path or domain must fail.
+        val apkTrailingPath = buildPackagedApkWithAapt2(
+            name = "trailing-path",
+            overlayResFiles = mapOf("xml/data_extraction_rules.xml" to trailingPathXml)
+        )
+        val apkPathErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(apkTrailingPath, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue("Expected APK verifier to reject path=\". \": ${apkPathErr.message}", apkPathErr.message!!.contains("narrowed"))
+
+        val apkTrailingDomain = buildPackagedApkWithAapt2(
+            name = "trailing-domain",
+            overlayResFiles = mapOf("xml/data_extraction_rules.xml" to trailingDomainXml)
+        )
+        val apkDomainErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(apkTrailingDomain, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue("Expected APK verifier to reject domain=\"file \": ${apkDomainErr.message}", apkDomainErr.message!!.contains("file"))
+
+        // Source manifest with trailing space in allowBackup="false " must fail.
+        val baseManifestXml = File(appSrcDir(), "main/AndroidManifest.xml").readText()
+        val trailingAllowBackup = tempFolder.newFile("trailing-allow-backup-manifest.xml").apply {
+            writeText(baseManifestXml.replace("android:allowBackup=\"false\"", "android:allowBackup=\"false \""))
+        }
+        val manifestErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(trailingAllowBackup, resXmlDir())
+        }
+        assertTrue(
+            "Expected manifest verifier to reject allowBackup=\"false \": ${manifestErr.message}",
+            manifestErr.message!!.contains("allowBackup")
+        )
+    }
+
+    @Test
     fun nativeLibraryVerifierChecksExactReleaseJniExportsAndRejectsDebugLibrary() {
         val dummySo = tempFolder.newFile("libRaavuEngineJNI.so").apply { writeBytes(ByteArray(16)) }
 

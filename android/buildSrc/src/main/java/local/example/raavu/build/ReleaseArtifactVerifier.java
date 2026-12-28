@@ -432,9 +432,9 @@ public final class ReleaseArtifactVerifier {
             }
             if ("exclude".equals(child.tag)) {
                 String domain = child.attr("domain");
-                domain = domain != null ? domain.trim() : "";
+                domain = domain != null ? domain : "";
                 String path = child.attr("path");
-                path = path != null ? path.trim() : "";
+                path = path != null ? path : "";
                 if (!path.isEmpty() && !".".equals(path)) {
                     throw new IllegalStateException(
                         label + " narrowed <exclude domain=\"" + domain + "\" path=\"" + path
@@ -467,8 +467,8 @@ public final class ReleaseArtifactVerifier {
                 throw new IllegalStateException(label + " must not contain any <include> rule");
             }
             if ("exclude".equals(tag)) {
-                String domain = elem.getAttribute("domain").trim();
-                String path = elem.hasAttribute("path") ? elem.getAttribute("path").trim() : "";
+                String domain = elem.getAttribute("domain");
+                String path = elem.hasAttribute("path") ? elem.getAttribute("path") : "";
                 if (!path.isEmpty() && !".".equals(path)) {
                     throw new IllegalStateException(
                         label + " narrowed <exclude domain=\"" + domain + "\" path=\"" + path
@@ -677,11 +677,7 @@ public final class ReleaseArtifactVerifier {
     }
 
     private static boolean isExplicitFalse(String value) {
-        if (value == null) {
-            return false;
-        }
-        String trimmed = value.trim();
-        return "false".equals(trimmed) || "(type 0x12)0x0".equals(trimmed);
+        return "false".equals(value) || "(type 0x12)0x0".equals(value);
     }
 
     private static String parseResourceRefId(String ref, String attrName, String apkName) {
