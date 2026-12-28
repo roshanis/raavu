@@ -30,8 +30,11 @@ public struct RadioStateSnapshot: Codable, Equatable, Sendable {
     public let scanPermissionGranted: Bool
     public let connectPermissionGranted: Bool
     /// Stable per-phone binding tag (`HMAC-SHA256(AndroidKeyStore key, fixed context)`).
-    /// Nil when the keystore identity cannot be loaded; when nil, sync refuses to connect (R3).
+    /// Nil when the keystore identity is temporarily unavailable; when nil, sync refuses to connect (R3)
+    /// without replacing the key.
     public let phoneBindingTag: String?
+    /// Non-nil when the AndroidKeyStore identity key could not be read right now (transient failure).
+    public let phoneIdentityError: String?
     public let heldDevices: [RadioHeldDevice]
 
     public init(
@@ -40,6 +43,7 @@ public struct RadioStateSnapshot: Codable, Equatable, Sendable {
         scanPermissionGranted: Bool,
         connectPermissionGranted: Bool,
         phoneBindingTag: String?,
+        phoneIdentityError: String? = nil,
         heldDevices: [RadioHeldDevice]
     ) {
         self.bluetoothSupported = bluetoothSupported
@@ -47,6 +51,7 @@ public struct RadioStateSnapshot: Codable, Equatable, Sendable {
         self.scanPermissionGranted = scanPermissionGranted
         self.connectPermissionGranted = connectPermissionGranted
         self.phoneBindingTag = phoneBindingTag
+        self.phoneIdentityError = phoneIdentityError
         self.heldDevices = heldDevices
     }
 
@@ -69,10 +74,14 @@ public enum RadioEvent: Equatable, Sendable {
         manufacturerData: [UInt8]?
     )
     case scanFailed(scanID: Int64, error: String)
+    case scanThrottled(scanID: Int64, retryAfterSeconds: Int)
     case connected(connGen: Int64)
     case connectFailed(connGen: Int64, error: String)
     case discovered(connGen: Int64)
     case discoveryFailed(connGen: Int64, error: String)
+    /// Android started bonding an unbonded ring on its own during our connection/discovery.
+    /// Kotlin did not confirm it and immediately closed the GATT connection.
+    case unexpectedBonding(connGen: Int64)
     case writeCompleted(connGen: Int64, opID: Int64, error: String?)
     case disconnected(connGen: Int64, reason: String?)
     case bluetoothStateChanged(isOn: Bool)
@@ -89,22 +98,25 @@ public enum RadioPacketChannel: Int32, Equatable, Sendable {
 ///
 /// Threading contract (deadlock-free lock order):
 /// - Every method below is invoked from `AndroidRingLink`'s serial queue (`raavu.android.ringlink`).
-/// - Kotlin implementations acquire only their brief local `bleGattLock` and NEVER wait on Swift.
-/// - `write(...)` is called right after Swift evaluates `GuardedWrite`'s `onlyIf` check, and
-///   issues `BluetoothGatt.writeCharacteristic(...)` immediately before returning.
+/// - Kotlin implementations acquire only their brief leaf `bleGattLock` and NEVER wait on Swift.
+/// - `write(...)` is called right after Swift evaluates `GuardedWrite`'s `onlyIf` check (once any
+///   previous radio op has finished), and Kotlin issues `BluetoothGatt.writeCharacteristic(...)`
+///   inline in the same call without posting to another executor.
 /// - Kotlin callbacks enter Swift via non-blocking `queue.async` onto `raavu.android.ringlink`.
+/// - `timeoutMs` passes Swift's timeout budget so Kotlin never times out earlier than Swift.
 public protocol AndroidRadioTransport: AnyObject, Sendable {
     func queryState() -> RadioStateSnapshot
     func startScan(scanID: Int64) -> String?
     func stopScan(scanID: Int64)
-    func connect(connGen: Int64, peripheralID: UUID) -> String?
-    func discover(connGen: Int64) -> String?
+    func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String?
+    func discover(connGen: Int64, timeoutMs: Int64) -> String?
     func write(
         connGen: Int64,
         opID: Int64,
         characteristicUUID: String,
         writeKind: WriteKind,
-        bytes: [UInt8]
+        bytes: [UInt8],
+        timeoutMs: Int64
     ) -> String?
     func disconnect(connGen: Int64)
 }
@@ -126,6 +138,7 @@ public struct StoredLastSync: Codable, Equatable, Sendable {
 }
 
 /// Candidate row formatted in Swift using `RingDiaryCore.RingWording` for the plain test UI.
+/// Never carries any ring address (`RingPin.address` stays strictly in private state storage).
 public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
     public var peripheralID: String
     public var displayName: String
@@ -158,7 +171,7 @@ public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
 }
 
 /// Immutable UI snapshot returned from Swift to Kotlin so Kotlin keeps zero wording,
-/// scoring, decoding, or sync-policy rules of its own.
+/// scoring, decoding, or sync-policy rules of its own. Never carries any ring address.
 public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var hasRing: Bool
     public var ringName: String?
