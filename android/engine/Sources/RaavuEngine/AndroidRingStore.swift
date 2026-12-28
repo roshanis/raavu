@@ -190,7 +190,15 @@ public actor AndroidRingStore {
             ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
         let today = minute.ringDay
         let hasReadings = try store.hasReadings()
-        let days = try store.dashboardDays(through: today)
+        var days = try store.dashboardDays(through: today)
+        if let requested = requestedDay, requested < today,
+           !days.contains(where: { $0.date == requested }),
+           !days.contains(where: { $0.hasData }) {
+            let historical = try store.dashboardDays(through: requested)
+            if historical.contains(where: { $0.hasData }) {
+                days = historical
+            }
+        }
         let available = days.map(\.date)
         let chosenDay: RingDay
         if let requested = requestedDay {

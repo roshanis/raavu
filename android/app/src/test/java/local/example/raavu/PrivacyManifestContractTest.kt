@@ -836,6 +836,48 @@ class PrivacyManifestContractTest {
             "Expected AAB verifier to reject qualified backup rule variant: ${qualAabErr.message}",
             qualAabErr.message!!.contains("qualified backup rule variant")
         )
+
+        // Compose's 16 KB-aligned libandroidx.graphics.path.so is explicitly allowed, while any
+        // unexpected native .so must fail loudly.
+        val composePathAab = tempFolder.newFile("compose-path-${System.nanoTime()}.aab")
+        ZipOutputStream(composePathAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libandroidx.graphics.path.so"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+        }
+        ReleaseArtifactVerifier.verifyShippedBundle(composePathAab, releaseNm, manifest, cleanSrcTree)
+
+        val unexpectedSoAab = tempFolder.newFile("unexpected-so-${System.nanoTime()}.aab")
+        ZipOutputStream(unexpectedSoAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/lib/arm64-v8a/libunexpected.so"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+        }
+        val unexpectedSoErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(unexpectedSoAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject unexpected .so: ${unexpectedSoErr.message}",
+            unexpectedSoErr.message!!.contains("native libraries mismatch")
+        )
     }
 
     @Test

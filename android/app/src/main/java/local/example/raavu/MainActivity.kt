@@ -1,17 +1,21 @@
 package local.example.raavu
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
+import android.text.format.DateFormat
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.DayScores
 import local.example.raavu.engine.EngineError
@@ -19,22 +23,23 @@ import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
 import local.example.raavu.engine.SampleDataSupport
-import local.example.raavu.engine.SyncCandidate
-import local.example.raavu.engine.SyncModeSupport
 import local.example.raavu.engine.SyncStatus
-import java.util.TimeZone
+import local.example.raavu.engine.TodayPageSnapshot
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.ui.AppTab
+import local.example.raavu.ui.RaavuApp
+import local.example.raavu.ui.TodayPageCoordinator
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 /**
- * Plain Part 2 test screen: connects the shared Swift engine + sync controller via JNI,
- * lets the user search for rings, choose/confirm a ring, sync now, cancel, forget the ring,
- * see live progress/result/wording from Swift (`RingDiaryCore`), and view Sleep, Readiness,
- * and Activity scores. No scoring, decoding, or wording logic lives in Kotlin, and no ring
- * names, addresses, or health readings are logged.
+ * Main Android entry point hosting Raavu's Jetpack Compose tabs (Today and Ring in Part 3a; Trends
+ * joins in Part 3b). All scoring, decoding, wording, card order, fold state, and sync logic run in
+ * the shared Swift engine (`android/engine` + `ios/RingKit` + `ios/RingDiaryCore`) off the main
+ * thread; Kotlin lays out values and drives Android lifecycle, permissions, and broadcasts.
  */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private enum class PendingAction {
         NONE,
         SEARCH,
@@ -42,12 +47,19 @@ class MainActivity : Activity() {
     }
 
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
-    private val executor = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-today-worker").apply { isDaemon = true }
+    }
+    private val coordinator = TodayPageCoordinator()
 
     val loadLatch = CountDownLatch(1)
 
     @Volatile
     var lastScores: DayScores? = null
+        private set
+
+    @Volatile
+    var lastTodaySnapshot: TodayPageSnapshot? = null
         private set
 
     @Volatile
@@ -66,195 +78,275 @@ class MainActivity : Activity() {
     var lastSyncInitError: EngineError? = null
         private set
 
-    private var lastRenderedRevision: Long = -1L
-    private var lastRenderedCandidatesKey: String = ""
-    private var lastLoadedDataGeneration: Int = -1
-    private var lastConfirmingPeripheralId: String? = null
-    internal var activeConfirmDialog: AlertDialog? = null
-        private set
-    private var pendingPermissionAction: PendingAction = PendingAction.NONE
-    private var updatingTestModeCheckbox: Boolean = false
+    private var selectedTab by mutableStateOf(AppTab.TODAY)
+    private var todaySnapshotState by mutableStateOf<TodayPageSnapshot?>(null)
+    private var isRefreshingToday by mutableStateOf(false)
+    private var nightNumbersDay by mutableStateOf<String?>(null)
+    private var morningOpen by mutableStateOf(false)
+    private var syncStatusState by mutableStateOf<SyncStatus?>(null)
+    private var syncInitErrorState by mutableStateOf<EngineError?>(null)
 
-    private lateinit var dayLabel: TextView
-    private lateinit var statusLabel: TextView
-    private lateinit var testModeSwitch: CheckBox
-    private lateinit var ringStatusLabel: TextView
-    private lateinit var lastSyncLabel: TextView
-    private lateinit var loggingSummaryLabel: TextView
-    private lateinit var searchButton: Button
-    private lateinit var syncButton: Button
-    private lateinit var cancelButton: Button
-    private lateinit var forgetButton: Button
-    private lateinit var syncProgressBar: ProgressBar
-    private lateinit var syncStageLabel: TextView
-    private lateinit var syncMessageLabel: TextView
-    private lateinit var candidatesHeader: TextView
-    private lateinit var candidatesContainer: LinearLayout
-    private lateinit var sleepScore: TextView
-    private lateinit var sleepInsight: TextView
-    private lateinit var readinessScore: TextView
-    private lateinit var readinessInsight: TextView
-    private lateinit var activityScore: TextView
-    private lateinit var activityInsight: TextView
+    private var selectedDayIso: String = ""
+    private var activeDbPath: String = ""
+    private var momentNowUnixSeconds: Long = 0L
+    private var lastRenderedRevision: Long = -1L
+    private var lastLoadedDataGeneration: Int = -1
+    private var lastTodaySyncFingerprint: String = ""
+    private var initialLoadDone: Boolean = false
+    private var lastObservedTimeZoneId: String = ""
+    private var lastObservedDayIso: String = ""
+    private var lastObservedMoment: String? = null
+    private var pendingPermissionAction: PendingAction = PendingAction.NONE
+    private var clockReceiverRegistered: Boolean = false
+    private var wentToBackground: Boolean = false
 
     private val syncStatusListener: (SyncStatus) -> Unit = { status ->
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
-                renderSyncStatus(status)
+                applySyncStatus(status)
+            }
+        }
+    }
+
+    private val clockAndZoneReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                Intent.ACTION_DATE_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+                Intent.ACTION_TIME_CHANGED -> {
+                    onClockOrZoneChanged(forceRefreshMoment = true)
+                }
+                Intent.ACTION_TIME_TICK -> {
+                    onClockOrZoneChanged(forceRefreshMoment = false)
+                }
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        enableEdgeToEdge()
 
-        dayLabel = findViewById(R.id.day_label)
-        statusLabel = findViewById(R.id.engine_status)
-        testModeSwitch = findViewById(R.id.test_mode_switch)
-        ringStatusLabel = findViewById(R.id.ring_status_label)
-        lastSyncLabel = findViewById(R.id.last_sync_label)
-        loggingSummaryLabel = findViewById(R.id.logging_summary_label)
-        searchButton = findViewById(R.id.btn_search)
-        syncButton = findViewById(R.id.btn_sync)
-        cancelButton = findViewById(R.id.btn_cancel)
-        forgetButton = findViewById(R.id.btn_forget)
-        syncProgressBar = findViewById(R.id.sync_progress_bar)
-        syncStageLabel = findViewById(R.id.sync_stage_label)
-        syncMessageLabel = findViewById(R.id.sync_message_label)
-        candidatesHeader = findViewById(R.id.candidates_header)
-        candidatesContainer = findViewById(R.id.candidates_container)
-        sleepScore = findViewById(R.id.sleep_score)
-        sleepInsight = findViewById(R.id.sleep_insight)
-        readinessScore = findViewById(R.id.readiness_score)
-        readinessInsight = findViewById(R.id.readiness_insight)
-        activityScore = findViewById(R.id.activity_score)
-        activityInsight = findViewById(R.id.activity_insight)
-
-        if (SyncModeSupport.IS_TEST_MODE_AVAILABLE) {
-            testModeSwitch.text = SyncModeSupport.TEST_MODE_LABEL
-            testModeSwitch.visibility = View.VISIBLE
-            testModeSwitch.setOnCheckedChangeListener { _, isChecked ->
-                if (!updatingTestModeCheckbox) {
-                    RaavuSyncHost.setTestMode(isChecked)
-                }
-            }
+        if (savedInstanceState != null) {
+            val savedTab = savedInstanceState.getString(STATE_TAB)
+            selectedTab = AppTab.visibleInPart3a.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
+            selectedDayIso = savedInstanceState.getString(STATE_SELECTED_DAY, "")
+            nightNumbersDay = savedInstanceState.getString(STATE_NIGHT_NUMBERS_DAY)
+            morningOpen = savedInstanceState.getBoolean(STATE_MORNING_OPEN, false)
+        } else {
+            selectedDayIso = TodayTestOverrides.initialDayOverride ?: ""
         }
 
-        searchButton.setOnClickListener { onSearchClicked() }
-        syncButton.setOnClickListener { onSyncClicked() }
-        cancelButton.setOnClickListener { onCancelClicked() }
-        forgetButton.setOnClickListener { RaavuSyncHost.forgetRing() }
+        momentNowUnixSeconds = TodayTestOverrides.currentUnixSeconds()
+        lastObservedTimeZoneId = TodayTestOverrides.currentTimeZoneId()
+
+        setContent {
+            RaavuApp(
+                selectedTab = selectedTab,
+                onSelectTab = { tab -> selectedTab = tab },
+                todaySnapshot = todaySnapshotState,
+                isRefreshingToday = isRefreshingToday,
+                nightNumbersDay = nightNumbersDay,
+                onSetNightNumbersDay = { nightNumbersDay = it },
+                morningOpen = morningOpen,
+                onSetMorningOpen = { morningOpen = it },
+                onRefreshToday = { onPullToRefreshToday() },
+                onSelectDay = { dayIso -> selectDay(dayIso) },
+                onMoveDay = { delta -> moveDay(delta) },
+                onToggleCardFold = { key -> toggleCardFold(key) },
+                syncStatus = syncStatusState,
+                syncInitError = syncInitErrorState,
+                onSetTestMode = { enabled -> RaavuSyncHost.setTestMode(enabled) },
+                onSearch = { onSearchClicked() },
+                onSync = { onSyncClicked() },
+                onCancel = { onCancelClicked() },
+                onForget = { RaavuSyncHost.forgetRing() },
+                onChooseCandidate = { id, confirmed -> RaavuSyncHost.chooseRing(id, confirmed) },
+                onCancelChoosing = { RaavuSyncHost.cancelChoosing() },
+                forceDarkOverride = TodayTestOverrides.forceDarkTheme
+            )
+        }
 
         val startMs = SystemClock.elapsedRealtime()
         val appCacheDir = cacheDir
-        executor.execute {
+        worker.execute {
             var initialSyncStatus: SyncStatus? = null
             var initSyncError: EngineError? = null
-            val result = loadScoresAfterConfiguringTempDir(
-                configureTempDir = { NativeEngine.configureTempDirectory(appCacheDir, overwrite = true) },
-                loadScores = {
-                    when (val initSync = RaavuSyncHost.ensureInitialized(applicationContext)) {
-                        is EngineResult.Success -> initialSyncStatus = initSync.data
-                        is EngineResult.Failure -> initSyncError = initSync.error
-                    }
-                    val syncStatus = initialSyncStatus
-                    if (syncStatus != null && syncStatus.hasData) {
-                        engineClient.dayScores(
-                            RaavuSyncHost.syncDatabasePath(applicationContext),
-                            "",
-                            TimeZone.getDefault().id
-                        )
-                    } else {
-                        when (val launchDb = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)) {
-                            is EngineResult.Success -> engineClient.dayScores(
-                                launchDb.data.path,
-                                launchDb.data.dayIso,
-                                TimeZone.getDefault().id
-                            )
-                            is EngineResult.Failure -> launchDb
-                        }
-                    }
-                }
-            )
-            val elapsedMs = SystemClock.elapsedRealtime() - startMs
 
+            val tempErr = NativeEngine.configureTempDirectory(appCacheDir, overwrite = true)
+            if (tempErr != null) {
+                runOnUiThread {
+                    loadDurationMs = SystemClock.elapsedRealtime() - startMs
+                    lastError = tempErr
+                    loadLatch.countDown()
+                }
+                return@execute
+            }
+
+            when (val initSync = RaavuSyncHost.ensureInitialized(applicationContext)) {
+                is EngineResult.Success -> initialSyncStatus = initSync.data
+                is EngineResult.Failure -> initSyncError = initSync.error
+            }
+
+            val resolved = resolveDatabaseAndDay(initialSyncStatus, initSyncError)
+            activeDbPath = resolved.dbPath
+            val initialDay = selectedDayIso.ifBlank { resolved.defaultDayIso }
+            val tzId = TodayTestOverrides.currentTimeZoneId()
+            val nowSec = TodayTestOverrides.currentUnixSeconds()
+            val reqId = coordinator.beginRequest()
+
+            val todayResult = engineClient.todayPage(
+                storageDir = filesDir.absolutePath,
+                dbPath = resolved.dbPath,
+                dayIso = initialDay,
+                timeZoneId = tzId,
+                nowUnixSeconds = nowSec,
+                momentNowUnixSeconds = momentNowUnixSeconds,
+                use24HourClock = resolveUse24HourClock(),
+                useImperialUnits = resolveUseImperialUnits(),
+                alwaysOpen = TodayTestOverrides.alwaysOpenCards
+            )
+
+            // Keep Part 1/2 `lastScores` populated for instrumentation contracts without extra I/O in Release.
+            val scoresResult = if (todayResult is EngineResult.Success && todayResult.data.emptyState == null) {
+                engineClient.dayScores(resolved.dbPath, todayResult.data.selectedIso, tzId)
+            } else if (resolved.loadScoresFallback) {
+                engineClient.dayScores(resolved.dbPath, initialDay, tzId)
+            } else {
+                null
+            }
+
+            val elapsedMs = SystemClock.elapsedRealtime() - startMs
             runOnUiThread {
                 loadDurationMs = elapsedMs
                 if (!isFinishing && !isDestroyed) {
-                    val syncStatus = initialSyncStatus
-                    val syncErr = initSyncError
-                    if (syncStatus != null) {
-                        lastSyncInitError = null
-                        if (shouldApplyStatus(lastRenderedRevision, syncStatus.revision)) {
-                            lastLoadedDataGeneration = syncStatus.dataGeneration
-                            renderSyncStatus(syncStatus)
-                        }
-                    } else if (syncErr != null) {
-                        renderSyncInitError(syncErr)
+                    if (selectedDayIso.isBlank() && resolved.defaultDayIso.isNotBlank()) {
+                        selectedDayIso = resolved.defaultDayIso
                     }
-                    renderResult(result)
+                    if (initialSyncStatus != null) {
+                        syncInitErrorState = null
+                        lastSyncInitError = null
+                        if (shouldApplyStatus(lastRenderedRevision, initialSyncStatus.revision)) {
+                            lastLoadedDataGeneration = initialSyncStatus.dataGeneration
+                            lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus)
+                            applySyncStatus(initialSyncStatus, reloadTodayOnGenerationChange = false)
+                        } else {
+                            lastLoadedDataGeneration = initialSyncStatus.dataGeneration
+                            lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus)
+                        }
+                    } else if (initSyncError != null) {
+                        lastSyncInitError = initSyncError
+                        syncInitErrorState = initSyncError
+                    }
+                    if (scoresResult is EngineResult.Success) {
+                        lastScores = scoresResult.data
+                    }
+                    applyTodayResult(reqId, todayResult)
+                    initialLoadDone = true
+                    // If RaavuSyncHost advanced while initial load ran, reconcile once now.
+                    val latest = RaavuSyncHost.latestStatus
+                    if (latest != null && latest.revision > lastRenderedRevision) {
+                        applySyncStatus(latest, reloadTodayOnGenerationChange = true)
+                    } else if (latest != null && syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
+                        val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+                        if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
+                            activeDbPath = syncDbPath
+                            selectedDayIso = ""
+                        }
+                        lastLoadedDataGeneration = latest.dataGeneration
+                        lastTodaySyncFingerprint = syncUiFingerprint(latest)
+                        reloadTodayPage(explicitDayIso = selectedDayIso, updateMomentClock = false)
+                    }
                 }
                 loadLatch.countDown()
             }
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TAB, selectedTab.name)
+        outState.putString(STATE_SELECTED_DAY, selectedDayIso)
+        outState.putString(STATE_NIGHT_NUMBERS_DAY, nightNumbersDay)
+        outState.putBoolean(STATE_MORNING_OPEN, morningOpen)
+    }
+
     override fun onStart() {
         super.onStart()
         RaavuSyncHost.addListener(syncStatusListener)
-        val current = RaavuSyncHost.latestStatus ?: lastSyncStatus
-        if (shouldRestoreConfirmationDialog(current, lastRenderedRevision, activeConfirmDialog?.isShowing == true)) {
-            renderConfirmationDialog(current!!)
+        registerClockReceiver()
+        if (wentToBackground) {
+            wentToBackground = false
+            // Leaving the app resets "Show today's numbers" and folded morning scores (mirrors TodayView.swift).
+            nightNumbersDay = null
+            morningOpen = false
+            onClockOrZoneChanged(forceRefreshMoment = true)
         }
     }
 
     override fun onStop() {
+        wentToBackground = true
+        unregisterClockReceiver()
         // Detach UI observer only; never cancel an active sync when leaving the screen.
         RaavuSyncHost.removeListener(syncStatusListener)
-        dismissConfirmDialog()
         super.onStop()
     }
 
     override fun onDestroy() {
-        dismissConfirmDialog()
-        executor.shutdownNow()
+        unregisterClockReceiver()
+        worker.shutdownNow()
         super.onDestroy()
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray
     ) {
+        @Suppress("DEPRECATION")
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_BLUETOOTH_PERMISSIONS) return
         val action = pendingPermissionAction
         pendingPermissionAction = PendingAction.NONE
-        val allGranted = grantResults.isNotEmpty() &&
-            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
         when (action) {
-            PendingAction.SEARCH -> {
-                if (allGranted) {
-                    RaavuSyncHost.startSearch()
-                } else {
-                    // Let Swift report RingWording's Bluetooth-permission message.
-                    RaavuSyncHost.startSearch()
-                }
-            }
-            PendingAction.SYNC -> {
-                if (allGranted) {
-                    RaavuSyncHost.startSync()
-                } else {
-                    RaavuSyncHost.startSync()
-                }
-            }
+            PendingAction.SEARCH -> RaavuSyncHost.startSearch()
+            PendingAction.SYNC -> RaavuSyncHost.startSync()
             PendingAction.NONE -> RaavuSyncHost.refreshStatus()
         }
     }
 
+    /**
+     * Public refresh trigger called automatically on midnight, time-zone change, resume, or from
+     * emulator tests advancing a controlled clock.
+     */
+    fun onClockOrZoneChanged(forceRefreshMoment: Boolean) {
+        val nowSec = TodayTestOverrides.currentUnixSeconds()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val tzChanged = tzId != lastObservedTimeZoneId
+        if (forceRefreshMoment || tzChanged) {
+            momentNowUnixSeconds = nowSec
+            lastObservedTimeZoneId = tzId
+        }
+        // If the user was looking at "today" before midnight/tz change, follow the new today automatically.
+        val snap = todaySnapshotState
+        val wasFollowingToday = snap == null || snap.isToday || selectedDayIso.isBlank()
+        if ((tzChanged || forceRefreshMoment) && wasFollowingToday) {
+            selectedDayIso = ""
+        }
+        reloadTodayPage(
+            explicitDayIso = if (wasFollowingToday) "" else selectedDayIso,
+            updateMomentClock = forceRefreshMoment || tzChanged
+        )
+    }
+
     internal companion object {
         private const val REQ_BLUETOOTH_PERMISSIONS = 4101
+        private const val STATE_TAB = "raavu.tab"
+        private const val STATE_SELECTED_DAY = "raavu.selectedDay"
+        private const val STATE_NIGHT_NUMBERS_DAY = "raavu.nightNumbersDay"
+        private const val STATE_MORNING_OPEN = "raavu.morningOpen"
 
         fun loadScoresAfterConfiguringTempDir(
             configureTempDir: () -> EngineError?,
@@ -284,8 +376,203 @@ class MainActivity : Activity() {
             "${error.code}: ${error.message}"
     }
 
+    private data class ResolvedLaunchDb(
+        val dbPath: String,
+        val defaultDayIso: String,
+        val loadScoresFallback: Boolean
+    )
+
+    private fun resolveDatabaseAndDay(status: SyncStatus?, initError: EngineError?): ResolvedLaunchDb {
+        TodayTestOverrides.dbPathOverride?.let { overridePath ->
+            return ResolvedLaunchDb(
+                dbPath = overridePath,
+                defaultDayIso = TodayTestOverrides.initialDayOverride ?: "",
+                loadScoresFallback = false
+            )
+        }
+        val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+        if (initError != null) {
+            return ResolvedLaunchDb(syncDbPath, "", false)
+        }
+        if (status != null && (status.hasData || status.hasRing || status.syncProblemCode != null)) {
+            return ResolvedLaunchDb(syncDbPath, "", false)
+        }
+        if (TodayTestOverrides.autoSampleEnabled) {
+            val launch = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)
+            if (launch is EngineResult.Success && launch.data.isSample) {
+                return ResolvedLaunchDb(launch.data.path, launch.data.dayIso, true)
+            }
+        }
+        return ResolvedLaunchDb(syncDbPath, "", false)
+    }
+
+    private fun resolveUse24HourClock(): Boolean =
+        TodayTestOverrides.use24HourClockOverride ?: DateFormat.is24HourFormat(this)
+
+    private fun resolveUseImperialUnits(): Boolean {
+        TodayTestOverrides.useImperialUnitsOverride?.let { return it }
+        val country = Locale.getDefault().country.uppercase(Locale.US)
+        return country == "US"
+    }
+
+    private fun syncUiFingerprint(status: SyncStatus): String =
+        listOf(
+            status.dataGeneration,
+            status.hasData,
+            status.hasRing,
+            status.isSyncing,
+            status.syncProblemCode ?: "",
+            status.syncStageLabel ?: "",
+            status.lastSync?.atUnixSeconds?.toString() ?: "",
+            status.ringName ?: ""
+        ).joinToString("|")
+
+    private fun applySyncStatus(status: SyncStatus, reloadTodayOnGenerationChange: Boolean = true) {
+        if (!shouldApplyStatus(lastRenderedRevision, status.revision)) {
+            return
+        }
+        lastRenderedRevision = status.revision
+        lastSyncInitError = null
+        syncInitErrorState = null
+        lastSyncStatus = status
+        syncStatusState = status
+
+        if (!status.isSyncing && isRefreshingToday) {
+            isRefreshingToday = false
+        }
+
+        if (!initialLoadDone || !reloadTodayOnGenerationChange) {
+            return
+        }
+
+        val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+        val generationChanged = status.dataGeneration != lastLoadedDataGeneration
+        val switchedToRealDb = status.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null
+        val fingerprint = syncUiFingerprint(status)
+        val fingerprintChanged = fingerprint != lastTodaySyncFingerprint
+        if (generationChanged || switchedToRealDb || fingerprintChanged) {
+            if (switchedToRealDb) {
+                activeDbPath = syncDbPath
+                selectedDayIso = ""
+            }
+            lastLoadedDataGeneration = status.dataGeneration
+            lastTodaySyncFingerprint = fingerprint
+            reloadTodayPage(explicitDayIso = selectedDayIso, updateMomentClock = false)
+        }
+    }
+
+    private fun reloadTodayPage(explicitDayIso: String, updateMomentClock: Boolean) {
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val nowSec = TodayTestOverrides.currentUnixSeconds()
+        if (updateMomentClock || momentNowUnixSeconds <= 0L) {
+            momentNowUnixSeconds = nowSec
+        }
+        val momentSec = momentNowUnixSeconds
+        val use24h = resolveUse24HourClock()
+        val useImperial = resolveUseImperialUnits()
+        val alwaysOpen = TodayTestOverrides.alwaysOpenCards
+        val reqId = coordinator.beginRequest()
+
+        worker.execute {
+            val result = engineClient.todayPage(
+                storageDir = filesDir.absolutePath,
+                dbPath = dbPath,
+                dayIso = explicitDayIso,
+                timeZoneId = tzId,
+                nowUnixSeconds = nowSec,
+                momentNowUnixSeconds = momentSec,
+                use24HourClock = use24h,
+                useImperialUnits = useImperial,
+                alwaysOpen = alwaysOpen
+            )
+            val scoresResult = if (result is EngineResult.Success && result.data.emptyState == null) {
+                engineClient.dayScores(dbPath, result.data.selectedIso, tzId)
+            } else {
+                null
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    if (scoresResult is EngineResult.Success) {
+                        lastScores = scoresResult.data
+                    }
+                    applyTodayResult(reqId, result)
+                    if (syncStatusState?.isSyncing != true) {
+                        isRefreshingToday = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyTodayResult(requestId: Long, result: EngineResult<TodayPageSnapshot>) {
+        when (result) {
+            is EngineResult.Success -> {
+                val snap = result.data
+                if (!coordinator.shouldApply(requestId, snap)) return
+                todaySnapshotState = snap
+                lastTodaySnapshot = snap
+                lastError = null
+                val prevDay = lastObservedDayIso
+                val prevMoment = lastObservedMoment
+                lastObservedDayIso = snap.todayIso
+                lastObservedMoment = snap.moment
+                // If midnight rolled over or moment shifted on a live clock tick, hold the new moment cleanly.
+                if (prevDay.isNotEmpty() && prevDay != snap.todayIso) {
+                    nightNumbersDay = null
+                    morningOpen = false
+                } else if (prevMoment != null && prevMoment != snap.moment) {
+                    morningOpen = false
+                }
+            }
+            is EngineResult.Failure -> {
+                if (!coordinator.shouldApplyError(requestId)) return
+                lastError = result.error
+            }
+        }
+    }
+
+    private fun selectDay(dayIso: String) {
+        selectedDayIso = dayIso
+        morningOpen = false
+        momentNowUnixSeconds = TodayTestOverrides.currentUnixSeconds()
+        reloadTodayPage(explicitDayIso = dayIso, updateMomentClock = true)
+    }
+
+    private fun moveDay(delta: Int) {
+        val snap = todaySnapshotState ?: return
+        val days = snap.availableDays
+        val idx = days.indexOfFirst { it.iso == snap.selectedIso }
+        if (idx < 0) return
+        val targetIdx = idx + delta
+        if (targetIdx !in days.indices) return
+        selectDay(days[targetIdx].iso)
+    }
+
+    private fun toggleCardFold(cardKey: String) {
+        worker.execute {
+            val toggled = engineClient.toggleCardFold(filesDir.absolutePath, cardKey)
+            if (toggled is EngineResult.Success) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        reloadTodayPage(explicitDayIso = selectedDayIso, updateMomentClock = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onPullToRefreshToday() {
+        isRefreshingToday = true
+        val status = syncStatusState
+        if (status?.hasRing == true && !status.isSyncing && !status.isFinding) {
+            onSyncClicked()
+        }
+        onClockOrZoneChanged(forceRefreshMoment = true)
+    }
+
     private fun onSearchClicked() {
-        val status = lastSyncStatus
+        val status = syncStatusState
         if (status != null && (status.isFinding || status.isSyncing)) return
         if (status?.pretendRingEnabled == true || RaavuSyncHost.hasBluetoothPermissions(this)) {
             RaavuSyncHost.startSearch()
@@ -299,7 +586,7 @@ class MainActivity : Activity() {
     }
 
     private fun onSyncClicked() {
-        val status = lastSyncStatus
+        val status = syncStatusState
         if (status != null && (status.isSyncing || status.isFinding)) return
         if (status?.pretendRingEnabled == true || RaavuSyncHost.hasBluetoothPermissions(this)) {
             RaavuSyncHost.startSync()
@@ -313,7 +600,7 @@ class MainActivity : Activity() {
     }
 
     private fun onCancelClicked() {
-        val status = lastSyncStatus
+        val status = syncStatusState
         if (status?.confirmingPeripheralId != null) {
             RaavuSyncHost.cancelChoosing()
         } else {
@@ -321,231 +608,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderSyncInitError(error: EngineError) {
-        lastSyncInitError = error
-        searchButton.isEnabled = false
-        syncButton.isEnabled = false
-        cancelButton.isEnabled = false
-        forgetButton.isEnabled = false
-        syncProgressBar.visibility = View.GONE
-        syncStageLabel.visibility = View.GONE
-        syncMessageLabel.visibility = View.VISIBLE
-        syncMessageLabel.text = formatSyncInitError(error)
+    private fun registerClockReceiver() {
+        if (clockReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIME_TICK)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(clockAndZoneReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(clockAndZoneReceiver, filter)
+        }
+        clockReceiverRegistered = true
     }
 
-    private fun renderSyncStatus(status: SyncStatus) {
-        if (!shouldApplyStatus(lastRenderedRevision, status.revision)) {
-            return
-        }
-        lastRenderedRevision = status.revision
-        lastSyncInitError = null
-        lastSyncStatus = status
-
-        if (SyncModeSupport.IS_TEST_MODE_AVAILABLE && testModeSwitch.isChecked != status.pretendRingEnabled) {
-            updatingTestModeCheckbox = true
-            testModeSwitch.isChecked = status.pretendRingEnabled
-            updatingTestModeCheckbox = false
-        }
-
-        val busy = status.isFinding || status.isSyncing
-        searchButton.isEnabled = !busy
-        syncButton.isEnabled = !busy && status.hasRing
-        cancelButton.isEnabled = busy || status.confirmingPeripheralId != null
-        forgetButton.isEnabled = !busy && status.hasRing
-
-        ringStatusLabel.text = if (status.hasRing) {
-            val base = status.ringName?.takeIf { it.isNotBlank() } ?: getString(R.string.ring_section_title)
-            if (status.pairedToThisPhone) {
-                base + getString(R.string.ring_paired_suffix)
-            } else {
-                base
-            }
-        } else {
-            getString(R.string.ring_none_chosen)
-        }
-
-        val lastSync = status.lastSync
-        if (lastSync != null) {
-            lastSyncLabel.visibility = View.VISIBLE
-            lastSyncLabel.text = if (lastSync.battery != null) {
-                getString(R.string.last_sync_summary_with_battery, lastSync.rows, lastSync.battery)
-            } else {
-                getString(R.string.last_sync_summary_no_battery, lastSync.rows)
-            }
-        } else {
-            lastSyncLabel.visibility = View.GONE
-        }
-
-        if (!status.loggingSummary.isNullOrBlank()) {
-            loggingSummaryLabel.visibility = View.VISIBLE
-            loggingSummaryLabel.text = status.loggingSummary
-        } else {
-            loggingSummaryLabel.visibility = View.GONE
-        }
-
-        if (busy) {
-            syncProgressBar.visibility = View.VISIBLE
-            val fraction = status.syncFraction
-            if (fraction != null) {
-                syncProgressBar.isIndeterminate = false
-                syncProgressBar.progress = (fraction.coerceIn(0.0, 1.0) * 100.0).roundToInt()
-            } else {
-                syncProgressBar.isIndeterminate = true
-            }
-            val stageText = status.syncStageLabel
-                ?: status.connectingMessage
-                ?: if (status.isFinding) getString(R.string.btn_search_rings) else ""
-            if (stageText.isNotBlank()) {
-                syncStageLabel.visibility = View.VISIBLE
-                syncStageLabel.text = stageText
-            } else {
-                syncStageLabel.visibility = View.GONE
-            }
-        } else {
-            syncProgressBar.visibility = View.GONE
-            syncStageLabel.visibility = View.GONE
-        }
-
-        val msgParts = listOfNotNull(
-            status.syncProblemText?.takeIf { it.isNotBlank() },
-            status.choiceMessage?.takeIf { it.isNotBlank() },
-            status.message?.takeIf { it.isNotBlank() },
-            status.nothingFoundText?.takeIf { it.isNotBlank() }
-        ).distinct()
-        if (msgParts.isNotEmpty()) {
-            syncMessageLabel.visibility = View.VISIBLE
-            syncMessageLabel.text = msgParts.joinToString("\n")
-        } else {
-            syncMessageLabel.visibility = View.GONE
-        }
-
-        renderCandidates(status.candidates, status.tapYourRingText, busy)
-        renderConfirmationDialog(status)
-
-        if (status.hasData && status.dataGeneration != lastLoadedDataGeneration) {
-            lastLoadedDataGeneration = status.dataGeneration
-            reloadSyncedScores()
-        }
-    }
-
-    private fun renderCandidates(candidates: List<SyncCandidate>, headerText: String, busy: Boolean) {
-        val key = buildString {
-            append(busy)
-            for (c in candidates) {
-                append('|').append(c.peripheralId).append(':').append(c.displayName)
-                    .append(':').append(c.subtitle.orEmpty()).append(':').append(c.mustBeAlone)
-            }
-        }
-        if (key == lastRenderedCandidatesKey) return
-        lastRenderedCandidatesKey = key
-
-        candidatesContainer.removeAllViews()
-        if (candidates.isEmpty()) {
-            candidatesHeader.visibility = View.GONE
-            return
-        }
-
-        candidatesHeader.visibility = View.VISIBLE
-        candidatesHeader.text = headerText
-        for (candidate in candidates) {
-            val button = Button(this).apply {
-                isAllCaps = false
-                text = if (!candidate.subtitle.isNullOrBlank()) {
-                    "${candidate.displayName}\n${candidate.subtitle}"
-                } else {
-                    candidate.displayName
-                }
-                tag = candidate.peripheralId
-                isEnabled = !busy && !candidate.mustBeAlone
-                setOnClickListener {
-                    RaavuSyncHost.chooseRing(candidate.peripheralId, confirmed = false)
-                }
-            }
-            candidatesContainer.addView(button)
-        }
-    }
-
-    private fun renderConfirmationDialog(status: SyncStatus) {
-        val confirmId = status.confirmingPeripheralId
-        if (confirmId == null) {
-            lastConfirmingPeripheralId = null
-            dismissConfirmDialog()
-            return
-        }
-        if (confirmId == lastConfirmingPeripheralId && activeConfirmDialog?.isShowing == true) {
-            return
-        }
-        dismissConfirmDialog()
-        lastConfirmingPeripheralId = confirmId
-        val title = status.confirmTitle ?: getString(R.string.ring_section_title)
-        val body = status.confirmMessage ?: ""
-        val positive = status.confirmActionLabel ?: getString(android.R.string.ok)
-        activeConfirmDialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(body)
-            .setPositiveButton(positive) { _, _ ->
-                lastConfirmingPeripheralId = null
-                RaavuSyncHost.chooseRing(confirmId, confirmed = true)
-            }
-            .setNegativeButton(getString(R.string.btn_cancel)) { _, _ ->
-                lastConfirmingPeripheralId = null
-                RaavuSyncHost.cancelChoosing()
-            }
-            .setOnCancelListener {
-                lastConfirmingPeripheralId = null
-                RaavuSyncHost.cancelChoosing()
-            }
-            .show()
-    }
-
-    private fun dismissConfirmDialog() {
+    private fun unregisterClockReceiver() {
+        if (!clockReceiverRegistered) return
         try {
-            activeConfirmDialog?.dismiss()
+            unregisterReceiver(clockAndZoneReceiver)
         } catch (_: Exception) {
         }
-        activeConfirmDialog = null
+        clockReceiverRegistered = false
     }
-
-    private fun reloadSyncedScores() {
-        val dbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-        val tzId = TimeZone.getDefault().id
-        executor.execute {
-            val result = engineClient.dayScores(dbPath, "", tzId)
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    renderResult(result)
-                }
-            }
-        }
-    }
-
-    private fun renderResult(result: EngineResult<DayScores>) {
-        when (result) {
-            is EngineResult.Success -> {
-                val scores = result.data
-                lastScores = scores
-                lastError = null
-                dayLabel.text = scores.day
-                sleepScore.text = formatScore(scores.sleep)
-                sleepInsight.text = scores.sleepInsight
-                readinessScore.text = formatScore(scores.readiness)
-                readinessInsight.text = scores.readinessInsight
-                activityScore.text = formatScore(scores.activity)
-                activityInsight.text = scores.activityInsight
-                statusLabel.text = if (scores.hasData) {
-                    "SQLite ${scores.sqliteVersion}"
-                } else {
-                    getString(R.string.status_no_data)
-                }
-            }
-            is EngineResult.Failure -> {
-                lastScores = null
-                lastError = result.error
-                statusLabel.text = "${result.error.code}: ${result.error.message}"
-            }
-        }
-    }
-
-    private fun formatScore(score: Int?): String =
-        score?.toString() ?: getString(R.string.score_placeholder)
 }

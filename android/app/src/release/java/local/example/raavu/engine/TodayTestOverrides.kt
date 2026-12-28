@@ -1,0 +1,21 @@
+package local.example.raavu.engine
+
+import java.util.TimeZone
+
+/**
+ * Release no-op stub: Release builds always use the live device clock, live time zone, real
+ * `ring.db`, and zero sample data or test overrides.
+ */
+object TodayTestOverrides {
+    const val autoSampleEnabled: Boolean = false
+    val use24HourClockOverride: Boolean? = null
+    val useImperialUnitsOverride: Boolean? = null
+    const val alwaysOpenCards: Boolean = false
+    val forceDarkTheme: Boolean? = null
+    val dbPathOverride: String? = null
+    val initialDayOverride: String? = null
+
+    fun currentUnixSeconds(): Long = System.currentTimeMillis() / 1000L
+
+    fun currentTimeZoneId(): String = TimeZone.getDefault().id
+}

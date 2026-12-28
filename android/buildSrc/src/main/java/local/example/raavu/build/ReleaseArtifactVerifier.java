@@ -744,9 +744,15 @@ public final class ReleaseArtifactVerifier {
             throw new IllegalStateException("Release archive not found at " + archiveFile);
         }
         String expectedSoEntry = libDirPrefix + "arm64-v8a/libRaavuEngineJNI.so";
-        Set<String> allowedSoEntries = Set.of(
+        Set<String> requiredSoEntries = Set.of(
             expectedSoEntry,
             libDirPrefix + "arm64-v8a/libc++_shared.so"
+        );
+        Set<String> allowedSoEntries = Set.of(
+            expectedSoEntry,
+            libDirPrefix + "arm64-v8a/libc++_shared.so",
+            // Bundled by Jetpack Compose (`androidx.graphics:graphics-path`, 16 KB aligned, ~10 KB).
+            libDirPrefix + "arm64-v8a/libandroidx.graphics.path.so"
         );
 
         File tempSo = null;
@@ -771,9 +777,10 @@ public final class ReleaseArtifactVerifier {
                 }
             }
 
-            if (!foundSoEntries.equals(allowedSoEntries)) {
+            if (!foundSoEntries.containsAll(requiredSoEntries) || !allowedSoEntries.containsAll(foundSoEntries)) {
                 throw new IllegalStateException(
-                    "Release archive " + archiveFile.getName() + " native libraries mismatch. Expected "
+                    "Release archive " + archiveFile.getName() + " native libraries mismatch. Required "
+                        + new TreeSet<>(requiredSoEntries) + ", allowed "
                         + new TreeSet<>(allowedSoEntries) + ", found " + foundSoEntries
                 );
             }
