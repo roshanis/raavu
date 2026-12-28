@@ -163,8 +163,10 @@ final class UnitGapTests: XCTestCase {
 
     /// Done twice it is the same as done once, and it changes nothing but spaces.
     func testShowingAWordedTextTwiceChangesNothingMore() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/today-demo.json")
+        let url = TestPaths.resolve(primary: primary,
+                                    repoRelative: "ios/RingDiaryCore/Tests/RingDiaryCoreTests/Fixtures/today-demo.json")
         let summary = try TodaySummary.decode(Data(contentsOf: url))
         let lines = summary.days.flatMap { [$0.insights.sleep, $0.insights.readiness, $0.insights.activity] }
             .compactMap { $0 }
@@ -191,8 +193,9 @@ final class UnitGapTests: XCTestCase {
         // and seconds stay as they came, so they are found.
         XCTAssertEqual(shown(["7h 54m asleep.", "Awake 45m.", "Wait 90s.", "under 30m"]).glued,
                        ["Awake 45m.", "Wait 90s.", "under 30m"])
-        let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let primaryGolden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../RingKit/Tests").standardized
+        let golden = TestPaths.resolve(primary: primaryGolden, repoRelative: "ios/RingKit/Tests")
         var files: [(name: String, texts: [String])] = []
         // Days with their scores, score lines and notes, and the phone's day pages: every text in each file.
         for name in ["RingScoresTests/Golden/demo.json", "RingScoresTests/Golden/handmade.json",

@@ -46,11 +46,19 @@ private struct Golden: Decodable {
     let reassembly: [Reassembly]
 
     static func load() throws -> Golden {
-        let url = URL(fileURLWithPath: #filePath)
+        let primary = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()      // RingProtocolTests
             .deletingLastPathComponent()      // Tests
             .appendingPathComponent("Golden")
             .appendingPathComponent("protocol.json")
+        let url: URL
+        if FileManager.default.fileExists(atPath: primary.path) {
+            url = primary
+        } else if let root = ProcessInfo.processInfo.environment["RAAVU_TEST_ROOT"], !root.isEmpty {
+            url = URL(fileURLWithPath: root).appendingPathComponent("ios/RingKit/Tests/Golden/protocol.json")
+        } else {
+            url = primary
+        }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(Golden.self, from: Data(contentsOf: url))

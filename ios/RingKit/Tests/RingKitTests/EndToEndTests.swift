@@ -14,8 +14,11 @@ import RingTime
 @testable import RingTestSupport
 
 final class EndToEndTests: XCTestCase {
-    static let golden = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("Golden").appendingPathComponent("e2e.json")
+    static var golden: URL {
+        let primary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Golden").appendingPathComponent("e2e.json")
+        return TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/RingKitTests/Golden/e2e.json")
+    }
 
     func load() throws -> GoldenJSON {
         let g = try GoldenJSON.parse(try Data(contentsOf: Self.golden))

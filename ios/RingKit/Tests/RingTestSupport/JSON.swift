@@ -63,13 +63,29 @@ enum JSON: Decodable, Equatable, CustomStringConvertible {
     }
 }
 
+enum TestPaths {
+    /// Returns `primary` unchanged whenever that file or directory exists (Mac, Linux, iOS).
+    /// When cross-compiled tests run on another host (such as Android), `#filePath` names the build
+    /// host; if `RAAVU_TEST_ROOT` is set, resolve `repoRelative` under it. Never skips: a missing
+    /// file still fails loudly when opened.
+    static func resolve(primary: URL, repoRelative: String,
+                        environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if FileManager.default.fileExists(atPath: primary.path) { return primary }
+        if let root = environment["RAAVU_TEST_ROOT"], !root.isEmpty {
+            return URL(fileURLWithPath: root).appendingPathComponent(repoRelative)
+        }
+        return primary
+    }
+}
+
 enum Golden {
     static func load(_ name: String) throws -> JSON {
-        let url = URL(fileURLWithPath: #filePath)
+        let primary = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()          // RingTestSupport
             .deletingLastPathComponent()          // Tests
             .appendingPathComponent("Golden")
             .appendingPathComponent(name)
+        let url = TestPaths.resolve(primary: primary, repoRelative: "ios/RingKit/Tests/Golden/\(name)")
         let data = try Data(contentsOf: url)
         return try JSONDecoder().decode(JSON.self, from: data)
     }

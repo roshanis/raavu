@@ -4,6 +4,8 @@
 import Foundation
 #if canImport(zlib)
 import zlib
+#elseif os(Android)
+import CZlibAndroid
 #else
 import CZlib
 #endif
