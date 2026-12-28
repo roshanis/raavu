@@ -36,10 +36,34 @@ class RunSwiftTestsScriptTest {
         kernelQemu: String = "0",
         bootQemu: String = "1",
         mktempPath: String = "/data/local/tmp/raavu-tests.run123",
+        mktempExtraNoiseLine: String = "",
         runnerExitCode: Int = 0,
         sendTermOnPushTarget: String = ""
     ): File {
         val adb = File(tempFolder.newFolder("adb-${System.nanoTime()}"), "adb")
+        val fakeDeviceBin = tempFolder.newFolder("device-bin-${System.nanoTime()}")
+        // Fake device-side mktemp & rmdir so the script's real remote validation shell snippet runs end-to-end.
+        File(fakeDeviceBin, "mktemp").apply {
+            writeText(
+                """
+                #!/usr/bin/env bash
+                printf 'remote-mktemp %s\n' "$mktempPath" >> "${logFile.absolutePath}"
+                printf '%s\n' "$mktempPath"
+                exit 0
+                """.trimIndent() + "\n"
+            )
+            setExecutable(true)
+        }
+        File(fakeDeviceBin, "rmdir").apply {
+            writeText(
+                """
+                #!/usr/bin/env bash
+                printf 'remote-rmdir %s\n' "$*" >> "${logFile.absolutePath}"
+                exit 0
+                """.trimIndent() + "\n"
+            )
+            setExecutable(true)
+        }
         adb.writeText(
             """
             #!/usr/bin/env bash
@@ -82,9 +106,12 @@ class RunSwiftTestsScriptTest {
                         echo "36"
                         exit 0
                         ;;
-                    "mktemp -d /data/local/tmp/raavu-tests.XXXXXX")
-                        echo "$mktempPath"
-                        exit 0
+                    *mktemp*-d*/data/local/tmp/raavu-tests.XXXXXX*)
+                        if [ -n "$mktempExtraNoiseLine" ]; then
+                            printf '%s\n' "$mktempExtraNoiseLine"
+                        fi
+                        PATH="${fakeDeviceBin.absolutePath}:${'$'}PATH" sh -c "${'$'}cmd"
+                        exit ${'$'}?
                         ;;
                     LD_LIBRARY_PATH=*SyntheticTests-test-runner*)
                         echo "Synthetic runner invoked"
@@ -268,7 +295,7 @@ class RunSwiftTestsScriptTest {
         val passCalls = passLog.readLines().filter { it.isNotBlank() }
         assertTrue(
             "Expected mktemp per-run directory creation: $passCalls",
-            passCalls.any { it == "-s emulator-5554 shell mktemp -d /data/local/tmp/raavu-tests.XXXXXX" }
+            passCalls.any { it == "remote-mktemp $perRunDir" }
         )
         val rmCalls = passCalls.filter { it.contains("rm -rf") }
         assertEquals(
@@ -344,6 +371,49 @@ class RunSwiftTestsScriptTest {
             "Expected SIGTERM handler + EXIT trap to clean up the per-run directory exactly once: $rmCalls",
             listOf("-s emulator-5554 shell rm -rf '$termDir'"),
             rmCalls
+        )
+    }
+
+    @Test
+    fun removesRefusedMktempDirectoryViaRmdir() {
+        val (scriptCopy, env) = buildSyntheticRepoAndToolchain()
+
+        // 1. Remote mktemp returns a refused name containing '+'; remote shell must rmdir it and fail.
+        val badName = "/data/local/tmp/raavu-tests.bad+dir"
+        val badLog = tempFolder.newFile("adb-bad-mktemp.log")
+        val badAdb = makeFakeAdb(
+            badLog,
+            devicesOutput = "emulator-5554\tdevice",
+            kernelQemu = "0",
+            bootQemu = "1",
+            mktempPath = badName
+        )
+        val (rcBad, outBad) = runScript(scriptCopy, badAdb, env + ("ANDROID_SERIAL" to "emulator-5554"))
+        assertNotEquals("Expected non-zero exit when mktemp returns refused path: $outBad", 0, rcBad)
+        val badCalls = badLog.readLines().filter { it.isNotBlank() }
+        assertTrue(
+            "Expected refused mktemp directory to be removed via rmdir: $badCalls",
+            badCalls.contains("remote-rmdir $badName")
+        )
+        assertFalse("Must never run rm -rf on a refused path: $badCalls", badCalls.any { it.contains("rm -rf") })
+
+        // 2. adb stdout contains extra noise line alongside valid mktemp directory; host must rmdir the directory and fail.
+        val noisyDir = "/data/local/tmp/raavu-tests.noisy9"
+        val noiseLog = tempFolder.newFile("adb-noise-mktemp.log")
+        val noiseAdb = makeFakeAdb(
+            noiseLog,
+            devicesOutput = "emulator-5554\tdevice",
+            kernelQemu = "0",
+            bootQemu = "1",
+            mktempPath = noisyDir,
+            mktempExtraNoiseLine = "WARNING: stray adb message"
+        )
+        val (rcNoise, outNoise) = runScript(scriptCopy, noiseAdb, env + ("ANDROID_SERIAL" to "emulator-5554"))
+        assertNotEquals("Expected non-zero exit when adb adds stray stdout noise: $outNoise", 0, rcNoise)
+        val noiseCalls = noiseLog.readLines().filter { it.isNotBlank() }
+        assertTrue(
+            "Expected host refusal path to rmdir the created directory '$noisyDir': $noiseCalls",
+            noiseCalls.contains("-s emulator-5554 shell rmdir '$noisyDir'")
         )
     }
 }

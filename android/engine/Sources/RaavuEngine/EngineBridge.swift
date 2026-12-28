@@ -40,11 +40,84 @@ public enum EngineBridge {
         )
     }
 
+    /// Resolves an IANA time zone identifier (e.g. `"America/Chicago"`, `"Asia/Kolkata"`) or a
+    /// canonical fixed-offset zone such as Java's `TimeZone.getDefault().id` (`"GMT+05:30"`,
+    /// `"GMT-06:00"`, `"GMT+00:00"`, `"GMT+5:30"`, `"UTC+05:30"`, `"GMT"`, `"UTC"`).
+    /// Returns `nil` for empty, NUL-containing, out-of-range, or unrecognized identifiers.
+    public static func resolveTimeZone(_ identifier: String) -> TimeZone? {
+        guard !identifier.utf8.contains(0) else { return nil }
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed == "GMT" || trimmed == "UTC"
+            || trimmed.hasPrefix("GMT+") || trimmed.hasPrefix("GMT-")
+            || trimmed.hasPrefix("UTC+") || trimmed.hasPrefix("UTC-") {
+            return parseFixedOffsetTimeZone(trimmed)
+        }
+        return TimeZone(identifier: trimmed)
+    }
+
+    private static func parseFixedOffsetTimeZone(_ text: String) -> TimeZone? {
+        if text == "GMT" || text == "UTC" {
+            return TimeZone(secondsFromGMT: 0)
+        }
+        let rest: Substring
+        if text.hasPrefix("GMT") {
+            rest = text.dropFirst(3)
+        } else if text.hasPrefix("UTC") {
+            rest = text.dropFirst(3)
+        } else {
+            return nil
+        }
+        guard let signChar = rest.first, signChar == "+" || signChar == "-" else {
+            return nil
+        }
+        let sign = (signChar == "+") ? 1 : -1
+        let body = rest.dropFirst()
+        guard !body.isEmpty, body.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ":") }) else {
+            return nil
+        }
+
+        let hours: Int
+        let minutes: Int
+        if let colon = body.firstIndex(of: ":") {
+            let hStr = body[..<colon]
+            let mStr = body[body.index(after: colon)...]
+            guard (1...2).contains(hStr.count), mStr.count == 2,
+                  !mStr.contains(":"),
+                  let h = Int(hStr), let m = Int(mStr) else {
+                return nil
+            }
+            hours = h
+            minutes = m
+        } else if body.count == 4 {
+            let split = body.index(body.startIndex, offsetBy: 2)
+            guard let h = Int(body[..<split]), let m = Int(body[split...]) else {
+                return nil
+            }
+            hours = h
+            minutes = m
+        } else if (1...2).contains(body.count), let h = Int(body) {
+            hours = h
+            minutes = 0
+        } else {
+            return nil
+        }
+
+        guard (0...18).contains(hours), (0...59).contains(minutes) else {
+            return nil
+        }
+        let totalSeconds = (hours * 3600) + (minutes * 60)
+        guard totalSeconds <= 18 * 3600 else {
+            return nil
+        }
+        return TimeZone(secondsFromGMT: sign * totalSeconds)
+    }
+
     /// Opens the Raavu SQLite database at `dbPath` and computes Sleep, Readiness, and Activity scores
     /// for `dayISO` (or wall-clock today in `timeZoneID` when `dayISO` is empty).
     ///
     /// On Android, `TimeZone.current` defaults to a fixed offset abbreviation when `TZ` is unset,
-    /// so callers always pass an explicit IANA identifier (e.g. `java.util.TimeZone.getDefault().id`).
+    /// so callers always pass an explicit IANA or fixed-offset identifier (e.g. `java.util.TimeZone.getDefault().id`).
     /// Empty or unknown identifiers always return an `invalid_timezone` error value instead of guessing.
     ///
     /// Mirrors `PhoneRingStore.open()` / `PhoneRingStore.dayPage(_:)` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`)
@@ -63,9 +136,8 @@ public enum EngineBridge {
             return .failure(code: "invalid_path", message: "Database path is empty.")
         }
 
-        let trimmedTZ = timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTZ.isEmpty, let zone = TimeZone(identifier: trimmedTZ) else {
-            return .failure(code: "invalid_timezone", message: "A valid IANA time zone identifier is required.")
+        guard let zone = resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
         }
 
         let targetDay: RingDay

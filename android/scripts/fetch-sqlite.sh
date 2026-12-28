@@ -69,7 +69,29 @@ if [ -f "$OUT_DIR/sqlite3.c" ] && [ -f "$OUT_DIR/sqlite3.h" ]; then
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/raavu-sqlite.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
+TMP_C="$OUT_DIR/sqlite3.c.tmp.$$"
+TMP_H="$OUT_DIR/sqlite3.h.tmp.$$"
+CLEANED_UP=0
+
+cleanup() {
+    if [ "$CLEANED_UP" -eq 0 ]; then
+        CLEANED_UP=1
+        rm -f "$TMP_C" "$TMP_H"
+        rm -rf "$TMP_DIR"
+    fi
+}
+
+on_signal() {
+    local exit_code="$1"
+    trap - HUP INT TERM
+    cleanup
+    exit "$exit_code"
+}
+
+trap cleanup EXIT
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 ZIP_FILE="$TMP_DIR/sqlite-amalgamation.zip"
 echo "Downloading SQLite $SQLITE_VERSION amalgamation from $SQLITE_URL..."
@@ -89,9 +111,9 @@ verify_file "${EXTRACTED_H:-}" "$SQLITE_H_SHA256" "sqlite3.h"
 
 check_target_paths
 mkdir -p "$OUT_DIR"
-cp "$EXTRACTED_C" "$OUT_DIR/sqlite3.c.tmp.$$"
-cp "$EXTRACTED_H" "$OUT_DIR/sqlite3.h.tmp.$$"
-mv "$OUT_DIR/sqlite3.c.tmp.$$" "$OUT_DIR/sqlite3.c"
-mv "$OUT_DIR/sqlite3.h.tmp.$$" "$OUT_DIR/sqlite3.h"
+cp "$EXTRACTED_C" "$TMP_C"
+cp "$EXTRACTED_H" "$TMP_H"
+mv "$TMP_C" "$OUT_DIR/sqlite3.c"
+mv "$TMP_H" "$OUT_DIR/sqlite3.h"
 
 echo "Verified and installed SQLite $SQLITE_VERSION amalgamation in $OUT_DIR"

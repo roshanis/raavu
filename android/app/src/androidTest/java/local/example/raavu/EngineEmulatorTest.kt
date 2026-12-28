@@ -130,6 +130,12 @@ class EngineEmulatorTest {
         val validZoneToday = client.dayScores(samplePath, "", "Asia/Kolkata")
         assertTrue("Expected valid IANA timeZoneId to succeed: $validZoneToday", validZoneToday is EngineResult.Success)
 
+        val fixedPlusOffsetToday = client.dayScores(samplePath, "", "GMT+05:30")
+        assertTrue("Expected fixed GMT+05:30 timeZoneId to succeed: $fixedPlusOffsetToday", fixedPlusOffsetToday is EngineResult.Success)
+
+        val fixedMinusOffsetToday = client.dayScores(samplePath, "", "GMT-06:00")
+        assertTrue("Expected fixed GMT-06:00 timeZoneId to succeed: $fixedMinusOffsetToday", fixedMinusOffsetToday is EngineResult.Success)
+
         val dirAsDb = client.dayScores(context.filesDir.absolutePath, EXPECTED_DAY, "America/Chicago")
         assertTrue(dirAsDb is EngineResult.Failure)
         assertEquals("database_error", (dirAsDb as EngineResult.Failure).error.code)
@@ -212,12 +218,13 @@ class EngineEmulatorTest {
     }
 
     @Test
-    fun startScreenShowsTempDirectoryErrorWhenTmpDirCannotBeConfigured() {
+    fun startScreenOverwritesExistingTmpDirAndLoadsScores() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val priorTmpDir = Os.getenv("TMPDIR")
         try {
-            // Force NativeEngine.configureTempDirectory(cacheDir, overwrite=false) in MainActivity to fail
-            // without any test hook in production code.
-            Os.setenv("TMPDIR", "/nonexistent/raavu-blocked-tmpdir", true)
+            // Even when TMPDIR already points elsewhere, MainActivity configures it with
+            // overwrite=true so a pre-existing system TMPDIR never breaks app launch.
+            Os.setenv("TMPDIR", "/nonexistent/raavu-preexisting-tmpdir", true)
 
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 var latch: CountDownLatch? = null
@@ -226,25 +233,18 @@ class EngineEmulatorTest {
                 }
                 assertNotNull("Expected MainActivity loadLatch", latch)
                 assertTrue(
-                    "MainActivity did not finish reporting temp-dir error within 15s",
+                    "MainActivity did not finish loading scores within 15s",
                     latch!!.await(15, TimeUnit.SECONDS)
                 )
 
                 scenario.onActivity { activity ->
-                    assertNull("Scores must not load when TMPDIR configuration fails", activity.lastScores)
-                    val err = activity.lastError
-                    assertNotNull("Expected temp_dir_failed error on MainActivity", err)
-                    assertEquals("temp_dir_failed", err!!.code)
-
-                    val statusText = activity.findViewById<TextView>(R.id.engine_status).text.toString()
-                    assertTrue(
-                        "Expected start screen status to display temp_dir_failed, got: $statusText",
-                        statusText.contains("temp_dir_failed")
-                    )
-                    assertEquals(
-                        "--",
-                        activity.findViewById<TextView>(R.id.sleep_score).text.toString()
-                    )
+                    assertNull("Unexpected engine error after overwriting TMPDIR: ${activity.lastError}", activity.lastError)
+                    assertEquals(context.cacheDir.absolutePath, Os.getenv("TMPDIR"))
+                    val scores = activity.lastScores
+                    assertNotNull("Expected DayScores after overwriting TMPDIR", scores)
+                    assertEquals(EXPECTED_SLEEP, scores!!.sleep)
+                    assertEquals(EXPECTED_READINESS, scores.readiness)
+                    assertEquals(EXPECTED_ACTIVITY, scores.activity)
                 }
             }
         } finally {

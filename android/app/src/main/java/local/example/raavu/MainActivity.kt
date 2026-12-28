@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         val appCacheDir = cacheDir
         executor.execute {
             val result = loadScoresAfterConfiguringTempDir(
-                configureTempDir = { NativeEngine.configureTempDirectory(appCacheDir) },
+                configureTempDir = { NativeEngine.configureTempDirectory(appCacheDir, overwrite = true) },
                 loadScores = {
                     when (val launchDb = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)) {
                         is EngineResult.Success -> engineClient.dayScores(

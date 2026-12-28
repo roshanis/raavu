@@ -231,6 +231,87 @@ final class RaavuEngineTests: XCTestCase {
         XCTAssertEqual(liveResponse.data?.day, expectedNow)
     }
 
+    /// Verifies fixed-offset Java/Android time zones like `GMT+05:30` and `GMT-06:00` resolve
+    /// identically on macOS, Linux, and Android instead of returning `invalid_timezone`.
+    func testFixedOffsetTimeZonesResolveCleanlyAndRejectInvalidOffsets() throws {
+        let dbPath = tempDir.appendingPathComponent("sample-fixed-tz.db").path
+
+        // 18:29Z -> 23:59 same day in GMT+05:30; 18:31Z -> 00:01 next day in GMT+05:30.
+        let beforeMidnight = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "GMT+05:30",
+            now: try utcDate("2026-07-15T18:29:00Z")
+        )
+        XCTAssertTrue(beforeMidnight.ok)
+        XCTAssertEqual(beforeMidnight.data?.day, "2026-07-15")
+
+        let afterMidnight = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "GMT+05:30",
+            now: try utcDate("2026-07-15T18:31:00Z")
+        )
+        XCTAssertTrue(afterMidnight.ok)
+        XCTAssertEqual(afterMidnight.data?.day, "2026-07-16")
+
+        // GMT-06:00 at 05:30Z -> 23:30 previous day.
+        let minusSix = EngineBridge.dayScores(
+            dbPath: dbPath,
+            dayISO: "",
+            timeZoneID: "GMT-06:00",
+            now: try utcDate("2026-07-15T05:30:00Z")
+        )
+        XCTAssertTrue(minusSix.ok)
+        XCTAssertEqual(minusSix.data?.day, "2026-07-14")
+
+        // Verify exact secondsFromGMT across canonical fixed-offset formats.
+        let validCases: [(String, Int)] = [
+            ("GMT", 0),
+            ("UTC", 0),
+            ("GMT+00:00", 0),
+            ("GMT-00:00", 0),
+            ("GMT+05:30", 5 * 3600 + 30 * 60),
+            ("GMT+5:30", 5 * 3600 + 30 * 60),
+            ("GMT+0530", 5 * 3600 + 30 * 60),
+            ("GMT-06:00", -6 * 3600),
+            ("GMT+14:00", 14 * 3600),
+            ("GMT-12:00", -12 * 3600),
+            ("GMT+18:00", 18 * 3600),
+            ("GMT-18:00", -18 * 3600),
+            ("UTC+05:30", 5 * 3600 + 30 * 60),
+            ("UTC-03:30", -(3 * 3600 + 30 * 60)),
+            ("GMT+5", 5 * 3600),
+        ]
+        for (id, expectedSeconds) in validCases {
+            let zone = EngineBridge.resolveTimeZone(id)
+            XCTAssertNotNil(zone, "Expected \(id) to resolve")
+            XCTAssertEqual(zone?.secondsFromGMT(), expectedSeconds, "Wrong offset for \(id)")
+        }
+
+        // Reject out-of-range, malformed, or NUL-containing offset strings.
+        let invalidCases = [
+            "",
+            "   ",
+            "GMT+18:01",
+            "GMT-18:01",
+            "GMT+19:00",
+            "GMT+05:60",
+            "GMT+05:3",
+            "GMT+05:30extra",
+            "GMT05:30",
+            "GMT+",
+            "GMT+05:30\u{0}",
+            "Mars/Olympus",
+        ]
+        for bad in invalidCases {
+            XCTAssertNil(EngineBridge.resolveTimeZone(bad), "Expected \(bad.debugDescription) to be rejected")
+            let res = EngineBridge.dayScores(dbPath: dbPath, dayISO: "", timeZoneID: bad)
+            XCTAssertFalse(res.ok, "Expected dayScores to reject \(bad.debugDescription)")
+            XCTAssertEqual(res.error?.code, "invalid_timezone")
+        }
+    }
+
     /// Verifies JNIBridgeCore distinguishes failed string reads from empty strings, leaves pending
     /// JNI exceptions untouched, and returns nil immediately with zero subsequent JNI or engine calls.
     func testJNIBridgeStopsImmediatelyOnStringReadFailureWithPendingException() {

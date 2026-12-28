@@ -363,6 +363,26 @@ public final class ReleaseArtifactVerifier {
                     );
                 }
             }
+            // Also reject any qualified backup-rule variants (e.g. base/res/xml-v31/backup_rules.xml) in the bundle.
+            List<String> unexpectedVariants = new ArrayList<>();
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.startsWith("base/res/xml-")) {
+                    int slash = name.lastIndexOf('/');
+                    String fileName = slash >= 0 ? name.substring(slash + 1) : name;
+                    if (ruleFileNames.contains(fileName) || BASELINE_BACKUP_RULE_FILENAMES.contains(fileName)) {
+                        unexpectedVariants.add(name);
+                    }
+                }
+            }
+            if (!unexpectedVariants.isEmpty()) {
+                unexpectedVariants.sort(String::compareTo);
+                throw new IllegalStateException(
+                    "Release AAB " + aabFile.getName()
+                        + " contains unexpected qualified backup rule variant(s): " + unexpectedVariants
+                );
+            }
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {

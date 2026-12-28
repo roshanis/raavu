@@ -211,4 +211,46 @@ class FetchSqliteScriptTest {
             out.contains("did not match pinned SHA-256")
         )
     }
+
+    @Test
+    fun failedMoveLeavesNoTmpFilesAndTermSignalExitsCleanly() {
+        val cBytes = "/* synthetic sqlite3.c */\n".toByteArray()
+        val hBytes = "/* synthetic sqlite3.h */\n".toByteArray()
+        val zip = makeZip(cBytes, hBytes)
+        val zipSha = sha256Hex(zip.readBytes())
+        val cSha = sha256Hex(cBytes)
+        val hSha = sha256Hex(hBytes)
+
+        // 1. Failed mv must clean up both sqlite3.c.tmp.<pid> and sqlite3.h.tmp.<pid>.
+        val mvFailRepo = copyScriptIntoTempRepo("repo-mv-fail", zip.toURI().toString(), zipSha, cSha, hSha)
+        val fakeBinMv = tempFolder.newFolder("fake-bin-mv-sqlite")
+        File(fakeBinMv, "mv").apply {
+            writeText("#!/usr/bin/env bash\nexit 1\n")
+            setExecutable(true)
+        }
+        val (rcMv, _) = runScript(
+            mvFailRepo.script,
+            mapOf("PATH" to "${fakeBinMv.absolutePath}:${System.getenv("PATH") ?: "/usr/bin:/bin"}")
+        )
+        assertNotEquals("Expected non-zero exit when mv fails", 0, rcMv)
+        val leftoverTmp = mvFailRepo.vendorDir.listFiles()?.map { it.name } ?: emptyList()
+        assertEquals("Failed mv must leave no .tmp files behind: $leftoverTmp", emptyList<String>(), leftoverTmp)
+
+        // 2. SIGTERM during cp must end the script immediately (exit 143) without installing files or leaving .tmp files.
+        val termRepo = copyScriptIntoTempRepo("repo-term-sqlite", zip.toURI().toString(), zipSha, cSha, hSha)
+        val fakeBinTerm = tempFolder.newFolder("fake-bin-term-sqlite")
+        File(fakeBinTerm, "cp").apply {
+            writeText("#!/usr/bin/env bash\n/bin/cp \"$@\"\nkill -TERM ${'$'}PPID\nsleep 0.2\nexit 0\n")
+            setExecutable(true)
+        }
+        val (rcTerm, _) = runScript(
+            termRepo.script,
+            mapOf("PATH" to "${fakeBinTerm.absolutePath}:${System.getenv("PATH") ?: "/usr/bin:/bin"}")
+        )
+        assertEquals("Expected fetch-sqlite.sh to exit 143 on SIGTERM", 143, rcTerm)
+        assertFalse(File(termRepo.vendorDir, "sqlite3.c").exists())
+        assertFalse(File(termRepo.vendorDir, "sqlite3.h").exists())
+        val termLeftovers = termRepo.vendorDir.listFiles()?.map { it.name } ?: emptyList()
+        assertEquals("SIGTERM must leave no .tmp files behind: $termLeftovers", emptyList<String>(), termLeftovers)
+    }
 }

@@ -72,7 +72,8 @@ class PrivacyManifestContractTest {
         val body = buildString {
             appendLine("#!/usr/bin/env bash")
             for (line in symbolLines) {
-                appendLine("echo \"$line\"")
+                val escaped = line.replace("'", "'\"'\"'")
+                appendLine("printf '%s\\n' '$escaped'")
             }
         }
         script.writeText(body)
@@ -624,11 +625,41 @@ class PrivacyManifestContractTest {
         }
         assertTrue("Expected DebugNativeEngine export rejection: ${debugErr.message}", debugErr.message!!.contains("DebugNativeEngine"))
 
-        val missingExportNm = makeFakeLlvmNm(
-            listOf("0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo")
-        )
-        assertThrows(IllegalStateException::class.java) {
-            ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingExportNm)
+        // Exact allowed Release Java_* exports PLUS a non-Java_* forbidden debug symbol proves
+        // the forbidden-words scan itself runs and fails independently of the Java_* export set.
+        for (forbiddenSymbol in listOf(
+            "0000000000020000 T _\$s11RaavuEngine14SampleDatabaseO4seed6atPath10throughDayAA14EngineEnvelopeVyAA16SampleSeedResultVGSS_SStFZ",
+            "0000000000020100 T _\$s11RaavuEngine0A6BridgeO21ConcurrencyProbeActor33_ABCDLLC9incrementSiyYaF"
+        )) {
+            val forbiddenNm = makeFakeLlvmNm(
+                ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.mapIndexed { idx, sym ->
+                    "0000000000010${idx}00 T $sym"
+                } + forbiddenSymbol
+            )
+            val forbiddenErr = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, forbiddenNm)
+            }
+            assertTrue(
+                "Expected forbidden debug symbol failure (not JNI export mismatch): ${forbiddenErr.message}",
+                forbiddenErr.message!!.contains("forbidden debug symbol")
+            )
+        }
+
+        // Omitting each required Release export individually must fail the JNI export check.
+        val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
+        assertTrue("Expected at least 2 Release JNI exports", allAllowed.size >= 2)
+        for (omitted in allAllowed) {
+            val remaining = allAllowed.filter { it != omitted }
+            val missingNm = makeFakeLlvmNm(
+                remaining.mapIndexed { idx, sym -> "0000000000010${idx}00 T $sym" }
+            )
+            val missingErr = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingNm)
+            }
+            assertTrue(
+                "Expected JNI exports mismatch when omitting $omitted: ${missingErr.message}",
+                missingErr.message!!.contains("JNI exports mismatch")
+            )
         }
     }
 
@@ -710,6 +741,30 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyShippedBundle(synthAab, debugNm, manifest, cleanSrcTree)
         }
         assertTrue("Expected AAB verifier to fail on Debug JNI exports: ${aabErr.message}", aabErr.message!!.contains("DebugNativeEngine"))
+
+        // Bundle containing an unexpected qualified backup rule variant must fail loudly.
+        val qualifiedVariantAab = tempFolder.newFile("qualified-variant-${System.nanoTime()}.aab")
+        ZipOutputStream(qualifiedVariantAab.outputStream()).use { zos ->
+            ZipFile(synthAab).use { inZip ->
+                val entries = inZip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    inZip.getInputStream(entry).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            zos.putNextEntry(ZipEntry("base/res/xml-v31/data_extraction_rules.xml"))
+            zos.write(ByteArray(16))
+            zos.closeEntry()
+        }
+        val qualAabErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedBundle(qualifiedVariantAab, releaseNm, manifest, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected AAB verifier to reject qualified backup rule variant: ${qualAabErr.message}",
+            qualAabErr.message!!.contains("qualified backup rule variant")
+        )
     }
 
     @Test

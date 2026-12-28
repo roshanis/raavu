@@ -87,7 +87,9 @@ public abstract class VerifyReleaseArtifactsTask extends DefaultTask {
                 );
                 getLogger().lifecycle(
                     "Verified shipped release bundle " + archive.getName()
-                        + " (with APK aapt2 verification): exact 2 Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, full backup exclusions."
+                        + ": exact " + ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.size()
+                        + " Release JNI exports, 0 debug DEX classes/strings, packaged rule entries present"
+                        + " (packaged manifest and backup rules verified via aapt2 in the APK of the same build)."
                 );
             } else {
                 String buildToolsVersion = getPinnedBuildToolsVersion().getOrElse("");
@@ -95,7 +97,8 @@ public abstract class VerifyReleaseArtifactsTask extends DefaultTask {
                 ReleaseArtifactVerifier.verifyShippedApk(archive, aapt2, llvmNm, appSrc);
                 getLogger().lifecycle(
                     "Verified shipped release APK " + archive.getName()
-                        + " via pinned aapt2 + llvm-nm: exact 2 Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, debuggable absent/false, all packaged backup rule variants excluded."
+                        + " via pinned aapt2 + llvm-nm: exact " + ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.size()
+                        + " Release JNI exports, 0 debug DEX classes/strings, 0 unapproved permissions, debuggable absent/false, all packaged backup rule variants excluded."
                 );
             }
         } catch (IllegalStateException e) {

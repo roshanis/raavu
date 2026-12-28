@@ -160,10 +160,6 @@ androidComponents {
             if (name == "check") {
                 dependsOn(verifyManifestTask)
             }
-            if (name == "testDebugUnitTest") {
-                dependsOn(verifyManifestTask)
-                tasks.findByName("stageSwiftEngineArm64Debug")?.let { dependsOn(it) }
-            }
             if (name == "assembleRelease") {
                 finalizedBy(verifyApkTask)
             }
@@ -172,6 +168,8 @@ androidComponents {
             }
         }
         tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+            dependsOn(verifyManifestTask)
+            tasks.findByName("stageSwiftEngineArm64Debug")?.let { dependsOn(it) }
             jvmArgumentProviders.add(
                 CommandLineArgumentProvider {
                     listOf("-Draavu.mergedReleaseManifest=${mergedReleaseManifest.get().asFile.absolutePath}")
