@@ -3,6 +3,8 @@ package local.example.raavu
 import local.example.raavu.engine.DayScores
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.LoggingPrefsInfo
+import local.example.raavu.engine.SyncStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,5 +78,50 @@ class MainActivityTempDirTest {
         assertFalse(MainActivity.shouldApplyStatus(5L, 4L))
         assertFalse(MainActivity.shouldApplyStatus(5L, 5L))
         assertTrue(MainActivity.shouldApplyStatus(5L, 6L))
+
+        val confirmingStatus = SyncStatus(
+            revision = 5L,
+            hasRing = true,
+            ringName = "R09 A",
+            pairedToThisPhone = false,
+            isFinding = false,
+            connectingToName = null,
+            connectingMessage = null,
+            isSyncing = false,
+            syncFraction = null,
+            syncStageLabel = null,
+            syncProblemCode = null,
+            syncProblemText = null,
+            searched = true,
+            nothingFoundText = null,
+            tapYourRingText = "Tap your ring",
+            candidates = emptyList(),
+            confirmingPeripheralId = "11111111-1111-1111-1111-111111111111",
+            confirmTitle = "Use another ring?",
+            confirmMessage = "Switch rings?",
+            confirmActionLabel = "Use this ring",
+            choiceMessage = null,
+            message = null,
+            lastSync = null,
+            loggingSummary = null,
+            loggingIsOn = null,
+            loggingPrefs = LoggingPrefsInfo(30, true, true),
+            hasData = false,
+            dataGeneration = 0,
+            pretendRingEnabled = true
+        )
+        assertTrue(
+            "Same-revision confirming snapshot must restore dismissed confirmation dialog on onStart",
+            MainActivity.shouldRestoreConfirmationDialog(confirmingStatus, lastRenderedRevision = 5L, isDialogShowing = false)
+        )
+        assertFalse(
+            MainActivity.shouldRestoreConfirmationDialog(confirmingStatus, lastRenderedRevision = 5L, isDialogShowing = true)
+        )
+        assertFalse(
+            MainActivity.shouldRestoreConfirmationDialog(confirmingStatus, lastRenderedRevision = 4L, isDialogShowing = false)
+        )
+        assertFalse(
+            MainActivity.shouldRestoreConfirmationDialog(confirmingStatus.copy(confirmingPeripheralId = null), lastRenderedRevision = 5L, isDialogShowing = false)
+        )
     }
 }

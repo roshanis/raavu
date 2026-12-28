@@ -72,6 +72,8 @@ class AndroidBleRadio(
     private var activeConnGen: Long = 0L
     private var connectingInProgressGen: Long = 0L
     private var deferredConnectionEvent: Pair<Int, Int>? = null
+    private var deferredUnexpectedBondingGen: Long = 0L
+    private var writesBlocked: Boolean = false
     private var activeSession: BleGattSession? = null
     private var activeHardwareAddress: String? = null
     private var activeInitiallyBonded: Boolean = false
@@ -251,6 +253,8 @@ class AndroidBleRadio(
             activeConnGen = connGen
             connectingInProgressGen = connGen
             deferredConnectionEvent = null
+            deferredUnexpectedBondingGen = 0L
+            writesBlocked = false
             activeHardwareAddress = AndroidKeyStoreIdentity.normalizeMacAddress(device.hardwareAddress)
             activeInitiallyBonded = device.isBonded
             isConnected = false
@@ -292,6 +296,10 @@ class AndroidBleRadio(
             }
 
             override fun onCharacteristicChanged(characteristicUuid: UUID, value: ByteArray) {
+                val accept = synchronized(gattLock) {
+                    activeConnGen == connGen && !writesBlocked
+                }
+                if (!accept) return
                 val copy = value.copyOf()
                 radioExecutor.execute {
                     handleCharacteristicChangedOnExecutor(connGen, characteristicUuid, copy)
@@ -320,24 +328,45 @@ class AndroidBleRadio(
             return "connect_failed"
         }
 
-        val earlyEvent: Pair<Int, Int>?
+        var earlyEvent: Pair<Int, Int>? = null
+        var earlyUnexpectedBonding = false
+        var closeReturnedSession = false
         synchronized(gattLock) {
             if (connectingInProgressGen == connGen) {
                 connectingInProgressGen = 0L
             }
-            if (activeConnGen != connGen) {
+            if (deferredUnexpectedBondingGen == connGen) {
+                // Point 6: bonding started before connectGatt() returned; close this session and
+                // report unexpected bonding without ever replaying an early CONNECTED callback.
+                deferredUnexpectedBondingGen = 0L
                 deferredConnectionEvent = null
-                closeSessionQuietly(session)
-                return null
+                earlyUnexpectedBonding = true
+                closeReturnedSession = true
+                if (activeConnGen == connGen) {
+                    resetConnectionLocked()
+                }
+            } else if (activeConnGen != connGen || writesBlocked) {
+                deferredConnectionEvent = null
+                closeReturnedSession = true
+            } else {
+                activeSession = session
+                earlyEvent = deferredConnectionEvent
+                deferredConnectionEvent = null
+                // Watchdog is strictly >= Swift's timeoutMs so Kotlin never cuts a 40s first connect short.
+                val watchdogMs = max(timeoutMs, 1L) + WATCHDOG_GRACE_MS
+                activeWatchdog = radioExecutor.schedule({
+                    handleConnectWatchdogOnExecutor(connGen)
+                }, watchdogMs, TimeUnit.MILLISECONDS)
             }
-            activeSession = session
-            earlyEvent = deferredConnectionEvent
-            deferredConnectionEvent = null
-            // Watchdog is strictly >= Swift's timeoutMs so Kotlin never cuts a 40s first connect short.
-            val watchdogMs = max(timeoutMs, 1L) + WATCHDOG_GRACE_MS
-            activeWatchdog = radioExecutor.schedule({
-                handleConnectWatchdogOnExecutor(connGen)
-            }, watchdogMs, TimeUnit.MILLISECONDS)
+        }
+        if (closeReturnedSession) {
+            closeSessionQuietly(session)
+            if (earlyUnexpectedBonding) {
+                radioExecutor.execute {
+                    callback?.onUnexpectedBonding(connGen)
+                }
+            }
+            return null
         }
         if (earlyEvent != null) {
             radioExecutor.execute {
@@ -356,7 +385,7 @@ class AndroidBleRadio(
         val mtuTimeoutMs = min(MTU_REQUEST_MAX_TIMEOUT_MS, max(MTU_REQUEST_MIN_TIMEOUT_MS, timeoutMs / 4L))
 
         synchronized(gattLock) {
-            if (activeConnGen != connGen || !isConnected || activeSession == null) {
+            if (writesBlocked || activeConnGen != connGen || !isConnected || activeSession == null) {
                 return "not_connected"
             }
             if (discoveryStage != DiscoveryStage.NONE && discoveryStage != DiscoveryStage.READY) {
@@ -416,7 +445,7 @@ class AndroidBleRadio(
         }
 
         synchronized(gattLock) {
-            if (activeConnGen != connGen || !isConnected || activeSession == null) {
+            if (writesBlocked || activeConnGen != connGen || !isConnected || activeSession == null) {
                 return "not_connected"
             }
             if (discoveryStage != DiscoveryStage.READY) {
@@ -488,48 +517,84 @@ class AndroidBleRadio(
 
     /**
      * Called by Android's `ACTION_STATE_CHANGED` BroadcastReceiver when Bluetooth turns on or off.
+     * On Bluetooth off, immediately blocks new writes and closes GATT, while deferring retirement
+     * of `activeConnGen` onto the FIFO [radioExecutor] so already-queued packets arrive first.
      */
     fun onBluetoothAdapterStateChanged(isOn: Boolean) {
+        var sessionToClose: BleGattSession? = null
+        var abortedGen = 0L
         if (!isOn) {
-            val sessionToClose: BleGattSession?
             synchronized(gattLock) {
                 stopActiveScanLocked()
-                sessionToClose = resetConnectionLocked()
+                writesBlocked = true
+                deferredConnectionEvent = null
+                cancelWatchdogsLocked()
+                discoveryStage = DiscoveryStage.NONE
+                activeWriteOpId = null
+                activeWriteCharUuid = null
+                abortedGen = activeConnGen
+                sessionToClose = activeSession
+                activeSession = null
             }
             closeSessionQuietly(sessionToClose)
         }
         radioExecutor.execute {
+            if (!isOn && abortedGen != 0L) {
+                synchronized(gattLock) {
+                    if (activeConnGen == abortedGen) {
+                        resetConnectionLocked()
+                    }
+                }
+            }
             callback?.onBluetoothStateChanged(isOn)
         }
     }
 
     /**
      * Called by Android's `ACTION_BOND_STATE_CHANGED` BroadcastReceiver.
-     * If Android starts bonding an initially unbonded ring on its own during our connection,
-     * Raavu never confirms it, immediately closes GATT, and reports [BleRadioCallback.onUnexpectedBonding].
+     * If Android starts bonding an initially unbonded ring on its own during our connection
+     * (including before `connectGatt()` returns), Raavu never confirms it, immediately blocks new
+     * writes and closes GATT, drains already-queued packets in FIFO order on [radioExecutor], and
+     * reports [BleRadioCallback.onUnexpectedBonding].
      */
     fun onBondStateChanged(hardwareAddress: String?, prevBondState: Int, newBondState: Int) {
         val normalized = hardwareAddress?.let { AndroidKeyStoreIdentity.normalizeMacAddress(it) } ?: return
-        val abortedGen: Long?
-        val sessionToClose: BleGattSession?
+        val unexpectedState = (newBondState == BluetoothDevice.BOND_BONDING ||
+            (prevBondState == BluetoothDevice.BOND_NONE && newBondState == BluetoothDevice.BOND_BONDED))
+        if (!unexpectedState) return
+
+        var abortedGen: Long? = null
+        var sessionToClose: BleGattSession? = null
         synchronized(gattLock) {
-            val matchesActive = (activeSession != null && activeHardwareAddress == normalized)
-            val unexpectedBonding = matchesActive && !activeInitiallyBonded &&
-                (newBondState == BluetoothDevice.BOND_BONDING ||
-                    (prevBondState == BluetoothDevice.BOND_NONE && newBondState == BluetoothDevice.BOND_BONDED))
-            if (unexpectedBonding) {
+            val matchesActive = (activeConnGen != 0L && activeHardwareAddress == normalized && !activeInitiallyBonded)
+            if (!matchesActive) return
+
+            if (activeSession == null && connectingInProgressGen == activeConnGen) {
+                deferredUnexpectedBondingGen = activeConnGen
+                deferredConnectionEvent = null
+                writesBlocked = true
+                return
+            }
+            if (activeSession != null) {
+                writesBlocked = true
+                cancelWatchdogsLocked()
+                discoveryStage = DiscoveryStage.NONE
+                activeWriteOpId = null
+                activeWriteCharUuid = null
                 abortedGen = activeConnGen
-                sessionToClose = resetConnectionLocked()
-            } else {
-                abortedGen = null
-                sessionToClose = null
+                sessionToClose = activeSession
+                activeSession = null
             }
         }
         closeSessionQuietly(sessionToClose)
-        if (abortedGen != null) {
-            radioExecutor.execute {
-                callback?.onUnexpectedBonding(abortedGen)
+        val gen = abortedGen ?: return
+        radioExecutor.execute {
+            synchronized(gattLock) {
+                if (activeConnGen == gen) {
+                    resetConnectionLocked()
+                }
             }
+            callback?.onUnexpectedBonding(gen)
         }
     }
 
@@ -587,11 +652,13 @@ class AndroidBleRadio(
     }
 
     private fun handleConnectionStateOnExecutor(connGen: Long, status: Int, newState: Int) {
-        // Point 7: if connectGatt() has not yet returned and installed activeSession, preserve
-        // this early callback (success or failure) and replay it as soon as activeSession is set.
+        // Point 7 & Round 3 Point 6: if connectGatt() has not yet returned and installed
+        // activeSession, preserve this early callback unless bonding/BT-off already aborted it.
         val deferred = synchronized(gattLock) {
             if (activeConnGen == connGen && activeSession == null && connectingInProgressGen == connGen) {
-                deferredConnectionEvent = Pair(status, newState)
+                if (deferredUnexpectedBondingGen != connGen && !writesBlocked) {
+                    deferredConnectionEvent = Pair(status, newState)
+                }
                 true
             } else {
                 false
@@ -666,7 +733,7 @@ class AndroidBleRadio(
     private fun beginServiceDiscovery(connGen: Long): String? {
         val session: BleGattSession
         synchronized(gattLock) {
-            if (activeConnGen != connGen || !isConnected || activeSession == null) {
+            if (writesBlocked || activeConnGen != connGen || !isConnected || activeSession == null) {
                 return "not_connected"
             }
             if (discoveryStage != DiscoveryStage.REQUESTING_MTU) {
@@ -854,16 +921,17 @@ class AndroidBleRadio(
     }
 
     private fun handleWriteWatchdogOnExecutor(connGen: Long, opId: Long) {
-        val timedOut = synchronized(gattLock) {
-            if (activeConnGen != connGen || activeWriteOpId != opId) return@synchronized false
-            activeWriteOpId = null
-            activeWriteCharUuid = null
-            cancelWatchdogsLocked()
-            true
+        // Runs on the FIFO radioExecutor so any already-queued packets were delivered first.
+        // Retires and closes the timed-out session so a late onCharacteristicWrite from this
+        // write can never complete a later write on the same characteristic.
+        val sessionToClose: BleGattSession?
+        synchronized(gattLock) {
+            if (activeConnGen != connGen || activeWriteOpId != opId) return
+            sessionToClose = resetConnectionLocked()
         }
-        if (timedOut) {
-            callback?.onWriteCompleted(connGen, opId, "write_timed_out")
-        }
+        closeSessionQuietly(sessionToClose)
+        callback?.onWriteCompleted(connGen, opId, "write_timed_out")
+        callback?.onDisconnected(connGen, "write_timed_out")
     }
 
     // MARK: - Internal cleanup helpers
@@ -896,6 +964,8 @@ class AndroidBleRadio(
         activeConnGen = 0L
         connectingInProgressGen = 0L
         deferredConnectionEvent = null
+        deferredUnexpectedBondingGen = 0L
+        writesBlocked = false
         activeHardwareAddress = null
         activeInitiallyBonded = false
         isConnected = false

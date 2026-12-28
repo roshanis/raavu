@@ -203,6 +203,10 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         RaavuSyncHost.addListener(syncStatusListener)
+        val current = RaavuSyncHost.latestStatus ?: lastSyncStatus
+        if (shouldRestoreConfirmationDialog(current, lastRenderedRevision, activeConfirmDialog?.isShowing == true)) {
+            renderConfirmationDialog(current!!)
+        }
     }
 
     override fun onStop() {
@@ -265,6 +269,16 @@ class MainActivity : Activity() {
 
         fun shouldApplyStatus(lastRenderedRevision: Long, incomingRevision: Long): Boolean =
             incomingRevision > lastRenderedRevision
+
+        fun shouldRestoreConfirmationDialog(
+            status: SyncStatus?,
+            lastRenderedRevision: Long,
+            isDialogShowing: Boolean
+        ): Boolean =
+            status != null &&
+                status.revision == lastRenderedRevision &&
+                status.confirmingPeripheralId != null &&
+                !isDialogShowing
 
         fun formatSyncInitError(error: EngineError): String =
             "${error.code}: ${error.message}"

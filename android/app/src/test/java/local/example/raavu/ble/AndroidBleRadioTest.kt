@@ -769,21 +769,208 @@ class AndroidBleRadioTest {
             assertTrue(w1.await(3, TimeUnit.SECONDS))
             assertTrue(cb.events.contains("writeCompleted:1:1:ok"))
 
-            // Small #4: write timeout uses exact timeoutMs (150ms) and immediately clears activeWriteOpId so retry works!
-            val timeoutLatch = cb.expectEvents(1)
+            // Small #4 + Round 3 Small #2: write timeout uses exact timeoutMs (150ms), delivers any
+            // already-queued packets first, then retires and closes the session so a late callback
+            // from write 1 can NEVER finish a later write on the same characteristic.
+            val timeoutAndDisconnectLatch = cb.expectEvents(3) // packet + writeCompleted + disconnected
             val startMs = System.nanoTime() / 1_000_000L
             assertNull(
                 radio.write(1L, 2L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 150L)
             )
-            assertTrue(timeoutLatch.await(1, TimeUnit.SECONDS))
+            val actFrame = ByteArray(16).apply { this[0] = 0x43.toByte() }
+            session.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, actFrame)
+            assertTrue("Expected queued packet + write_timed_out + disconnected: ${cb.events}", timeoutAndDisconnectLatch.await(1, TimeUnit.SECONDS))
             val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
             assertTrue("Expected write timeout near 150ms (not +2s grace), got ${elapsedMs}ms", elapsedMs < 1_000L)
-            assertTrue(cb.events.contains("writeCompleted:1:2:write_timed_out"))
+            val pktIdx = cb.events.indexOf("packet:1:0:16")
+            val toIdx = cb.events.indexOf("writeCompleted:1:2:write_timed_out")
+            val discIdx = cb.events.indexOf("disconnected:1:write_timed_out")
+            assertTrue("Queued packet must arrive BEFORE write timeout retires session: ${cb.events}", pktIdx in 0 until toIdx)
+            assertTrue("Disconnect must follow write_timed_out: ${cb.events}", discIdx > toIdx)
+            assertTrue("Timed-out GATT session must be disconnected and closed", session.disconnected && session.closed)
 
-            // Immediate retry right after timeout must succeed (marker already cleared).
-            assertNull(
+            // Reusing the retired connection must fail immediately (never sends a second write on it).
+            assertEquals(
+                "not_connected",
                 radio.write(1L, 3L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
             )
+
+            // A fresh connection (gen 2) starts cleanly and a late callback from gen 1 cannot finish gen 2's write!
+            val c2 = cb.expectEvents(1)
+            assertNull(radio.connect(2L, id, 5_000L))
+            val session2 = dev.sessions.last()
+            session2.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c2.await(3, TimeUnit.SECONDS))
+            val d2 = cb.expectEvents(1)
+            assertNull(radio.discover(2L, 5_000L))
+            assertTrue(d2.await(3, TimeUnit.SECONDS))
+            assertNull(
+                radio.write(2L, 4L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
+            // Late completion from timed-out session 1 MUST NOT complete session 2's write!
+            session.callbacks.onCharacteristicWrite(AndroidBleRadio.UART_WRITE_UUID, BluetoothGatt.GATT_SUCCESS)
+            Thread.sleep(50)
+            assertFalse("Late callback from timed-out gen 1 must never complete gen 2 write", cb.events.contains("writeCompleted:2:4:ok"))
+            val w2 = cb.expectEvents(1)
+            session2.callbacks.onCharacteristicWrite(AndroidBleRadio.UART_WRITE_UUID, BluetoothGatt.GATT_SUCCESS)
+            assertTrue(w2.await(3, TimeUnit.SECONDS))
+            assertTrue(cb.events.contains("writeCompleted:2:4:ok"))
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun bluetoothOffAndUnexpectedBondingBlockWritesImmediatelyWhileDrainingQueuedPacketsInOrder() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        val radio = AndroidBleRadio(platform = platform, identity = identity, radioExecutor = exec)
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            // Case 1: Bluetooth off while 4 valid 0x43 frames + 0x81 are already queued on radioExecutor.
+            val dev1 = FakeDeviceHandle("00:FF:00:11:22:33", "R09 drain-bt", isBonded = true)
+            platform.connected.add(dev1)
+            val id1 = radio.queryState().heldDevices.single().peripheralId
+            val c1 = cb.expectEvents(1)
+            assertNull(radio.connect(1L, id1, 5_000L))
+            val s1 = dev1.sessions.single()
+            s1.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c1.await(3, TimeUnit.SECONDS))
+            val d1 = cb.expectEvents(1)
+            assertNull(radio.discover(1L, 5_000L))
+            assertTrue(d1.await(3, TimeUnit.SECONDS))
+
+            val entered1 = CountDownLatch(1)
+            val release1 = CountDownLatch(1)
+            exec.execute {
+                entered1.countDown()
+                release1.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered1.await(3, TimeUnit.SECONDS))
+
+            val btEvents = cb.expectEvents(6) // 4x 0x43 + 0x81 + bt:false
+            for (i in 0 until 4) {
+                val frame = ByteArray(16).apply { this[0] = 0x43.toByte(); this[1] = i.toByte() }
+                s1.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, frame)
+            }
+            val rej1 = ByteArray(16).apply { this[0] = 0x81.toByte() }
+            s1.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, rej1)
+
+            // Trigger Bluetooth off (still holding platform.btOn=true momentarily to prove writesBlocked blocks even before adapter query flips!).
+            radio.onBluetoothAdapterStateChanged(false)
+            assertTrue("GATT must be closed immediately on Bluetooth off", s1.disconnected && s1.closed)
+            assertEquals(
+                "New writes must be blocked immediately on Bluetooth off",
+                "not_connected",
+                radio.write(1L, 10L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
+            assertTrue("Blocked write must not hit GATT", s1.writes.isEmpty())
+
+            release1.countDown()
+            assertTrue("All 5 queued packets + bt:false must arrive: ${cb.events}", btEvents.await(3, TimeUnit.SECONDS))
+            val btIdx = cb.events.indexOf("bt:false")
+            val btPktIndices = cb.events.indices.filter { cb.events[it] == "packet:1:0:16" }
+            assertEquals("All 5 already-queued packets must survive Bluetooth off: ${cb.events}", 5, btPktIndices.size)
+            assertTrue("Every queued packet must arrive strictly BEFORE bt:false: ${cb.events}", btPktIndices.all { it < btIdx })
+            assertEquals(listOf<Byte>(0x43, 0x43, 0x43, 0x43, 0x81.toByte()), cb.packets.map { it.third[0] })
+
+            // Case 2: Unexpected bonding while 4 valid 0x43 frames + 0x81 are already queued on radioExecutor.
+            cb.events.clear()
+            cb.packets.clear()
+            val dev2 = FakeDeviceHandle("00:FF:00:44:55:66", "R09 drain-bond", isBonded = false)
+            platform.connected.clear()
+            platform.connected.add(dev2)
+            val id2 = radio.queryState().heldDevices.single().peripheralId
+            val c2 = cb.expectEvents(1)
+            assertNull(radio.connect(2L, id2, 5_000L))
+            val s2 = dev2.sessions.single()
+            s2.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c2.await(3, TimeUnit.SECONDS))
+            val d2 = cb.expectEvents(1)
+            assertNull(radio.discover(2L, 5_000L))
+            assertTrue(d2.await(3, TimeUnit.SECONDS))
+
+            val entered2 = CountDownLatch(1)
+            val release2 = CountDownLatch(1)
+            exec.execute {
+                entered2.countDown()
+                release2.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered2.await(3, TimeUnit.SECONDS))
+
+            val bondEvents = cb.expectEvents(6) // 4x 0x43 + 0x81 + unexpectedBonding:2
+            for (i in 0 until 4) {
+                val frame = ByteArray(16).apply { this[0] = 0x43.toByte(); this[1] = i.toByte() }
+                s2.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, frame)
+            }
+            val rej2 = ByteArray(16).apply { this[0] = 0x81.toByte() }
+            s2.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, rej2)
+
+            radio.onBondStateChanged("00:FF:00:44:55:66", BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDING)
+            assertTrue("GATT must be closed immediately on unexpected bonding", s2.disconnected && s2.closed)
+            assertEquals(
+                "New writes must be blocked immediately on unexpected bonding",
+                "not_connected",
+                radio.write(2L, 20L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
+            assertTrue("Blocked write must not hit GATT", s2.writes.isEmpty())
+
+            release2.countDown()
+            assertTrue("All 5 queued packets + unexpectedBonding must arrive: ${cb.events}", bondEvents.await(3, TimeUnit.SECONDS))
+            val bondIdx = cb.events.indexOf("unexpectedBonding:2")
+            val bondPktIndices = cb.events.indices.filter { cb.events[it] == "packet:2:0:16" }
+            assertEquals("All 5 already-queued packets must survive unexpected bonding: ${cb.events}", 5, bondPktIndices.size)
+            assertTrue("Every queued packet must arrive strictly BEFORE unexpectedBonding: ${cb.events}", bondPktIndices.all { it < bondIdx })
+            assertEquals(listOf<Byte>(0x43, 0x43, 0x43, 0x43, 0x81.toByte()), cb.packets.map { it.third[0] })
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun earlyUnexpectedBondingBeforeConnectGattReturnsClosesSessionAndNeverReportsConnected() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        val radio = AndroidBleRadio(platform = platform, identity = identity, radioExecutor = exec)
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            // Codex 8 exact reproduction: unbonded stand-in fires CONNECTED and then BOND_BONDING
+            // for its own address BEFORE connectGatt() returns.
+            val earlyBondDevice = object : BleDeviceHandle {
+                override val hardwareAddress = "00:FF:00:77:88:99"
+                override val name = "R09 early-bond"
+                override val isBonded = false
+                var session: FakeGattSession? = null
+                override fun connectGatt(callbacks: BleGattCallbacks): BleGattSession {
+                    val s = FakeGattSession(callbacks)
+                    session = s
+                    callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+                    val drain = CountDownLatch(1)
+                    exec.execute { drain.countDown() }
+                    assertTrue(drain.await(3, TimeUnit.SECONDS))
+                    radio.onBondStateChanged(hardwareAddress, BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDING)
+                    return s
+                }
+            }
+            platform.connected.add(earlyBondDevice)
+            val id = radio.queryState().heldDevices.single().peripheralId
+            val bondLatch = cb.expectEvents(1)
+            assertNull(radio.connect(1L, id, 5_000L))
+            assertTrue("Expected onUnexpectedBonding after connectGatt returns: ${cb.events}", bondLatch.await(3, TimeUnit.SECONDS))
+
+            // Drain executor once more to make sure no deferred onConnected ever arrives.
+            val drainEnd = CountDownLatch(1)
+            exec.execute { drainEnd.countDown() }
+            assertTrue(drainEnd.await(3, TimeUnit.SECONDS))
+
+            assertTrue("Returned GATT session must be disconnected and closed", earlyBondDevice.session!!.disconnected && earlyBondDevice.session!!.closed)
+            assertTrue("Expected unexpectedBonding:1 in ${cb.events}", cb.events.contains("unexpectedBonding:1"))
+            assertFalse("Deferred CONNECTED must NEVER be reported when early bonding occurred: ${cb.events}", cb.events.contains("connected:1"))
+            assertEquals("Discovery must not start after early bonding abort", "not_connected", radio.discover(1L, 5_000L))
         } finally {
             radio.shutdown()
         }
