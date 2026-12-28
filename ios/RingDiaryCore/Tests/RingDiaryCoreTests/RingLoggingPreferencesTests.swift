@@ -38,6 +38,7 @@ final class RingLoggingPreferencesTests: XCTestCase {
         XCTAssertTrue(detailed.confirmationMessage.contains("more ring battery"))
         XCTAssertFalse(detailed.confirmationMessage.contains("\u{2014}"))
         XCTAssertFalse(detailed.appliedMessage.contains("\u{2014}"))
+        XCTAssertTrue(detailed.appliedMessage.hasSuffix("Tonight's readings will show after the first sync tomorrow morning."))
 
         let saver = RingLoggingPreferences(hrIntervalMinutes: 30, spo2Enabled: false, stressEnabled: true)
         XCTAssertTrue(saver.confirmationMessage.contains("extend ring battery life"))

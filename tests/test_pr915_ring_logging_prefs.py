@@ -30,3 +30,10 @@ def test_ring_logging_preferences_and_ui_wiring():
     assert 'Toggle("Blood oxygen (SpO2)"' in settings
     assert 'Toggle("Daytime stress"' in settings
     assert "\u2014" not in settings
+
+
+def test_the_resting_heart_rate_page_names_no_interval():
+    # A ring can be on another interval than the app's own choices, so the page names none.
+    page = (REPO / "ios" / "RingDiary" / "RingDiary" / "MetricExplainers.swift").read_text(encoding="utf-8")
+    resting = page[page.index("static var restingHeartRate"):page.index("static let hrv")]
+    assert "reads your heart rate at intervals" in resting and "minutes" not in resting and "the lowest of" not in resting

@@ -91,7 +91,7 @@ public struct RingLoggingPreferences: Codable, Equatable, Sendable {
         extras.append("HRV")
         extras.append("temperature")
         let sensorList = Self.joinList(extras)
-        return "Overnight logging is on: heart rate every \(hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show tomorrow morning."
+        return "Overnight logging is on: heart rate every \(hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show after the first sync tomorrow morning."
     }
 
     private static func joinList(_ items: [String]) -> String {
