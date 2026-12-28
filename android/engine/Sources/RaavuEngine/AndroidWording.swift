@@ -56,10 +56,39 @@ public enum AndroidWording {
         return "Overnight logging is on: heart rate every \(prefs.hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show after your next sync."
     }
 
+    /// Confirmation shown when Apply succeeded for `prefs`, while newer edits were made mid-sync
+    /// and still need to be applied to the ring.
+    public static func loggingAppliedWithPendingChangesMessage(for prefs: RingLoggingPreferences) -> String {
+        loggingAppliedMessage(for: prefs) + " Your newer logging changes still need to be applied."
+    }
+
+    /// Normalizes a BCP-47 locale tag to English with the phone's region only (`en-US`, `en-DE`,
+    /// `en-EG`, or plain `en` without a region), stripping non-English languages, scripts, and
+    /// extensions (e.g. `-u-nu-arab`) so the English-only app never mixes foreign day/month names
+    /// or non-ASCII digits into English sentences.
+    public static func englishRegionIdentifier(from identifier: String) -> String {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "en" }
+        let base = trimmed.split(separator: "@", maxSplits: 1).first.map(String.init) ?? trimmed
+        let parts = base.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
+        guard parts.count >= 2 else { return "en" }
+        for part in parts.dropFirst() {
+            // Stop before BCP-47 singleton extensions (`-u-...`, `-t-...`, `-x-...`).
+            if part.count == 1 { break }
+            let upper = part.uppercased()
+            let isAlpha2 = upper.count == 2 && upper.unicodeScalars.allSatisfy { $0.value >= 65 && $0.value <= 90 }
+            let isUnM49 = upper.count == 3 && upper.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            if isAlpha2 || isUnM49 {
+                return "en-\(upper)"
+            }
+        }
+        return "en"
+    }
+
     public static func resolveLocale(_ identifier: String) -> Locale {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .current }
-        return Locale(identifier: trimmed)
+        let raw = trimmed.isEmpty ? Locale.current.identifier : trimmed
+        return Locale(identifier: englishRegionIdentifier(from: raw))
     }
 
     /// Plain-language startup error for the Ring tab (never exposes raw error codes).
@@ -67,7 +96,7 @@ public enum AndroidWording {
         if code == "newer_format" {
             return RingWording.dataFromNewerVersion
         }
-        return "Raavu couldn't start your ring settings just now. Pull down on Today to try again."
+        return "Raavu couldn't start your ring settings just now. Pull down to try again."
     }
 
     public static func loggingButtonLabel(prefs: RingLoggingPreferences) -> String {

@@ -8,6 +8,31 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
+ * Normalizes a device or test locale to English with the phone's region only (`en-US`, `en-GB`,
+ * `en-DE`, `en-EG`, or plain `en` without a region), dropping non-English languages, scripts, and
+ * Unicode extensions (such as `-u-nu-arab`) so this English-only app never mixes foreign
+ * weekday/month names or non-ASCII digits into English sentences.
+ */
+object EnglishRegionLocale {
+    fun tagFor(locale: Locale): String = tagFromRegion(locale.country)
+
+    fun tagForLanguageTag(rawTag: String): String {
+        val trimmed = rawTag.trim()
+        if (trimmed.isEmpty()) return "en"
+        val beforeAt = trimmed.substringBefore('@')
+        val locale = Locale.forLanguageTag(beforeAt.replace('_', '-'))
+        return tagFromRegion(locale.country)
+    }
+
+    private fun tagFromRegion(region: String?): String {
+        val clean = region?.trim()?.uppercase(Locale.US) ?: ""
+        val isAlpha2 = clean.length == 2 && clean.all { it in 'A'..'Z' }
+        val isUnM49 = clean.length == 3 && clean.all { it in '0'..'9' }
+        return if (isAlpha2 || isUnM49) "en-$clean" else "en"
+    }
+}
+
+/**
  * Low-level JNI declarations bound to `libRaavuEngineJNI.so` (`android/engine/Sources/RaavuEngineJNI`).
  * Package name (`local.example.raavu.engine`) is tied to `namespace` in `build.gradle.kts` so
  * overriding `applicationId` locally never breaks JNI symbol lookup.
@@ -153,7 +178,7 @@ class NativeEngineClient {
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
         alwaysOpen: Boolean = false,
-        localeId: String = Locale.getDefault().toLanguageTag()
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
             val encodedNeed = heldNeedMinutes
@@ -191,7 +216,7 @@ class NativeEngineClient {
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
-        localeId: String = Locale.getDefault().toLanguageTag()
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
     ): EngineResult<TrendsPageSnapshot> = callNative(
         invoke = {
             NativeEngine.nativeTrendsPage(

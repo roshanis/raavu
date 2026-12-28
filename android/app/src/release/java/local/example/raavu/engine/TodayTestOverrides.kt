@@ -28,5 +28,5 @@ object TodayTestOverrides {
 
     fun currentTimeZoneId(): String = TimeZone.getDefault().id
 
-    fun currentLocaleId(): String = Locale.getDefault().toLanguageTag()
+    fun currentLocaleId(): String = EnglishRegionLocale.tagFor(Locale.getDefault())
 }

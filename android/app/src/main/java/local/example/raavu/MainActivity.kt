@@ -21,6 +21,7 @@ import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
+import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
     private var morningOpen by mutableStateOf(false)
     private var syncStatusState by mutableStateOf<SyncStatus?>(null)
     private var syncInitErrorState by mutableStateOf<EngineError?>(null)
+    private var lastGoodRingBattery by mutableStateOf<RingBatteryInfo?>(null)
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
@@ -186,6 +188,8 @@ class MainActivity : ComponentActivity() {
     private var lastRenderedRevision: Long = -1L
     private var lastLoadedDataGeneration: Int = -1
     private var lastTodaySyncFingerprint: String = ""
+    private var lastTrendsLoadedDataGeneration: Int = -1
+    private var lastTrendsSyncFingerprint: String = ""
     private var syncInitialized: Boolean = false
     private var initialPageLoaded: Boolean = false
     private var clockChangedDuringStartup: Boolean = false
@@ -281,13 +285,19 @@ class MainActivity : ComponentActivity() {
                     val enteringRing = (tab == AppTab.RING && selectedTab != AppTab.RING)
                     selectedTab = tab
                     if (returningToToday) {
-                        // Returning from Ring/Trends to Today re-reads the moment & sleep need (Point 4 / C3).
-                        holdMoment(reload = true)
+                        if (initialPageLoaded && !synchronized(reloadLock) { startupInFlight }) {
+                            // Returning from Ring/Trends to Today re-reads the moment & sleep need (Point 4 / C3).
+                            holdMoment(reload = true)
+                        }
                     } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
                         enqueueTrendsReload()
                     } else if (enteringRing && !synchronized(reloadLock) { startupInFlight }) {
                         // Blocking 5: Refresh ringBattery.lastSyncedText for current clock/zone/12-24h/locale.
-                        enqueueTodayReload()
+                        if (initialPageLoaded) {
+                            enqueueTodayReload()
+                        } else if (trendsSnapshotState != null) {
+                            enqueueTrendsReload()
+                        }
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -319,7 +329,11 @@ class MainActivity : ComponentActivity() {
                 onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
-                ringBattery = todaySnapshotState?.ringBattery ?: trendsSnapshotState?.ringBattery,
+                ringBattery = TodayStateLogic.resolveRingBattery(
+                    todayBattery = todaySnapshotState?.ringBattery,
+                    trendsBattery = trendsSnapshotState?.ringBattery,
+                    lastGoodBattery = lastGoodRingBattery
+                ),
                 isRefreshingRing = isRefreshingRing,
                 onRefreshRing = { onPullToRefreshRing() },
                 onSetTestMode = { enabled -> RaavuSyncHost.setTestMode(enabled) },
@@ -471,13 +485,18 @@ class MainActivity : ComponentActivity() {
                                     syncInitialized = true
                                     syncInitErrorState = null
                                     lastSyncInitError = null
+                                    val initFingerprint = syncUiFingerprint(initialSyncStatus!!)
                                     if (shouldApplyStatus(lastRenderedRevision, initialSyncStatus!!.revision)) {
                                         lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
-                                        lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus!!)
+                                        lastTodaySyncFingerprint = initFingerprint
+                                        lastTrendsLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTrendsSyncFingerprint = initFingerprint
                                         applySyncStatus(initialSyncStatus!!, reloadTodayOnGenerationChange = false)
                                     } else {
                                         lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
-                                        lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus!!)
+                                        lastTodaySyncFingerprint = initFingerprint
+                                        lastTrendsLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTrendsSyncFingerprint = initFingerprint
                                     }
                                 } else if (initSyncError != null) {
                                     syncInitialized = false
@@ -542,6 +561,7 @@ class MainActivity : ComponentActivity() {
                 activeDbPath = syncDbPath
                 sampleClockUnixSeconds = null
                 requestedDayIso = null
+                lastGoodRingBattery = null
             }
             lastLoadedDataGeneration = latest.dataGeneration
             lastTodaySyncFingerprint = syncUiFingerprint(latest)
@@ -775,9 +795,9 @@ class MainActivity : ComponentActivity() {
                 "newer_format", "dataFromNewerVersion" ->
                     "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
                 "storage_unwritable", "temp_dir_failed" ->
-                    "Raavu couldn't reach its storage folder on this phone. Pull down on Today to try again."
+                    "Raavu couldn't reach its storage folder on this phone. Pull down to try again."
                 else ->
-                    "Raavu couldn't start your ring settings just now. Pull down on Today to try again."
+                    "Raavu couldn't start your ring settings just now. Pull down to try again."
             }
 
         /**
@@ -872,25 +892,55 @@ class MainActivity : ComponentActivity() {
             isRefreshingRing = false
         }
 
-        if (!initialPageLoaded || !reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
+        if (!reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
             return
         }
 
         val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-        val generationChanged = status.dataGeneration != lastLoadedDataGeneration
         val switchedToRealDb = status.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null
         val fingerprint = syncUiFingerprint(status)
-        val fingerprintChanged = fingerprint != lastTodaySyncFingerprint
-        if (generationChanged || switchedToRealDb || fingerprintChanged) {
-            if (switchedToRealDb) {
-                activeDbPath = syncDbPath
-                sampleClockUnixSeconds = null
-                requestedDayIso = null
+
+        if (initialPageLoaded) {
+            val generationChanged = status.dataGeneration != lastLoadedDataGeneration
+            val fingerprintChanged = fingerprint != lastTodaySyncFingerprint
+            if (generationChanged || switchedToRealDb || fingerprintChanged) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    sampleClockUnixSeconds = null
+                    requestedDayIso = null
+                    lastGoodRingBattery = null
+                }
+                lastLoadedDataGeneration = status.dataGeneration
+                lastTodaySyncFingerprint = fingerprint
+                enqueueTodayReload()
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                    lastTrendsLoadedDataGeneration = status.dataGeneration
+                    lastTrendsSyncFingerprint = fingerprint
+                    enqueueTrendsReload()
+                }
             }
-            lastLoadedDataGeneration = status.dataGeneration
-            lastTodaySyncFingerprint = fingerprint
-            enqueueTodayReload()
-            if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+        } else {
+            // Round 2 Small #4: Even when Today's first read failed (`initialPageLoaded == false`),
+            // a sync that updates or finishes must still reload Trends without touching Today's
+            // failed-start state or Today's reconciliation markers.
+            val trendsSyncChanged =
+                status.dataGeneration != lastTrendsLoadedDataGeneration ||
+                    switchedToRealDb ||
+                    fingerprint != lastTrendsSyncFingerprint
+            if (TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                    reloadOnGenerationChange = reloadTodayOnGenerationChange,
+                    startupInFlight = false,
+                    onTrendsOrHasSnapshot = selectedTab == AppTab.TRENDS || trendsSnapshotState != null,
+                    trendsSyncChanged = trendsSyncChanged
+                )
+            ) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    sampleClockUnixSeconds = null
+                    lastGoodRingBattery = null
+                }
+                lastTrendsLoadedDataGeneration = status.dataGeneration
+                lastTrendsSyncFingerprint = fingerprint
                 enqueueTrendsReload()
             }
         }
@@ -1028,6 +1078,11 @@ class MainActivity : ComponentActivity() {
                 staleReadWarningState = null
                 todaySnapshotState = snap
                 lastTodaySnapshot = snap
+                lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                    currentLastGood = lastGoodRingBattery,
+                    incomingEmptyState = snap.emptyState,
+                    incomingBattery = snap.ringBattery
+                )
                 lastError = null
                 if (snap.emptyState == null) {
                     lastScores = snap.toDayScores()
@@ -1285,6 +1340,10 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                if (TodayStateLogic.shouldRetainReadableTrendsOnBusy(trendsSnapshotState, snap)) {
+                    // Round 2 Small #3: StoreError.busy must not replace a readable Trends page.
+                    return
+                }
                 if (TodayStateLogic.shouldRetainReadableTrendsOnReadError(trendsSnapshotState, snap)) {
                     trendsStaleWarningState = snap.syncProblemText
                         ?: snap.emptyMessage
@@ -1295,6 +1354,11 @@ class MainActivity : ComponentActivity() {
                 trendsStaleWarningState = null
                 trendsSnapshotState = snap
                 lastTrendsSnapshot = snap
+                lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                    currentLastGood = lastGoodRingBattery,
+                    incomingEmptyState = snap.emptyState,
+                    incomingBattery = snap.ringBattery
+                )
             }
             is EngineResult.Failure -> {
                 if (!trendsCoordinator.shouldApplyError(requestId)) return

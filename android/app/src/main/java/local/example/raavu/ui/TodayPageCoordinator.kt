@@ -1,5 +1,6 @@
 package local.example.raavu.ui
 
+import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TrendsPageSnapshot
@@ -439,4 +440,77 @@ object TodayStateLogic {
             existing.emptyState == null &&
             existing.hasData &&
             incoming.emptyState == "cannot_open_data"
+
+    /**
+     * Keeps a readable Trends page on screen when a concurrent sync causes `StoreError.busy`
+     * (`emptyState == "first_sync_running"`) instead of replacing it with an empty spinner card
+     * (Round 2 Small #3).
+     */
+    fun shouldRetainReadableTrendsOnBusy(
+        existing: TrendsPageSnapshot?,
+        incoming: TrendsPageSnapshot
+    ): Boolean =
+        existing != null &&
+            existing.emptyState == null &&
+            existing.hasData &&
+            incoming.emptyState == "first_sync_running"
+
+    /**
+     * Picks the battery header for Ring while keeping the last good battery readings across a
+     * busy or failed Today/Trends read instead of letting an empty fallback overwrite good data,
+     * while preserving the freshest `lastSyncedText` (Round 2 Small #2).
+     */
+    fun resolveRingBattery(
+        todayBattery: RingBatteryInfo?,
+        trendsBattery: RingBatteryInfo?,
+        lastGoodBattery: RingBatteryInfo?
+    ): RingBatteryInfo? {
+        val good = todayBattery?.takeIf { it.hasReadings }
+            ?: trendsBattery?.takeIf { it.hasReadings }
+            ?: lastGoodBattery?.takeIf { it.hasReadings }
+        val freshestLastSynced = todayBattery?.lastSyncedText ?: trendsBattery?.lastSyncedText
+        if (good != null) {
+            return if (freshestLastSynced != null && freshestLastSynced != good.lastSyncedText) {
+                good.copy(lastSyncedText = freshestLastSynced)
+            } else {
+                good
+            }
+        }
+        return todayBattery ?: trendsBattery ?: lastGoodBattery
+    }
+
+    /**
+     * Updates `lastGoodRingBattery` when a Today or Trends snapshot arrives:
+     * - Snapshots with `hasReadings == true` become the new last good battery.
+     * - Transient/error snapshots (`first_sync_running`, `cannot_open_data`, `newer_version`)
+     *   preserve the prior `lastGoodBattery`.
+     * - Genuine non-error snapshots with no battery readings clear `lastGoodBattery`.
+     */
+    fun updateLastGoodRingBattery(
+        currentLastGood: RingBatteryInfo?,
+        incomingEmptyState: String?,
+        incomingBattery: RingBatteryInfo?
+    ): RingBatteryInfo? {
+        if (incomingBattery?.hasReadings == true) return incomingBattery
+        val isTransientOrError = incomingEmptyState == "first_sync_running" ||
+            incomingEmptyState == "cannot_open_data" ||
+            incomingEmptyState == "newer_version"
+        return if (isTransientOrError) currentLastGood else null
+    }
+
+    /**
+     * Decides whether a `SyncStatus` change should trigger a Trends reload (Round 2 Small #4).
+     * Even when Today's first read failed (`initialPageLoaded == false`), a sync that updates or
+     * finishes still reloads Trends once startup is not in flight and Trends is visible or loaded.
+     */
+    fun shouldReloadTrendsOnSyncStatus(
+        reloadOnGenerationChange: Boolean,
+        startupInFlight: Boolean,
+        onTrendsOrHasSnapshot: Boolean,
+        trendsSyncChanged: Boolean
+    ): Boolean =
+        reloadOnGenerationChange &&
+            !startupInFlight &&
+            onTrendsOrHasSnapshot &&
+            trendsSyncChanged
 }

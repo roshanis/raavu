@@ -1,16 +1,21 @@
 package local.example.raavu.ui
 
 import local.example.raavu.MainActivity
+import local.example.raavu.engine.EnglishRegionLocale
 import local.example.raavu.engine.LoggingPrefsInfo
+import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodaySlot
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.TrendsPageSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class TodayPageCoordinatorTest {
     private fun stubSnapshot(
@@ -723,6 +728,234 @@ class TodayPageCoordinatorTest {
                 emptyState = "no_data_yet",
                 heldNeedDayIso = null,
                 snapTodayIso = "2026-11-16"
+            )
+        )
+    }
+
+    @Test
+    fun englishRegionLocaleSendsOnlyEnglishAndRegionForForeignAndExtendedTags() {
+        // Round 2 Blocking 3: German, Egyptian Arabic (with and without -u-nu-arab), language-only,
+        // script-qualified, and private-extension tags must collapse strictly to `en-<REGION>` or `en`.
+        assertEquals("en-US", EnglishRegionLocale.tagFor(Locale.US))
+        assertEquals("en-GB", EnglishRegionLocale.tagFor(Locale.UK))
+        assertEquals("en-DE", EnglishRegionLocale.tagFor(Locale.GERMANY))
+        assertEquals("en", EnglishRegionLocale.tagFor(Locale.GERMAN))
+        assertEquals("en-EG", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-EG")))
+        assertEquals("en-EG", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-EG-u-nu-arab")))
+        assertEquals("en", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-u-nu-arab")))
+
+        assertEquals("en-US", EnglishRegionLocale.tagForLanguageTag("en-US"))
+        assertEquals("en-GB", EnglishRegionLocale.tagForLanguageTag("en-GB"))
+        assertEquals("en-DE", EnglishRegionLocale.tagForLanguageTag("de-DE"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar-EG"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar-EG-u-nu-arab"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar_EG@numbers=arab"))
+        assertEquals("en-CN", EnglishRegionLocale.tagForLanguageTag("zh-Hans-CN"))
+        assertEquals("en-419", EnglishRegionLocale.tagForLanguageTag("es-419"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("de"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("ar-u-nu-arab"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("de-x-DE"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag(""))
+
+        // Verify TodayTestOverrides.currentLocaleId() normalizes both override and live Locale.getDefault().
+        val savedDefault = Locale.getDefault()
+        try {
+            TodayTestOverrides.reset()
+            TodayTestOverrides.localeIdOverride = "de-DE"
+            assertEquals("en-DE", TodayTestOverrides.currentLocaleId())
+            TodayTestOverrides.localeIdOverride = "ar-EG-u-nu-arab"
+            assertEquals("en-EG", TodayTestOverrides.currentLocaleId())
+            TodayTestOverrides.localeIdOverride = "de"
+            assertEquals("en", TodayTestOverrides.currentLocaleId())
+
+            TodayTestOverrides.localeIdOverride = null
+            Locale.setDefault(Locale.forLanguageTag("de-DE"))
+            assertEquals("en-DE", TodayTestOverrides.currentLocaleId())
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            assertEquals("en-EG", TodayTestOverrides.currentLocaleId())
+            Locale.setDefault(Locale.GERMAN)
+            assertEquals("en", TodayTestOverrides.currentLocaleId())
+        } finally {
+            TodayTestOverrides.reset()
+            Locale.setDefault(savedDefault)
+        }
+    }
+
+    @Test
+    fun ringBatteryKeepsLastGoodReadingsAcrossBusyOrFailedTodayRead() {
+        // Round 2 Small #2: An empty battery from a busy or failed Today read must not hide good
+        // readings from Trends or `lastGoodRingBattery`, while still taking the freshest `lastSyncedText`.
+        val goodBattery = RingBatteryInfo(
+            hasReadings = true,
+            emptyMessage = "No battery readings yet. The ring's level is read at every sync.",
+            levelLabel = "Level",
+            levelValue = "78",
+            levelUnit = "%",
+            batterySymbol = "battery.75percent",
+            drainLabel = "Drain",
+            drainValue = "12%",
+            drainUnit = "/day",
+            timeLeftLabel = "Time left",
+            timeLeftValue = "6",
+            timeLeftUnit = "days",
+            projectionLine = "At this pace, charge around Sunday.",
+            warn = false,
+            chargeSoonLabel = "Charge soon",
+            lastSyncedText = "Synced 08:00"
+        )
+        val emptyFromBusyToday = RingBatteryInfo(
+            hasReadings = false,
+            emptyMessage = "No battery readings yet. The ring's level is read at every sync.",
+            levelLabel = "Level",
+            levelValue = "–",
+            levelUnit = "",
+            batterySymbol = null,
+            drainLabel = "Drain",
+            drainValue = "–",
+            drainUnit = "",
+            timeLeftLabel = "Time left",
+            timeLeftValue = "–",
+            timeLeftUnit = "",
+            projectionLine = null,
+            warn = false,
+            chargeSoonLabel = "Charge soon",
+            lastSyncedText = "Synced 08:15"
+        )
+
+        val resolvedFromTrends = TodayStateLogic.resolveRingBattery(
+            todayBattery = emptyFromBusyToday,
+            trendsBattery = goodBattery,
+            lastGoodBattery = null
+        )
+        assertTrue(resolvedFromTrends?.hasReadings == true)
+        assertEquals("78", resolvedFromTrends?.levelValue)
+        assertEquals("Synced 08:15", resolvedFromTrends?.lastSyncedText)
+
+        val resolvedFromLastGood = TodayStateLogic.resolveRingBattery(
+            todayBattery = emptyFromBusyToday,
+            trendsBattery = emptyFromBusyToday,
+            lastGoodBattery = goodBattery
+        )
+        assertTrue(resolvedFromLastGood?.hasReadings == true)
+        assertEquals("78", resolvedFromLastGood?.levelValue)
+        assertEquals("Synced 08:15", resolvedFromLastGood?.lastSyncedText)
+
+        // updateLastGoodRingBattery preserves prior good battery on busy/error, clears on genuine empty.
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "first_sync_running", emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "cannot_open_data", emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "newer_version", emptyFromBusyToday)
+        )
+        assertNull(
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "no_data_yet", emptyFromBusyToday)
+        )
+        assertNull(
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, null, emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(null, null, goodBattery)
+        )
+    }
+
+    @Test
+    fun storeErrorBusyRetainsReadableTrendsPageWithoutReplacingIt() {
+        // Round 2 Small #3: `StoreError.busy` (`emptyState == "first_sync_running"`) must keep an
+        // existing readable Trends page on screen, just like `cannot_open_data`.
+        val readable = TrendsPageSnapshot(
+            snapshotGeneration = 10L,
+            emptyState = null,
+            emptyTitle = null,
+            emptyMessage = null,
+            emptyDetail = null,
+            emptySpinning = false,
+            todayIso = "2026-11-16",
+            rangeDays = 7,
+            hasData = true,
+            headerTitle = "Trends",
+            headerSubtitle = "The last 7 days with data",
+            showUpdating = false,
+            syncProblemText = null,
+            weekReview = null,
+            dayLabels = listOf("16 Nov"),
+            scores = null,
+            recovery = emptyList(),
+            stress = null,
+            steps = null,
+            weekendSleep = null,
+            dataCoverage = null,
+            ringBattery = null,
+            explainers = emptyMap(),
+            footerLines = emptyList()
+        )
+        val busy = readable.copy(
+            snapshotGeneration = 11L,
+            emptyState = "first_sync_running",
+            hasData = false,
+            emptyMessage = "Your ring is syncing…",
+            emptySpinning = true
+        )
+        val noData = readable.copy(
+            snapshotGeneration = 12L,
+            emptyState = "no_data_yet",
+            hasData = false
+        )
+
+        assertTrue(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busy))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(null, busy))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(noData, busy))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, noData))
+    }
+
+    @Test
+    fun trendsStillReloadsOnSyncStatusWhenFirstTodayReadFailed() {
+        // Round 2 Small #4: Even when `initialPageLoaded == false` (first Today read failed),
+        // a sync ending must reload Trends whenever Trends is visible or already loaded.
+        assertTrue(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = true,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = false,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = false
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = false,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
             )
         )
     }

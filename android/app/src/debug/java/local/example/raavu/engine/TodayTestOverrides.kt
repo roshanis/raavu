@@ -71,7 +71,8 @@ object TodayTestOverrides {
         timeZoneIdOverride ?: TimeZone.getDefault().id
 
     fun currentLocaleId(): String =
-        localeIdOverride ?: Locale.getDefault().toLanguageTag()
+        localeIdOverride?.let(EnglishRegionLocale::tagForLanguageTag)
+            ?: EnglishRegionLocale.tagFor(Locale.getDefault())
 
     fun reset() {
         autoSampleEnabled = true

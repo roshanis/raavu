@@ -1860,12 +1860,50 @@ class TodayScreenEmulatorTest {
 
     @Test
     fun midnightBroadcastBeforeFirstStartupCallbackResetsRestoredEarlierDayToNewToday() {
-        // Part 3b first commit (Order 1b — Codex Round 3): With an earlier day restored at 23:59:59
-        // and the first startup result still queued, a midnight date broadcast before the UI
-        // callback lands must reset selection to the new Today and not restore the pre-midnight clock.
+        // Part 3b first commit (Order 1b — Codex Round 3) + Round 2 Small #9:
+        // With an earlier day restored at 23:59:59 and the first startup result still queued,
+        // a midnight date broadcast before the UI callback lands must reset selection to the
+        // new Today AND hold the new day's sleep need minutes (never the pre-midnight day's).
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, "2026-11-17")
-        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 23, 59, TIME_ZONE_CHICAGO) + 59L)
+        // Keep nights from 2026-11-04 onward: SleepBalance looks at earlier nights (7..<35 days back),
+        // so 2026-11-15 has only 5 earlier nights (Nov 04..08 -> default 480 min need) while
+        // 2026-11-17 has 7 earlier nights (Nov 04..10 -> personal median need != 480 min).
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM sleep_sessions WHERE wake_day < '2026-11-04'")
+            db.execSQL("DELETE FROM sleep_stages WHERE session < '2026-11-03T18:00:00'")
+        }
+        val preMidnightSec = unixSeconds(2026, 11, 16, 23, 59, TIME_ZONE_CHICAGO) + 59L
+        val postMidnightSec = unixSeconds(2026, 11, 17, 0, 0, TIME_ZONE_CHICAGO) + 5L
+        val preSnap = (
+            RaavuSyncHost.engineClient.todayPage(
+                storageDir = context.filesDir.absolutePath,
+                dbPath = dbFile.absolutePath,
+                dayIso = "2026-11-15",
+                timeZoneId = TIME_ZONE_CHICAGO,
+                nowUnixSeconds = preMidnightSec,
+                momentNowUnixSeconds = preMidnightSec
+            ) as EngineResult.Success
+        ).data
+        val postSnap = (
+            RaavuSyncHost.engineClient.todayPage(
+                storageDir = context.filesDir.absolutePath,
+                dbPath = dbFile.absolutePath,
+                dayIso = "2026-11-17",
+                timeZoneId = TIME_ZONE_CHICAGO,
+                nowUnixSeconds = postMidnightSec,
+                momentNowUnixSeconds = postMidnightSec
+            ) as EngineResult.Success
+        ).data
+        val expectedNeed15 = preSnap.momentSleepNeedMinutes
+        val expectedNeed17 = postSnap.momentSleepNeedMinutes
+        assertNotNull("Expected non-null sleep need on 2026-11-17", expectedNeed17)
+        assertTrue(
+            "Expected distinct sleep need minutes between 2026-11-15 ($expectedNeed15) and 2026-11-17 ($expectedNeed17)",
+            expectedNeed15 != expectedNeed17
+        )
+
+        val controlledNow = AtomicLong(preMidnightSec)
         val beforeUiLatch = CountDownLatch(1)
         val releaseUiLatch = CountDownLatch(1)
 
@@ -1884,7 +1922,7 @@ class TodayScreenEmulatorTest {
                     "Expected startup worker to reach pre-UI-callback hook",
                     beforeUiLatch.await(15, TimeUnit.SECONDS)
                 )
-                controlledNow.set(unixSeconds(2026, 11, 17, 0, 0, TIME_ZONE_CHICAGO) + 5L)
+                controlledNow.set(postMidnightSec)
                 scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
             } finally {
                 releaseUiLatch.countDown()
@@ -1896,13 +1934,19 @@ class TodayScreenEmulatorTest {
                 var selected = ""
                 var isToday = false
                 var heldDay: String? = null
+                var heldMinutes: Int? = null
                 scenario.onActivity {
                     today = it.lastTodaySnapshot?.todayIso ?: ""
                     selected = it.lastTodaySnapshot?.selectedIso ?: ""
                     isToday = it.lastTodaySnapshot?.isToday == true
                     heldDay = it.currentHeldNeedDayIso
+                    heldMinutes = it.currentHeldNeedMinutes
                 }
-                today == "2026-11-17" && selected == "2026-11-17" && isToday && heldDay == "2026-11-17"
+                today == "2026-11-17" &&
+                    selected == "2026-11-17" &&
+                    isToday &&
+                    heldDay == "2026-11-17" &&
+                    heldMinutes == expectedNeed17
             }
         }
     }

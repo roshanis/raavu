@@ -398,7 +398,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
     func testTrendsEmptyStatesAndAndroidWordingCleanliness() throws {
         let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 9, minute: 0, timeZoneID: "America/Chicago")
 
-        // Empty DB -> no_data_yet.
+        // Empty DB -> no_data_yet (and footer omits chart-info tip when no charts are shown).
         let emptyDB = tempDir.appendingPathComponent("empty.db").path
         _ = try RingHistory(path: emptyDB)
         let emptySnap = try XCTUnwrap(TrendsPageBuilder.build(
@@ -409,6 +409,8 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertEqual(emptySnap.emptyState, "no_data_yet")
         XCTAssertFalse(emptySnap.hasData)
         XCTAssertEqual(emptySnap.emptyMessage, "No trends yet. They fill in as the ring records more days.")
+        XCTAssertEqual(emptySnap.footerLines, [Wording.notMedical])
+        XCTAssertFalse(emptySnap.footerLines.joined(separator: " ").contains("Tap the info button next to a chart"))
 
         // Newer state schema -> newer_version.
         let newerDir = tempDir.appendingPathComponent("newer", isDirectory: true)
@@ -425,6 +427,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         ).data)
         XCTAssertEqual(newerSnap.emptyState, "newer_version")
         XCTAssertTrue(newerSnap.syncProblemText?.contains("newer version") == true)
+        XCTAssertEqual(newerSnap.footerLines, [Wording.notMedical])
 
         // Unopenable DB path -> cannot_open_data.
         let badDir = tempDir.appendingPathComponent("is-a-directory", isDirectory: true)
@@ -435,6 +438,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             use24HourClock: true, useImperialUnits: false
         ).data)
         XCTAssertEqual(badSnap.emptyState, "cannot_open_data")
+        XCTAssertEqual(badSnap.footerLines, [Wording.notMedical])
 
         // Android wording contains zero iPhone/iOS or deferred-feature strings.
         let wordingStrings = [
@@ -635,14 +639,22 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             rhrAllText.contains("every 30 minutes, so this is the lowest"),
             "Resting HR explainer must not claim fixed 30 min / single lowest: \(rhrAllText)"
         )
-        XCTAssertTrue(rhrAllText.contains("interval"))
-        XCTAssertTrue(rhrAllText.contains("middle of the three lowest"))
+        XCTAssertFalse(
+            rhrAllText.contains("interval set in Ring's sensor logging settings"),
+            "Resting HR explainer must not imply ring always matches currently chosen UI interval: \(rhrAllText)"
+        )
+        XCTAssertTrue(rhrAllText.contains("With only two readings it is their average, and with one it is that reading."))
+        XCTAssertTrue(rhrAllText.contains("The ring reads your heart rate every 5 to 30 minutes, depending on its logging settings, so it can miss your true lowest point."))
 
         XCTAssertTrue(AndroidWording.ringFooter.contains("the ring you chose"))
         XCTAssertFalse(AndroidWording.ringFooter.contains("paired to this phone"))
 
         XCTAssertTrue(AndroidWording.loggingSettingsNote.contains("next sync that isn't steps-only"))
         XCTAssertFalse(AndroidWording.loggingSettingsNote.contains("next full sync"))
+
+        let startupErr = AndroidWording.startupErrorText(code: "configure_failed")
+        XCTAssertTrue(startupErr.contains("Pull down to try again."))
+        XCTAssertFalse(startupErr.contains("Pull down on Today"))
 
         let appliedMsg = AndroidWording.loggingAppliedMessage(for: RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: true, stressEnabled: true))
         XCTAssertTrue(appliedMsg.contains("10 minutes"))
@@ -756,6 +768,11 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         ).data)
         XCTAssertEqual(snap7.emptyState, "no_trends_in_range", "7-day empty slice of a populated DB must keep range picker")
         XCTAssertFalse(snap7.hasData)
+        XCTAssertEqual(
+            snap7.emptyMessage,
+            "No trend numbers in the last 7 days with data. Switch to 30 days to see older readings."
+        )
+        XCTAssertEqual(snap7.footerLines, [Wording.notMedical], "Empty range without charts must omit chart-info footer line")
 
         let snap30 = try XCTUnwrap(TrendsPageBuilder.build(
             storageDir: tempDir.path, dbPath: dbPath, rangeDays: 30,
@@ -765,6 +782,26 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertNil(snap30.emptyState, "30-day range must reveal the older step days")
         XCTAssertTrue(snap30.hasData)
         XCTAssertEqual(snap30.steps?.bars.count, 2)
+        XCTAssertTrue(snap30.footerLines.joined(separator: " ").contains("Tap the info button next to a chart"))
+
+        // DB with ONLY stress across all days (no older trends anywhere) still says "No trends yet".
+        let stressOnlyDB = tempDir.appendingPathComponent("stress-only-all.db").path
+        let stressHistory = try RingHistory(path: stressOnlyDB)
+        try stressHistory.database.connection.transaction {
+            for back in (0..<7).reversed() {
+                let day = try XCTUnwrap(endDay.adding(days: -back))
+                let ts = try XCTUnwrap(day.midnight.adding(minutes: 12 * 60))
+                _ = try stressHistory.database.upsertSeries(kind: "stress", rows: [SeriesPoint(ts: ts, value: 30)])
+            }
+        }
+        let allEmptySnap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: stressOnlyDB, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false
+        ).data)
+        XCTAssertEqual(allEmptySnap.emptyState, "no_trends_in_range")
+        XCTAssertEqual(allEmptySnap.emptyMessage, "No trends yet. They fill in as the ring records more days.")
+        XCTAssertEqual(allEmptySnap.footerLines, [Wording.notMedical])
     }
 
     func testSetLoggingPreferencesPatchesOnlyChangedFields() throws {
@@ -934,6 +971,168 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertEqual(trendsUS.dayLabels.last, "Nov 16")
         XCTAssertEqual(trendsGB.dayLabels.last, "16 Nov")
         XCTAssertNotEqual(trendsUS.weekReview?.rangeLabel, trendsGB.weekReview?.rangeLabel)
+
+        // Round 2 Blocking 3: Non-English phones (German de-DE, Egyptian Arabic ar-EG / ar-EG-u-nu-arab,
+        // and language-only de) must normalize to English + region only (`en-DE`, `en-EG`, `en`) so
+        // English day/month names and ASCII digits are always used.
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "en-US"), "en-US")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "en-GB"), "en-GB")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "de-DE"), "en-DE")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "ar-EG"), "en-EG")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "ar-EG-u-nu-arab"), "en-EG")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "ar_EG@numbers=arab"), "en-EG")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "zh-Hans-CN"), "en-CN")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "es-419"), "en-419")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "de"), "en")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "ar-u-nu-arab"), "en")
+        XCTAssertEqual(AndroidWording.englishRegionIdentifier(from: "de-x-DE"), "en")
+
+        // Also check October (German "Okt" vs English "Oct", "Mo." vs "Mon") directly on DashboardWording.
+        let octLocaleDE = AndroidWording.resolveLocale("de-DE")
+        let octLongDE = DashboardWording.longDay("2026-10-12", locale: octLocaleDE)
+        XCTAssertTrue(octLongDE.contains("Mon") && octLongDE.contains("Oct") && octLongDE.contains("12"), "Expected English Mon/Oct for de-DE, got: \(octLongDE)")
+        XCTAssertFalse(octLongDE.contains("Okt"), "German month leaked into de-DE: \(octLongDE)")
+
+        let octLocaleEG = AndroidWording.resolveLocale("ar-EG-u-nu-arab")
+        let octLongEG = DashboardWording.longDay("2026-10-12", locale: octLocaleEG)
+        XCTAssertTrue(octLongEG.contains("Mon") && octLongEG.contains("Oct") && octLongEG.contains("12"), "Expected English Mon/Oct and ASCII digits for ar-EG-u-nu-arab, got: \(octLongEG)")
+        XCTAssertTrue(octLongEG.unicodeScalars.allSatisfy { $0.isASCII || $0 == "\u{00A0}" }, "Non-ASCII leaked into ar-EG-u-nu-arab: \(octLongEG)")
+
+        for (rawTag, expectedLocaleId) in [
+            ("de-DE", "en-DE"),
+            ("en-DE", "en-DE"),
+            ("ar-EG", "en-EG"),
+            ("ar-EG-u-nu-arab", "en-EG"),
+            ("en-EG", "en-EG"),
+            ("de", "en"),
+            ("ar-u-nu-arab", "en")
+        ] {
+            let expectedLocale = Locale(identifier: expectedLocaleId)
+            let todayForeign = try XCTUnwrap(TodayPageBuilder.build(
+                storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16",
+                timeZoneID: "America/Chicago", nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+                heldNeedMinutes: nil, holdEmptyNeed: false, use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+                localeID: rawTag
+            ).data)
+            XCTAssertEqual(todayForeign.selectedLongDay, DashboardWording.longDay("2026-11-16", locale: expectedLocale))
+            XCTAssertTrue(
+                todayForeign.selectedLongDay.contains("Mon") && todayForeign.selectedLongDay.contains("Nov") && todayForeign.selectedLongDay.contains("16"),
+                "Expected English weekday/month and ASCII digits for \(rawTag), got: \(todayForeign.selectedLongDay)"
+            )
+            XCTAssertTrue(
+                todayForeign.selectedLongDay.unicodeScalars.allSatisfy { $0.isASCII || $0 == "\u{00A0}" || $0 == "·" || $0 == "–" },
+                "Unexpected non-English characters in Today longDay for \(rawTag): \(todayForeign.selectedLongDay)"
+            )
+
+            let trendsForeign = try XCTUnwrap(TrendsPageBuilder.build(
+                storageDir: tempDir.path, dbPath: dbPath, rangeDays: 7,
+                timeZoneID: "America/Chicago", nowUnixSeconds: nowSec,
+                use24HourClock: true, useImperialUnits: false, localeID: rawTag
+            ).data)
+            let expectedShort = DashboardWording.shortDate("2026-11-16", locale: expectedLocale)
+            XCTAssertEqual(trendsForeign.dayLabels.last, expectedShort, "Expected \(expectedLocaleId) day-month label for \(rawTag)")
+            XCTAssertTrue(expectedShort.contains("Nov") && expectedShort.contains("16"), "Unexpected shortDate for \(rawTag): \(expectedShort)")
+            let weekRange = try XCTUnwrap(trendsForeign.weekReview?.rangeLabel)
+            XCTAssertTrue(weekRange.contains("Nov") && weekRange.contains("9") && weekRange.contains("15"), "Unexpected weekRange for \(rawTag): \(weekRange)")
+            XCTAssertTrue(
+                weekRange.unicodeScalars.allSatisfy { $0.isASCII || $0 == "\u{00A0}" || $0 == "–" },
+                "Unexpected non-English characters in weekRange for \(rawTag): \(weekRange)"
+            )
+        }
+        #endif
+    }
+
+    func testSetLoggingPreferencesClearsSaveErrorAfterSuccessfulRetry() throws {
+        // Round 2 Small #1: After a failed save sets "Could not save logging settings...", a
+        // subsequent successful save must clear that error message.
+        let stateDir = tempDir.appendingPathComponent("prefs-retry-ro", isDirectory: true)
+        let dbDir = tempDir.appendingPathComponent("prefs-retry-db", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateDir.path) }
+
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let controller = try AndroidSyncController(
+            storageDir: stateDir.path,
+            dbPath: dbDir.appendingPathComponent("ring.db").path,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            searchDuration: .milliseconds(30)
+        )
+
+        // Force write failure by making stateDir read-only.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: stateDir.path)
+        let failed = controller.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: nil)
+        XCTAssertEqual(failed.message, "Could not save logging settings on this phone. Try again.")
+        XCTAssertEqual(failed.loggingPrefs.hrIntervalMinutes, 30)
+        XCTAssertTrue(failed.loggingPrefs.spo2Enabled)
+
+        // Restore write permission and retry -> succeeds and clears the save error message.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateDir.path)
+        let recovered = controller.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: nil)
+        XCTAssertNil(recovered.message, "Successful retry must clear 'Could not save logging settings' message")
+        XCTAssertEqual(recovered.loggingPrefs.hrIntervalMinutes, 5)
+        XCTAssertFalse(recovered.loggingPrefs.spo2Enabled)
+    }
+
+    func testApplyLoggingJudgesAgainstStartingPrefsWhenUserEditsMidSync() async throws {
+        #if DEBUG
+        // Round 2 Blocking 1: Apply with 5 min + SpO2 off; change HR interval to 15 min while Apply
+        // is in flight. All 4 settings for the first request are confirmed by the ring, so the
+        // message must confirm the 5 min / SpO2-off request (NOT say "didn't confirm") and note
+        // that newer changes still need to be applied, while `loggingIsOn` remains false.
+        let dbPath = tempDir.appendingPathComponent("ring-apply-mid-edit.db").path
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            searchDuration: .milliseconds(30)
+        )
+        _ = controller.setPretendRingMode(enabled: true, fastPace: true)
+        _ = controller.resetPretendRing()
+        _ = controller.startSearch(timeZone: tz)
+        await controller.waitForIdle()
+        let works = try XCTUnwrap(controller.statusSnapshot().candidates.first { $0.displayName.contains("(works)") })
+        let worksUUID = try XCTUnwrap(UUID(uuidString: works.peripheralID))
+        _ = controller.chooseRing(peripheralID: worksUUID, confirmed: false, timeZone: tz)
+        await controller.waitForIdle()
+
+        // Configure initial Apply request: 5 min + SpO2 off (stress on).
+        let requestedPrefs = RingLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: true)
+        _ = controller.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: true)
+        // Slow pace briefly so we deterministically edit while the Apply sync is running.
+        _ = controller.setPretendRingMode(enabled: true, fastPace: false)
+        _ = controller.turnOnLogging(timeZone: tz)
+
+        let startDeadline = Date().addingTimeInterval(10)
+        while Date() < startDeadline && !controller.statusSnapshot().isSyncing {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        XCTAssertTrue(controller.statusSnapshot().isSyncing, "Expected Apply sync to be running")
+
+        // Change HR interval to 15 min while Apply is still running!
+        let editedMidSync = controller.setLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: nil, stressEnabled: nil)
+        XCTAssertEqual(editedMidSync.loggingPrefs.hrIntervalMinutes, 15)
+        XCTAssertFalse(editedMidSync.loggingPrefs.spo2Enabled)
+
+        await controller.waitForIdle()
+        let finalSnap = controller.statusSnapshot()
+        XCTAssertFalse(finalSnap.isSyncing)
+        XCTAssertEqual(finalSnap.loggingPrefs, RingLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: false, stressEnabled: true))
+        XCTAssertEqual(finalSnap.loggingIsOn, false, "Newer mid-sync 15 min edit must keep loggingIsOn == false")
+        XCTAssertEqual(
+            finalSnap.loggingSummary,
+            "Heart rate every 5 min · SpO2 off · Stress on · HRV on · Temperature on"
+        )
+        XCTAssertEqual(
+            finalSnap.message,
+            AndroidWording.loggingAppliedWithPendingChangesMessage(for: requestedPrefs)
+        )
+        XCTAssertFalse(finalSnap.message?.contains("didn't confirm") == true)
+        XCTAssertTrue(finalSnap.message?.contains("5 minutes") == true)
+        XCTAssertTrue(finalSnap.message?.contains("still need to be applied") == true)
         #endif
     }
 

@@ -73,7 +73,8 @@ class MainActivityTempDirTest {
         val text = MainActivity.formatSyncInitError(err)
         assertFalse("Plain Ring startup error must not expose raw code", text.contains("state_store_error"))
         assertFalse("Plain Ring startup error must not expose raw exception text", text.contains("could not be decoded"))
-        assertTrue(text.contains("Pull down on Today to try again"))
+        assertTrue(text.contains("Pull down to try again."))
+        assertFalse("Ring startup error must not restrict pull-to-refresh to Today", text.contains("Pull down on Today"))
 
         val newer = MainActivity.formatSyncInitError(EngineError("newer_format", "schema 99"))
         assertTrue(newer.contains("newer version of Raavu"))
@@ -81,6 +82,8 @@ class MainActivityTempDirTest {
 
         val storage = MainActivity.formatSyncInitError(EngineError("storage_unwritable", "EACCES"))
         assertTrue(storage.contains("storage folder"))
+        assertTrue(storage.contains("Pull down to try again."))
+        assertFalse(storage.contains("Pull down on Today"))
         assertFalse(storage.contains("EACCES"))
 
         assertEquals(MainActivity.PendingAction.SEARCH, MainActivity.parsePendingPermissionAction("SEARCH"))

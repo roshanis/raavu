@@ -208,7 +208,7 @@ public enum AndroidExplainers {
                 kind: kind,
                 title: "Resting heart rate",
                 whatItIs: [
-                    .text("Your resting heart rate while you slept, in beats per minute: the middle one of your 3 lowest readings of the night, so one odd low reading does not set it."),
+                    .text("Your resting heart rate while you slept, in beats per minute: the middle one of your 3 lowest readings of the night, so one odd low reading does not set it. With only two readings it is their average, and with one it is that reading."),
                 ],
                 whyItMatters: [
                     .text("When your body is rested, your heart often slows down more at night. Compared with your own recent nights, it is one simple hint at how rested you are."),
@@ -224,7 +224,7 @@ public enum AndroidExplainers {
                     .text("It feeds Readiness (25 out of 100) through its 7-night average."),
                 ],
                 howSure: [
-                    .text("The ring reads your heart rate at the interval set in Ring's sensor logging settings (every 30 minutes by default), and Raavu takes the middle of the three lowest overnight readings rather than a single spike or dip, so it can differ from your single lowest moment."),
+                    .text("The ring reads your heart rate every 5 to 30 minutes, depending on its logging settings, so it can miss your true lowest point."),
                     .text("Your 14-day average appears once there are readings on 3 of the 14 nights before. Your usual range needs readings on 21 of the 28 nights before the last week."),
                 ]
             )

@@ -135,8 +135,12 @@ public enum TrendsPageBuilder {
         }
     }
 
-    private static let footerLines: [String] = [
+    private static let chartFooterLines: [String] = [
         "These are estimates from a consumer ring. Tap the info button next to a chart to see how it is worked out.",
+        Wording.notMedical,
+    ]
+
+    private static let emptyFooterLines: [String] = [
         Wording.notMedical,
     ]
 
@@ -515,7 +519,7 @@ public enum TrendsPageBuilder {
             dataCoverage: nil,
             ringBattery: ringBattery,
             explainers: AndroidExplainers.allPayloads(),
-            footerLines: footerLines
+            footerLines: emptyFooterLines
         )
     }
 
@@ -651,11 +655,22 @@ public enum TrendsPageBuilder {
             $0.sleep == nil && $0.readiness == nil && $0.activity == nil && $0.steps == nil && $0.restingHR == nil
         }
         if noTrends {
+            let hasOlderTrends = allTrends.contains {
+                $0.sleep != nil || $0.readiness != nil || $0.activity != nil || $0.steps != nil || $0.restingHR != nil
+            }
+            let emptyMsg: String
+            if hasOlderTrends {
+                emptyMsg = rangeDays < 30
+                    ? "No trend numbers in the last \(rangeDays) days with data. Switch to 30 days to see older readings."
+                    : "No trend numbers in the last \(rangeDays) days with data."
+            } else {
+                emptyMsg = "No trends yet. They fill in as the ring records more days."
+            }
             return (TrendsPageSnapshot(
                 snapshotGeneration: nextGeneration(),
                 emptyState: "no_trends_in_range",
                 emptyTitle: "Trends",
-                emptyMessage: "No trends yet. They fill in as the ring records more days.",
+                emptyMessage: emptyMsg,
                 emptyDetail: nil,
                 emptySpinning: false,
                 todayIso: todayISO,
@@ -675,7 +690,7 @@ public enum TrendsPageBuilder {
                 dataCoverage: nil,
                 ringBattery: ringBattery,
                 explainers: AndroidExplainers.allPayloads(),
-                footerLines: footerLines
+                footerLines: emptyFooterLines
             ), settledWeekToRecord)
         }
 
@@ -910,7 +925,7 @@ public enum TrendsPageBuilder {
             dataCoverage: coveragePayload,
             ringBattery: ringBattery,
             explainers: AndroidExplainers.allPayloads(),
-            footerLines: footerLines
+            footerLines: chartFooterLines
         ), settledWeekToRecord)
     }
 

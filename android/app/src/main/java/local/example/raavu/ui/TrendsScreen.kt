@@ -47,10 +47,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag as semanticsTestTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -377,8 +379,8 @@ fun TrendsScreen(
                     }
 
                     // Wellness disclaimer footer (mirrors TrendsScreen.swift:394-403).
+                    // Only show the chart-info tip when charts are present (supplied by Swift).
                     val footerLines = snapshot?.footerLines ?: listOf(
-                        "These are estimates from a consumer ring. Tap the info button next to a chart to see how it is worked out.",
                         "For general wellness only. Not a medical device."
                     )
                     if (footerLines.isNotEmpty()) {
@@ -613,9 +615,12 @@ private fun WeekendSleepSectionCard(weekend: WeekendSleepInfo) {
         Text(text = weekend.summaryLine, style = RaavuType.body, color = colors.inkPrimary)
         if (fontScale >= 1.6f) {
             Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-                for ((label, wd, we) in rows) {
+                rows.forEachIndexed { idx, (label, wd, we) ->
                     Column(
-                        modifier = Modifier.semantics(mergeDescendants = true) {},
+                        modifier = Modifier.clearAndSetSemantics {
+                            semanticsTestTag = "weekend_sleep_row_$idx"
+                            contentDescription = "$label. Weekdays $wd. Weekends $we."
+                        },
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(text = label, style = RaavuType.moduleTitle, color = colors.inkSecondary)
@@ -641,11 +646,14 @@ private fun WeekendSleepSectionCard(weekend: WeekendSleepInfo) {
                         modifier = Modifier.weight(1f)
                     )
                 }
-                for ((label, wd, we) in rows) {
+                rows.forEachIndexed { idx, (label, wd, we) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) {},
+                            .clearAndSetSemantics {
+                                semanticsTestTag = "weekend_sleep_row_$idx"
+                                contentDescription = "$label. Weekdays $wd. Weekends $we."
+                            },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(

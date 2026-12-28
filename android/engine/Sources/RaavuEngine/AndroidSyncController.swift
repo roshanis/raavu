@@ -56,6 +56,8 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     private static let waitForSyncBeforeForgetMessage =
         "Wait for the current sync to finish before forgetting the ring."
+    private static let couldNotSaveLoggingSettingsMessage =
+        "Could not save logging settings on this phone. Try again."
 
     // Live UI state (guarded by `lock`).
     private var isFinding = false
@@ -474,8 +476,11 @@ public final class AndroidSyncController: @unchecked Sendable {
                         s.loggingPrefs = next
                         s.loggingIsOn = false
                     }
+                    if message == Self.couldNotSaveLoggingSettingsMessage {
+                        message = nil
+                    }
                 } catch {
-                    message = "Could not save logging settings on this phone. Try again."
+                    message = Self.couldNotSaveLoggingSettingsMessage
                 }
             }
             return buildSnapshotLocked()
@@ -499,12 +504,11 @@ public final class AndroidSyncController: @unchecked Sendable {
             notify(blockedSnap)
             return blockedSnap
         }
-        let profile = AndroidRingStore.loggingProfile(for: stateStore.state.loggingPrefs)
         let (started, snap) = runSyncInternal(
             stepsOnly: false,
             userActive: true,
             onOpening: false,
-            profile: profile,
+            applyLogging: true,
             trigger: .manual,
             timeZone: timeZone
         )
@@ -531,7 +535,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             stepsOnly: false,
             userActive: true,
             onOpening: false,
-            profile: nil,
+            applyLogging: false,
             trigger: trigger,
             timeZone: timeZone
         ).snapshot
@@ -806,6 +810,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let scope: PullScope
         let engineScope: SyncScope
         let writeProfile: SettingsProfile?
+        let requestedLoggingPrefs: RingLoggingPreferences
         let openedEarly: Bool
         let stepsOnly: Bool
         let userActive: Bool
@@ -903,7 +908,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 stepsOnly: false,
                 userActive: true,
                 onOpening: false,
-                profile: nil,
+                applyLogging: false,
                 trigger: .manual,
                 timeZone: timeZone,
                 radioState: radioState
@@ -940,7 +945,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         stepsOnly: Bool,
         userActive: Bool,
         onOpening: Bool,
-        profile: SettingsProfile?,
+        applyLogging: Bool,
         trigger: SyncTrigger,
         timeZone: TimeZone,
         radioState: RadioStateSnapshot?
@@ -987,11 +992,12 @@ public final class AndroidSyncController: @unchecked Sendable {
         let engineScope: SyncScope = stepsOnly
             ? .steps(yesterday: policy.readsYesterdaysSteps(state.syncLog, now: startedAt))
             : Self.syncScope(scope)
-        let desiredProfile = AndroidRingStore.loggingProfile(for: state.loggingPrefs)
+        let requestedLoggingPrefs = state.loggingPrefs
+        let desiredProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
         let loggingKnown = SettingsKnown(confirmed: state.loggingIsOn, unread: state.loggingUnread)
         let writeProfile: SettingsProfile? = stepsOnly
             ? nil
-            : (profile ?? loggingKnown.toPass(desiredProfile))
+            : (applyLogging ? desiredProfile : loggingKnown.toPass(desiredProfile))
 
         opGeneration += 1
         activeOpCancelled = false
@@ -1017,12 +1023,13 @@ public final class AndroidSyncController: @unchecked Sendable {
             scope: scope,
             engineScope: engineScope,
             writeProfile: writeProfile,
+            requestedLoggingPrefs: requestedLoggingPrefs,
             openedEarly: openedEarly,
             stepsOnly: stepsOnly,
             userActive: userActive,
             trigger: trigger,
             timeZone: timeZone,
-            loggingAsked: profile != nil && !stepsOnly
+            loggingAsked: applyLogging && !stepsOnly
         )
     }
 
@@ -1045,7 +1052,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                     nightBefore: .unknown,
                     rereadNight: false,
                     isPretend: launch.isPretend,
-                    loggingAsked: launch.loggingAsked
+                    loggingAsked: launch.loggingAsked,
+                    requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
             }
@@ -1077,7 +1085,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                     nightBefore: nightBefore,
                     rereadNight: rereadNight,
                     isPretend: launch.isPretend,
-                    loggingAsked: launch.loggingAsked
+                    loggingAsked: launch.loggingAsked,
+                    requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
             }
@@ -1108,7 +1117,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 nightBefore: nightBefore,
                 rereadNight: rereadNight,
                 isPretend: launch.isPretend,
-                loggingAsked: launch.loggingAsked
+                loggingAsked: launch.loggingAsked,
+                requestedLoggingPrefs: launch.requestedLoggingPrefs
             )
         }
     }
@@ -1118,7 +1128,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         stepsOnly: Bool,
         userActive: Bool,
         onOpening: Bool,
-        profile: SettingsProfile?,
+        applyLogging: Bool,
         trigger: SyncTrigger,
         timeZone: TimeZone
     ) -> (started: Bool, snapshot: SyncStatusSnapshot) {
@@ -1128,7 +1138,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 stepsOnly: stepsOnly,
                 userActive: userActive,
                 onOpening: onOpening,
-                profile: profile,
+                applyLogging: applyLogging,
                 trigger: trigger,
                 timeZone: timeZone,
                 radioState: nil
@@ -1214,7 +1224,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         nightBefore: NightOnPhone,
         rereadNight: Bool,
         isPretend: Bool,
-        loggingAsked: Bool
+        loggingAsked: Bool,
+        requestedLoggingPrefs: RingLoggingPreferences
     ) async {
         let hasDataNow = await store.hasReadings()
         let finalSnap = lock.withLock { () -> SyncStatusSnapshot in
@@ -1301,12 +1312,17 @@ public final class AndroidSyncController: @unchecked Sendable {
             customProblemText = customText
 
             if loggingAsked {
-                let prefs = stateStore.state.loggingPrefs
-                let desired = AndroidRingStore.loggingProfile(for: prefs)
+                // Judge & word the Apply confirmation against the preferences THIS sync started
+                // with (`requestedLoggingPrefs`), while `loggingIsOn` above keeps comparing against
+                // the current saved preferences so any mid-sync edit stays pending.
+                let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                let hasNewerPendingEdit = stateStore.state.loggingPrefs != requestedLoggingPrefs
                 if result.settings.isEmpty {
                     message = RingWording.settingsNotRead(after: problem)
-                } else if desired.unconfirmed(by: result.settings).isEmpty {
-                    message = AndroidWording.loggingAppliedMessage(for: prefs)
+                } else if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                    message = hasNewerPendingEdit
+                        ? AndroidWording.loggingAppliedWithPendingChangesMessage(for: requestedLoggingPrefs)
+                        : AndroidWording.loggingAppliedMessage(for: requestedLoggingPrefs)
                 } else {
                     message = "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
                 }

@@ -52,6 +52,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -338,6 +339,22 @@ class TrendsAndRingEmulatorTest {
 
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_weekend_sleep")
             composeRule.onNodeWithTag("trends_weekend_sleep_card").assertIsDisplayed()
+            val weekend = snap30.weekendSleep!!
+            val expectedWeekendDescs = listOf(
+                "Bedtime. Weekdays ${weekend.weekdayBedtime}. Weekends ${weekend.weekendBedtime}.",
+                "Wake time. Weekdays ${weekend.weekdayWake}. Weekends ${weekend.weekendWake}.",
+                "${weekend.durationLabel}. Weekdays ${weekend.weekdayDuration}. Weekends ${weekend.weekendDuration}."
+            )
+            expectedWeekendDescs.forEachIndexed { idx, expectedDesc ->
+                val rowNode = composeRule.onNodeWithTag("weekend_sleep_row_$idx").fetchSemanticsNode()
+                val actualDesc = rowNode.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
+                    .joinToString(" ")
+                assertEquals(
+                    "Round 2 Small #7: Weekend sleep row $idx must name Weekdays and Weekends for TalkBack",
+                    expectedDesc,
+                    actualDesc
+                )
+            }
 
             // Data coverage dot interaction: tap dot -> explanation appears; tap again -> default caption returns.
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
@@ -691,8 +708,9 @@ class TrendsAndRingEmulatorTest {
                 st != null && !st.isFinding && !st.isSyncing && st.hasRing && st.lastSync != null
             }
 
-            // 2. SYNC survives rotation and dispatches a real sync on grant.
+            // 2. SYNC survives rotation and dispatches a real NEW sync on grant (Round 2 Small #9).
             val revBeforeSync = RaavuSyncHost.latestStatus!!.revision
+            val lastSyncBefore = RaavuSyncHost.latestStatus!!.lastSync!!.atUnixSeconds
             scenario.onActivity { it.setPendingPermissionActionForTest("SYNC") }
             scenario.recreate()
             awaitInitialLoad(scenario)
@@ -703,7 +721,9 @@ class TrendsAndRingEmulatorTest {
             }
             composeRule.waitUntil(20_000L) {
                 val st = RaavuSyncHost.latestStatus
-                st != null && st.revision > revBeforeSync && !st.isSyncing && st.lastSync != null
+                val ls = st?.lastSync
+                st != null && st.revision > revBeforeSync && !st.isSyncing &&
+                    ls != null && ls.atUnixSeconds > lastSyncBefore
             }
 
             // 3. TURN_ON_LOGGING (Apply) survives rotation and writes updated logging prefs on grant.
@@ -1025,7 +1045,63 @@ class TrendsAndRingEmulatorTest {
             }
         }
 
-        // Part C: Small S1 — 7 recent stress-only days + 2 older step days keeps 7/30 range picker on 7d!
+        // Part B2: Round 2 Blocking 3 — German (de-DE) and Egyptian Arabic (ar-EG-u-nu-arab)
+        // phones (via both localeIdOverride and live Locale.getDefault()) must render English
+        // weekday/month names and ASCII digits only.
+        for (foreignTag in listOf("de-DE", "ar-EG-u-nu-arab")) {
+            val savedLocale = Locale.getDefault()
+            try {
+                TodayTestOverrides.localeIdOverride = null
+                Locale.setDefault(Locale.forLanguageTag(foreignTag))
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    awaitInitialLoad(scenario)
+                    scenario.onActivity { activity ->
+                        val longDay = activity.lastTodaySnapshot?.selectedLongDay ?: ""
+                        assertTrue(
+                            "Foreign locale $foreignTag Today longDay must use English Mon/Nov + ASCII 16, got: $longDay",
+                            longDay.contains("Mon") && longDay.contains("Nov") && longDay.contains("16")
+                        )
+                        assertTrue(
+                            "Foreign locale $foreignTag Today longDay must contain no foreign letters or Arabic-Indic digits: $longDay",
+                            longDay.all { it.code < 128 || it == '\u00A0' || it == '·' || it == '–' }
+                        )
+                    }
+                    composeRule.onNodeWithTag("tab_trends").performClick()
+                    composeRule.waitUntil(15_000L) {
+                        var loaded = false
+                        scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                        loaded
+                    }
+                    scenario.onActivity { activity ->
+                        val tSnap = activity.lastTrendsSnapshot!!
+                        val lastLabel = tSnap.dayLabels.lastOrNull() ?: ""
+                        assertTrue(
+                            "Foreign locale $foreignTag Trends dayLabel must use English Nov + ASCII 16, got: $lastLabel",
+                            lastLabel.contains("Nov") && lastLabel.contains("16")
+                        )
+                        assertTrue(
+                            "Foreign locale $foreignTag Trends dayLabel must be ASCII: $lastLabel",
+                            lastLabel.all { it.code < 128 || it == '\u00A0' }
+                        )
+                        val weekRange = tSnap.weekReview?.rangeLabel ?: ""
+                        assertTrue(
+                            "Foreign locale $foreignTag weekRange must use English Nov + ASCII 9 & 15, got: $weekRange",
+                            weekRange.contains("Nov") && weekRange.contains("9") && weekRange.contains("15")
+                        )
+                        assertTrue(
+                            "Foreign locale $foreignTag weekRange must contain no foreign letters or Arabic-Indic digits: $weekRange",
+                            weekRange.all { it.code < 128 || it == '\u00A0' || it == '–' }
+                        )
+                    }
+                }
+            } finally {
+                Locale.setDefault(savedLocale)
+            }
+        }
+
+        // Part C: Small S1 + Round 2 Small #5 & #6 — 7 recent stress-only days + 2 older step days
+        // keeps 7/30 range picker on 7d, says older readings exist in 30 days, and hides the
+        // chart-info footer tip until charts are visible on 30 days!
         TodayTestOverrides.reset()
         val partialDb = seedTempSampleDb(context, SAMPLE_DAY)
         SQLiteDatabase.openDatabase(partialDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
@@ -1050,9 +1126,21 @@ class TrendsAndRingEmulatorTest {
                 emptyState == "no_trends_in_range" &&
                     composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty()
             }
-            // Range picker MUST remain visible on "no_trends_in_range" alongside trends_empty_state!
+            // Range picker MUST remain visible on "no_trends_in_range" alongside the older-readings message!
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_empty")
             composeRule.onNodeWithTag("trends_empty_state").assertIsDisplayed()
+            composeRule.onNode(
+                hasText("No trend numbers in the last 7 days with data. Switch to 30 days to see older readings.") and
+                    hasAnyAncestor(hasTestTag("trends_empty_state"))
+            ).assertIsDisplayed()
+            // Round 2 Small #5: No chart-info tip when there are no charts on screen.
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_footer")
+            composeRule.onNodeWithText("For general wellness only. Not a medical device.").assertIsDisplayed()
+            assertTrue(
+                "Empty 7d Trends must not show 'Tap the info button next to a chart'",
+                composeRule.onAllNodesWithText("Tap the info button next to a chart", substring = true)
+                    .fetchSemanticsNodes().isEmpty()
+            )
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_range_picker")
             composeRule.onNodeWithTag("trends_range_picker").assertIsDisplayed()
             composeRule.onNodeWithTag("trends_range_30").performClick()
@@ -1063,6 +1151,97 @@ class TrendsAndRingEmulatorTest {
             }
             composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_stress_steps")
             composeRule.onNodeWithTag("trends_stress_steps_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_footer")
+            composeRule.onNodeWithText("Tap the info button next to a chart", substring = true).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun trendsReloadsAfterSyncAndRingKeepsBatteryEvenWhenFirstTodayReadFailed() {
+        // Round 2 Small #2 & #4: When Today's first read fails (`initialPageLoaded == false`),
+        // switching to Trends and completing a sync still reloads Trends with the new data AND
+        // Ring still displays the battery readings from Trends/lastGoodRingBattery.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val seedDb = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        seedDb.copyTo(syncDb, overwrite = true)
+
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        RaavuSyncHost.startSearch()
+        val searchDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < searchDeadline &&
+            (RaavuSyncHost.latestStatus?.isFinding != false || (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) < 3)
+        ) {
+            Thread.sleep(30L)
+        }
+        val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+        RaavuSyncHost.chooseRing(worksId, confirmed = false)
+        val firstSyncDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < firstSyncDeadline &&
+            (RaavuSyncHost.latestStatus?.hasRing != true || RaavuSyncHost.latestStatus?.isSyncing == true || RaavuSyncHost.latestStatus?.isFinding == true)
+        ) {
+            Thread.sleep(30L)
+        }
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTodayPageOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { activity ->
+                assertFalse("First Today read failed, so initialPageLoaded must be false", activity.isInitialPageLoaded)
+                assertTrue("Sync host succeeded, so isSyncInitialized must be true", activity.isSyncInitialized)
+            }
+
+            // Open Trends -> loads cleanly even though Today failed.
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var loaded = false
+                scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                loaded
+            }
+            val genBefore = run {
+                var g = -1L
+                scenario.onActivity { g = it.lastTrendsSnapshot?.snapshotGeneration ?: -1L }
+                g
+            }
+            assertTrue("Expected positive Trends snapshotGeneration before sync", genBefore > 0L)
+
+            // Run a pretend sync while Today is still failed (`initialPageLoaded == false`):
+            // Trends MUST still reload when the sync ends, and Today must stay un-bypassed!
+            val lastSyncBefore = RaavuSyncHost.latestStatus!!.lastSync!!.atUnixSeconds
+            RaavuSyncHost.startSync()
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                var g = -1L
+                scenario.onActivity { g = it.lastTrendsSnapshot?.snapshotGeneration ?: -1L }
+                st != null && !st.isSyncing &&
+                    (st.lastSync?.atUnixSeconds ?: 0.0) > lastSyncBefore &&
+                    g > genBefore
+            }
+            scenario.onActivity { activity ->
+                assertFalse("Sync reload of Trends must not bypass Today's failed-start state", activity.isInitialPageLoaded)
+            }
+
+            // Open Ring -> Ring keeps the good battery readings from Trends/lastGoodRingBattery!
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_battery_stats").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_battery_level").performScrollTo().assertTextContains("%", substring = true)
+            assertTrue(
+                "Ring must not show empty battery text when Trends/lastGoodRingBattery has readings",
+                composeRule.onAllNodesWithTag("ring_battery_empty").fetchSemanticsNodes().isEmpty()
+            )
         }
     }
 }
