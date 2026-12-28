@@ -74,6 +74,8 @@ final class RaisedHeartRateTests: XCTestCase {
         XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140))), [5, 5])
         XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140), (20, 72))), [5, 5])
         XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140), (25, 72))), [5, 5])
+        // Two hours without the ring, then one missed: the long gap says nothing about the interval.
+        XCTAssertEqual(try minutes(at((-120, 72), (0, 72), (10, 140))), [5, 5])
         // Read every 5 minutes with one missed, at every moment of the hour: 5 for each reading after the first.
         for missed in 1...10 {
             for last in 2...11 {

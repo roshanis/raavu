@@ -237,6 +237,11 @@ class TodayJsonParserTest {
         assertEquals(1, snap.explainers.size)
         assertEquals("Readiness", snap.explainers["readiness"]?.title)
         assertFalse(snap.nightPageDefault)
+
+        // A page without an Activity card, as on a day with nothing to show.
+        val without = TodayJsonParser.parseTodayPage(json.replace(Regex("\"activity\": \\{[^}]*\\}"), "\"activity\": null"))
+        assertTrue("Expected success: $without", without is EngineResult.Success)
+        assertNull((without as EngineResult.Success).data.activity)
     }
 
     @Test
