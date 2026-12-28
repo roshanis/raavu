@@ -1,0 +1,730 @@
+package local.example.raavu
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.resetPretendRing
+import local.example.raavu.engine.seedSampleDatabase
+import local.example.raavu.engine.setPretendRingMode
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * End-to-end Android 16 emulator UI tests for Part 3b (Trends and redesigned Ring screens):
+ * - Trends 7-day & 30-day switching (including rotation persistence), Last week review
+ *   (settled card, "More about last week" disclosure, seenWeekEnd persistence), Scores,
+ *   Recovery, Stress & steps, Weekdays vs weekends, Data coverage dot explanations,
+ *   explainer bottom sheet surviving rotation, TalkBack chart descriptions, empty/newer-version
+ *   states, and midnight rollover.
+ * - Redesigned Ring screen: trimmed battery header (Level, Drain, Time left, projection,
+ *   "Charge soon" pill, and empty-battery sentence), Choose my ring, Sync now & Last sync details,
+ *   Overnight logging & Sensor logging settings (HR interval + SpO2 switch + Apply confirmation),
+ *   single-instance "Use this ring?" confirmation surviving rotation, automatic clearing of
+ *   "Wait for the current sync..." when sync ends, and Android-only wording (no "iPhone").
+ * - Deferred Part 3a follow-ups: Bluetooth pendingPermissionAction surviving Activity rotation
+ *   and dispatching on permission result; overnight saved-state restoration resetting earlier-day
+ *   selection, nightNumbersDay, and morningOpen; 200% text scale on 320x640 across all 3 tabs.
+ */
+@RunWith(AndroidJUnit4::class)
+class TrendsAndRingEmulatorTest {
+    companion object {
+        // 2026-11-16 is a Monday, so Last week (Mon 9 Nov - Sun 15 Nov) is settled.
+        private const val SAMPLE_DAY = "2026-11-16"
+        private const val TIME_ZONE_CHICAGO = "America/Chicago"
+        private const val SWIFT_REF_EPOCH_OFFSET_SECONDS = 978_307_200L
+    }
+
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
+    private val tempArtifacts = mutableListOf<File>()
+    private var initialFontScale: String? = null
+
+    @Before
+    fun setUp() {
+        TodayTestOverrides.reset()
+        initialFontScale = readCurrentFontScale()
+        runShellCommand("wm dismiss-keyguard")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupDefaultSyncFiles(context)
+    }
+
+    @After
+    fun tearDown() {
+        TodayTestOverrides.reset()
+        initialFontScale?.let { restoreFontScale(it) }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupDefaultSyncFiles(context)
+        tempArtifacts.forEach { it.deleteRecursively() }
+        tempArtifacts.clear()
+    }
+
+    private fun cleanupDefaultSyncFiles(context: Context) {
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "raavu-sync-state.json")
+        ).forEach { it.delete() }
+        RaavuSyncHost.resetAndReconfigure(context)
+        RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
+        RaavuSyncHost.engineClient.resetPretendRing()
+    }
+
+    private fun runShellCommand(command: String): String {
+        val pfd: ParcelFileDescriptor =
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
+    }
+
+    private fun readCurrentFontScale(): String =
+        runShellCommand("settings get system font_scale").trim().ifBlank { "1.0" }
+
+    private fun restoreFontScale(scale: String) {
+        val clean = scale.toFloatOrNull()?.let { scale } ?: "1.0"
+        runShellCommand("settings put system font_scale $clean")
+        waitForFontScale(clean.toFloatOrNull() ?: 1.0f)
+    }
+
+    private fun waitForFontScale(target: Float, timeoutMs: Long = 5_000L) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (kotlin.math.abs(context.resources.configuration.fontScale - target) <= 0.15f) return
+            Thread.sleep(50L)
+        }
+    }
+
+    private fun unixSeconds(year: Int, month: Int, day: Int, hour: Int, minute: Int, tzId: String): Long {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone(tzId))
+        cal.clear()
+        cal.set(year, month - 1, day, hour, minute, 0)
+        return cal.timeInMillis / 1000L
+    }
+
+    private fun seedTempSampleDb(context: Context, dayIso: String): File {
+        val dir = File(context.cacheDir, "trends-test-${UUID.randomUUID()}")
+        assertTrue(dir.mkdirs())
+        tempArtifacts.add(dir)
+        val dbFile = File(dir, "sample-trends.db")
+        val seeded = RaavuSyncHost.engineClient.seedSampleDatabase(dbFile.absolutePath, dayIso)
+        assertTrue("Expected seedSampleDatabase to succeed: $seeded", seeded is EngineResult.Success)
+        return dbFile
+    }
+
+    private fun awaitInitialLoad(scenario: ActivityScenario<MainActivity>, timeoutSec: Long = 15L) {
+        var latch: CountDownLatch? = null
+        scenario.onActivity { latch = it.loadLatch }
+        assertNotNull("Expected loadLatch", latch)
+        assertTrue("MainActivity did not finish loading within ${timeoutSec}s", latch!!.await(timeoutSec, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun trendsTabRendersLastWeekScoresRecoveryStressStepsWeekendAndCoverageAcross7And30Days() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempSeed = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        tempSeed.copyTo(syncDb, overwrite = true)
+
+        // Seed live sync state with a full sync on Monday 2026-11-16 07:45 so Last week
+        // (Mon 9 Nov - Sun 15 Nov) is settled in live mode and markWeekSeen persists seenWeekEnd!
+        val fullSyncUnix = unixSeconds(2026, 11, 16, 7, 45, TIME_ZONE_CHICAGO)
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
+        val stateJson = JSONObject().apply {
+            put("schemaVersion", 1)
+            put("wakeMinute", 7 * 60 + 30)
+            put("phoneHasData", true)
+            put("zoneOpen", false)
+            put(
+                "syncLog",
+                JSONObject().apply {
+                    put("lastGoodSync", (fullSyncUnix - SWIFT_REF_EPOCH_OFFSET_SECONDS).toDouble())
+                    put("lastFullSync", (fullSyncUnix - SWIFT_REF_EPOCH_OFFSET_SECONDS).toDouble())
+                    put("stepsReadAt", (fullSyncUnix - SWIFT_REF_EPOCH_OFFSET_SECONDS).toDouble())
+                    put("yesterdaysStepsReadAt", (fullSyncUnix - SWIFT_REF_EPOCH_OFFSET_SECONDS).toDouble())
+                }
+            )
+        }
+        stateFile.writeText(stateJson.toString())
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected live reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+
+            // Switch to Trends tab and wait for snapshot to load (on 320x640, trends_scores sits
+            // below Last week in the LazyColumn so we wait on lastTrendsSnapshot before scrolling).
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var loaded = false
+                scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                loaded && composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Capture snapshot to verify exact rendered values & counts.
+            val snap7 = run {
+                var s: local.example.raavu.engine.TrendsPageSnapshot? = null
+                scenario.onActivity { s = it.lastTrendsSnapshot }
+                s!!
+            }
+            assertEquals(7, snap7.rangeDays)
+            assertEquals(7, snap7.dayLabels.size)
+            assertEquals(SAMPLE_DAY, snap7.todayIso)
+            assertNotNull("Expected settled Last week card on Monday 2026-11-16", snap7.weekReview)
+            assertTrue("Expected settled weekReview", snap7.weekReview!!.settled)
+            assertTrue("Expected enoughDays weekReview", snap7.weekReview!!.enoughDays)
+            assertEquals("2026-11-15", snap7.weekReview!!.weekEnd)
+
+            // Verify Last week card renders headline, expands "More about last week", and persists seenWeekEnd!
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_week_review")
+            composeRule.onNodeWithTag("trends_week_review_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("week_review_headline").assertIsDisplayed()
+            assertTrue(
+                "Expected seenWeekEnd persisted to raavu-sync-state.json",
+                run {
+                    val stateFile = File(context.filesDir, "raavu-sync-state.json")
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    var persisted = false
+                    while (System.currentTimeMillis() < deadline && !persisted) {
+                        if (stateFile.exists()) {
+                            val json = JSONObject(stateFile.readText())
+                            persisted = json.optString("seenWeekEnd") == "2026-11-15"
+                        }
+                        if (!persisted) Thread.sleep(50L)
+                    }
+                    persisted
+                }
+            )
+            composeRule.onNodeWithTag("week_review_more_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("week_review_more_content").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("week_review_more_content").assertIsDisplayed()
+
+            // Verify Scores card renders Readiness, Sleep, Activity + TalkBack descriptions.
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_scores")
+            composeRule.onNodeWithTag("trends_scores_card").assertIsDisplayed()
+            val readinessRow = snap7.scores!!.rows.first { it.explainerId == "readiness" }
+            assertTrue("Readiness spokenSummary must be non-empty", readinessRow.spokenSummary.isNotBlank())
+            composeRule.onNodeWithContentDescription("${readinessRow.spokenLabel}. ${readinessRow.spokenSummary}")
+                .assertIsDisplayed()
+
+            // Toggle to 30 days and verify count updates AND survives Activity rotation (recreate)!
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_range_picker")
+            composeRule.onNodeWithTag("trends_range_30").performClick()
+            composeRule.waitUntil(10_000L) {
+                var days = 0
+                var labels = 0
+                scenario.onActivity {
+                    days = it.lastTrendsSnapshot?.rangeDays ?: 0
+                    labels = it.lastTrendsSnapshot?.dayLabels?.size ?: 0
+                }
+                days == 30 && labels == 30
+            }
+
+            // Open an explainer sheet (Readiness) and verify both 30-day range & explainer survive rotation.
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_scores")
+            composeRule.onNodeWithContentDescription("About Readiness").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("explainer_sheet_title").assertTextContains("Readiness", substring = true)
+
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                var days = 0
+                scenario.onActivity { days = it.lastTrendsSnapshot?.rangeDays ?: 0 }
+                days == 30 && composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Done").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isEmpty()
+            }
+
+            // Scroll through Recovery, Stress & steps, Weekdays vs weekends, and Data coverage.
+            val snap30 = run {
+                var s: local.example.raavu.engine.TrendsPageSnapshot? = null
+                scenario.onActivity { s = it.lastTrendsSnapshot }
+                s!!
+            }
+            assertEquals(4, snap30.recovery.size)
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_recovery")
+            composeRule.onNodeWithTag("trends_recovery_card").assertIsDisplayed()
+            val rhrChart = snap30.recovery.first { it.explainerId == "resting-heart-rate" }
+            assertTrue("RHR spokenSummary must be non-empty", rhrChart.spokenSummary.isNotBlank())
+            composeRule.onNodeWithContentDescription("${rhrChart.spokenLabel}. ${rhrChart.spokenSummary}")
+                .assertIsDisplayed()
+
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_stress_steps")
+            composeRule.onNodeWithTag("trends_stress_steps_card").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_weekend_sleep")
+            composeRule.onNodeWithTag("trends_weekend_sleep_card").assertIsDisplayed()
+
+            // Data coverage dot interaction: tap dot -> explanation appears; tap again -> default caption returns.
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_data_coverage")
+            composeRule.onNodeWithTag("trends_data_coverage_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("data_coverage_default_caption").assertIsDisplayed()
+            val firstCell = snap30.dataCoverage!!.rows.first().cells.first()
+            composeRule.onNodeWithTag("coverage_dot_${firstCell.id}").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("data_coverage_explanation").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("data_coverage_explanation")
+                .assertTextContains(firstCell.explanation, substring = false)
+            composeRule.onNodeWithTag("coverage_dot_${firstCell.id}").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("data_coverage_default_caption").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun trendsTabShowsEmptyAndNewerVersionStatesAndUpdatesOnMidnight() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // Part A: Empty DB (no ring, no readings).
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("trends_empty_state").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("trends_empty_state").assertIsDisplayed()
+            composeRule.onNode(
+                hasText("No trends yet. They fill in as the ring records more days.") and
+                    hasAnyAncestor(hasTestTag("trends_empty_state"))
+            ).assertIsDisplayed()
+            assertTrue(
+                "Empty Trends must show no scores card",
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty()
+            )
+        }
+
+        // Part B: Newer schema version database.
+        TodayTestOverrides.reset()
+        val newerDir = File(context.cacheDir, "trends-newer-${UUID.randomUUID()}")
+        assertTrue(newerDir.mkdirs())
+        tempArtifacts.add(newerDir)
+        val newerDb = File(newerDir, "newer.db")
+        SQLiteDatabase.openOrCreateDatabase(newerDb, null).use { db ->
+            db.execSQL("PRAGMA user_version = 99")
+        }
+        TodayTestOverrides.dbPathOverride = newerDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("trends_sync_problem_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNode(
+                hasText("newer version of Raavu", substring = true) and
+                    hasAnyAncestor(hasTestTag("trends_sync_problem_banner"))
+            ).assertIsDisplayed()
+            assertTrue(
+                "newer_version must not duplicate the message in trends_empty_state",
+                composeRule.onAllNodesWithTag("trends_empty_state").fetchSemanticsNodes().isEmpty()
+            )
+            assertTrue(
+                "newer_version must show no scores card",
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty()
+            )
+        }
+
+        // Part C: Midnight rollover reloads Trends to the new date.
+        TodayTestOverrides.reset()
+        val dbFile = seedTempSampleDb(context, "2026-11-17")
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 23, 55, TIME_ZONE_CHICAGO))
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                scenario.onActivity { today = it.lastTrendsSnapshot?.todayIso ?: "" }
+                today == "2026-11-16"
+            }
+
+            controlledNow.set(unixSeconds(2026, 11, 17, 0, 5, TIME_ZONE_CHICAGO))
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                scenario.onActivity { today = it.lastTrendsSnapshot?.todayIso ?: "" }
+                today == "2026-11-17"
+            }
+        }
+    }
+
+    @Test
+    fun ringTabRedesignedBatteryLoggingConfirmRotationAndWaitMessageClearing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // Part A: Empty DB with no ring -> empty battery sentence, Android-only footer, Sync disabled.
+        TodayTestOverrides.autoSampleEnabled = false
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_battery_empty").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_status_label").assertTextContains("No ring chosen yet")
+            composeRule.onNodeWithTag("ring_not_synced_label").assertTextContains("Not synced from this phone yet")
+            composeRule.onNodeWithTag("ring_battery_empty")
+                .assertTextContains("No battery readings yet. The ring's level is read at every sync.", substring = true)
+            composeRule.onNodeWithTag("btn_sync").assertIsNotEnabled()
+            composeRule.onNodeWithTag("btn_search").performScrollTo().assertTextContains("Choose my ring")
+            composeRule.onNodeWithTag("ring_footer").performScrollTo().assertIsDisplayed()
+            assertTrue(
+                "Ring footer must never mention iPhone",
+                composeRule.onAllNodesWithText("iPhone", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes().isEmpty()
+            )
+
+            // Part B: Enable pretend ring, choose "R09 pretend (works)", verify battery card,
+            // Last sync details, Sensor logging settings + Apply dialog, single-instance rotation
+            // confirm dialog, and automatic wait-message clearing!
+            val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+            assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+            RaavuSyncHost.engineClient.resetPretendRing()
+
+            composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && st.candidates.size == 3
+            }
+            composeRule.onNodeWithTag("ring_tap_your_ring_note").performScrollTo().assertIsDisplayed()
+            val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+            composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().performClick()
+
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && !st.isSyncing && st.hasRing && st.lastSync != null && st.hasData &&
+                    composeRule.onAllNodesWithTag("ring_battery_stats").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_status_label").performScrollTo().assertTextContains("R09 pretend (works)")
+            composeRule.onNodeWithTag("ring_last_sync_label").assertTextContains("Synced", substring = true)
+            composeRule.onNodeWithTag("ring_battery_level").assertTextContains("%", substring = true)
+            composeRule.onNodeWithTag("ring_battery_drain").assertIsDisplayed()
+            composeRule.onNodeWithTag("ring_battery_time_left").assertIsDisplayed()
+            composeRule.onNodeWithTag("ring_battery_projection").assertIsDisplayed()
+
+            // Expand Last sync details -> Readings received is shown and not "–".
+            composeRule.onNodeWithTag("ring_sync_details_toggle").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_readings_received_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            val readingsRow = composeRule.onNodeWithTag("ring_readings_received_row").fetchSemanticsNode()
+            val readingsText = readingsRow.config[SemanticsProperties.Text].joinToString(" ") { it.text }
+            assertTrue("Expected non-dash readings count in Last sync details: $readingsText", !readingsText.endsWith("–"))
+
+            // Expand Sensor logging settings -> pick 15 min & turn SpO2 off -> Apply confirmation -> writes to ring!
+            composeRule.onNodeWithTag("ring_logging_settings_toggle").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("logging_interval_15").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("logging_interval_15").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                RaavuSyncHost.latestStatus?.loggingPrefs?.hrIntervalMinutes == 15
+            }
+            composeRule.onNodeWithTag("switch_logging_spo2").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                RaavuSyncHost.latestStatus?.loggingPrefs?.spo2Enabled == false &&
+                    RaavuSyncHost.latestStatus?.loggingIsOn == false &&
+                    composeRule.onAllNodesWithTag("btn_turn_on_logging").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_turn_on_logging").performScrollTo()
+                .assertTextContains("Apply logging settings to ring")
+                .performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_logging_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_logging_confirm_apply").performClick()
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isSyncing && st.loggingIsOn == true &&
+                    (st.loggingSummary?.contains("15") == true)
+            }
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("btn_turn_on_logging").fetchSemanticsNodes().isEmpty()
+            }
+
+            // Single-instance "Use this ring?" confirmation dialog survives rotation (scenario.recreate)!
+            composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && st.candidates.size == 3
+            }
+            val otherId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("stops once") }.peripheralId
+            composeRule.onNodeWithTag("ring_candidate_$otherId").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(
+                "Confirmation dialog must have exactly 1 instance after rotation",
+                1,
+                composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().size
+            )
+            composeRule.onNodeWithTag("ring_confirm_negative").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_confirm_dialog").fetchSemanticsNodes().isEmpty() &&
+                    RaavuSyncHost.latestStatus?.confirmingPeripheralId == null
+            }
+
+            // "Wait for the current sync..." clears automatically once the sync ends!
+            RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) { RaavuSyncHost.latestStatus?.isSyncing == true }
+            RaavuSyncHost.forgetRing()
+            composeRule.waitUntil(5_000L) {
+                RaavuSyncHost.latestStatus?.message?.contains("Wait for the current sync") == true
+            }
+            RaavuSyncHost.cancelSync()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isSyncing && st.message == null
+            }
+            assertNull("Wait-for-sync message must clear automatically after sync ends", RaavuSyncHost.latestStatus?.message)
+        }
+
+        // Part C: Low battery + rapid drain shows "Charge soon" capsule pill.
+        TodayTestOverrides.reset()
+        cleanupDefaultSyncFiles(context)
+        val lowBatDb = seedTempSampleDb(context, SAMPLE_DAY)
+        val nowSec = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        SQLiteDatabase.openDatabase(lowBatDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM battery_log")
+            db.execSQL("INSERT INTO battery_log (ts, percent, charging, source) VALUES ('2026-11-15T20:30', 48, 0, 'test')")
+            db.execSQL("INSERT INTO battery_log (ts, percent, charging, source) VALUES ('2026-11-16T02:30', 30, 0, 'test')")
+            db.execSQL("INSERT INTO battery_log (ts, percent, charging, source) VALUES ('2026-11-16T08:20', 12, 0, 'test')")
+        }
+        TodayTestOverrides.dbPathOverride = lowBatDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { nowSec }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_battery_warn_pill").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_battery_warn_pill").assertTextContains("Charge soon")
+            composeRule.onNodeWithTag("ring_battery_level").assertTextContains("12%", substring = true)
+        }
+    }
+
+    @Test
+    fun bluetoothPermissionPendingActionSurvivesActivityRotationAndDispatchesOnResult() {
+        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            scenario.onActivity { it.setPendingPermissionActionForTest("SEARCH") }
+
+            // Rotate / recreate Activity while the Android permission dialog is up.
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+
+            scenario.onActivity { activity ->
+                assertEquals(
+                    "pendingPermissionAction must survive Activity rotation",
+                    "SEARCH",
+                    activity.pendingPermissionActionNameForTest()
+                )
+                activity.dispatchBluetoothPermissionResultForTest()
+                assertEquals("NONE", activity.pendingPermissionActionNameForTest())
+            }
+
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && st.searched && st.candidates.size == 3
+            }
+        }
+    }
+
+    @Test
+    fun trendsAndRingAt200PercentTextScaleRenderCleanlyOnSmallScreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        val originalScale = readCurrentFontScale()
+        runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+        assertTrue(
+            "Expected font_scale >= 1.85, got ${context.resources.configuration.fontScale}",
+            context.resources.configuration.fontScale >= 1.85f
+        )
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitInitialLoad(scenario)
+
+                // Verify all three bottom bar tabs (Today, Trends, Ring) fit cleanly on 320x640 at 200%.
+                for (tabTag in listOf("tab_today", "tab_trends", "tab_ring")) {
+                    val labelTag = "${tabTag}_label"
+                    val labelNode = composeRule.onNodeWithTag(labelTag, useUnmergedTree = true).fetchSemanticsNode()
+                    val tabNode = composeRule.onNodeWithTag(tabTag).fetchSemanticsNode()
+                    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    val action = labelNode.config[SemanticsActions.GetTextLayoutResult].action
+                    assertTrue("Expected text layout for $labelTag", action?.invoke(layouts) == true && layouts.isNotEmpty())
+                    val layout = layouts.first()
+                    assertEquals("Bottom bar label $labelTag must stay on one line at 200%", 1, layout.lineCount)
+                    assertFalse("Bottom bar label $labelTag must not overflow at 200%", layout.didOverflowWidth)
+                    assertFalse("Bottom bar label $labelTag must not ellipsize at 200%", layout.isLineEllipsized(0))
+                    assertTrue(
+                        "Bottom bar label $labelTag must stay inside its tab",
+                        labelNode.boundsInRoot.left >= tabNode.boundsInRoot.left - 1f &&
+                            labelNode.boundsInRoot.right <= tabNode.boundsInRoot.right + 1f
+                    )
+                }
+
+                // Trends at 200%.
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitUntil(15_000L) {
+                    var loaded = false
+                    scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
+                    loaded && composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_range_picker")
+                composeRule.onNodeWithTag("trends_range_7").assertIsDisplayed()
+                composeRule.onNodeWithTag("trends_range_30").assertIsDisplayed()
+                composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_scores")
+                composeRule.onNodeWithTag("trends_scores_card").assertIsDisplayed()
+
+                // Ring at 200% (uses stacked adaptive battery rows).
+                composeRule.onNodeWithTag("tab_ring").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("ring_status_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("ring_battery_stats").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithTag("btn_sync").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithTag("ring_settings_card").performScrollTo().assertIsDisplayed()
+            }
+        } finally {
+            restoreFontScale(originalScale)
+        }
+    }
+
+    @Test
+    fun overnightSavedStateRestorationResetsEarlierDayNightNumbersAndMorningFold() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, "2026-11-17")
+        val controlledNow = AtomicLong(unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO))
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Tap "Show today's numbers" so nightNumbersDay becomes "2026-11-16".
+            composeRule.onNodeWithTag("today_list").performScrollToKey("night_page")
+            composeRule.onNodeWithTag("show_numbers_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                var day: String? = null
+                scenario.onActivity { day = it.currentNightNumbersDay }
+                day == "2026-11-16"
+            }
+
+            // Pick an earlier day (2026-11-15) so requestedDayIso is non-null when saved.
+            composeRule.onNodeWithTag("day_picker_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("day_choice_2026-11-15").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("day_choice_2026-11-15").performClick()
+            composeRule.waitUntil(10_000L) {
+                var selected = ""
+                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
+                selected == "2026-11-15"
+            }
+
+            // Advance the clock overnight to 2026-11-17 08:30 and recreate Activity:
+            // onSaveInstanceState saves STATE_SAVED_TODAY from todaySnapshotState ("2026-11-16"),
+            // while onCreate sees wallTodayOnCreate ("2026-11-17") and resets earlier-day & folds.
+            controlledNow.set(unixSeconds(2026, 11, 17, 8, 30, TIME_ZONE_CHICAGO))
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var selected = ""
+                var nightDay: String? = "stale"
+                var morningOpen = true
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    selected = it.lastTodaySnapshot?.selectedIso ?: ""
+                    nightDay = it.currentNightNumbersDay
+                    morningOpen = it.isMorningOpen
+                }
+                today == "2026-11-17" && selected == "2026-11-17" && nightDay == null && !morningOpen
+            }
+        }
+    }
+}

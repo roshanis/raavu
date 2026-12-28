@@ -101,10 +101,10 @@ class TodayScreenEmulatorTest {
     /**
      * Avoids starting a test when fewer than [minSecondsLeft] seconds remain before Android's
      * wall-clock :00 minute boundary (or in the first 2 seconds while the :00 tick is settling).
-     * Android broadcasts `Intent.ACTION_TIME_TICK` at :00 of every minute, which triggers
-     * `MainActivity.onClockOrZoneChanged(false)` -> `enqueueTodayReload()`. Guarding an
-     * unsolicited tick that arrives before initial load finishes or after a failed start belongs
-     * to Part 3b, so tests wait for a clean minute window here instead of loosening any check;
+     * While startup ticks are now guarded in `MainActivity.onClockOrZoneChanged`, a real wall-clock
+     * `:00` `Intent.ACTION_TIME_TICK` after initial load intentionally triggers `enqueueTodayReload()`
+     * to refresh "Synced …" times, which can add an expected extra reload during post-startup
+     * generation-counting assertions (e.g. `liveSyncStageAdvancesInTodayHeaderWithoutExtraDatabaseReads`).
      * `ordinaryMinuteTickHoldsMomentWhileReturningFromRingRefreshesMoment` still tests the tick
      * directly via `onClockOrZoneChanged(false)`.
      */

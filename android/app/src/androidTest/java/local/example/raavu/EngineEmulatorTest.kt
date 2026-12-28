@@ -100,11 +100,8 @@ class EngineEmulatorTest {
     /**
      * Avoids starting a test when fewer than [minSecondsLeft] seconds remain before Android's
      * wall-clock :00 minute boundary (or in the first 2 seconds while the :00 tick is settling).
-     * Android broadcasts `Intent.ACTION_TIME_TICK` at :00 of every minute, which calls
-     * `MainActivity.onClockOrZoneChanged(false)` -> `enqueueTodayReload()` and can supersede
-     * `runInitialStartup` before `activeDbPath` / `sampleClockUnixSeconds` are set. Guarding that
-     * in the app is deferred to Part 3b, so tests wait for a clean minute window here without
-     * loosening any assertion.
+     * Startup ticks are now guarded in `MainActivity.onClockOrZoneChanged`; keeping a clean minute
+     * window avoids unsolicited post-startup `:00` reloads overlapping long multi-step UI checks.
      */
     private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
         val minRemainingMs = minSecondsLeft * 1000L
