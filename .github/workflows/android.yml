@@ -1,0 +1,99 @@
+name: android
+
+# The Android app (android/) and the shared Swift code it is built from. A file of its own, so that a change
+# to the iPhone app alone doesn't wait for it.
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "ios/RingKit/**"
+      - "ios/RingDiaryCore/**"
+      - ".github/workflows/android.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "ios/RingKit/**"
+      - "ios/RingDiaryCore/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SWIFTLY_VERSION: "1.2.0"
+  # As pinned in android/swift-engine.gradle.kts.
+  SWIFT_VERSION: "6.4.4"
+  # From swift.org, "Getting Started with the Swift SDK for Android".
+  SWIFT_ANDROID_SDK_SHA256: 02cbb6152920de71709c135d21e4b6797ee136825f834ed68396246f4a20f770
+  # As pinned in android/gradle/libs.versions.toml. GitHub's machine has it.
+  NDK_VERSION: "30.0.16248370"
+  # Android 16, the version the app is made for.
+  EMULATOR_IMAGE: "system-images;android-36;google_apis;x86_64"
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use Java 25 and the pinned NDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+      - name: Install Swift
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="swiftly-$SWIFTLY_VERSION-x86_64.tar.gz"
+          curl -fsSLO "https://download.swift.org/swiftly/linux/$archive"
+          curl -fsSLO "https://download.swift.org/swiftly/linux/$archive.sig"
+          curl -fsSL --compressed https://www.swift.org/keys/all-keys.asc | gpg --import -
+          gpg --verify "$archive.sig" "$archive"
+          tar -xzf "$archive"
+          ./swiftly init --skip-install --assume-yes --no-modify-profile --quiet-shell-followup
+          swiftly="${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}/swiftly"
+          echo "SWIFTLY_BIN=$swiftly" >> "$GITHUB_ENV"
+          "$swiftly" install "$SWIFT_VERSION" --assume-yes --post-install-file "$RUNNER_TEMP/swift-packages.sh"
+          if [ -f "$RUNNER_TEMP/swift-packages.sh" ]; then
+            sudo apt-get update
+            sudo bash "$RUNNER_TEMP/swift-packages.sh"
+          fi
+      - name: Install the Swift SDK for Android
+        run: |
+          sdk="swift-$SWIFT_VERSION-RELEASE_android"
+          "$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift sdk install \
+            "https://download.swift.org/swift-$SWIFT_VERSION-release/android-sdk/swift-$SWIFT_VERSION-RELEASE/$sdk.artifactbundle.tar.gz" \
+            --checksum "$SWIFT_ANDROID_SDK_SHA256"
+          "$(find "$HOME" -path "*/swift-sdks/$sdk.artifactbundle/swift-android/scripts/setup-android-sdk.sh" | head -1)"
+      - name: Test the bridge on Linux
+        run: |
+          sudo apt-get install -y libsqlite3-dev
+          "$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift test --package-path android/engine
+      - name: Test and build the app, and check the finished release files
+        working-directory: android
+        run: |
+          ./scripts/fetch-gradle-wrapper.sh
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease :app:assembleDebugAndroidTest
+      - name: Test the app on an emulator
+        working-directory: android
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" --install emulator "$EMULATOR_IMAGE" > /dev/null
+          echo no | "$tools/avdmanager" create avd --force --name ci --package "$EMULATOR_IMAGE"
+          "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          if ! timeout 300 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'; then
+            tail -50 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          fi
+          ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          "$adb" emu kill
