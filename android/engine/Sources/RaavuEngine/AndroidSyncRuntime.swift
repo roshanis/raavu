@@ -33,7 +33,11 @@ public enum AndroidSyncRuntime {
             )
         }
 
-        let previous = lock.withLock { activeController }
+        let previous = lock.withLock { () -> AndroidSyncController? in
+            let current = activeController
+            activeController = nil
+            return current
+        }
         _ = previous?.cancelSync()
 
         let stateCallback: (@Sendable (SyncStatusSnapshot) -> Void)? = onStateChanged.map { emit in

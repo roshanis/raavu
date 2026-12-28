@@ -83,33 +83,53 @@ final class TodayPageTests: XCTestCase {
 
         let todayStart = todayDay.midnight
         let todayEnd = try XCTUnwrap(todayDay.adding(days: 1)).midnight
-        let expectedTodayStress = directTodayIntraday.stress.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-        let expectedTodayHrv = directTodayIntraday.hrv.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-        let expectedTodayTemp = directTodayIntraday.temp.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-
         let yStart = yesterdayDay.midnight
         let yEnd = todayDay.midnight
-        let expectedYesterdayStress = directYesterdayIntraday.stress.filter { $0.time >= yStart && $0.time < yEnd }.count
-        let expectedYesterdayHrv = directYesterdayIntraday.hrv.filter { $0.time >= yStart && $0.time < yEnd }.count
-        let expectedYesterdayTemp = directYesterdayIntraday.temp.filter { $0.time >= yStart && $0.time < yEnd }.count
         let directYesterdayAsleep = (directYesterday.night?.stages ?? [])
             .filter { $0.minutes > 0 && ($0.stage == "light" || $0.stage == "deep" || $0.stage == "rem") }
             .map(\.minutes).reduce(0, +)
 
-        // Independent full-card verifier checked on EVERY page (Morning, Day, Evening, dim/revealed Night, Yesterday)
-        // so omitting any card (e.g. Evening's Readings or revealed Night's Sleep score) fails immediately.
+        // Independent helpers computing displayed numbers, units, and times directly from RingHistory
+        // (never calling TodayPageBuilder) so bogus values ("999", "00:00 to 00:01", "As of 00:01",
+        // "latest 999") fail immediately across Morning, Day, Evening, revealed Night, and Yesterday.
+        func hhmm(_ wm: WallMinute) -> String {
+            String(format: "%02d:%02d", wm.hour, wm.minute)
+        }
+        func expectedInBed(_ night: SleepRecord) -> String {
+            let mins = night.end.minutes(since: night.start)
+            let h = mins / 60
+            let m = mins % 60
+            let dur = m == 0 ? "\(h)\u{00A0}h" : "\(h)\u{00A0}h\u{00A0}\(String(format: "%02d", m))\u{00A0}m"
+            return "\(hhmm(night.start)) → \(hhmm(night.end)) · \(dur) in bed"
+        }
+        func expectedVitalRows(from entry: DashboardDay) throws -> [(kind: String, label: String, value: String, unit: String)] {
+            let m = entry.scores.metrics
+            return [
+                ("restingHR", "Resting heart rate", String(Int(try XCTUnwrap(m.restingHR).rounded())), "bpm"),
+                ("hrv", "HRV (night)", String(Int(try XCTUnwrap(m.hrvNight).rounded())), "ms"),
+                ("temperature", "Skin temperature", String(format: "%.1f", try XCTUnwrap(m.tempNight)), "°C"),
+                ("spo2", "Blood oxygen estimate (night)", String(Int(try XCTUnwrap(m.spo2Night).rounded())), "%"),
+                ("stress", "Stress (day)", String(Int(try XCTUnwrap(m.stressDay).rounded())), ""),
+            ]
+        }
+
+        // Independent card verifier checked on EVERY page (Morning, Day, Evening, dim/revealed Night, Yesterday)
+        // verifying exact slot order, fold states, hero & detail scores, every displayed vital number & unit,
+        // Last night in-bed line & asleep duration & overnight HR, Activity steps & "As of" time & details,
+        // and Through the day exact point counts, latest values, and timestamps.
         func verifyAllCards(
             _ page: TodayPageSnapshot,
             label: String,
             expectedSlots: [String],
             expectedNightForcedOpen: Bool,
             directEntry: DashboardDay,
+            directIntraday: DayIntraday,
+            dayStart: WallMinute,
+            dayEnd: WallMinute,
             expectedSteps: String,
             expectedAsleepMinutes: Int,
             expectedActivityInProgress: Bool,
-            expectedStressCount: Int,
-            expectedHrvCount: Int,
-            expectedTempCount: Int
+            expectedActivityAsOf: String?
         ) throws {
             XCTAssertEqual(page.slots.map(\.key), expectedSlots, "\(label): exact ordered slot list must match")
             XCTAssertTrue(Set(page.slots.map(\.key)).isDisjoint(with: leftOutKeys), "\(label): no deferred slots allowed")
@@ -123,11 +143,13 @@ final class TodayPageTests: XCTestCase {
                 let s = try XCTUnwrap(slotMap[foldedKey], "\(label): missing slot \(foldedKey)")
                 XCTAssertTrue(s.foldable, "\(label): \(foldedKey) must be foldable")
                 XCTAssertFalse(s.isOpen, "\(label): \(foldedKey) starts folded")
-                XCTAssertFalse(s.title.isEmpty, "\(label): \(foldedKey) title must be non-empty")
+                XCTAssertEqual(s.title, CardFolding.title(foldedKey), "\(label): \(foldedKey) title")
                 XCTAssertNotNil(s.foldedSpoken, "\(label): \(foldedKey) needs folded TalkBack text")
             }
 
-            // Hero card: all 3 scores, labels, points sheet, vitals strip.
+            let expectedVitals = try expectedVitalRows(from: directEntry)
+
+            // Hero card: all 3 scores, labels, points sheet, and exact vitals strip numbers & units.
             let h = try XCTUnwrap(page.hero, "\(label): hero must be present")
             XCTAssertEqual(h.scores.map(\.title), ["Readiness", "Sleep", "Activity"], "\(label): hero score titles")
             let rHero = try XCTUnwrap(h.scores.first(where: { $0.title == "Readiness" }))
@@ -146,66 +168,102 @@ final class TodayPageTests: XCTestCase {
             XCTAssertEqual(lp.title, "Readiness")
             XCTAssertEqual(lp.score, directEntry.scores.readiness.score)
             XCTAssertFalse(lp.rows.isEmpty)
-            XCTAssertFalse(lp.totalLine.isEmpty)
+            XCTAssertEqual(lp.totalLine, "\(directEntry.scores.readiness.score!) of 100 points")
             XCTAssertEqual(lp.footer, AndroidExplainers.footer)
             XCTAssertEqual(h.vitalsStrip.map(\.kind), ["restingHR", "hrv", "temperature", "spo2"], "\(label): hero vitals strip")
+            for (stripRow, exp) in zip(h.vitalsStrip, expectedVitals.prefix(4)) {
+                XCTAssertEqual(stripRow.valueText, exp.value, "\(label): hero vitalsStrip[\(exp.kind)] displayed value")
+                XCTAssertEqual(stripRow.unitText, exp.unit, "\(label): hero vitalsStrip[\(exp.kind)] unit")
+            }
 
-            // All 3 score detail cards: scores, labels, insights, contributors.
+            // All 3 score detail cards: exact scores, band labels, folded summaries, contributors.
             for (title, expectedScore, expectInProgress) in [
                 ("Readiness", directEntry.scores.readiness.score, false),
                 ("Sleep", directEntry.scores.sleep.score, false),
                 ("Activity", directEntry.scores.activity.score, expectedActivityInProgress),
             ] {
                 let card = try XCTUnwrap(page.scoreCards[title], "\(label): scoreCards[\(title)] missing")
+                let expectedLabel = expectInProgress ? "In progress" : Wording.band(try XCTUnwrap(expectedScore)).rawValue
                 XCTAssertEqual(card.title, title, "\(label): \(title) card title")
                 XCTAssertEqual(card.score, expectedScore, "\(label): \(title) detail score must match RingHistory")
                 XCTAssertEqual(card.inProgress, expectInProgress, "\(label): \(title) detail inProgress")
-                XCTAssertFalse(card.label.isEmpty, "\(label): \(title) label non-empty")
+                XCTAssertEqual(card.label, expectedLabel, "\(label): \(title) band label")
                 XCTAssertFalse(card.insight.isEmpty, "\(label): \(title) insight non-empty")
                 XCTAssertFalse(card.shownContributors.isEmpty, "\(label): \(title) contributors non-empty")
-                XCTAssertNotNil(slotMap[title]?.foldedSummary, "\(label): \(title) folded summary")
+                XCTAssertEqual(
+                    slotMap[title]?.foldedSummary,
+                    CardFolding.scoreSummary(score: expectedScore, label: expectedLabel, inProgress: expectInProgress),
+                    "\(label): \(title) folded summary"
+                )
             }
 
-            // Last night card: times, duration, stages, hypnogram, overnight HR + 14-day average.
+            // Last night card: exact in-bed line, asleep duration, stages, hypnogram, overnight HR + 14-day avg.
             let ln = try XCTUnwrap(page.lastNight, "\(label): lastNight missing")
+            let directNight = try XCTUnwrap(directEntry.night, "\(label): direct night")
             XCTAssertTrue(ln.hasNight, "\(label): lastNight.hasNight")
-            XCTAssertNotNil(ln.inBedLine, "\(label): lastNight.inBedLine")
+            XCTAssertEqual(ln.inBedLine, expectedInBed(directNight), "\(label): exact in-bed window & duration")
             XCTAssertEqual(ln.asleepText, Wording.duration(minutes: expectedAsleepMinutes), "\(label): asleep duration")
             XCTAssertEqual(ln.stages.map(\.stage), DashboardWording.stages, "\(label): sleep stage order")
             let hyp = try XCTUnwrap(ln.hypnogram, "\(label): hypnogram")
             XCTAssertGreaterThanOrEqual(hyp.xTicks.count, 3)
+            let nightHR = directIntraday.hr.filter { $0.time >= directNight.start && $0.time <= directNight.end }
+            let lowestNightHR = try XCTUnwrap(nightHR.min(by: { $0.value < $1.value }))
+            XCTAssertEqual(
+                ln.overnightHR.valueText,
+                "Lowest \(Int(lowestNightHR.value.rounded()))\u{00A0}bpm at \(hhmm(lowestNightHR.time))",
+                "\(label): lowest overnight HR value & time"
+            )
             XCTAssertFalse(ln.overnightHR.points.isEmpty)
             XCTAssertNotNil(ln.overnightHR.usualMean)
             XCTAssertTrue(ln.overnightHR.spokenSummary.contains("14-day average"), "\(label): overnightHR 14-day average")
 
-            // Readings (Vitals) card: all 5 vitals with real values and units.
+            // Readings (Vitals) card: all 5 vitals with exact displayed numbers, units, and labels.
             let vt = try XCTUnwrap(page.vitals, "\(label): Readings (vitals) card missing")
             XCTAssertFalse(vt.allMissing, "\(label): vitals must not be allMissing")
-            XCTAssertEqual(vt.rows.map(\.kind), ["restingHR", "hrv", "temperature", "spo2", "stress"], "\(label): vitals row order")
-            for row in vt.rows {
-                XCTAssertFalse(row.label.isEmpty, "\(label): vital \(row.kind) label")
-                XCTAssertFalse(row.spoken.isEmpty, "\(label): vital \(row.kind) spoken")
-                XCTAssertNotNil(row.valueText, "\(label): vital \(row.kind) valueText")
+            XCTAssertEqual(vt.rows.map(\.kind), expectedVitals.map(\.kind), "\(label): vitals row order")
+            for (row, exp) in zip(vt.rows, expectedVitals) {
+                XCTAssertEqual(row.label, exp.label, "\(label): vital \(exp.kind) label")
+                XCTAssertEqual(row.valueText, exp.value, "\(label): vital \(exp.kind) displayed number")
+                XCTAssertEqual(row.unitText, exp.unit, "\(label): vital \(exp.kind) displayed unit")
+                XCTAssertTrue(row.spoken.contains(exp.value), "\(label): vital \(exp.kind) spoken contains displayed value")
             }
 
-            // Activity card: steps, details, hourly chart.
+            // Activity card: exact steps, "As of" read time, details line, and hourly chart ticks.
             let act = try XCTUnwrap(page.activity, "\(label): activity card missing")
             XCTAssertTrue(act.hasSteps, "\(label): activity.hasSteps")
             XCTAssertEqual(act.stepsText, expectedSteps, "\(label): activity.stepsText")
-            XCTAssertNotNil(act.detailsLine, "\(label): activity.detailsLine")
+            XCTAssertEqual(act.asOfLine, expectedActivityAsOf, "\(label): exact Activity steps read time")
+            XCTAssertEqual(
+                act.detailsLine,
+                UnitFormatting.activityDetails(
+                    distanceM: directEntry.scores.metrics.distanceM,
+                    kcal: directIntraday.kcal,
+                    activeHours: directEntry.scores.metrics.activeHours,
+                    system: .metric
+                ),
+                "\(label): exact Activity details line"
+            )
             let hc = try XCTUnwrap(act.hourlyChart, "\(label): hourlyChart")
             XCTAssertEqual(hc.xTicks.map(\.position), [0.0, 6.0, 12.0, 18.0])
 
-            // Through the day card: all 3 daytime series and exact sample counts.
+            // Through the day card: all 3 daytime series with exact counts, latest values, and latest clocks.
+            let dayStress = directIntraday.stress.filter { $0.time >= dayStart && $0.time < dayEnd }
+            let dayHrv = directIntraday.hrv.filter { $0.time >= dayStart && $0.time < dayEnd }
+            let dayTemp = directIntraday.temp.filter { $0.time >= dayStart && $0.time < dayEnd }
+            let lastStress = try XCTUnwrap(dayStress.last)
+            let lastHrv = try XCTUnwrap(dayHrv.last)
+            let lastTemp = try XCTUnwrap(dayTemp.last)
             let ttd = try XCTUnwrap(page.throughTheDay, "\(label): throughTheDay missing")
             XCTAssertEqual(ttd.series.map(\.title), ["Stress", "HRV", "Skin temperature"], "\(label): throughTheDay series")
-            XCTAssertEqual(ttd.series[0].points.count, expectedStressCount, "\(label): Stress point count")
-            XCTAssertEqual(ttd.series[1].points.count, expectedHrvCount, "\(label): HRV point count")
-            XCTAssertEqual(ttd.series[2].points.count, expectedTempCount, "\(label): Skin temp point count")
-            for s in ttd.series {
-                XCTAssertFalse(s.latestText.isEmpty, "\(label): \(s.title) latestText")
-                XCTAssertFalse(s.spokenSummary.isEmpty, "\(label): \(s.title) spokenSummary")
-            }
+            XCTAssertEqual(ttd.series[0].points.count, dayStress.count, "\(label): Stress point count")
+            XCTAssertEqual(ttd.series[1].points.count, dayHrv.count, "\(label): HRV point count")
+            XCTAssertEqual(ttd.series[2].points.count, dayTemp.count, "\(label): Skin temp point count")
+            XCTAssertEqual(ttd.series[0].latestText, "latest \(Int(lastStress.value.rounded()))", "\(label): Stress latest value")
+            XCTAssertEqual(ttd.series[0].points.last?.clock, hhmm(lastStress.time), "\(label): Stress latest clock")
+            XCTAssertEqual(ttd.series[1].latestText, "latest \(Int(lastHrv.value.rounded()))\u{00A0}ms", "\(label): HRV latest value")
+            XCTAssertEqual(ttd.series[1].points.last?.clock, hhmm(lastHrv.time), "\(label): HRV latest clock")
+            XCTAssertEqual(ttd.series[2].latestText, String(format: "latest %.1f\u{00A0}°C", lastTemp.value), "\(label): Skin temp latest value")
+            XCTAssertEqual(ttd.series[2].points.last?.clock, hhmm(lastTemp.time), "\(label): Skin temp latest clock")
 
             // Explainers (10 kinds) and wellness footer.
             XCTAssertEqual(page.explainers.count, AndroidExplainers.Kind.allCases.count, "\(label): explainers count")
@@ -214,7 +272,7 @@ final class TodayPageTests: XCTestCase {
             XCTAssertFalse(page.footerLines.isEmpty, "\(label): footerLines")
         }
 
-        // 1. Morning (08:30): Good morning, hero open, night open & NOT foldable, full independent checks.
+        // 1. Morning (08:30): Good morning, hero open, night open & NOT foldable, verified against directToday.
         let morningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: "America/Chicago")
         let morningEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
@@ -246,12 +304,13 @@ final class TodayPageTests: XCTestCase {
             expectedSlots: expectedMorningSlots,
             expectedNightForcedOpen: true,
             directEntry: directToday,
+            directIntraday: directTodayIntraday,
+            dayStart: todayStart,
+            dayEnd: todayEnd,
             expectedSteps: expectedStepsToday,
             expectedAsleepMinutes: directAsleepMinutes,
             expectedActivityInProgress: true,
-            expectedStressCount: expectedTodayStress,
-            expectedHrvCount: expectedTodayHrv,
-            expectedTempCount: expectedTodayTemp
+            expectedActivityAsOf: "As of 13:30"
         )
 
         // 2. Day (14:00): This afternoon, stepsNow first with exact steps & active hours & ribbon, hero folds.
@@ -278,12 +337,13 @@ final class TodayPageTests: XCTestCase {
             expectedSlots: expectedDaySlots,
             expectedNightForcedOpen: false,
             directEntry: directToday,
+            directIntraday: directTodayIntraday,
+            dayStart: todayStart,
+            dayEnd: todayEnd,
             expectedSteps: expectedStepsToday,
             expectedAsleepMinutes: directAsleepMinutes,
             expectedActivityInProgress: true,
-            expectedStressCount: expectedTodayStress,
-            expectedHrvCount: expectedTodayHrv,
-            expectedTempCount: expectedTodayTemp
+            expectedActivityAsOf: "As of 13:30"
         )
 
         // Exact Steps so far verification (Codex's 999,999 steps mutation fails immediately!).
@@ -300,7 +360,7 @@ final class TodayPageTests: XCTestCase {
         XCTAssertFalse(ribbon.usualPoints.isEmpty)
         XCTAssertTrue(day.snapshotGeneration > morning.snapshotGeneration)
 
-        // 3. Evening (19:30): This evening, full card verification including Readings, Tonight, Battery, Your day.
+        // 3. Evening (19:30): This evening, verified against directToday (including Your day, Tonight, Battery).
         let eveningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 19, minute: 30, timeZoneID: "America/Chicago")
         let eveningEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
@@ -324,12 +384,13 @@ final class TodayPageTests: XCTestCase {
             expectedSlots: expectedEveningSlots,
             expectedNightForcedOpen: false,
             directEntry: directToday,
+            directIntraday: directTodayIntraday,
+            dayStart: todayStart,
+            dayEnd: todayEnd,
             expectedSteps: expectedStepsToday,
             expectedAsleepMinutes: directAsleepMinutes,
             expectedActivityInProgress: true,
-            expectedStressCount: expectedTodayStress,
-            expectedHrvCount: expectedTodayHrv,
-            expectedTempCount: expectedTodayTemp
+            expectedActivityAsOf: "As of 13:30"
         )
         let yourDay = try XCTUnwrap(evening.yourDay)
         XCTAssertTrue(yourDay.hasReadToday)
@@ -343,13 +404,22 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(yourDay.activityValue, "…")
         XCTAssertEqual(yourDay.activityLabel, "Activity, in progress")
         let eveningTonight = try XCTUnwrap(evening.tonight)
-        XCTAssertFalse(eveningTonight.bedWindow.isEmpty)
+        XCTAssertTrue(eveningTonight.bedWindow.hasSuffix("– 07:30"), "Evening tonight window must end at wake 07:30: \(eveningTonight.bedWindow)")
         XCTAssertFalse(eveningTonight.caption.contains("Ring tab > Settings"))
         let eveningBattery = try XCTUnwrap(evening.tonightBattery)
-        XCTAssertFalse(eveningBattery.line.isEmpty)
+        let chicagoTZ = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let eveningNowWall = try XCTUnwrap(WallMinute(instant: Date(timeIntervalSince1970: Double(eveningUnix)), timeZone: chicagoTZ))
+        let directEveningBattery = try history.batteryOverview(through: todayDay, now: eveningNowWall)
+        let expectedEveningBatteryLine = try XCTUnwrap(TodayMoment.batteryLine(
+            percent: directEveningBattery.lastPercent,
+            hoursLeft: directEveningBattery.projection.hoursLeft,
+            minutesSinceReading: directEveningBattery.lastReadingTime.map { eveningNowWall.minutes(since: $0) },
+            minutesToWake: TodayMoment.minutesUntil(7 * 60 + 30, from: 19 * 60 + 30)
+        ))
+        XCTAssertEqual(eveningBattery.line, expectedEveningBatteryLine, "Evening battery line must match history.batteryOverview")
         XCTAssertTrue(evening.snapshotGeneration > day.snapshotGeneration)
 
-        // 4. Night (01:00 on 2026-11-16): dim night page AND full verification of every revealed/opened card!
+        // 4. Night (01:00 on 2026-11-16): dim night page and revealed-card values verified against directToday.
         let nightUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 1, minute: 0, timeZoneID: "America/Chicago")
         let nightEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
@@ -377,19 +447,29 @@ final class TodayPageTests: XCTestCase {
             expectedSlots: expectedEveningSlots,
             expectedNightForcedOpen: false,
             directEntry: directToday,
+            directIntraday: directTodayIntraday,
+            dayStart: todayStart,
+            dayEnd: todayEnd,
             expectedSteps: expectedStepsToday,
             expectedAsleepMinutes: directAsleepMinutes,
             expectedActivityInProgress: true,
-            expectedStressCount: expectedTodayStress,
-            expectedHrvCount: expectedTodayHrv,
-            expectedTempCount: expectedTodayTemp
+            expectedActivityAsOf: "As of 13:30"
         )
         XCTAssertEqual(night.yourDay?.stepsValue, expectedStepsToday)
-        XCTAssertNotNil(night.tonight)
-        XCTAssertNotNil(night.tonightBattery)
+        XCTAssertEqual(night.tonight?.bedWindow, eveningTonight.bedWindow)
+        let nightNowWall = try XCTUnwrap(WallMinute(instant: Date(timeIntervalSince1970: Double(nightUnix)), timeZone: chicagoTZ))
+        let directNightBattery = try history.batteryOverview(through: todayDay, now: nightNowWall)
+        let expectedNightBatteryLine = try XCTUnwrap(TodayMoment.batteryLine(
+            percent: directNightBattery.lastPercent,
+            hoursLeft: directNightBattery.projection.hoursLeft,
+            minutesSinceReading: directNightBattery.lastReadingTime.map { nightNowWall.minutes(since: $0) },
+            minutesToWake: TodayMoment.minutesUntil(7 * 60 + 30, from: 1 * 60 + 0)
+        ))
+        XCTAssertEqual(night.tonightBattery?.line, expectedNightBatteryLine, "Revealed Night battery line must match history.batteryOverview")
+        XCTAssertEqual(night.nightPage?.batteryLine, expectedNightBatteryLine, "Dim Night battery line must match history.batteryOverview")
         XCTAssertTrue(night.snapshotGeneration > evening.snapshotGeneration)
 
-        // 5. Past day ("2026-11-15"): fixed order, no moment, canJumpToToday = true, full card verification against directYesterday.
+        // 5. Past day ("2026-11-15"): fixed order, no moment, canJumpToToday = true, verified against directYesterday.
         let pastEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
             dbPath: dbPath,
@@ -412,12 +492,13 @@ final class TodayPageTests: XCTestCase {
             expectedSlots: expectedPastSlots,
             expectedNightForcedOpen: false,
             directEntry: directYesterday,
+            directIntraday: directYesterdayIntraday,
+            dayStart: yStart,
+            dayEnd: yEnd,
             expectedSteps: try XCTUnwrap(Wording.steps(directYesterdaySteps)),
             expectedAsleepMinutes: directYesterdayAsleep,
             expectedActivityInProgress: false,
-            expectedStressCount: expectedYesterdayStress,
-            expectedHrvCount: expectedYesterdayHrv,
-            expectedTempCount: expectedYesterdayTemp
+            expectedActivityAsOf: nil
         )
 
         // Point 4 (hold empty sleep need = "none"): at 00:15 with wake 07:30, the 30-day DB has a

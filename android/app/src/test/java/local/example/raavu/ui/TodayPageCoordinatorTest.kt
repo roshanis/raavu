@@ -321,4 +321,24 @@ class TodayPageCoordinatorTest {
         assertNull(TodayStateLogic.normalizeRequestedDayAfterLoad("2026-11-16", "2026-11-16", "2026-11-16"))
         assertEquals("2026-11-15", TodayStateLogic.normalizeRequestedDayAfterLoad("2026-11-15", "2026-11-16", "2026-11-15"))
     }
+
+    @Test
+    fun pullToRefreshRetriesStartupWhenSyncInitFailedEvenIfPageReadSucceeded() {
+        // Round 3 Point 1: Keep sync initialization separate from page readability!
+        val bothFailed = TodayStateLogic.planPullToRefresh(syncInitialized = false, initialPageLoaded = false)
+        assertTrue(bothFailed.retryStartup)
+        assertFalse(bothFailed.preserveHeldMoment)
+
+        val syncFailedPageReadable = TodayStateLogic.planPullToRefresh(syncInitialized = false, initialPageLoaded = true)
+        assertTrue("Pull must retry startup when sync init failed even though Today page loaded", syncFailedPageReadable.retryStartup)
+        assertTrue("Pull must preserve held moment when Today page is already shown", syncFailedPageReadable.preserveHeldMoment)
+
+        val pageFailedSyncOk = TodayStateLogic.planPullToRefresh(syncInitialized = true, initialPageLoaded = false)
+        assertTrue("Pull must retry startup when initial page load failed", pageFailedSyncOk.retryStartup)
+        assertFalse(pageFailedSyncOk.preserveHeldMoment)
+
+        val bothReady = TodayStateLogic.planPullToRefresh(syncInitialized = true, initialPageLoaded = true)
+        assertFalse("Normal pull when both parts succeeded does not re-run startup", bothReady.retryStartup)
+        assertTrue(bothReady.preserveHeldMoment)
+    }
 }

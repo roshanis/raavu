@@ -113,7 +113,9 @@ class MainActivity : ComponentActivity() {
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
-    internal val isInitialLoadDone: Boolean get() = initialLoadDone
+    internal val isSyncInitialized: Boolean get() = syncInitialized
+    internal val isInitialPageLoaded: Boolean get() = initialPageLoaded
+    internal val isInitialLoadDone: Boolean get() = syncInitialized && initialPageLoaded
     internal fun triggerPullToRefreshForTest() = onPullToRefreshToday()
 
     /**
@@ -129,7 +131,8 @@ class MainActivity : ComponentActivity() {
     private var lastRenderedRevision: Long = -1L
     private var lastLoadedDataGeneration: Int = -1
     private var lastTodaySyncFingerprint: String = ""
-    private var initialLoadDone: Boolean = false
+    private var syncInitialized: Boolean = false
+    private var initialPageLoaded: Boolean = false
     private var lastObservedTimeZoneId: String = ""
     private var lastObservedDayIso: String = ""
     private var lastObservedMoment: String? = null
@@ -231,15 +234,18 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        runInitialStartup(isRetry = false)
+        runInitialStartup(isRetry = false, preserveHeldMoment = false)
     }
 
     /**
-     * Runs full app startup (TMPDIR configuration, sync host init, database resolution, initial
-     * Today page read). Called from `onCreate` and also retried on pull-to-refresh if the very
-     * first start failed before `initialLoadDone` became true (Point 10).
+     * Runs app startup (TMPDIR configuration, sync host init, database resolution, Today page
+     * read). Called from `onCreate` and retried on pull-to-refresh whenever either sync host init
+     * (`syncInitialized`) or the initial Today page read (`initialPageLoaded`) has not succeeded
+     * yet (Round 2 Point 10 & Round 3 Point 1). When `preserveHeldMoment` is true (a readable page
+     * is already on screen), keeps the held moment clock and sleep need untouched and never blanks
+     * the readable page on a transient error.
      */
-    private fun runInitialStartup(isRetry: Boolean) {
+    private fun runInitialStartup(isRetry: Boolean, preserveHeldMoment: Boolean) {
         synchronized(reloadLock) {
             if (startupInFlight) return
             startupInFlight = true
@@ -250,6 +256,9 @@ class MainActivity : ComponentActivity() {
         val use24h = resolveUse24HourClock()
         val useImperial = resolveUseImperialUnits()
         val alwaysOpen = TodayTestOverrides.alwaysOpenCards
+        val priorHeldDayIso = if (preserveHeldMoment) heldNeedDayIso else null
+        val priorHeldMinutes = if (preserveHeldMoment) heldNeedMinutes else null
+        val priorMomentSec = momentNowUnixSeconds
 
         worker.execute {
             var initialSyncStatus: SyncStatus? = null
@@ -278,10 +287,23 @@ class MainActivity : ComponentActivity() {
                     resolvedSampleClock = resolved.sampleClockUnixSeconds
                     val tzId = TodayTestOverrides.currentTimeZoneId()
                     val nowSec = effectiveNowUnixSeconds(resolvedSampleClock)
-                    val initialMomentSec = if (resolvedSampleClock != null && TodayTestOverrides.overrideUnixSecondsOrNull() == null) {
+                    val switchedToSampleClock = resolvedSampleClock != null &&
+                        sampleClockUnixSeconds == null &&
+                        TodayTestOverrides.overrideUnixSecondsOrNull() == null
+                    val initialMomentSec = if (switchedToSampleClock) {
+                        resolvedSampleClock!!
+                    } else if (preserveHeldMoment && priorMomentSec > 0L) {
+                        priorMomentSec
+                    } else if (resolvedSampleClock != null && TodayTestOverrides.overrideUnixSecondsOrNull() == null) {
                         resolvedSampleClock!!
                     } else {
                         momentNowUnixSeconds
+                    }
+                    val currentTodayIso = wallDayIso(tzId, nowSec)
+                    val heldNeed = if (preserveHeldMoment) {
+                        TodayStateLogic.resolveHeldNeed(priorHeldDayIso, priorHeldMinutes, currentTodayIso)
+                    } else {
+                        TodayStateLogic.HeldSleepNeed(minutes = null, holdEmptyNeed = false)
                     }
                     val reqId = coordinator.beginRequest()
                     val readStartFoldSeq = foldOverlay.captureReadFoldSeq()
@@ -292,8 +314,8 @@ class MainActivity : ComponentActivity() {
                         timeZoneId = tzId,
                         nowUnixSeconds = nowSec,
                         momentNowUnixSeconds = initialMomentSec,
-                        heldNeedMinutes = null,
-                        holdEmptyNeed = false,
+                        heldNeedMinutes = heldNeed.minutes,
+                        holdEmptyNeed = heldNeed.holdEmptyNeed,
                         use24HourClock = use24h,
                         useImperialUnits = useImperial,
                         alwaysOpen = alwaysOpen
@@ -315,6 +337,7 @@ class MainActivity : ComponentActivity() {
                             sampleClockUnixSeconds = resolvedSampleClock
                             momentNowUnixSeconds = payload.momentUnixSeconds
                             if (initialSyncStatus != null) {
+                                syncInitialized = true
                                 syncInitErrorState = null
                                 lastSyncInitError = null
                                 if (shouldApplyStatus(lastRenderedRevision, initialSyncStatus!!.revision)) {
@@ -326,18 +349,19 @@ class MainActivity : ComponentActivity() {
                                     lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus!!)
                                 }
                             } else if (initSyncError != null) {
+                                syncInitialized = false
                                 lastSyncInitError = initSyncError
                                 syncInitErrorState = initSyncError
                             }
                             applyTodayResult(payload.requestId, payload.readStartFoldSeq, payload.result)
                             if (payload.result is EngineResult.Success) {
-                                initialLoadDone = true
+                                initialPageLoaded = true
                             }
                             if (syncStatusState?.isSyncing != true) {
                                 isRefreshingToday = false
                             }
-                            if (initialLoadDone) {
-                                // If RaavuSyncHost advanced while initial load ran, reconcile once now.
+                            if (initialPageLoaded && syncInitialized) {
+                                // If RaavuSyncHost advanced while startup ran, reconcile once now.
                                 val latest = RaavuSyncHost.latestStatus
                                 if (latest != null && latest.revision > lastRenderedRevision) {
                                     applySyncStatus(latest, reloadTodayOnGenerationChange = true)
@@ -362,7 +386,9 @@ class MainActivity : ComponentActivity() {
                         loadDurationMs = elapsedMs
                         if (!isFinishing && !isDestroyed) {
                             lastError = initialResult.error
-                            todayLoadErrorState = initialResult.error
+                            if (todaySnapshotState == null) {
+                                todayLoadErrorState = initialResult.error
+                            }
                             isRefreshingToday = false
                         }
                         if (!isRetry) loadLatch.countDown()
@@ -598,6 +624,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         lastRenderedRevision = status.revision
+        syncInitialized = true
         lastSyncInitError = null
         syncInitErrorState = null
         lastSyncStatus = status
@@ -607,7 +634,7 @@ class MainActivity : ComponentActivity() {
             isRefreshingToday = false
         }
 
-        if (!initialLoadDone || !reloadTodayOnGenerationChange) {
+        if (!initialPageLoaded || !reloadTodayOnGenerationChange) {
             return
         }
 
@@ -838,9 +865,14 @@ class MainActivity : ComponentActivity() {
 
     private fun onPullToRefreshToday() {
         isRefreshingToday = true
-        if (!initialLoadDone) {
-            // Point 10: If the very first start failed, pull retries full startup (temp dir, sync init, Today read).
-            runInitialStartup(isRetry = true)
+        val plan = TodayStateLogic.planPullToRefresh(
+            syncInitialized = syncInitialized,
+            initialPageLoaded = initialPageLoaded
+        )
+        if (plan.retryStartup) {
+            // Round 2 Point 10 & Round 3 Point 1: If either sync init or the initial page read
+            // failed, pull retries startup while keeping any readable page & held moment intact.
+            runInitialStartup(isRetry = true, preserveHeldMoment = plan.preserveHeldMoment)
             return
         }
         val status = syncStatusState

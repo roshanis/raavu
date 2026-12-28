@@ -156,6 +156,25 @@ object TodayStateLogic {
         val holdEmptyNeed: Boolean
     )
 
+    data class PullRetryPlan(
+        val retryStartup: Boolean,
+        val preserveHeldMoment: Boolean
+    )
+
+    /**
+     * Decides whether pull-to-refresh retries startup (Round 3 Point 1).
+     * Sync initialization and initial page availability are tracked separately so a half-failed
+     * startup (readable history on Today, failed sync host init) still retries sync init on pull
+     * while preserving the held moment when a readable page is already on screen.
+     */
+    fun planPullToRefresh(
+        syncInitialized: Boolean,
+        initialPageLoaded: Boolean
+    ): PullRetryPlan = PullRetryPlan(
+        retryStartup = !syncInitialized || !initialPageLoaded,
+        preserveHeldMoment = initialPageLoaded
+    )
+
     /**
      * Resolves the starting day for `moveDay(delta)`. `requestedDayIso == null` means Today was
      * asked for (even while Today is still loading over an earlier day), so swiping back steps

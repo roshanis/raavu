@@ -1493,4 +1493,130 @@ class TodayScreenEmulatorTest {
             )
         }
     }
+
+    @Test
+    fun halfFailedStartWithReadableHistoryRetriesSyncInitOnPullAndEnablesSearchAndSync() {
+        // Round 3 Point 1: Sync host fails once (`state_store_error`) while ring history is readable ->
+        // Today still shows the readable page, Ring shows the error with Search & Sync disabled.
+        // Once the corrupt state file is replaced with a valid state (saved ring), pulling on Today
+        // retries sync init, keeps the readable page on screen, clears the error, and makes BOTH
+        // Search and Sync enabled and working on the Ring tab!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
+        stateFile.writeText("{not valid json")
+        val failedInit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected corrupt state file to fail sync host init: $failedInit", failedInit is EngineResult.Failure)
+
+        val tempSeed = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm")
+        ).forEach { it.delete() }
+        tempSeed.copyTo(syncDb, overwrite = true)
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            // Readable Today page IS displayed despite sync host failing!
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertTextContains("99", substring = true)
+            scenario.onActivity {
+                assertTrue("Readable history page must have loaded", it.isInitialPageLoaded)
+                assertFalse("Sync host init failed, so isSyncInitialized must be false", it.isSyncInitialized)
+                assertEquals("state_store_error", it.lastSyncInitError?.code)
+            }
+
+            // Ring tab currently shows the error and has Search & Sync disabled.
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_sync_message").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_search").assertIsNotEnabled()
+            composeRule.onNodeWithTag("btn_sync").assertIsNotEnabled()
+
+            // Return to Today, fix the state file (with a saved ring), and pull to refresh!
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val syncUnix = unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO)
+            val identity = AndroidKeyStoreIdentity()
+            val bindingTag = (identity.status() as PhoneIdentityStatus.Available).bindingTag
+            val validState = JSONObject().apply {
+                put("schemaVersion", 1)
+                put("wakeMinute", 7 * 60 + 30)
+                put("phoneHasData", true)
+                put("phoneBindingTag", bindingTag)
+                put("ringName", "R09 pretend (works)")
+                put("pinnedRing", JSONObject().put("peripheralID", UUID.randomUUID().toString()))
+                put("zoneOpen", false)
+                put(
+                    "lastSync",
+                    JSONObject().apply {
+                        put("atUnixSeconds", syncUnix.toDouble())
+                        put("battery", 78)
+                        put("batteryAtUnixSeconds", syncUnix.toDouble())
+                        put("rows", 120)
+                    }
+                )
+            }
+            stateFile.writeText(validState.toString())
+
+            // Pull to refresh retries the failed sync init while keeping the readable Today page!
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(10_000L) {
+                var recovered = false
+                scenario.onActivity {
+                    recovered = it.isSyncInitialized && it.lastSyncInitError == null && it.lastSyncStatus?.hasRing == true
+                }
+                recovered
+            }
+            composeRule.onNodeWithTag("today_hero_card").assertIsDisplayed()
+
+            // Switch to Ring tab: init error is gone, and BOTH Search and Sync are enabled!
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_sync_message").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("btn_search").performScrollTo().assertIsDisplayed()
+            val syncEnabled = composeRule.onNodeWithTag("btn_sync").fetchSemanticsNode().config.let {
+                SemanticsProperties.Disabled !in it
+            }
+            val searchEnabled = composeRule.onNodeWithTag("btn_search").fetchSemanticsNode().config.let {
+                SemanticsProperties.Disabled !in it
+            }
+            assertTrue("Round 3 Point 1: Sync button must be enabled after pull recovers sync init", syncEnabled)
+            assertTrue("Round 3 Point 1: Search button must be enabled after pull recovers sync init", searchEnabled)
+
+            // Prove Search and Sync actually work end-to-end with the pretend ring after recovery!
+            val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+            assertTrue("Expected pretend mode enabled after recovery: $pretendOn", pretendOn is EngineResult.Success)
+            composeRule.onNodeWithTag("btn_search").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) == 3 &&
+                    RaavuSyncHost.latestStatus?.isFinding == false
+            }
+            val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_candidate_$worksId").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_candidate_$worksId").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_confirm_positive").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_confirm_positive").performClick()
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isSyncing && st.hasRing && st.syncProblemCode == null && (st.lastSync?.rows ?: 0) > 0
+            }
+        }
+    }
 }
