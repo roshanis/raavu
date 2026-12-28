@@ -64,7 +64,9 @@ class MainActivity : ComponentActivity() {
         val holdEmptyNeed: Boolean,
         val use24HourClock: Boolean,
         val useImperialUnits: Boolean,
-        val alwaysOpen: Boolean
+        val alwaysOpen: Boolean,
+        val syncingAtEnqueue: Boolean = false,
+        val dataGenerationAtEnqueue: Int = -1
     )
 
     private data class TrendsLoadParams(
@@ -143,6 +145,10 @@ class MainActivity : ComponentActivity() {
     internal val isSyncInitialized: Boolean get() = syncInitialized
     internal val isInitialPageLoaded: Boolean get() = initialPageLoaded
     internal val isInitialLoadDone: Boolean get() = syncInitialized && initialPageLoaded
+    internal var lastAppliedIsSyncing: Boolean = false
+        private set
+    internal var lastAppliedDataGeneration: Int = -1
+        private set
     internal fun triggerPullToRefreshForTest() = onPullToRefreshToday()
     internal fun setPendingPermissionActionForTest(actionName: String) {
         pendingPermissionAction = parsePendingPermissionAction(actionName)
@@ -468,7 +474,9 @@ class MainActivity : ComponentActivity() {
                                     readStartFoldSeq = payload.readStartFoldSeq,
                                     result = payload.result,
                                     reconcileSync = false,
-                                    preserveClockSelection = clockChangedDuringStartup
+                                    preserveClockSelection = clockChangedDuringStartup,
+                                    syncingAtEnqueue = initialSyncStatus?.isSyncing == true,
+                                    dataGenerationAtEnqueue = initialSyncStatus?.dataGeneration ?: -1
                                 )
                                 if (syncStatusState?.isSyncing != true) {
                                     isRefreshingToday = false
@@ -898,7 +906,9 @@ class MainActivity : ComponentActivity() {
             holdEmptyNeed = heldNeed.holdEmptyNeed,
             use24HourClock = resolveUse24HourClock(),
             useImperialUnits = resolveUseImperialUnits(),
-            alwaysOpen = TodayTestOverrides.alwaysOpenCards
+            alwaysOpen = TodayTestOverrides.alwaysOpenCards,
+            syncingAtEnqueue = syncStatusState?.isSyncing == true,
+            dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
 
         val shouldStartWorker: Boolean
@@ -950,7 +960,13 @@ class MainActivity : ComponentActivity() {
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    applyTodayResult(next.requestId, readStartFoldSeq, result)
+                    applyTodayResult(
+                        requestId = next.requestId,
+                        readStartFoldSeq = readStartFoldSeq,
+                        result = result,
+                        syncingAtEnqueue = next.syncingAtEnqueue,
+                        dataGenerationAtEnqueue = next.dataGenerationAtEnqueue
+                    )
                     if (syncStatusState?.isSyncing != true) {
                         isRefreshingToday = false
                         isRefreshingRing = false
@@ -965,7 +981,9 @@ class MainActivity : ComponentActivity() {
         readStartFoldSeq: Long,
         result: EngineResult<TodayPageSnapshot>,
         reconcileSync: Boolean = true,
-        preserveClockSelection: Boolean = false
+        preserveClockSelection: Boolean = false,
+        syncingAtEnqueue: Boolean = syncStatusState?.isSyncing == true,
+        dataGenerationAtEnqueue: Int = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
     ): Boolean {
         when (result) {
             is EngineResult.Success -> {
@@ -982,6 +1000,8 @@ class MainActivity : ComponentActivity() {
                 val snap = foldOverlay.applyToSnapshot(rawSnap, readStartFoldSeq)
                 val wasInitialPageLoaded = initialPageLoaded
                 initialPageLoaded = true
+                lastAppliedIsSyncing = syncingAtEnqueue
+                lastAppliedDataGeneration = dataGenerationAtEnqueue
                 pendingDaySwitch = false
                 todayLoadErrorState = null
                 staleReadWarningState = null

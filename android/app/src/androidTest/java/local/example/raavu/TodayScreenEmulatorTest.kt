@@ -1449,51 +1449,70 @@ class TodayScreenEmulatorTest {
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
                 RaavuSyncHost.chooseRing(worksId, confirmed = false)
 
-                // Wait until isSyncing has started AND its single transition reload has landed,
-                // then verify >= 3 distinct live stages render at constant (dataGeneration, snapshotGeneration)
-                // — proving ZERO extra DB reads per live stage tick even when the entry reload for a
-                // new dataGeneration takes longer than one 200ms stage on a slow CI emulator.
+                // Wait until the sync-start read (`isSyncing == true`) is actually applied on the
+                // page, then group strictly by `dataGeneration` (sampling only once that
+                // `dataGeneration`'s entry read is on the page) and assert ZERO extra DB reads
+                // across EVERY sample in every observed `dataGeneration` bucket, with >= 3 distinct
+                // live stages in one constant `dataGeneration` bucket.
                 composeRule.waitUntil(15_000L) {
-                    var g = -1L
-                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        val st = activity.lastSyncStatus
+                        val g = activity.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                        ready = st != null &&
+                            st.isSyncing &&
+                            activity.lastAppliedIsSyncing &&
+                            activity.lastAppliedDataGeneration == st.dataGeneration &&
+                            g > genBeforeSync
+                    }
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
-                    g > genBeforeSync && (text.contains("Checking") || text.contains("Reading"))
+                    ready && (text.contains("Checking") || text.contains("Reading"))
                 }
-                val stagesByDataAndSnapGen = LinkedHashMap<Pair<Int, Long>, LinkedHashSet<String>>()
+                val observedByDataGen = LinkedHashMap<Int, MutableList<Pair<String, Long>>>()
                 val deadline = System.currentTimeMillis() + 25_000L
-                var matchedRun: Pair<Pair<Int, Long>, List<String>>? = null
-                while (System.currentTimeMillis() < deadline && matchedRun == null) {
+                var matchedBucket: List<Pair<String, Long>>? = null
+                while (System.currentTimeMillis() < deadline && matchedBucket == null) {
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
                     if (text.contains("Checking") || text.contains("Reading")) {
                         var snapGen = -1L
                         var dataGen = -1
-                        scenario.onActivity {
-                            snapGen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L
-                            dataGen = it.lastSyncStatus?.dataGeneration ?: -1
+                        var entryReadOnPage = false
+                        scenario.onActivity { activity ->
+                            val st = activity.lastSyncStatus
+                            if (st != null && st.isSyncing && activity.lastAppliedIsSyncing) {
+                                dataGen = st.dataGeneration
+                                snapGen = activity.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                                entryReadOnPage = (activity.lastAppliedDataGeneration == dataGen) && snapGen > genBeforeSync
+                            }
                         }
-                        if (snapGen > genBeforeSync && dataGen >= 0) {
-                            val key = dataGen to snapGen
-                            val set = stagesByDataAndSnapGen.getOrPut(key) { LinkedHashSet() }
-                            set.add(text)
-                            if (set.size >= 3) {
-                                matchedRun = key to set.toList()
+                        if (entryReadOnPage && dataGen >= 0) {
+                            val list = observedByDataGen.getOrPut(dataGen) { mutableListOf() }
+                            if (list.none { it.first == text }) {
+                                list.add(text to snapGen)
+                            }
+                            if (list.size >= 3) {
+                                matchedBucket = list
                             }
                         }
                     }
                     Thread.sleep(60L)
                 }
                 assertNotNull(
-                    "Expected Today header to advance across at least 3 distinct live sync stages with ZERO extra DB reads (same dataGeneration and snapshotGeneration), observed: $stagesByDataAndSnapGen",
-                    matchedRun
+                    "Expected Today header to advance across at least 3 distinct live sync stages at constant dataGeneration once the start-of-sync read is on the page, observed: $observedByDataGen",
+                    matchedBucket
                 )
-                assertTrue(
-                    "Expected >= 3 distinct live stages at one unchanged snapshotGeneration",
-                    matchedRun!!.second.size >= 3
-                )
+                for ((dataGen, samples) in observedByDataGen) {
+                    val uniqueSnapGens = samples.map { it.second }.distinct()
+                    assertEquals(
+                        "Live sync stage ticks at constant dataGeneration=$dataGen must trigger ZERO extra DB reads (observed=$samples)",
+                        1,
+                        uniqueSnapGens.size
+                    )
+                }
             } finally {
                 RaavuSyncHost.cancelSync()
                 val stopDeadline = System.currentTimeMillis() + 10_000L
