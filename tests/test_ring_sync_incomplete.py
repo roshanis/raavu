@@ -408,17 +408,27 @@ def test_activity_that_could_not_be_stored_leaves_the_clock_alone(ring, monkeypa
     assert_incomplete(ring, run(ring))
 
 
-def test_activity_is_saved_raw_before_anything_decodes_it(ring, monkeypatch):
-    """Codex on PR 264: the dates in it were read first, so a reply that breaks the decoder was lost."""
-    saved = []
+@pytest.mark.parametrize("decoder", ["_step_row", "parse_steps"])
+@pytest.mark.parametrize("read", [1, 2])
+def test_activity_that_breaks_the_decoder_is_saved_raw(ring, monkeypatch, decoder, read):
+    """Codex on PR 264: whether it is whole and which dates it has were looked at first, so it was lost. The first
+    read of today, and the one right before the clock."""
+    real, broken = getattr(P, decoder), []
 
-    def broken(_packets):
-        saved.append(rows(ring, "SELECT hex FROM raw_packets WHERE label = 'steps:0'"))
-        raise ValueError("made-up corrupt reply")
+    def decode(*args):
+        if broken:
+            raise ValueError("made-up corrupt reply")
+        return real(*args)
 
-    monkeypatch.setattr(P, "parse_steps", broken)
+    def activity(days_ago, nth):
+        if days_ago == 0 and nth == read:
+            broken.append(True)
+
+    monkeypatch.setattr(P, decoder, decode)
+    ring.on_activity = activity
     assert run(ring) == 1 and clocks(ring) == 0
-    assert [[bytes(p) for p, in packets] for packets in saved] == [ring.activity[0]] * len(saved) and saved
+    saved = [bytes(p) for p, in rows(ring, "SELECT hex FROM raw_packets WHERE label LIKE '%steps:0' ORDER BY id")]
+    assert saved == ring.activity[0] * read
 
 
 def test_a_raw_reply_that_could_not_be_stored_ends_the_sync(ring, monkeypatch):
@@ -585,6 +595,22 @@ def test_without_activity_a_clock_that_was_left_alone_gives_no_date(ring):
     assert run(ring) == 0 and hrv(ring)
 
 
+@pytest.mark.parametrize("silent", [None, "heart rate", "HRV", "stress", "sleep", "SpO2", "temperature"])
+def test_a_request_without_any_answer_is_named(ring, capsys, silent):
+    """Codex on PR 264: silence passed for "no data", and the day's stress was gone the next morning. It is told, and
+    the sync still counts: a ring without the sensor may never answer."""
+    ring.replies = {cmd: [pkt(cmd, 0xFF)] for cmd in (0x15, 0x37, 0x39)}
+    ring.big = {0x27: big(0x27, 0), 0x25: big(0x25), 0x2A: big(0x2A, 0, *[0] * 48)}
+    asked = {"heart rate": 0x15, "HRV": 0x39, "stress": 0x37, "sleep": 0x27, "SpO2": 0x2A, "temperature": 0x25}
+    for replies in (ring.replies, ring.big):
+        replies.pop(asked.get(silent), None)
+    assert run(ring) == 0
+    out = capsys.readouterr().out
+    assert out.count("did not answer") == (silent is not None)
+    assert silent is None or f"the ring did not answer about {silent}. The next sync" in out
+    assert ("only gives the current day's stress" in out) == (silent == "stress")
+
+
 def test_a_reading_that_came_late_is_named_as_what_it_is(ring, capsys):
     """Codex on PR 264: a night that came during the request for temperature was called temperature."""
     ring.activity = {n: [NO_DATA] for n in range(S.DAYS)}
@@ -688,11 +714,12 @@ def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, dr
         monkeypatch.setattr(S, "set_clock" if drops_at == "clock" else "activity_at_risk_is_stored", drop)
     S.remember_clock(S.utc_offset_min() + 60)
     ring.now = datetime(2026, 11, 30, 23, 50)
-    ring.activity = {n: [NO_DATA] for n in range(S.DAYS)}
+    ring.activity = {n: [NO_DATA] if n != 4 else [] for n in range(S.DAYS)}
     ring.replies = {0x37: STRESS}
     assert run(ring) == 1
     out = capsys.readouterr().out
-    assert out.count("(stress)") == out.count("Sync again before midnight") == 1
+    assert out.count("(stress)") == out.count("Sync again before midnight") == out.count("did not answer") == 1
+    assert ("in full for 4 days ago. Also, the ring's date" in out) == (drops_at != "the last checks")
     assert "SYNC FAILED: RuntimeError: disconnected" in out
 
 
@@ -725,12 +752,16 @@ def answer(days_ago, *days, whole=True, early=True):
     ([answer(0, 28), answer(1, 29)], [None, None]),  # two days further on
     ([answer(0), answer(1, 28)], [29, 29]),  # not worn today: on the 28th the first would have had activity
     ([answer(0), answer(1, 28, early=False)], [None, 29]),  # unless those steps were its last minutes
-    ([answer(0), answer(1), answer(2, 27)], [None, 29, 29]),
+    ([answer(0), answer(1), answer(2, 27)], [None, None, 29]),  # the second can be the first again
+    ([answer(0, 29), answer(1), answer(2, 27)], [29, 29, 29]),
     ([answer(0), answer(1)], [None, None]),
     ([answer(0, whole=False), answer(1, 28), answer(2, 27)], [None, None, 29]),  # the second can be the first's, late
     ([answer(0, whole=False), answer(1), answer(2, 27)], [None, None, 29]),
     ([answer(0, 29), answer(1, whole=False), answer(1, 28), answer(0, 29)], [29, None, None, 29]),
-    ([answer(0, 29, whole=False), answer(1, 28)], [None, 29]),
+    ([answer(0, 29, whole=False), answer(1, 28), answer(2, 27)], [None, None, 29]),
+    ([answer(5, 24), answer(6, 23, whole=False), answer(6, 23), answer(0, 30)], [29, None, None, 30]),  # after midnight?
+    ([answer(0, 28), answer(6, 22), answer(0)], [28, 28, 29]),  # the 28th had activity already
+    ([answer(1), answer(1, 28, early=False)], [28, 29]),
     ([answer(0, 29), answer(1, 29), answer(2, 27)], [29, None, 29]),  # the first answer came again
     ([answer(0, 28), answer(6, 22), answer(0), answer(1, 28)], [28, 28, 29, 29]),
     ([answer(0), answer(0, 29), answer(1, 28)], [29, 29, 29]),  # the day's first steps, in between
@@ -767,10 +798,10 @@ SECRET_DAY = {"hrv": lambda d: 20 + d.day, "stress": lambda d: 20 + d.day, "spo2
               "temp": lambda d: round(30 + d.day / 10, 1)}
 
 
-def ticking(ring, monkeypatch, ahead_min, lost=(), worn=lambda day: True, seconds=60, late=False):
+def ticking(ring, monkeypatch, ahead_min, lost=(), worn=lambda day: True, seconds=60, late=False, again=()):
     """A ring that answers by its own clock, `ahead_min` before the Mac's. Time passes with every request, and each
     reading tells the day it is about. `lost`: which answers about activity don't come, or come `late`, in place of
-    the next one."""
+    the next one. `again`: in place of which ones the answer before comes once more."""
     ring.ahead = timedelta(minutes=ahead_min)
     ring.heard = 0
 
@@ -783,7 +814,8 @@ def ticking(ring, monkeypatch, ahead_min, lost=(), worn=lambda day: True, second
         if cmd == 0x43:
             ring.heard += 1
             before, ring.answer = getattr(ring, "answer", None), whole(day, 1) if worn(day) else [NO_DATA]
-            return [] if ring.heard - 1 in lost else before if late and ring.heard - 2 in lost else ring.answer
+            nth = ring.heard - 1
+            return [] if nth in lost else before if late and nth - 1 in lost or nth in again else ring.answer
         value = SECRET_DAY["hrv"](day)
         return [] if cmd == 0x15 else [pkt(cmd, 0, 5, 30), pkt(cmd, 1, 0, value, *[0] * 11), *(pkt(cmd, n) for n in (2, 3, 4))]
 
@@ -833,13 +865,15 @@ def test_an_answer_that_came_after_a_reading_does_not_date_it(ring, monkeypatch)
     assert rows(ring, "SELECT COUNT(*) FROM raw_packets WHERE label = 'hrv:2026-12-01'") == [(0,)]
 
 
-@pytest.mark.parametrize("not_worn, last", [([DEC1], 6), ([NOV30, DEC1], 5)])
-def test_an_answer_that_came_late_does_not_date_the_next_reading(ring, monkeypatch, capsys, not_worn, last):
-    """Codex on PR 264: Nov 30's activity came in place of the 29th's, so the ring seemed to be on Dec 1. The same
-    HRV was saved on Nov 29 and 30, and the sync said "ok"."""
+@pytest.mark.parametrize("not_worn, last, fault", [
+    ([DEC1], 6, {"lost": [0], "late": True}), ([NOV30, DEC1], 5, {"lost": [0], "late": True}),
+    ([NOV30, DEC1], 5, {"again": [1]})])
+def test_an_answer_about_the_day_before_does_not_date_the_next_reading(ring, monkeypatch, capsys, not_worn, last, fault):
+    """Codex on PR 264: Nov 30's activity, or its "no data", came in place of the 29th's, so the ring seemed to be on
+    Dec 1. The same HRV was saved on Nov 29 and 30, and the sync said "ok"."""
     clock_was_set(ring)
     ring.now = datetime(2026, 11, 30, 23, 53, 30)  # midnight after the second HRV
-    ticking(ring, monkeypatch, 0, lost=[0], worn=lambda day: day not in not_worn, late=True)
+    ticking(ring, monkeypatch, 0, worn=lambda day: day not in not_worn, **fault)
     assert_incomplete(ring, run(ring), clock=1)
     assert days_filed(ring)["hrv"] == {DEC1 - timedelta(days=n) for n in range(2, last + 1)}
     assert "HRV" in capsys.readouterr().out
