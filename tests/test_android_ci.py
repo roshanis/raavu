@@ -1,5 +1,6 @@
 """The Android check on GitHub builds with the versions the Android project pins, and can only read."""
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,12 +29,16 @@ def test_the_workflow_uses_the_versions_the_android_project_pins():
     env = _workflow()["env"]
     assert env["NDK_VERSION"] == _pinned("NDK", "gradle/libs.versions.toml", r'^ndk = "([^"]+)"$')
     assert env["SWIFT_VERSION"] == _pinned("Swift", "swift-engine.gradle.kts", r'^val pinnedSwiftVersion = "([^"]+)"$')
+    # What the two downloads are checked against: empty or a pattern, it would let anything through.
+    assert re.fullmatch(r"[0-9A-F]{40}", env["SWIFTLY_SIGNER"])
+    assert re.fullmatch(r"[0-9a-f]{64}", env["SWIFT_ANDROID_SDK_SHA256"])
 
 
 def test_the_workflow_runs_for_the_app_and_the_shared_swift_code_and_only_reads():
     data = _workflow()
     triggers = data.get("on", data.get(True))  # YAML 1.1 reads a bare `on` as true
-    wanted = {"android/**", "ios/RingKit/**", "ios/RingDiaryCore/**", ".github/workflows/android.yml"}
+    wanted = {"android/**", "ios/RingKit/**", "ios/RingDiaryCore/**", ".github/workflows/android.yml",
+              "tools/count_android_tests.py"}
     assert set(triggers) == {"pull_request", "push"}
     # Exactly these keys: another filter could keep it from running.
     assert set(triggers["pull_request"]) == {"paths"}
@@ -57,16 +62,21 @@ def _commands():
 def test_no_android_step_can_be_skipped_or_fail_quietly():
     data = _workflow()
     job = data["jobs"]["android"]
-    assert "defaults" not in data and "defaults" not in job
+    assert "defaults" not in data and "defaults" not in job and "env" not in job
     assert "if" not in job and "needs" not in job and not job.get("continue-on-error")
     for step in job["steps"]:
-        assert "if" not in step and "shell" not in step and not step.get("continue-on-error")
-    assert not [line for line in _commands() if "||" in line or "set +e" in line]
+        assert "if" not in step and "shell" not in step and "env" not in step and not step.get("continue-on-error")
+    commands = _commands()
+    assert not [line for line in commands if "||" in line or re.search(r"\bset \+|\bexit\b(?! 1$)|\bif false\b", line)]
 
 
 def test_the_android_check_runs_every_test_and_release_check():
     commands = _commands()
-    assert 'grep -q "^\\[GNUPG:\\] VALIDSIG .*$SWIFTLY_SIGNER\\$" signature.txt' in commands
+    start = commands.index('gpg --status-fd 1 --verify "$archive.sig" "$archive" | tee signature.txt')
+    assert commands[start + 1] == 'grep -q "^\\[GNUPG:\\] VALIDSIG .* $SWIFTLY_SIGNER\\$" signature.txt'
+    assert "set -o pipefail" in commands[:start]
+    installs = [line for line in commands if "swift sdk install" in line]
+    assert len(installs) == 1 and installs[0].endswith(' --checksum "$SWIFT_ANDROID_SDK_SHA256"')
     for wanted in (
         '"$SWIFTLY_BIN" run "+$SWIFT_VERSION" swift test --package-path android/engine',
         "./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease"
@@ -103,3 +113,15 @@ def test_the_counter_accepts_only_a_run_in_which_every_test_passed(tmp_path, cas
 def test_the_counter_refuses_a_run_without_result_files(tmp_path):
     assert count_android_tests.main(tmp_path) == 1
     assert count_android_tests.main(tmp_path / "missing") == 1
+
+
+@pytest.mark.parametrize("report, passes", [
+    (f"<testsuite>{PASS}</testsuite>", True),
+    (f"<testsuite>{SKIP}</testsuite>", False),
+    (f"<testsuite>{PASS}", False),  # cut off halfway
+])
+def test_the_counter_fails_the_step_when_run_as_the_workflow_runs_it(tmp_path, report, passes):
+    (tmp_path / "TEST-ci.xml").write_text(report, encoding="utf-8")
+    script = ROOT / "tools" / "count_android_tests.py"
+    done = subprocess.run([sys.executable, str(script), str(tmp_path)], capture_output=True)
+    assert (done.returncode == 0) == passes
