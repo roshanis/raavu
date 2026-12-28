@@ -8,7 +8,7 @@ For 0.7.3, the fitness release.
 
 ### Added
 
-- **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Raised begins at 40% of your heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
+- **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Raised begins at 40% of your estimated heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
 
 ### Changed
 

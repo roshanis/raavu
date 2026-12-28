@@ -59,7 +59,9 @@ final class RaisedHeartRateTests: XCTestCase {
     /// Codex on PR 273: at 08:11, a reading from 08:10 had counted until 08:20.
     func testNothingCountsBeyondTheLastReadingOrBeforeTheFirst() throws {
         XCTAssertEqual(try minutes(at((0, 140), (10, 72))), [0, 0])
-        XCTAssertEqual(try minutes(at((0, 72), (10, 140))), [10, 10])
+        // Two readings 10 minutes apart can also be 5-minute ones with one missed between them: 5, until a third one comes.
+        XCTAssertEqual(try minutes(at((0, 72), (10, 140))), [5, 5])
+        XCTAssertEqual(try minutes(at((0, 72), (10, 140), (20, 72))), [10, 10])
         for count in 2...12 {
             XCTAssertEqual(try minutes(day([Double](repeating: 140, count: count), gap: 5)), [5 * (count - 1), 5 * (count - 1)])
         }
@@ -67,10 +69,24 @@ final class RaisedHeartRateTests: XCTestCase {
         XCTAssertEqual(try minutes(day([Double](repeating: 140, count: 288), gap: 5, from: 0)), [1435, 1435])
     }
 
+    /// Codex on PR 273: a missed reading at 08:10 gave the one at 08:15 its time too, until the next one came.
+    func testAMissedReadingAddsNothing() throws {
+        XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140))), [5, 5])
+        XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140), (20, 72))), [5, 5])
+        XCTAssertEqual(try minutes(at((-5, 72), (0, 72), (5, 72), (15, 140), (25, 72))), [5, 5])
+        // Read every 5 minutes with one missed, at every moment of the hour: 5 for each reading after the first.
+        for missed in 1...10 {
+            for last in 2...11 {
+                let readings = day([Double](repeating: 140, count: last + 1), gap: 5).filter { $0.minuteOfDay != 480 + 5 * missed }
+                XCTAssertEqual(try minutes(readings), [5 * (readings.count - 1), 5 * (readings.count - 1)], "\(missed) of \(last)")
+            }
+        }
+    }
+
     func testAnIntervalChangedDuringTheDay() throws {
-        // 30 high minutes read every 10, then usual ones every 5; and the other way round.
+        // 30 high minutes read every 10, then usual ones every 5. The other way round, the first wider gap counts for 5.
         XCTAssertEqual(try minutes(at((-10, 72), (0, 140), (10, 140), (20, 140), (30, 72), (35, 72), (40, 72), (45, 72), (50, 72))), [30, 30])
-        XCTAssertEqual(try minutes(at((0, 72), (5, 72), (10, 140), (15, 140), (25, 140), (35, 140), (45, 72))), [30, 30])
+        XCTAssertEqual(try minutes(at((0, 72), (5, 72), (10, 140), (15, 140), (25, 140), (35, 140), (45, 72))), [25, 25])
         // Two high readings half an hour apart are two moments. They add nothing to the minutes read every 5 after them.
         XCTAssertEqual(try minutes(at((0, 140), (30, 140), (60, 72), (65, 72), (70, 120), (75, 72), (80, 72))), [5, 0])
     }

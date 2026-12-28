@@ -48,9 +48,11 @@ def test_the_phone_sample_fills_every_card(tmp_path):
     own = [(datetime.fromisoformat(t), v) for t, v in db.execute(
         "SELECT ts, value FROM samples WHERE kind = 'hr' AND ts LIKE ? ORDER BY ts", (f"{DAY - timedelta(days=1)}%",))]
     gaps = sorted((b - a).total_seconds() // 60 for (a, _), (b, _) in zip(own, own[1:]))
-    assert gaps[len(gaps) // 2] <= 10
+    assert gaps[(len(gaps) - 1) // 2] <= 10
     rest = yesterday["baseline"]["resting_hr"]["m"]
-    share = [(v - rest) / (185 - rest) for t, v in own if time(18) < t.time() < time(20)]
+    walk = [(t, v) for t, v in own if time(18) <= t.time() < time(20)]
+    assert {b - a for (a, _), (b, _) in zip(walk, walk[1:])} == {timedelta(minutes=10)}
+    share = [(v - rest) / (185 - rest) for _, v in walk]
     assert (sum(s >= 0.4 for s in share), sum(s >= 0.6 for s in share)) == (9, 3)
     for k in ("stress", "hrv", "temp", "spo2"):
         assert [p for p in yesterday["intraday"][k] if p[0].startswith(str(yesterday["date"]))], k

@@ -16,6 +16,8 @@ public struct RaisedHeartRate: Equatable, Sendable {
     public static let maxHR = 185.0
     /// Readings typically further apart than this can't tell minutes from a single moment.
     public static let widestGap = 10
+    /// The ring's shortest logging interval.
+    static let shortestInterval = 5
 
     public struct Reading: Equatable, Sendable {
         public let minuteOfDay: Int
@@ -28,9 +30,9 @@ public struct RaisedHeartRate: Equatable, Sendable {
     }
 
     /// Nil when the readings are too few or typically too far apart, as with the ring's usual one every 30 minutes.
-    /// A reading stands for the time since the reading before it, but for no longer than until the next one, and for
-    /// nothing after more than `widestGap` minutes. So only time between two readings counts: nothing still to come today
-    /// and nothing from an hour without the ring.
+    /// A reading stands for the time since the reading before it, but for no longer than the gap before that or the gap
+    /// after it: one the ring missed makes a gap twice as wide. With neither to compare (gaps over `widestGap` don't count)
+    /// it stands for `shortestInterval` at most. A gap over `widestGap` adds nothing, and so does time after the last reading.
     public static func compute(_ readings: [Reading], restingHR: Double) -> RaisedHeartRate? {
         guard restingHR.isFinite, restingHR > 0 else { return nil }
         var lowest: [Int: Double] = [:]   // one reading a minute, the lower of two
@@ -43,7 +45,8 @@ public struct RaisedHeartRate: Equatable, Sendable {
         let reserve = max(30, maxHR - restingHR)
         var raised = 0, high = 0
         for (i, sinceLast) in gaps.enumerated() where sinceLast <= widestGap {
-            let minutes = i + 1 < gaps.count ? min(sinceLast, gaps[i + 1]) : sinceLast
+            let beside = [i - 1, i + 1].filter(gaps.indices.contains).map { gaps[$0] }.filter { $0 <= widestGap }
+            let minutes = min(sinceLast, beside.min() ?? shortestInterval)
             let share = (day[i + 1].value - restingHR) / reserve
             if share >= raisedFrom { raised += minutes }
             if share >= highFrom { high += minutes }

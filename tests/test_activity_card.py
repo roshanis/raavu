@@ -117,11 +117,12 @@ def test_trends_calls_10000_the_activity_reference_not_a_goal():
 def test_the_guide_matches_the_minutes_and_the_target():
     raised = (CORE / "RaisedHeartRate.swift").read_text(encoding="utf-8")
     assert "raisedFrom = 0.40, highFrom = 0.60" in raised and "maxHR = 185.0" in raised and "widestGap = 10" in raised
+    assert "shortestInterval = 5" in raised
 
     doc = SCORES_DOC.read_text(encoding="utf-8")
     section = doc[doc.index("## Raised heart rate and daily target"):doc.index("## Overnight heart rate sentence")]
     assert "from 40 % of it above resting is raised, and from 60 % high: 110 and 135 bpm" in section
-    assert "for nothing after a gap of more than 10 minutes" in section
+    assert "it stands for 5 minutes at most. A gap of more than 10 minutes adds nothing" in section
     assert "body-signals rule fires (D9)" in section
     assert "The steps bar above the line and its \"of 9,000 steps\" use the same target" in section
     # The load from 0 to 21 is gone, from the app and from the guide.
