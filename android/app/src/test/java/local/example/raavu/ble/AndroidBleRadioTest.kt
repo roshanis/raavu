@@ -830,7 +830,7 @@ class AndroidBleRadioTest {
         radio.setCallback(cb)
         try {
             // Case 1: Bluetooth off while 4 valid 0x43 frames + 0x81 are already queued on radioExecutor.
-            val dev1 = FakeDeviceHandle("00:FF:00:11:22:33", "R09 drain-bt", isBonded = true)
+            val dev1 = FakeDeviceHandle("FF:00:FF:00:FF:00", "R09 drain-bt", isBonded = true)
             platform.connected.add(dev1)
             val id1 = radio.queryState().heldDevices.single().peripheralId
             val c1 = cb.expectEvents(1)
@@ -879,7 +879,7 @@ class AndroidBleRadioTest {
             // Case 2: Unexpected bonding while 4 valid 0x43 frames + 0x81 are already queued on radioExecutor.
             cb.events.clear()
             cb.packets.clear()
-            val dev2 = FakeDeviceHandle("00:FF:00:44:55:66", "R09 drain-bond", isBonded = false)
+            val dev2 = FakeDeviceHandle("FF:FF:00:00:FF:00", "R09 drain-bond", isBonded = false)
             platform.connected.clear()
             platform.connected.add(dev2)
             val id2 = radio.queryState().heldDevices.single().peripheralId
@@ -908,7 +908,7 @@ class AndroidBleRadioTest {
             val rej2 = ByteArray(16).apply { this[0] = 0x81.toByte() }
             s2.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, rej2)
 
-            radio.onBondStateChanged("00:FF:00:44:55:66", BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDING)
+            radio.onBondStateChanged("FF:FF:00:00:FF:00", BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDING)
             assertTrue("GATT must be closed immediately on unexpected bonding", s2.disconnected && s2.closed)
             assertEquals(
                 "New writes must be blocked immediately on unexpected bonding",
@@ -941,7 +941,7 @@ class AndroidBleRadioTest {
             // Codex 8 exact reproduction: unbonded stand-in fires CONNECTED and then BOND_BONDING
             // for its own address BEFORE connectGatt() returns.
             val earlyBondDevice = object : BleDeviceHandle {
-                override val hardwareAddress = "00:FF:00:77:88:99"
+                override val hardwareAddress = "00:FF:FF:00:FF:00"
                 override val name = "R09 early-bond"
                 override val isBonded = false
                 var session: FakeGattSession? = null

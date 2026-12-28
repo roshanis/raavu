@@ -510,12 +510,33 @@ class EngineEmulatorTest {
                 }
                 assertTrue("Expected enabled '(works)' candidate button", tappedWorks)
 
-                val promptStatus = waitForSyncStatus { it.confirmingPeripheralId != null }
+                val promptStatus = waitForHostSyncStatus { it.confirmingPeripheralId != null }
                 assertNotNull(promptStatus.confirmTitle)
                 assertNotNull(promptStatus.confirmMessage)
                 assertNotNull(promptStatus.confirmActionLabel)
 
-                // Wait for AlertDialog to appear and tap its positive confirmation button.
+                // Wait for AlertDialog to appear, then leave and return (onStop -> onStart) with
+                // the SAME snapshot revision and verify the "use this ring?" dialog comes back!
+                val dialogAppearDeadline = System.currentTimeMillis() + 5_000L
+                var dialogAppeared = false
+                while (System.currentTimeMillis() < dialogAppearDeadline && !dialogAppeared) {
+                    scenario.onActivity { activity ->
+                        if (activity.activeConfirmDialog?.isShowing == true) {
+                            dialogAppeared = true
+                        }
+                    }
+                    if (!dialogAppeared) Thread.sleep(30L)
+                }
+                assertTrue("Expected confirmation AlertDialog when switching rings", dialogAppeared)
+
+                scenario.moveToState(Lifecycle.State.CREATED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                assertEquals(
+                    "Snapshot revision should remain unchanged across onStop/onStart",
+                    promptStatus.revision,
+                    RaavuSyncHost.latestStatus?.revision
+                )
+
                 val dialogDeadline = System.currentTimeMillis() + 5_000L
                 var confirmedViaDialog = false
                 while (System.currentTimeMillis() < dialogDeadline && !confirmedViaDialog) {
@@ -528,7 +549,7 @@ class EngineEmulatorTest {
                     }
                     if (!confirmedViaDialog) Thread.sleep(30L)
                 }
-                assertTrue("Expected confirmation AlertDialog when switching rings", confirmedViaDialog)
+                assertTrue("Expected confirmation AlertDialog to be restored on return (onStart)", confirmedViaDialog)
 
                 val afterSwitch = waitForHostSyncStatus(timeoutMs = 20_000L) {
                     !it.isFinding && !it.isSyncing && it.ringName == "R09 pretend (works)" &&
