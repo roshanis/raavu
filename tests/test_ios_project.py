@@ -135,7 +135,9 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
                          "NSFaceIDUsageDescription", "NSMicrophoneUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
-    assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
+    assert info["NSHealthShareUsageDescription"] == (
+        "Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they began. "
+        "It reads them only after you turn this on in Raavu's settings, and keeps no copy.")
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
         "only after you turn this on in Raavu's settings.")

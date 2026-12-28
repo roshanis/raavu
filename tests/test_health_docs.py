@@ -36,7 +36,10 @@ PRIVACY_SECTION = [
     'Each entry names the device only as "Ring" by "Colmi", model "R09".',
     "The entries of a night also carry the phone's time zone name, such as Europe/London, as Apple recommends for "
     "sleep.",
-    "It never reads from Health. It writes only while the app is open.",
+    "Sending never reads from Health. It writes only while the app is open.",
+    "**Show Apple Watch workouts** in the same place is a switch of its own, off until you turn it on.",
+    "It shows them on the card and keeps no copy, so they are in no backup, export, report or widget, and no score uses "
+    "them. It reads no other Health data. Turning the switch off stops the reading.",
     "Once in Health, the data is handled by Health under your own settings.",
     "Other apps you allow to read sleep or steps in Health can read it.",
     "If Health is set to sync with iCloud, Health copies it to your iCloud account; Apple says Health data is "
@@ -87,8 +90,8 @@ def test_privacy_has_the_apple_health_section_and_sentences():
 def test_accuracy_no_longer_says_the_app_never_writes_to_health():
     text = read("docs/ACCURACY.md")
     assert "does not read from or write to Health" not in text
-    assert ("The app never reads from Health. If you turn on Ring tab > Settings > Apple Health, it writes the ring's steps "
-            "there, and Health decides which source it counts first (`docs/IPHONE.md`, Apple Health).") in text
+    assert ("The app never reads steps from Health. If you turn on Ring tab > Settings > Apple Health > Send to Apple Health, "
+            "it writes the ring's steps there, and Health decides which source it counts first (`docs/IPHONE.md`, Apple Health).") in text
 
 
 def test_the_write_text_quoted_in_iphone_md_is_the_apps():

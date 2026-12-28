@@ -291,19 +291,20 @@ def test_ring_db_schema_unchanged_by_health():
 
 
 HEALTH_WRITER = APP_DIR / "HealthKitWriter.swift"
+HEALTH_WORKOUTS = APP_DIR / "HealthKitWorkouts.swift"
 HEALTH_EXPORT = APP_DIR / "HealthExport.swift"
 HEALTH_RUNNER = APP_DIR / "HealthExportRunner.swift"
 HEALTH_GATE = SOURCES / "RingHealth" / "ForegroundOnlyWriter.swift"
 HEALTH_SECTION = APP_DIR / "HealthSection.swift"
 
 
-def test_only_the_health_writer_imports_healthkit():
-    # One file talks to HealthKit: HealthKitWriter. The rest of the app gets plain values from RingHealth and
-    # RingDiaryCore, and no other file names a HealthKit type.
+def test_only_the_health_writer_and_reader_import_healthkit():
+    # Two files talk to HealthKit: HealthKitWriter, which reads nothing, and HealthKitWorkouts, which writes nothing.
+    # The rest of the app gets plain values from RingHealth and RingDiaryCore, and names no HealthKit type.
     importers = sorted(p for p in _all_swift(ROOT / "ios") if re.search(r"^\s*import\s+HealthKit\b", _swift(p), re.M))
-    assert importers == [HEALTH_WRITER]
+    assert importers == sorted([HEALTH_WORKOUTS, HEALTH_WRITER])
     for path in _all_swift(ROOT / "ios"):
-        if path != HEALTH_WRITER:
+        if path not in importers:
             assert not re.search(r"\bHK[A-Z]\w*", _swift(path)), path.relative_to(ROOT)
     # The import links the framework by itself: the project file names no HealthKit framework.
     assert "HealthKit" not in (ROOT / "ios" / "RingDiary" / "RingDiary.xcodeproj" / "project.pbxproj").read_text()
@@ -339,6 +340,31 @@ def test_health_export_reads_nothing_and_writes_two_types():
     assert re.search(r"HKDevice\(name: HealthDevice\.name, manufacturer: HealthDevice\.manufacturer,\s*"
                      r"model: HealthDevice\.model, hardwareVersion: nil, firmwareVersion: nil,\s*"
                      r"softwareVersion: nil, localIdentifier: nil, udiDeviceIdentifier: nil\)", code)
+
+
+def test_the_workouts_are_only_read_and_only_with_the_switch_on():
+    code = _swift(HEALTH_WORKOUTS)
+    # Read access to workouts and heart rate; write access to nothing.
+    assert re.findall(r"requestAuthorization\(([^)]*\([^)]*\)[^)]*)\)", code) == [
+        "toShare: [], read: [HKObjectType.workoutType(), heartRate]"]
+    assert re.findall(r"HK\w*Type\((\.\w+)\)", code) == [".heartRate"]
+    for word in (".save(", "delete", "HKObserverQuery", "HKAnchoredObjectQuery", "enableBackgroundDelivery",
+                 "UserDefaults", "FileManager", "write("):
+        assert word not in code, word
+    assert re.findall(r"HK\w*QueryDescriptor\(", code) == ["HKSampleQueryDescriptor("]
+    # Only what a watch saved, and never in an app with pretend rings.
+    assert 'sourceRevision.productType?.hasPrefix("Watch") == true' in code
+    assert code.index("#if DEBUG && targetEnvironment(simulator)") < code.index("sample-1") < code.index("#else") \
+        < code.index("shared.read(")
+    # Off until the person turns it on, read only for the card on the screen, and shown only for its own day.
+    cards, section = _swift(APP_DIR / "DashboardCards.swift"), _swift(HEALTH_SECTION)
+    for text in (cards, section):
+        assert "@AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false" in text
+    assert "isWanted: showsWorkouts && scenePhase == .active" in cards
+    assert "if showsWorkouts, workouts.day == page.iso" in cards
+    uses = [p.name for p in _all_swift(ROOT / "ios") if "HealthKitWorkouts." in _swift(p)]
+    assert sorted(uses) == ["DashboardCards.swift", "HealthSection.swift"]
+    assert cards.count("HealthKitWorkouts.load(") == 1 and section.count("requestPermission()") == 1
 
 
 def test_health_export_runs_only_in_the_foreground():

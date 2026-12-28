@@ -1547,6 +1547,23 @@ struct VitalStrip: View {
 
 // MARK: - Activity
 
+/// One workout from the Apple Watch: its name, when and how long, and its heart rate. VoiceOver reads the three as one.
+struct WatchWorkoutRow: View {
+    let workout: WatchWorkout
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(WatchWorkoutWording.name(workout.kind)).font(DashFont.body).foregroundStyle(Ink.primary)
+            Text(WatchWorkoutWording.time(workout)).font(.footnote).foregroundStyle(Ink.secondary)
+            if let beats = WatchWorkoutWording.heartRate(workout) {
+                Text(beats).font(.footnote).foregroundStyle(Ink.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ActivityCard: View {
     @State var chartWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) var typeSize
@@ -1575,6 +1592,19 @@ struct ActivityCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
+    @AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false
+    /// What the Apple Watch saved, and the day it was read for, so another day never shows it.
+    @State private var workouts: (day: String, list: [WatchWorkout]) = ("", [])
+
+    /// What a new read of the workouts depends on: the day, the switch, and coming back to the app.
+    private struct WorkoutsRead: Equatable {
+        let day: String
+        let isWanted: Bool
+    }
+
+    private var workoutsRead: WorkoutsRead {
+        WorkoutsRead(day: page.iso, isWanted: showsWorkouts && scenePhase == .active && !redactionReasons.contains(.placeholder))
+    }
 
     /// `stepsReadAt`, on today's card only.
     private var asOf: Date? { isToday ? stepsReadAt : nil }
@@ -1640,6 +1670,17 @@ struct ActivityCard: View {
                 // like "not synced".
                 if let asOf { asOfLine(asOf) }
             }
+            if showsWorkouts, workouts.day == page.iso, !workouts.list.isEmpty {
+                Module(title: WatchWorkoutWording.title, caption: WatchWorkoutWording.source) {
+                    ForEach(workouts.list) { WatchWorkoutRow(workout: $0) }
+                }
+                .id("workouts")   // the sample screen "workouts" scrolls here
+            }
+        }
+        .task(id: workoutsRead) {
+            let read = workoutsRead
+            guard read.isWanted, let list = await HealthKitWorkouts.load(day: read.day), !Task.isCancelled else { return }
+            workouts = (day: read.day, list: list)
         }
         .overlay { shower }
         .onChange(of: showerMoment, initial: true) { _, now in

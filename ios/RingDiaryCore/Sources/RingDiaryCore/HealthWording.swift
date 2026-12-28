@@ -1,7 +1,7 @@
 import Foundation
 
-/// Every text for sending the ring's sleep and steps to Apple Health: the card on the Settings page, the
-/// note about steps, the Remove confirmation, the two usage texts and the About sentence. Wellness
+/// Every text for sending the ring's sleep and steps to Apple Health and for showing an Apple Watch's workouts: the
+/// card on the Settings page, the note about steps, the Remove confirmation, the two usage texts and the About sentence. Wellness
 /// wording only. Times are as `ClockText` shows them; a day is written with
 /// `DashboardWording.longDay`.
 public enum HealthWording {
@@ -10,7 +10,7 @@ public enum HealthWording {
     public static let sectionHeader = "Apple Health"
     public static let toggle = "Send to Apple Health"
     public static let footerOff =
-        "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until you turn this on, and nothing is read from Health."
+        "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until you turn on Send to Apple Health."
     /// `after`: the last day that is left alone (since Delete all my data or a new install), while that is one of the last 30.
     public static func footerOn(after day: String? = nil, locale: Locale = .current) -> String {
         let days = day.map { "for the days after \(DashboardWording.longDay($0, locale: locale))" } ?? "for the last 30 days and from now on"
@@ -117,13 +117,23 @@ public enum HealthWording {
     public static let removeLimit =
         "Raavu can only remove what Health still lets it write. To remove the rest, allow it again in the Health app (tap your picture, then Apps, then Raavu) and tap Remove, or delete it in Health."
 
+    // MARK: workouts from an Apple Watch (`WatchWorkout`)
+
+    public static let workoutsToggle = "Show Apple Watch workouts"
+    public static let workoutsNote =
+        "Shows the workouts your Apple Watch saved in Health on the Activity card of the day they began. Raavu reads them each time you open that card and keeps no copy. They change no score."
+    /// While the switch is on: Health doesn't tell Raavu whether it may read.
+    public static let workoutsMissing =
+        "If a workout is missing, check in the Health app that Raavu may read workouts and heart rate: tap your picture, then Apps, then Raavu."
+
     // MARK: elsewhere
 
     /// NSHealthUpdateUsageDescription.
     public static let updateUsage =
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings."
     /// NSHealthShareUsageDescription.
-    public static let shareUsage = "Raavu doesn't read anything from Health."
+    public static let shareUsage =
+        "Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they began. It reads them only after you turn this on in Raavu's settings, and keeps no copy."
     /// The About card's sentence after the one about the internet (`PhoneBackupWording.aboutInternet`).
     public static let aboutSentence =
         "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone."

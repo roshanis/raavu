@@ -25,7 +25,8 @@ final class HealthWordingTests: XCTestCase {
             HealthWording.removeButton, HealthWording.removeConfirmTitle, HealthWording.removeConfirmMessage,
             HealthWording.removeConfirmButton, HealthWording.removeCancelButton, HealthWording.updateUsage,
             HealthWording.shareUsage, HealthWording.aboutSentence, HealthWording.removeFailed,
-            HealthWording.removeLimit,
+            HealthWording.removeLimit, HealthWording.workoutsToggle, HealthWording.workoutsNote, HealthWording.workoutsMissing,
+            WatchWorkoutWording.title, WatchWorkoutWording.source,
             HealthWording.sentLine(lastRun: date("2026-11-18T13:45:00Z"), now: date("2026-11-18T20:00:00Z"),
                                    calendar: n, locale: gb),
             HealthWording.sentLine(lastRun: date("2026-11-14T13:45:00Z"), now: date("2026-11-18T20:00:00Z"),
@@ -46,7 +47,7 @@ final class HealthWordingTests: XCTestCase {
         XCTAssertEqual(HealthWording.toggle, "Send to Apple Health")
         XCTAssertEqual(HealthWording.footerOff,
                        "Sends your ring's sleep and steps to the Health app on this iPhone. Nothing is sent until "
-                       + "you turn this on, and nothing is read from Health.")
+                       + "you turn on Send to Apple Health.")
         XCTAssertEqual(HealthWording.footerOn(),
                        "Sends each night's sleep stages and the ring's steps for every 15 minutes to Health on this "
                        + "iPhone, for the last 30 days and from now on. It sends while Raavu is open, so Health "
@@ -80,7 +81,12 @@ final class HealthWordingTests: XCTestCase {
         XCTAssertEqual(HealthWording.updateUsage,
                        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after "
                        + "you turn this on in Raavu's settings.")
-        XCTAssertEqual(HealthWording.shareUsage, "Raavu doesn't read anything from Health.")
+        XCTAssertEqual(HealthWording.shareUsage,
+                       "Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they "
+                       + "began. It reads them only after you turn this on in Raavu's settings, and keeps no copy.")
+        XCTAssertEqual(HealthWording.workoutsNote,
+                       "Shows the workouts your Apple Watch saved in Health on the Activity card of the day they began. "
+                       + "Raavu reads them each time you open that card and keeps no copy. They change no score.")
         XCTAssertEqual(HealthWording.aboutSentence,
                        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")
         XCTAssertEqual(HealthWording.notAvailable, "Apple Health isn't available on this device.")
