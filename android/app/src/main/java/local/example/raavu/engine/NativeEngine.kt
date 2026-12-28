@@ -2,6 +2,7 @@ package local.example.raavu.engine
 
 import android.system.ErrnoException
 import android.system.Os
+import local.example.raavu.ble.RadioBridgeHost
 import java.io.File
 import java.util.TimeZone
 
@@ -65,8 +66,24 @@ object NativeEngine {
         }
     }
 
+    // Exact 12 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
+    external fun nativeConfigureSync(
+        storageDir: String,
+        dbPath: String,
+        timeZoneId: String,
+        radioHost: RadioBridgeHost
+    ): String?
+    external fun nativeSyncStatus(): String?
+    external fun nativeStartSearch(timeZoneId: String): String?
+    external fun nativeChooseRing(peripheralId: String, confirmed: Boolean, timeZoneId: String): String?
+    external fun nativeCancelChoosing(): String?
+    external fun nativeStartSync(timeZoneId: String): String?
+    external fun nativeCancelSync(): String?
+    external fun nativeForgetRing(timeZoneId: String): String?
+    external fun nativeOnRadioEvent(eventJson: String): Boolean
+    external fun nativeOnRadioPacket(connGen: Long, channel: Int, bytes: ByteArray): Boolean
 }
 
 /**
@@ -86,6 +103,55 @@ class NativeEngineClient {
     ): EngineResult<DayScores> = callNative(
         invoke = { NativeEngine.nativeDayScores(dbPath, dayIso, timeZoneId) },
         parse = EngineJsonParser::parseDayScores
+    )
+
+    fun configureSync(
+        storageDir: String,
+        dbPath: String,
+        radioHost: RadioBridgeHost,
+        timeZoneId: String = TimeZone.getDefault().id
+    ): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeConfigureSync(storageDir, dbPath, timeZoneId, radioHost) },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun syncStatus(): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeSyncStatus() },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun startSearch(timeZoneId: String = TimeZone.getDefault().id): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeStartSearch(timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun chooseRing(
+        peripheralId: String,
+        confirmed: Boolean,
+        timeZoneId: String = TimeZone.getDefault().id
+    ): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeChooseRing(peripheralId, confirmed, timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun cancelChoosing(): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeCancelChoosing() },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun startSync(timeZoneId: String = TimeZone.getDefault().id): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeStartSync(timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun cancelSync(): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeCancelSync() },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun forgetRing(timeZoneId: String = TimeZone.getDefault().id): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeForgetRing(timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
     )
 
     internal inline fun <T> callNative(

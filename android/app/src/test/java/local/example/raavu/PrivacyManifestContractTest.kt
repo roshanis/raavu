@@ -124,12 +124,22 @@ class PrivacyManifestContractTest {
         return buf.array()
     }
 
+    private fun makeCleanReleaseLlvmNm(): File = makeFakeLlvmNm(
+        ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+            "000000000001%04x T %s".format(idx, sym)
+        }
+    )
+
     private fun minimalCleanManifestXml(extraAppAttrs: String = ""): String =
         """
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android"
             package="local.example.raavu">
             <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+            <uses-permission
+                android:name="android.permission.BLUETOOTH_SCAN"
+                android:usesPermissionFlags="neverForLocation" />
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
             <application
                 android:allowBackup="false"
                 android:dataExtractionRules="@xml/data_extraction_rules"
@@ -370,17 +380,38 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withPerm, resXmlDir())
         }
 
+        val withLocationPerm = tempFolder.newFile("location-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(withLocationPerm, resXmlDir())
+        }
+
         val withSdk23Perm = tempFolder.newFile("perm23-manifest.xml").apply {
             writeText(
                 baseXml.replace(
                     "<application",
-                    "<uses-permission-sdk-23 android:name=\"android.permission.BLUETOOTH_SCAN\" />\n    <application"
+                    "<uses-permission-sdk-23 android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />\n    <application"
                 )
             )
         }
         assertThrows(IllegalStateException::class.java) {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withSdk23Perm, resXmlDir())
         }
+
+        // Dropping neverForLocation from BLUETOOTH_SCAN must fail the manifest verifier.
+        val scanWithoutFlag = tempFolder.newFile("scan-no-flag-manifest.xml").apply {
+            writeText(baseXml.replace("android:usesPermissionFlags=\"neverForLocation\"", ""))
+        }
+        val flagErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(scanWithoutFlag, resXmlDir())
+        }
+        assertTrue("Expected neverForLocation refusal: ${flagErr.message}", flagErr.message!!.contains("neverForLocation"))
 
         val withBackupTrue = tempFolder.newFile("backup-true-manifest.xml").apply {
             writeText(baseXml.replace("android:allowBackup=\"false\"", "android:allowBackup=\"true\""))
@@ -420,16 +451,23 @@ class PrivacyManifestContractTest {
     fun packagedApkVerifierReadsFinishedApkRejectsReleaseOverlayQualifiedVariantDebuggableTrueAndShadows() {
         val aapt2 = pinnedAapt2()
         val cleanSrcTree = makeCleanTempAppSrcTree("clean-apk")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
 
         // 1. Clean packaged APK passes.
         val cleanApk = buildPackagedApkWithAapt2("clean")
         ReleaseArtifactVerifier.verifyShippedApk(cleanApk, aapt2, releaseNm, cleanSrcTree)
+
+        // 1b. Packaged APK with BLUETOOTH_SCAN missing neverForLocation fails aapt2 check.
+        val missingNeverForLocationManifest = minimalCleanManifestXml()
+            .replace("""android:usesPermissionFlags="neverForLocation"""", "")
+        val noFlagApk = buildPackagedApkWithAapt2("scan-no-flag", manifestXml = missingNeverForLocationManifest)
+        val apkFlagErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(noFlagApk, aapt2, releaseNm, cleanSrcTree)
+        }
+        assertTrue(
+            "Expected packaged APK verifier to require neverForLocation on BLUETOOTH_SCAN: ${apkFlagErr.message}",
+            apkFlagErr.message!!.contains("neverForLocation")
+        )
 
         // 2. Release overlay narrows device-transfer file exclusion from "." to "one-file" while src/main stays intact.
         val narrowedExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
@@ -518,12 +556,7 @@ class PrivacyManifestContractTest {
     fun rejectsTrailingSpacesInBackupRulesAndAllowBackup() {
         val aapt2 = pinnedAapt2()
         val cleanSrcTree = makeCleanTempAppSrcTree("trailing-spaces")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         val baseExtractionXml = File(resXmlDir(), "data_extraction_rules.xml").readText()
 
         val trailingPathXml = baseExtractionXml.replace(
@@ -604,20 +637,17 @@ class PrivacyManifestContractTest {
     fun nativeLibraryVerifierChecksExactReleaseJniExportsAndRejectsDebugLibrary() {
         val dummySo = tempFolder.newFile("libRaavuEngineJNI.so").apply { writeBytes(ByteArray(16)) }
 
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, releaseNm)
 
         val debugNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
-                "0000000000010200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
-                "0000000000010300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime"
+            ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+                "000000000001%04x T %s".format(idx, sym)
+            } + listOf(
+                "0000000000011000 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
+                "0000000000011100 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime",
+                "0000000000011200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSetPretendRingMode",
+                "0000000000011300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeResetPretendRing"
             )
         )
         val debugErr = assertThrows(IllegalStateException::class.java) {
@@ -625,15 +655,17 @@ class PrivacyManifestContractTest {
         }
         assertTrue("Expected DebugNativeEngine export rejection: ${debugErr.message}", debugErr.message!!.contains("DebugNativeEngine"))
 
-        // Exact allowed Release Java_* exports PLUS a non-Java_* forbidden debug symbol proves
-        // the forbidden-words scan itself runs and fails independently of the Java_* export set.
+        // Exact allowed Release Java_* exports PLUS a non-Java_* forbidden debug/pretend symbol proves
+        // the forbidden-words scan itself runs and fails if pretend ring or sample data leaks into Release.
         for (forbiddenSymbol in listOf(
             "0000000000020000 T _\$s11RaavuEngine14SampleDatabaseO4seed6atPath10throughDayAA14EngineEnvelopeVyAA16SampleSeedResultVGSS_SStFZ",
-            "0000000000020100 T _\$s11RaavuEngine0A6BridgeO21ConcurrencyProbeActor33_ABCDLLC9incrementSiyYaF"
+            "0000000000020100 T _\$s11RaavuEngine0A6BridgeO21ConcurrencyProbeActor33_ABCDLLC9incrementSiyYaF",
+            "0000000000020200 T _\$s8RingSync15PretendRingLinkC7connect7timeoutys8DurationV_tYaKF",
+            "0000000000020300 T _\$s8RingSync8FakeRingC5write_6onlyIfSb0A5Guard12GuardedWriteV_SbyYbctYaKF"
         )) {
             val forbiddenNm = makeFakeLlvmNm(
                 ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.mapIndexed { idx, sym ->
-                    "0000000000010${idx}00 T $sym"
+                    "000000000001%04x T %s".format(idx, sym)
                 } + forbiddenSymbol
             )
             val forbiddenErr = assertThrows(IllegalStateException::class.java) {
@@ -647,11 +679,11 @@ class PrivacyManifestContractTest {
 
         // Omitting each required Release export individually must fail the JNI export check.
         val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
-        assertTrue("Expected at least 2 Release JNI exports", allAllowed.size >= 2)
+        assertEquals("Expected exact 12 Release JNI exports", 12, allAllowed.size)
         for (omitted in allAllowed) {
             val remaining = allAllowed.filter { it != omitted }
             val missingNm = makeFakeLlvmNm(
-                remaining.mapIndexed { idx, sym -> "0000000000010${idx}00 T $sym" }
+                remaining.mapIndexed { idx, sym -> "000000000001%04x T %s".format(idx, sym) }
             )
             val missingErr = assertThrows(IllegalStateException::class.java) {
                 ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, missingNm)
@@ -704,6 +736,23 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyDexBytes("classes.dex", debugStringDex)
         }
         assertTrue("Expected forbidden debug string error: ${strErr.message}", strErr.message!!.contains("sample-raavu-part1.db"))
+
+        // Pretend ring leaking into Release DEX (class or string) must fail loudly.
+        for (pretendToken in listOf("PretendRingLink", "FakeRing", "nativeSetPretendRingMode")) {
+            val leakedDex = buildSyntheticDex(
+                strings = listOf(
+                    "Llocal/example/raavu/MainActivity;",
+                    pretendToken,
+                    "nativeEngineInfo",
+                    "nativeDayScores"
+                ),
+                typeDescriptorIndices = listOf(0)
+            )
+            val err = assertThrows(IllegalStateException::class.java) {
+                ReleaseArtifactVerifier.verifyDexBytes("classes.dex", leakedDex)
+            }
+            assertTrue("Expected pretend ring token '$pretendToken' rejection: ${err.message}", err.message!!.contains(pretendToken))
+        }
     }
 
     @Test
@@ -711,18 +760,14 @@ class PrivacyManifestContractTest {
         val aapt2 = pinnedAapt2()
         val manifest = File(appSrcDir(), "main/AndroidManifest.xml")
         val cleanSrcTree = makeCleanTempAppSrcTree("archive-layouts")
-        val releaseNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
-            )
-        )
+        val releaseNm = makeCleanReleaseLlvmNm()
         val debugNm = makeFakeLlvmNm(
-            listOf(
-                "0000000000010000 T Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-                "0000000000010100 T Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
-                "0000000000010200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
-                "0000000000010300 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime"
+            ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted().mapIndexed { idx, sym ->
+                "000000000001%04x T %s".format(idx, sym)
+            } + listOf(
+                "0000000000011000 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSeedSampleDatabase",
+                "0000000000011100 T Java_local_example_raavu_engine_DebugNativeEngine_nativeProbeRuntime",
+                "0000000000011200 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSetPretendRingMode"
             )
         )
 

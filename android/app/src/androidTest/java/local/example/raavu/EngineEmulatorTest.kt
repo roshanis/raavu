@@ -33,8 +33,11 @@ class EngineEmulatorTest {
         private const val EXPECTED_READINESS = 99
         private const val EXPECTED_ACTIVITY = 92
 
-        // Explicit allowlist of permissions the app may request in Part 1 (empty today).
-        private val ALLOWED_PERMISSIONS: Set<String> = emptySet()
+        // Explicit allowlist of permissions the app may request in Part 2 (Android 12+ BLE only).
+        private val ALLOWED_PERMISSIONS: Set<String> = setOf(
+            android.Manifest.permission.BLUETOOTH_SCAN,
+            android.Manifest.permission.BLUETOOTH_CONNECT
+        )
     }
 
     @Test

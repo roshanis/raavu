@@ -10,14 +10,88 @@ class EngineJsonParserTest {
     @Test
     fun parsesEngineInfoSuccessEnvelope() {
         val json = """
-            {"ok":true,"data":{"engineVersion":"0.7.5-part1","sqliteVersion":"3.55.0","sampleDataEnabled":true}}
+            {"ok":true,"data":{"engineVersion":"0.7.5-part2","sqliteVersion":"3.55.0","sampleDataEnabled":true}}
         """.trimIndent()
         val result = EngineJsonParser.parseEngineInfo(json)
         assertTrue(result is EngineResult.Success)
         val info = (result as EngineResult.Success).data
-        assertEquals("0.7.5-part1", info.engineVersion)
+        assertEquals("0.7.5-part2", info.engineVersion)
         assertEquals("3.55.0", info.sqliteVersion)
         assertTrue(info.sampleDataEnabled)
+    }
+
+    @Test
+    fun parsesSyncStatusEnvelopeWithCandidatesProgressAndWording() {
+        val json = """
+            {
+              "ok": true,
+              "data": {
+                "hasRing": true,
+                "ringName": "R09 pretend (works)",
+                "pairedToThisPhone": false,
+                "isFinding": false,
+                "connectingToName": null,
+                "connectingMessage": null,
+                "isSyncing": true,
+                "syncFraction": 0.42,
+                "syncStageLabel": "Reading sleep…",
+                "syncProblemCode": null,
+                "syncProblemText": null,
+                "searched": true,
+                "nothingFoundText": null,
+                "tapYourRingText": "Tap only your own ring.",
+                "candidates": [
+                  {
+                    "peripheralID": "00000000-0000-4000-8000-000000000101",
+                    "displayName": "R09 pretend (works)",
+                    "rssi": -50,
+                    "pairedToThisPhone": false,
+                    "subtitle": "The ring you chose before",
+                    "isChosenRing": true,
+                    "needsConfirmation": false,
+                    "mustBeAlone": false
+                  }
+                ],
+                "confirmingPeripheralID": null,
+                "confirmTitle": null,
+                "confirmMessage": null,
+                "confirmActionLabel": null,
+                "choiceMessage": null,
+                "message": null,
+                "lastSync": {
+                  "atUnixSeconds": 1794841200.0,
+                  "battery": 84,
+                  "batteryAtUnixSeconds": 1794841200.0,
+                  "rows": 312
+                },
+                "loggingSummary": "Heart rate every 30 min · SpO2 on · Stress on · HRV on · Temperature on",
+                "loggingIsOn": true,
+                "loggingPrefs": {
+                  "hrIntervalMinutes": 30,
+                  "spo2Enabled": true,
+                  "stressEnabled": true
+                },
+                "hasData": true,
+                "dataGeneration": 2,
+                "pretendRingEnabled": true
+              }
+            }
+        """.trimIndent()
+        val parsed = EngineJsonParser.parseSyncStatus(json)
+        assertTrue("Expected SyncStatus success: $parsed", parsed is EngineResult.Success)
+        val status = (parsed as EngineResult.Success).data
+        assertTrue(status.hasRing)
+        assertEquals("R09 pretend (works)", status.ringName)
+        assertTrue(status.isSyncing)
+        assertEquals(0.42, status.syncFraction!!, 0.0001)
+        assertEquals("Reading sleep…", status.syncStageLabel)
+        assertEquals(1, status.candidates.size)
+        assertEquals("R09 pretend (works)", status.candidates[0].displayName)
+        assertEquals(84, status.lastSync?.battery)
+        assertEquals(312, status.lastSync?.rows)
+        assertEquals(30, status.loggingPrefs.hrIntervalMinutes)
+        assertEquals(2, status.dataGeneration)
+        assertTrue(status.pretendRingEnabled)
     }
 
     @Test

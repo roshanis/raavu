@@ -55,8 +55,8 @@ class AndroidKeyStoreIdentityTest {
         assertTrue(status1 is PhoneIdentityStatus.Available)
         assertEquals(1, backend.generateCalls)
 
-        val macUpper = "AA:BB:CC:11:22:33"
-        val macLower = "aa:bb:cc:11:22:33"
+        val macUpper = "00:FF:00:FF:00:FF"
+        val macLower = "00:ff:00:ff:00:ff"
         val uuid1 = identity1.peripheralIdForAddress(macUpper)
         val uuid2 = identity1.peripheralIdForAddress(macLower)
         assertNotNull(uuid1)
@@ -74,7 +74,7 @@ class AndroidKeyStoreIdentityTest {
         assertEquals("Existing key must not be regenerated", 1, backend.generateCalls)
 
         // Different hardware MAC derives a different UUID on the same phone.
-        val otherUuid = identity1.peripheralIdForAddress("AA:BB:CC:11:22:34")
+        val otherUuid = identity1.peripheralIdForAddress("00:FF:00:FF:00:00")
         assertNotNull(otherUuid)
         assertNotEquals(uuid1, otherUuid)
     }
@@ -82,7 +82,7 @@ class AndroidKeyStoreIdentityTest {
     @Test
     fun rejectsMalformedHardwareAddresses() {
         val identity = AndroidKeyStoreIdentity(backend = FakeKeyBackend())
-        for (bad in listOf("", "   ", "not-a-mac", "AA:BB:CC:11:22", "AA:BB:CC:11:22:33:44", "GG:BB:CC:11:22:33")) {
+        for (bad in listOf("", "   ", "not-a-mac", "00:FF:00:FF:00", "00:FF:00:FF:00:FF:00", "GG:00:00:00:00:00")) {
             assertNull("Expected malformed address '$bad' to be rejected", identity.peripheralIdForAddress(bad))
         }
     }
@@ -92,14 +92,14 @@ class AndroidKeyStoreIdentityTest {
         val backend = FakeKeyBackend()
         val first = AndroidKeyStoreIdentity(backend = backend)
         val originalStatus = first.status() as PhoneIdentityStatus.Available
-        val originalUuid = first.peripheralIdForAddress("AA:BB:CC:11:22:33")!!
+        val originalUuid = first.peripheralIdForAddress("00:FF:00:FF:00:FF")!!
         assertEquals(1, backend.generateCalls)
 
         // 1. Keystore throws while checking alias -> Unavailable, NEVER generates a replacement key.
         backend.throwOnContains = KeyStoreException("keystore locked")
         val retryAfterContainsErr = AndroidKeyStoreIdentity(backend = backend)
         assertTrue(retryAfterContainsErr.status() is PhoneIdentityStatus.Unavailable)
-        assertNull(retryAfterContainsErr.peripheralIdForAddress("AA:BB:CC:11:22:33"))
+        assertNull(retryAfterContainsErr.peripheralIdForAddress("00:FF:00:FF:00:FF"))
         assertEquals("Transient containsKey error must not generate a new key", 1, backend.generateCalls)
 
         // 2. Alias exists, getKey throws -> Unavailable, NEVER generates a replacement key.
@@ -120,7 +120,7 @@ class AndroidKeyStoreIdentityTest {
         backend.returnNullOnGet = false
         val recovered = AndroidKeyStoreIdentity(backend = backend)
         assertEquals(originalStatus, recovered.status())
-        assertEquals(originalUuid, recovered.peripheralIdForAddress("AA:BB:CC:11:22:33"))
+        assertEquals(originalUuid, recovered.peripheralIdForAddress("00:FF:00:FF:00:FF"))
         assertEquals(1, backend.generateCalls)
     }
 
@@ -129,13 +129,13 @@ class AndroidKeyStoreIdentityTest {
         val phoneABackend = FakeKeyBackend()
         val phoneA = AndroidKeyStoreIdentity(backend = phoneABackend)
         val tagA = (phoneA.status() as PhoneIdentityStatus.Available).bindingTag
-        val uuidA = phoneA.peripheralIdForAddress("AA:BB:CC:11:22:33")!!
+        val uuidA = phoneA.peripheralIdForAddress("00:FF:00:FF:00:FF")!!
 
         // Phone B (or genuinely wiped keystore): containsKey cleanly returns false -> generates a new key.
         val phoneBBackend = FakeKeyBackend()
         val phoneB = AndroidKeyStoreIdentity(backend = phoneBBackend)
         val tagB = (phoneB.status() as PhoneIdentityStatus.Available).bindingTag
-        val uuidB = phoneB.peripheralIdForAddress("AA:BB:CC:11:22:33")!!
+        val uuidB = phoneB.peripheralIdForAddress("00:FF:00:FF:00:FF")!!
 
         assertNotEquals("Different phones must have different binding tags", tagA, tagB)
         assertNotEquals("Same physical ring must derive a different peripheralID on Phone B", uuidA, uuidB)

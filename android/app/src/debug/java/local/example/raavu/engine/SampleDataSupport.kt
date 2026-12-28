@@ -10,12 +10,15 @@ data class LaunchDatabase(
 )
 
 /**
- * Debug-only JNI declarations for sample database seeding and the Android runtime probe.
- * Excluded from release builds via both the `debug` source set and `#if DEBUG` in Swift.
+ * Debug-only JNI declarations for sample database seeding, the Android runtime probe, and
+ * pretend ring testing. Excluded from release builds via both the `debug` source set and
+ * `#if DEBUG` in Swift.
  */
 object DebugNativeEngine {
     external fun nativeProbeRuntime(storageDir: String): String?
     external fun nativeSeedSampleDatabase(dbPath: String, dayIso: String): String?
+    external fun nativeSetPretendRingMode(enabled: Boolean, fastPace: Boolean): String?
+    external fun nativeResetPretendRing(): String?
 }
 
 fun NativeEngineClient.probeRuntime(storageDir: String): EngineResult<RuntimeProbe> = callNative(
@@ -27,6 +30,35 @@ fun NativeEngineClient.seedSampleDatabase(dbPath: String, dayIso: String): Engin
     invoke = { DebugNativeEngine.nativeSeedSampleDatabase(dbPath, dayIso) },
     parse = EngineJsonParser::parseSampleSeed
 )
+
+fun NativeEngineClient.setPretendRingMode(
+    enabled: Boolean,
+    fastPace: Boolean = false
+): EngineResult<SyncStatus> = callNative(
+    invoke = { DebugNativeEngine.nativeSetPretendRingMode(enabled, fastPace) },
+    parse = EngineJsonParser::parseSyncStatus
+)
+
+fun NativeEngineClient.resetPretendRing(): EngineResult<SyncStatus> = callNative(
+    invoke = { DebugNativeEngine.nativeResetPretendRing() },
+    parse = EngineJsonParser::parseSyncStatus
+)
+
+/**
+ * Debug-only pretend ring wiring (excluded from release builds via `src/debug/` and `#if DEBUG`).
+ */
+object SyncModeSupport {
+    const val IS_TEST_MODE_AVAILABLE = true
+
+    fun setTestMode(
+        client: NativeEngineClient,
+        enabled: Boolean,
+        fastPace: Boolean = false
+    ): EngineResult<SyncStatus> = client.setPretendRingMode(enabled, fastPace)
+
+    fun resetTestMode(client: NativeEngineClient): EngineResult<SyncStatus> =
+        client.resetPretendRing()
+}
 
 /**
  * Debug-only sample database wiring (excluded from release builds via the `debug` source set
@@ -52,4 +84,7 @@ object SampleDataSupport {
             is EngineResult.Failure -> seeded
         }
     }
+
+    fun syncDatabaseFile(context: Context): File =
+        File(context.filesDir, "ring-debug.db")
 }

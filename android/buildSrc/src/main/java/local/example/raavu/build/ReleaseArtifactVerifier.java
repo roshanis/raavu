@@ -52,8 +52,13 @@ import javax.xml.parsers.DocumentBuilderFactory;
 public final class ReleaseArtifactVerifier {
     public static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
 
-    // Explicit permission allowlist (empty in Part 1).
-    public static final Set<String> ALLOWED_PERMISSIONS = Set.of();
+    // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
+    public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
+    public static final String PERMISSION_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    public static final Set<String> ALLOWED_PERMISSIONS = Set.of(
+        PERMISSION_BLUETOOTH_SCAN,
+        PERMISSION_BLUETOOTH_CONNECT
+    );
 
     // Required domains that must be fully excluded in backup_rules.xml and data_extraction_rules.xml.
     public static final Set<String> REQUIRED_EXCLUDED_DOMAINS = Set.of(
@@ -66,10 +71,20 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 12 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
-        "Java_local_example_raavu_engine_NativeEngine_nativeDayScores"
+        "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
+        "Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStartSearch",
+        "Java_local_example_raavu_engine_NativeEngine_nativeChooseRing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCancelChoosing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStartSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCancelSync",
+        "Java_local_example_raavu_engine_NativeEngine_nativeForgetRing",
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioEvent",
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket"
     );
 
     // Debug-only symbols/classes/strings that must never ship in Release .so or .dex.
@@ -77,6 +92,11 @@ public final class ReleaseArtifactVerifier {
         "DebugNativeEngine",
         "nativeSeedSampleDatabase",
         "nativeProbeRuntime",
+        "nativeSetPretendRingMode",
+        "nativeResetPretendRing",
+        "PretendRingLink",
+        "FakeRing",
+        "pretend-ring",
         "SampleDatabase",
         "ConcurrencyProbeActor",
         "sample-raavu-part1.db",
@@ -114,6 +134,13 @@ public final class ReleaseArtifactVerifier {
                 String perm = attr != null ? attr.getNodeValue() : "<unnamed>";
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
+                } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {
+                    String flags = getAndroidAttr(item, "usesPermissionFlags");
+                    if (!isNeverForLocationFlags(flags)) {
+                        throw new IllegalStateException(
+                            "Merged release manifest BLUETOOTH_SCAN must set android:usesPermissionFlags=\"neverForLocation\" (was: " + flags + ")"
+                        );
+                    }
                 }
             }
         }
@@ -238,6 +265,14 @@ public final class ReleaseArtifactVerifier {
                 }
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
+                } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {
+                    String flags = node.androidAttr("usesPermissionFlags");
+                    if (!isNeverForLocationFlags(flags)) {
+                        throw new IllegalStateException(
+                            "Packaged APK " + apkFile.getName()
+                                + " BLUETOOTH_SCAN must set android:usesPermissionFlags=\"neverForLocation\" (was: " + flags + ")"
+                        );
+                    }
                 }
             }
         }
@@ -698,6 +733,28 @@ public final class ReleaseArtifactVerifier {
 
     private static boolean isExplicitFalse(String value) {
         return "false".equals(value) || "(type 0x12)0x0".equals(value);
+    }
+
+    private static boolean isNeverForLocationFlags(String value) {
+        if (value == null) {
+            return false;
+        }
+        if ("neverForLocation".equals(value)) {
+            return true;
+        }
+        String raw = value;
+        if (raw.startsWith("(type 0x11)")) {
+            raw = raw.substring("(type 0x11)".length());
+        }
+        if (raw.startsWith("0x") || raw.startsWith("0X")) {
+            try {
+                long bits = Long.parseLong(raw.substring(2), 16);
+                return (bits & 0x00010000L) != 0L;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static String parseResourceRefId(String ref, String attrName, String apkName) {
