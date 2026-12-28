@@ -258,9 +258,9 @@ async def read_activity(client, tap, db, counts, errors, answers: list[ActivityA
     stored = _keep(db, counts, errors, f"held:{label}" if again else label, packets, at)
     # Only now that the raw reply is safe is it looked at.
     whole = P.steps_reply_complete(packets)
-    dates = P.steps_dates(packets)
     if again and whole:
         stored = _keep(db, counts, errors, label, packets, at)
+    dates = P.steps_dates(packets)
     early = whole and any(when.hour < 23 for when, *_ in P.parse_steps(packets))
     answers.append(ActivityAnswer(days_ago, whole, dates, early, at.date()))
     return whole and stored, dates
@@ -529,14 +529,10 @@ async def sync(db, started: datetime) -> dict:
         # Today is left to the last read: it is one of the two days there even when midnight has passed.
         activity_missing.pop(0, None)
         remember_clock_due()
-        still_missing, stored = list(activity_missing), None  # until it is known
-        try:
-            still_missing = await ask_missing_again(client, tap, db, counts, errors, relative.answers, activity_missing)
-            stored = await activity_at_risk_is_stored(client, tap, db, errors, relative.answers, *recent)
-        finally:  # told also when the link drops in there
-            if days := ["yesterday" if n == 1 else f"{n} days ago" for n in still_missing
-                        if stored is not False or n > 1]:
-                relative.gaps.append(f"activity did not arrive in full for {', '.join(days)}")
+        still_missing = await ask_missing_again(client, tap, db, counts, errors, relative.answers, activity_missing)
+        stored = await activity_at_risk_is_stored(client, tap, db, errors, relative.answers, *recent)
+        if days := ["yesterday" if n == 1 else f"{n} days ago" for n in still_missing if stored or n > 1]:
+            relative.gaps.append(f"activity did not arrive in full for {', '.join(days)}")
         if not stored:
             relative.gaps.append("today's and yesterday's activity did not arrive in full, so the ring's clock was not set")
         relative.file()

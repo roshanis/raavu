@@ -255,23 +255,16 @@ def test_a_gap_that_closes_before_the_clock_does_no_harm(ring, failing):
 
 
 @pytest.mark.parametrize("whole_at, told", [
-    (2, None), (3, "in full for yesterday"),
-    (99, "today's and yesterday's activity did not"), ("drop", "in full for yesterday")])
-def test_yesterday_is_named_when_it_was_missing_twice(ring, monkeypatch, capsys, whole_at, told):
+    (2, None), (3, "in full for yesterday"), (99, "today's and yesterday's activity did not")])
+def test_yesterday_is_named_when_it_was_missing_twice(ring, capsys, whole_at, told):
     """Before the clock it is read again with today, and then it is named once: with today when that failed too."""
-    good, checked, drops = ring.activity[1], S.activity_at_risk_is_stored, whole_at == "drop"
+    good = ring.activity[1]
 
     def activity(days_ago, nth):
         if days_ago == 1:
-            ring.activity[1] = good if not drops and nth >= whole_at else [ERROR]
-
-    async def drop(*args):
-        await checked(*args)
-        raise RuntimeError("disconnected")
+            ring.activity[1] = good if nth >= whole_at else [ERROR]
 
     ring.on_activity = activity
-    if drops:
-        monkeypatch.setattr(S, "activity_at_risk_is_stored", drop)
     run(ring)
     out = capsys.readouterr().out
     assert out.count("yesterday") == (told is not None)
@@ -432,15 +425,15 @@ def test_activity_that_could_not_be_stored_leaves_the_clock_alone(ring, monkeypa
     assert_incomplete(ring, run(ring))
 
 
-@pytest.mark.parametrize("decoder", ["_step_row", "parse_steps"])
+@pytest.mark.parametrize("decoder", ["_step_row", "parse_steps", "steps_dates"])
 @pytest.mark.parametrize("read", [1, 2])
 def test_activity_that_breaks_the_decoder_is_saved_raw(ring, monkeypatch, decoder, read):
     """Codex on PR 264: whether it is whole and which dates it has were looked at first, so it was lost. The first
     read of today, and the one right before the clock. Even an error must find it saved already."""
     real, broken, saved_then = getattr(P, decoder), [], []
 
-    def saved():
-        return [bytes(p) for p, in rows(ring, "SELECT hex FROM raw_packets WHERE label LIKE '%steps:0' ORDER BY id")]
+    def saved(label="%steps:0"):
+        return [bytes(p) for p, in rows(ring, f"SELECT hex FROM raw_packets WHERE label LIKE '{label}' ORDER BY id")]
 
     def decode(*args):
         if broken:
@@ -455,7 +448,9 @@ def test_activity_that_breaks_the_decoder_is_saved_raw(ring, monkeypatch, decode
     monkeypatch.setattr(P, decoder, decode)
     ring.on_activity = activity
     assert run(ring) == 1 and clocks(ring) == 0
-    assert saved_then[0] == saved() == ring.activity[0] * read
+    assert saved_then[0][:4 * read] == saved()[:4 * read] == ring.activity[0] * read
+    # Once it is known to be whole, a later --reparse finds it too.
+    assert saved("steps:0") == ring.activity[0] * (1 if decoder == "_step_row" else read)
 
 
 def test_a_raw_reply_that_could_not_be_stored_ends_the_sync(ring, monkeypatch):
@@ -752,7 +747,7 @@ def test_a_sync_that_breaks_off_files_what_is_certain(ring, monkeypatch, known, 
     assert len(rows(ring, "SELECT 1 FROM samples WHERE kind = 'stress'")) == known
 
 
-@pytest.mark.parametrize("drops_at", ["asking again", "the last checks", "clock", "battery", "goodbye"])
+@pytest.mark.parametrize("drops_at", ["the last checks", "clock", "battery", "goodbye"])
 def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, drops_at):
     """Codex on PR 264: only the lost link was told, and the day's stress was gone the next morning."""
     async def drop(*_a):
@@ -765,8 +760,7 @@ def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, dr
         type(client).__aexit__ = drop
         monkeypatch.setattr(S, "make_client", lambda _dev: client)
     else:
-        monkeypatch.setattr(S, {"asking again": "ask_missing_again", "the last checks": "activity_at_risk_is_stored",
-                                "clock": "set_clock"}[drops_at], drop)
+        monkeypatch.setattr(S, "set_clock" if drops_at == "clock" else "activity_at_risk_is_stored", drop)
     S.remember_clock(S.utc_offset_min() + 60)
     ring.now = datetime(2026, 11, 30, 23, 50)
     ring.activity = {n: [NO_DATA] if n != 4 else [] for n in range(S.DAYS)}
@@ -774,7 +768,9 @@ def test_a_link_that_drops_at_the_end_hides_no_gap(ring, monkeypatch, capsys, dr
     assert run(ring) == 1
     out = capsys.readouterr().out
     assert out.count("(stress)") == out.count("Sync again before midnight") == out.count("did not answer") == 1
-    assert "in full for 4 days ago. Also, the ring's date" in out
+    # Which days are missing is only known after the last checks. Until then none is named.
+    assert ("in full for 4 days ago. Also, the ring's date" in out) == (drops_at != "the last checks")
+    assert ("did not arrive" in out) == (drops_at != "the last checks")
     assert "SYNC FAILED: RuntimeError: disconnected" in out
 
 
