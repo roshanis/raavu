@@ -77,6 +77,48 @@ public enum AndroidSyncRuntime {
         _ = prev?.cancelSync()
     }
 
+    static func activeControllerFor(storageDir: String) -> AndroidSyncController? {
+        lock.withLock {
+            guard let ctrl = activeController,
+                  ctrl.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: storageDir).path else {
+                return nil
+            }
+            return ctrl
+        }
+    }
+
+    public static func todayPageJSON(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        momentNowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        alwaysOpen: Bool
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = TodayPageBuilder.build(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            momentNowUnixSeconds: momentNowUnixSeconds,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits,
+            alwaysOpen: alwaysOpen,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func toggleCardFoldJSON(storageDir: String, cardKey: String) -> String {
+        let env = TodayPageBuilder.toggleCardFold(storageDir: storageDir, cardKey: cardKey)
+        return EngineBridge.encodeEnvelope(env)
+    }
+
     public static func syncStatusJSON() -> String {
         guard let controller = lock.withLock({ activeController }) else {
             return notConfiguredJSON()

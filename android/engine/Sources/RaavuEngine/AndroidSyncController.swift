@@ -532,6 +532,74 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { buildSnapshotLocked() }
     }
 
+    /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
+    public func todaySyncContext() -> TodayPageBuilder.SyncContext {
+        lock.withLock {
+            let s = stateStore.state
+            return TodayPageBuilder.SyncContext(
+                hasRing: s.pinnedRing != nil,
+                isSyncing: isSyncing,
+                syncStageLabel: syncStageLabel,
+                syncProblemCode: syncProblem.map { String(describing: $0) },
+                syncProblemText: customProblemText ?? RingWording.text(for: syncProblem),
+                lastSync: s.lastSync,
+                syncLog: s.syncLog,
+                loggingIsOn: s.loggingIsOn,
+                clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
+                wakeMinute: s.wakeMinute,
+                openCards: s.openCards,
+                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:))
+            )
+        }
+    }
+
+    /// Synchronously reads Today data from the live WAL-enabled `AndroidRingStore` actor
+    /// (called off the Android main thread by `TodayPageBuilder`).
+    public func readTodayHistorySync(
+        requestedDay: RingDay?,
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?,
+        ownSleepNeed: Int?
+    ) throws -> TodayHistoryData {
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class ResultBox: @unchecked Sendable {
+            var result: Result<TodayHistoryData, Error>?
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try await store.readTodayData(
+                    requestedDay: requestedDay,
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
+                )
+                box.result = .success(data)
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let data): return data
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
+        }
+    }
+
     // MARK: - Internal sync lifecycle
 
     private struct SyncLaunchPlan {

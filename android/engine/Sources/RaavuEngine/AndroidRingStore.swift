@@ -3,24 +3,51 @@ import RingDiaryCore
 import RingGuard
 import RingHealth
 import RingKit
+import RingScores
 import RingStore
 import RingSync
 import RingTime
+
+/// Raw dashboard data read atomically from a `RingHistory` (or concurrent WAL snapshot reader
+/// during sync) to build a full `TodayPageSnapshot`.
+/// Mirrors `PhoneRingStore.dashboardIndex(now:)` and `PhoneRingStore.dayPage(_:)`
+/// (`ios/RingDiary/RingDiary/PhoneRingStore.swift`).
+public struct TodayHistoryData: Sendable {
+    public let hasReadings: Bool
+    public let today: RingDay
+    public let selectedDay: RingDay
+    public let dashboardDays: [DashboardDay]
+    public let selectedEntry: DashboardDay
+    public let intraday: DayIntraday
+    public let sleepBalance: RingScores.SleepBalance?
+    public let stepHistory: [HourlyStepDay]
+    public let battery: BatteryOverview
+    public let isCorrected: Bool
+    public let recordedNightStartISO: String?
+    public let recordedNightEndISO: String?
+    public let noteText: String?
+}
 
 /// Android database actor mirroring `PhoneRingStore` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`),
 /// using `AndroidStateStore` instead of `UserDefaults.standard` and explicit `TimeZone` instead of
 /// Android's unset `TimeZone.current`.
 ///
 /// Pieces mirrored from `ios/RingDiary/RingDiary/PhoneRingStore.swift` (not moved while iPhone is changing):
+/// - Loading corrected sleep times from `SleepTimes.fileName` (lines 70-79 and 156) onto both writer and reader.
 /// - WAL mode + concurrent read-only snapshot reader held during sync so UI reads never see half-written replies.
 /// - `showStoredSoFar()` advancing the read snapshot when `SyncProgress.showsTodayEarly` fires.
+/// - `dashboardIndex` and `dayPage` reads (`readTodayData`) served from the WAL snapshot reader during sync.
 /// - `SyncEngine` invocation with `GuardMode.owner`, D1 raw-before-decode, R2 history-before-clock,
 ///   `RingClockZone`, `onClockWrite`, `onZoneLost`, and `batterySince` update.
 public actor AndroidRingStore {
     public enum StoreError: Error, Sendable {
         case busy
+        case newerVersion
+        case cannotOpen
     }
 
+    private let dbPath: String
+    private let sleepTimesURL: URL
     private let history: RingHistory
     private let reader: RingHistory?
     private var readerHeld = false
@@ -31,22 +58,46 @@ public actor AndroidRingStore {
     /// reports `hasData = true` on the very next launch without waiting for a finished sync).
     public nonisolated let initialHasReadings: Bool
 
+    /// Loads corrected sleep times from `sleep-times.json` beside `dbPath`, mirroring
+    /// `PhoneRingStore.swift` lines 70-79 and 156. Missing, unreadable, or damaged files fall
+    /// back safely to the ring's own recorded times without throwing.
+    public static func loadSleepTimes(besideDatabase dbPath: String) -> SleepTimes {
+        let url = URL(fileURLWithPath: dbPath)
+            .deletingLastPathComponent()
+            .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
+        return (try? SleepTimes.read(url)) ?? SleepTimes()
+    }
+
     public init(dbPath: String) throws {
         let history = try RingHistory(path: dbPath)
+        let sleepTimesURL = URL(fileURLWithPath: dbPath)
+            .deletingLastPathComponent()
+            .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
+        let times = (try? SleepTimes.read(sleepTimesURL)) ?? SleepTimes()
+        history.sleepTimes = times
         let alreadyHasReadings = (try? history.hasReadings()) ?? false
         var reader: RingHistory?
         if (try? history.database.enableWAL()) != nil {
             do {
                 reader = try RingHistory.openConcurrentReader(path: dbPath)
+                reader?.sleepTimes = times
             } catch let newer as RingSchemaError {
                 throw newer
             } catch {
                 reader = nil
             }
         }
+        self.dbPath = dbPath
+        self.sleepTimesURL = sleepTimesURL
         self.history = history
         self.reader = reader
         self.initialHasReadings = alreadyHasReadings
+    }
+
+    private func reloadSleepTimesLocked() {
+        let times = (try? SleepTimes.read(sleepTimesURL)) ?? SleepTimes()
+        history.sleepTimes = times
+        reader?.sleepTimes = times
     }
 
     public static let buildMode: GuardMode = .owner
@@ -101,6 +152,100 @@ public actor AndroidRingStore {
         reader.database.connection.endReadSnapshot()
         readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
         return readerHeld
+    }
+
+    /// Reads all history inputs needed to render one day on Today, using the concurrent WAL
+    /// snapshot reader whenever a sync is in flight so the UI stays responsive without seeing
+    /// half-committed replies (mirrors `PhoneRingStore.dashboardIndex` + `PhoneRingStore.dayPage`).
+    public func readTodayData(
+        requestedDay: RingDay?,
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?,
+        ownSleepNeed: Int?
+    ) throws -> TodayHistoryData {
+        reloadSleepTimesLocked()
+        let store = try readHistory()
+        return try Self.extractTodayData(
+            from: store,
+            requestedDay: requestedDay,
+            now: now,
+            timeZone: timeZone,
+            batterySince: batterySince,
+            ownSleepNeed: ownSleepNeed
+        )
+    }
+
+    /// Pure extraction helper shared between `AndroidRingStore` (live WAL actor) and standalone
+    /// database reads (tests and debug sample databases).
+    public static func extractTodayData(
+        from store: RingHistory,
+        requestedDay: RingDay?,
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?,
+        ownSleepNeed: Int?
+    ) throws -> TodayHistoryData {
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        let today = minute.ringDay
+        let hasReadings = try store.hasReadings()
+        let days = try store.dashboardDays(through: today)
+        let available = days.map(\.date)
+        let chosenDay: RingDay
+        if let requested = requestedDay {
+            chosenDay = requested
+        } else {
+            chosenDay = available.last ?? today
+        }
+        let entry: DashboardDay
+        if let existing = days.first(where: { $0.date == chosenDay }) {
+            entry = existing
+        } else {
+            entry = try store.dashboardDay(for: chosenDay)
+        }
+        let intraday = try store.intraday(for: chosenDay)
+        let balance = try? store.sleepBalance(for: chosenDay, ownNeed: ownSleepNeed)
+        let isCorrected = store.sleepTimes[chosenDay] != nil
+        var recordedStartISO: String? = nil
+        var recordedEndISO: String? = nil
+        if isCorrected, let ring = try store.recordedNight(for: chosenDay), let night = entry.night,
+           ring.start.iso != night.start.iso || ring.end.iso != night.end.iso {
+            recordedStartISO = ring.start.iso
+            recordedEndISO = ring.end.iso
+        }
+        var stepHistory: [HourlyStepDay] = []
+        if chosenDay == today, intraday.stepsHourly != nil {
+            for back in 1...14 {
+                guard let prior = chosenDay.adding(days: -back),
+                      let priorHourly = try? store.intraday(for: prior).stepsHourly else { continue }
+                stepHistory.append(HourlyStepDay(iso: prior.iso, hourly: priorHourly))
+            }
+        }
+        let battery = try store.batteryOverview(through: today, now: minute, ringSince: batterySince)
+        // Plain phone morning note for today (mirrors `PhoneRingStore.snapshot`).
+        var noteText: String? = nil
+        if chosenDay == today, entry.hasData {
+            let report = try? store.report(for: chosenDay)
+            if let text = report?.noteText, !text.isEmpty {
+                noteText = text
+            }
+        }
+        return TodayHistoryData(
+            hasReadings: hasReadings,
+            today: today,
+            selectedDay: chosenDay,
+            dashboardDays: days,
+            selectedEntry: entry,
+            intraday: intraday,
+            sleepBalance: balance,
+            stepHistory: stepHistory,
+            battery: battery,
+            isCorrected: isCorrected,
+            recordedNightStartISO: recordedStartISO,
+            recordedNightEndISO: recordedEndISO,
+            noteText: noteText
+        )
     }
 
     /// Runs one sync over `link` with the exact same order, guard mode, scopes, day limits, and

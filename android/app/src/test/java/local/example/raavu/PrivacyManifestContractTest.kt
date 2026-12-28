@@ -705,7 +705,7 @@ class PrivacyManifestContractTest {
 
         // Omitting each required Release export individually must fail the JNI export check.
         val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
-        assertEquals("Expected exact 12 Release JNI exports", 12, allAllowed.size)
+        assertEquals("Expected exact 14 Release JNI exports", 14, allAllowed.size)
         for (omitted in allAllowed) {
             val remaining = allAllowed.filter { it != omitted }
             val missingNm = makeFakeLlvmNm(

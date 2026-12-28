@@ -13,6 +13,34 @@ public enum EngineJNIDispatch {
         EngineBridge.dayScoresJSON(dbPath: dbPath, dayISO: dayISO, timeZoneID: timeZoneID)
     }
 
+    public static func todayPage(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        momentNowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        alwaysOpen: Bool
+    ) -> String {
+        AndroidSyncRuntime.todayPageJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            momentNowUnixSeconds: momentNowUnixSeconds,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits,
+            alwaysOpen: alwaysOpen
+        )
+    }
+
+    public static func toggleCardFold(storageDir: String, cardKey: String) -> String {
+        AndroidSyncRuntime.toggleCardFoldJSON(storageDir: storageDir, cardKey: cardKey)
+    }
+
     public static func syncStatus() -> String {
         AndroidSyncRuntime.syncStatusJSON()
     }
@@ -173,6 +201,45 @@ public enum JNIBridgeCore {
             return nil
         }
         return makeString(in: env, string: dispatch(id, confirmed, zone))
+    }
+
+    public static func handleTodayPage(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        dayIso: OpaquePointer?,
+        timeZoneId: OpaquePointer?,
+        nowUnixSeconds: Int64,
+        momentNowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        alwaysOpen: Bool,
+        dispatch: (String, String, String, String, Int64, Int64, Bool, Bool, Bool) -> String = EngineJNIDispatch.todayPage
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let day = readString(from: env, jstr: dayIso),
+              let zone = readString(from: env, jstr: timeZoneId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(
+            storage, db, day, zone,
+            nowUnixSeconds, momentNowUnixSeconds,
+            use24HourClock, useImperialUnits, alwaysOpen
+        ))
+    }
+
+    public static func handleToggleCardFold(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        cardKey: OpaquePointer?,
+        dispatch: (String, String) -> String = EngineJNIDispatch.toggleCardFold
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let key = readString(from: env, jstr: cardKey) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, key))
     }
 
     #if DEBUG
@@ -481,7 +548,7 @@ private final class JNIRadioTransport: AndroidRadioTransport, @unchecked Sendabl
     }
 }
 
-// MARK: - Release + Debug JNI exports on NativeEngine (exact 12 exports)
+// MARK: - Release + Debug JNI exports on NativeEngine (exact 14 exports)
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo")
 public func raavu_nativeEngineInfo(
@@ -506,6 +573,50 @@ public func raavu_nativeDayScores(
         dbPath: dbPath.map { OpaquePointer($0) },
         dayIso: dayIso.map { OpaquePointer($0) },
         timeZoneId: timeZoneId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeTodayPage")
+public func raavu_nativeTodayPage(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    dayIso: jstring?,
+    timeZoneId: jstring?,
+    nowUnixSeconds: jlong,
+    momentNowUnixSeconds: jlong,
+    use24HourClock: jboolean,
+    useImperialUnits: jboolean,
+    alwaysOpen: jboolean
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleTodayPage(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        dayIso: dayIso.map { OpaquePointer($0) },
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        nowUnixSeconds: Int64(nowUnixSeconds),
+        momentNowUnixSeconds: Int64(momentNowUnixSeconds),
+        use24HourClock: use24HourClock != 0,
+        useImperialUnits: useImperialUnits != 0,
+        alwaysOpen: alwaysOpen != 0
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeToggleCardFold")
+public func raavu_nativeToggleCardFold(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    cardKey: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleToggleCardFold(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        cardKey: cardKey.map { OpaquePointer($0) }
     ).map { UnsafeMutableRawPointer($0) }
 }
 
