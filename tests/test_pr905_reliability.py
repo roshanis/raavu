@@ -143,7 +143,8 @@ def test_ios_reliability_invariants_in_source():
     ring_screen = (REPO / "ios" / "RingDiary" / "RingDiary" / "RingScreen.swift").read_text(encoding="utf-8")
 
     # The title in the bar once the page is scrolled is the shown day's own, never "Today" for another day.
-    assert "return DashboardWording.dayTitle(day, today: today)" in today
+    title = today[today.index("var screenTitle"):][:700]
+    assert "return DashboardWording.dayTitle(day, today: today)" in title
     # Choosing another ring resets what was kept about the old one, without deleting history.
     assert "resetDeviceSyncState()" in sync_model
     assert "trialPins.triesAnotherRing()" in sync_model

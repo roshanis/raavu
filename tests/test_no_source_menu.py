@@ -51,6 +51,13 @@ def test_the_kept_copy_of_the_macs_summary_goes_and_the_folder_stays():
     assert "ring.importFromMac { model.folderWasFound($0) }" in _code(APP / "RingSettingsSection.swift")
 
 
+def test_the_guides_describe_no_fallback_to_the_mac():
+    for doc in ("README.md", "docs/IPHONE.md", "docs/FAQ.md", "docs/ARCHITECTURE.md"):
+        text = (HERE / doc).read_text()
+        for gone in ("shows the Mac's summary", "shows your Mac's summary", "summary saved earlier"):
+            assert gone not in text, f"{doc}: {gone}"
+
+
 def test_the_changelog_says_the_menu_was_removed():
     # Released in 0.5.1: its section holds the line (it sat under Unreleased until that release).
     release = (HERE / "CHANGELOG.md").read_text().split("## 0.5.1 - ", 1)[1].split("\n## ", 1)[0]

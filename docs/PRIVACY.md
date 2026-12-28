@@ -1,6 +1,6 @@
 # Privacy
 
-There is no account, no server and no analytics. Your ring data stays in the Raavu app on your iPhone (and on your Mac, if you use the spare Mac sync), with two exceptions described below, both off unless you switch them on: the phone's backups if you choose a folder for them, and the copy of sleep and steps to Apple Health on the iPhone. A report for your doctor or a plain daily data export leaves the phone only when you share it yourself.
+There is no account, no server and no analytics. Your ring data stays in the Raavu app on your iPhone (and on your Mac, if you use the spare Mac sync), with two exceptions described below, both off unless you switch them on: the phone's backups if you choose a folder for them, and the copy of sleep and steps to Apple Health on the iPhone. A report for your doctor, a plain daily data export or the file with all your days leaves the phone only when you share it yourself.
 
 The Mac's automatic morning sync, its iCloud Drive copy, its dashboard page, its morning note, CSV export and setup check were removed (`AGENTS.md`). Files they wrote earlier are not touched or deleted; they are listed at the end of the table below so you can find and delete them yourself.
 

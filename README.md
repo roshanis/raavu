@@ -27,7 +27,7 @@ No Ads. No account. No cloud server. No subscription. Raw Bluetooth replies stor
 
 **What's new is shown once.** New people get a short tour of what Raavu can do at the end of setup. People who use Raavu already see what an update added once, under "New in Raavu". A new feature isn't finished until it is in that tour. A test checks it for everything the changelog lists as added, and the review checks that the changelog lists it.
 
-**AI is optional.** Apple Intelligence suggesting Ask Raavu questions is off by default. The morning note the phone writes is always the plain one, from fixed rules (the Apple Intelligence wording was retired in 0.6.0); a summary saved earlier, such as one from the Mac, keeps the note and author it had. The [on-device AI principles](docs/ARCHITECTURE.md#on-device-ai-principles) keep scoring independent of AI and let you open Today without waiting for a model.
+**AI is optional.** Apple Intelligence suggesting Ask Raavu questions is off by default. The morning note the phone writes is always the plain one, from fixed rules (the Apple Intelligence wording was retired in 0.6.0). The [on-device AI principles](docs/ARCHITECTURE.md#on-device-ai-principles) keep scoring independent of AI and let you open Today without waiting for a model.
 
 **Raavu compares each person with their own history.** That applies to resting heart rate, HRV, skin temperature, and sleep patterns. A number is read against your own usual, never against an average of other people.
 

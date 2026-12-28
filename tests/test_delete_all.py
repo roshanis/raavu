@@ -134,7 +134,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
         assert refused.index("await ownerConfirms(") < refused.index("Self.writing -= 1") < refused.index("return\n            }")
     assert "exclusiveLinkUse" in ring[ring.index("var busyForDeletion"):][:200]
     summary, days = _code(APP / "SummaryModel.swift"), _code(APP / "DashboardModel.swift")
-    for code, opener in ((summary, "func usePickedFolder("), (days, "private func recordRevision(")):
+    for code, opener in ((summary, "func usePickedFolder("), (summary, "func folderWasFound("), (days, "private func recordRevision(")):
         assert "DeleteAllRun.shared.blocksWork" in _function(code, opener), opener
     app = _code(APP / "RingDiaryApp.swift")
     root = _function(app, "struct RingDiaryApp: App")
