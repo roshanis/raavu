@@ -830,10 +830,10 @@ private fun VitalStripGrid(
         else -> {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 for (v in vitals) {
-                    VitalStripCell(vital = v, onTap = { onTap(v) }, modifier = Modifier.weight(1f))
+                    VitalStripCell(vital = v, onTap = { onTap(v) }, singleLineLabel = true)
                 }
             }
         }
@@ -844,7 +844,8 @@ private fun VitalStripGrid(
 private fun VitalStripCell(
     vital: TodayVital,
     onTap: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    singleLineLabel: Boolean = false
 ) {
     val colors = LocalRaavuColors.current
     val markColor = colors.metricMark(vital.kind)
@@ -863,12 +864,14 @@ private fun VitalStripCell(
             .padding(vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             RaavuSymbol(name = vital.kind, tint = markColor, size = 12.dp)
             Text(
                 text = vital.shortLabel,
                 style = RaavuType.footnote.copy(fontWeight = FontWeight.SemiBold),
-                color = inkColor
+                color = inkColor,
+                maxLines = if (singleLineLabel) 1 else Int.MAX_VALUE,
+                softWrap = !singleLineLabel
             )
         }
         if (vital.valueText != null) {
@@ -1837,11 +1840,10 @@ fun ScorePointsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = RaavuSpace.xl, vertical = RaavuSpace.s)
                 .padding(bottom = RaavuSpace.xxl)
                 .testTag("score_points_sheet"),
-            verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1856,48 +1858,56 @@ fun ScorePointsBottomSheet(
                     Text(text = "Done", style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)) {
-                Text(text = points.score.toString(), style = RaavuType.leadNumber, color = colors.inkPrimary)
-                Text(text = points.totalLine, style = RaavuType.footnote, color = colors.inkSecondary)
-                Text(text = points.summary, style = RaavuType.body, color = colors.inkPrimary)
-            }
-            val usualText = points.usualDetail ?: points.notComparedDetail
-            if (!usualText.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(RaavuRadius.inner))
-                        .background(colors.track)
-                        .padding(RaavuSpace.m)
-                ) {
-                    Text(text = usualText, style = RaavuType.footnote, color = colors.inkSecondary)
-                }
-            }
             RaavuHairline()
-            Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-                for (row in points.rows) {
-                    val pct = if (row.available > 0) (row.earned * 100) / row.available else 0
-                    val rowColor = if (row.earned == row.available) markColor else colors.statusFair
-                    Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)) {
+                    Text(text = points.score.toString(), style = RaavuType.leadNumber, color = colors.inkPrimary)
+                    Text(text = points.totalLine, style = RaavuType.footnote, color = colors.inkSecondary)
+                    Text(text = points.summary, style = RaavuType.body, color = colors.inkPrimary)
+                }
+                val usualText = points.usualDetail ?: points.notComparedDetail
+                if (!usualText.isNullOrBlank()) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { contentDescription = row.spoken },
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .clip(RoundedCornerShape(RaavuRadius.inner))
+                            .background(colors.track)
+                            .padding(RaavuSpace.m)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(text = row.label, style = RaavuType.body, color = colors.inkPrimary, modifier = Modifier.weight(1f))
-                            Spacer(modifier = Modifier.width(RaavuSpace.s))
-                            Text(text = row.line, style = RaavuType.footnote, color = colors.inkSecondary)
-                        }
-                        PercentBarCanvas(percent = pct, color = rowColor)
+                        Text(text = usualText, style = RaavuType.footnote, color = colors.inkSecondary)
                     }
                 }
+                RaavuHairline()
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+                    for (row in points.rows) {
+                        val pct = if (row.available > 0) (row.earned * 100) / row.available else 0
+                        val rowColor = if (row.earned == row.available) markColor else colors.statusFair
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) { contentDescription = row.spoken },
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(text = row.label, style = RaavuType.body, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                Spacer(modifier = Modifier.width(RaavuSpace.s))
+                                Text(text = row.line, style = RaavuType.footnote, color = colors.inkSecondary)
+                            }
+                            PercentBarCanvas(percent = pct, color = rowColor)
+                        }
+                    }
+                }
+                RaavuHairline()
+                Text(text = points.insight, style = RaavuType.body, color = colors.inkSecondary)
             }
-            RaavuHairline()
-            Text(text = points.insight, style = RaavuType.body, color = colors.inkSecondary)
         }
     }
 }
@@ -1921,11 +1931,10 @@ fun MetricExplainerBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = RaavuSpace.xl, vertical = RaavuSpace.s)
                 .padding(bottom = RaavuSpace.xxl)
                 .testTag("metric_explainer_sheet"),
-            verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1949,44 +1958,51 @@ fun MetricExplainerBottomSheet(
                     Text(text = "Done", style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
                 }
             }
-
-            if (!currentLine.isNullOrBlank()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(RaavuRadius.inner))
-                        .background(colors.track)
-                        .padding(RaavuSpace.m),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(text = "Yours", style = RaavuType.footnote, color = colors.inkSecondary)
-                    Text(text = currentLine, style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
+            RaavuHairline()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+            ) {
+                if (!currentLine.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(RaavuRadius.inner))
+                            .background(colors.track)
+                            .padding(RaavuSpace.m),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(text = "Yours", style = RaavuType.footnote, color = colors.inkSecondary)
+                        Text(text = currentLine, style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
+                    }
                 }
-            }
 
-            for (sec in explainer.sections) {
-                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
-                    Text(
-                        text = sec.heading,
-                        style = RaavuType.moduleTitle,
-                        color = colors.inkPrimary,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    for (line in sec.lines) {
-                        if (line.isBullet) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                                Text(text = "•", style = RaavuType.body, color = colors.inkSecondary)
-                                Text(text = line.text, style = RaavuType.body, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                for (sec in explainer.sections) {
+                    Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
+                        Text(
+                            text = sec.heading,
+                            style = RaavuType.moduleTitle,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        for (line in sec.lines) {
+                            if (line.isBullet) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                    Text(text = "•", style = RaavuType.body, color = colors.inkSecondary)
+                                    Text(text = line.text, style = RaavuType.body, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                }
+                            } else {
+                                Text(text = line.text, style = RaavuType.body, color = colors.inkPrimary)
                             }
-                        } else {
-                            Text(text = line.text, style = RaavuType.body, color = colors.inkPrimary)
                         }
                     }
                 }
-            }
 
-            RaavuHairline()
-            Text(text = explainer.footer, style = RaavuType.footnote, color = colors.inkSecondary)
+                RaavuHairline()
+                Text(text = explainer.footer, style = RaavuType.footnote, color = colors.inkSecondary)
+            }
         }
     }
 }
