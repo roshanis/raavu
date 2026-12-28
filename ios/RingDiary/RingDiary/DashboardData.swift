@@ -169,8 +169,8 @@ struct DayPage: Sendable, Equatable {
     let stress: [ChartPoint]
     let hrv: [ChartPoint]
     let temp: [ChartPoint]
-    /// The day's own heart rate readings (00:00 to midnight after), for the Activity card's cardio load
-    /// line only; no chart draws them.
+    /// The day's own heart rate readings (00:00 to midnight after), for the Activity card's line about
+    /// raised heart rate and the Daily timeline.
     let dayHR: [ChartPoint]
     /// The day's midnight and the midnight after: the "Through the day" charts' range.
     let windowStart: Date

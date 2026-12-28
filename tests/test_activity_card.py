@@ -1,10 +1,10 @@
-"""Contract tests for PR 911: unified Activity recommendations and sparse cardio cadence."""
+"""The Activity card: one step target for the count, the bar and the line, and minutes instead of a load."""
 
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CARDS = REPO / "ios" / "RingDiary" / "RingDiary" / "DashboardCards.swift"
-CARDIO = REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "CardioStrain.swift"
+CORE = REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore"
 SCORES_DOC = REPO / "docs" / "SCORES.md"
 
 
@@ -17,10 +17,10 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert "PercentBar(value: target.barPercent(steps: steps)" in src
     assert 'Text("of \\(Wording.steps(target.stepGoal)' in src
     assert "steps * 100 / DashboardWording.stepGoal" not in src
-    assert "CardioStrainWording.targetOnlyLine(target: target)" in src
+    assert "Text(targetLine(target))" in src
+    assert "return DailyTargetWording.line(raised: raised, target: target)" in src
     # No Readiness score, no target: no bar, no "of 9,000 steps", the no-target line (issue 23, 0.5.2).
     assert "DynamicDailyTarget.forDayIfReady(" in src and "DynamicDailyTarget.forDay(" not in src
-    assert "guard let target else { return CardioStrainWording.noTargetLine }" in src
     card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
     assert "if let target {\n                        PercentBar(" in card
 
@@ -34,7 +34,7 @@ def test_the_sparkle_line_and_its_shower_once_a_day():
     assert "!redactionReasons.contains(.placeholder) && dailyTarget?.isWellPast(steps: page.steps) == true" in well
     line = card[card.index("private var wellPastLine"):]
     assert 'Image(systemName: "sparkles").accessibilityHidden(true)' in line
-    assert "Text(CardioStrainWording.wellPastLine)" in line
+    assert "Text(DailyTargetWording.wellPastLine)" in line
     assert ".transition(.identity)" in line and "symbolEffect" not in line
     # The shower: SparkleShower.Moment decides on what the card shows (its tests are in SparkleShowerTests), the card
     # keeps the day in the app's settings before it starts one, and draws it only while it goes on.
@@ -95,26 +95,29 @@ def test_the_shower_takes_no_tap_and_makes_no_sound():
     view = (CARDS.parent / "SparkleShowerView.swift").read_text(encoding="utf-8")
     assert ".allowsHitTesting(false)" in view and ".accessibilityHidden(true)" in view
     assert "SparkleShower.sparkles(at: elapsed)" in view
-    core = (CARDIO.parent / "SparkleShower.swift").read_text(encoding="utf-8")
+    core = (CORE / "SparkleShower.swift").read_text(encoding="utf-8")
     for word in ("sensoryFeedback", "UINotification", "AVFoundation", "AudioServices", "UserNotifications"):
         assert word not in view and word not in core, word
 
 
 def test_trends_calls_10000_the_activity_reference_not_a_goal():
-    dash = (REPO / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore" / "Dashboard.swift").read_text()
+    dash = (CORE / "Dashboard.swift").read_text()
     caption = dash[dash.index("public static let stepsTrend"):].split("\n")[0]
     assert "reference" in caption and "not a personal goal" in caption
     assert "step goal" not in caption
     assert 'RuleMark(y: .value("Goal"' not in CARDS.read_text(encoding="utf-8")
 
 
-def test_cardio_strain_tracks_cadence_and_docs_match():
-    src = CARDIO.read_text(encoding="utf-8")
-    assert "enum CardioSamplingCadence" in src
-    assert "func inferCadence" in src
-    assert "elevatedReadingCount" in src
-    assert "\u2014" not in src
+def test_the_guide_matches_the_minutes_and_the_target():
+    raised = (CORE / "RaisedHeartRate.swift").read_text(encoding="utf-8")
+    assert "raisedFrom = 0.40, highFrom = 0.60" in raised and "maxHR = 185.0" in raised and "widestGap = 10" in raised
 
     doc = SCORES_DOC.read_text(encoding="utf-8")
-    assert "body-signals rule fires (D9)" in doc
-    assert "The steps bar above the line and its \"of 9,000 steps\" use the same target" in doc
+    section = doc[doc.index("## Raised heart rate and daily target"):doc.index("## Overnight heart rate sentence")]
+    assert "from 40 % of it above resting is raised, and from 60 % high: 110 and 135 bpm" in section
+    assert "body-signals rule fires (D9)" in section
+    assert "The steps bar above the line and its \"of 9,000 steps\" use the same target" in section
+    # The load from 0 to 21 is gone, from the app and from the guide.
+    app = CARDS.read_text(encoding="utf-8") + "".join(p.read_text(encoding="utf-8") for p in CORE.glob("*.swift"))
+    for text in (app, section):
+        assert "ardio load" not in text and "CardioStrain" not in text and "load range" not in text

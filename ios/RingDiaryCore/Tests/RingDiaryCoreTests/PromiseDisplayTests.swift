@@ -1,6 +1,6 @@
 // The promises in docs/PROMISES.md that live only on the phone's screens (S8's chart, S11 to S13),
 // with answers worked out by hand. S8 and S11 adapted from Codex's IPhoneDataPromiseTests (PR 71),
-// S12 from Antigravity's CardioStrain test (PR 70). Synthetic data only.
+// S12 from Antigravity's daily target test (PR 70). Synthetic data only.
 import Foundation
 import XCTest
 @testable import RingDiaryCore

@@ -8,6 +8,7 @@ For 0.7.3, the fitness release.
 
 ### Changed
 
+- **Minutes in place of Cardio load.** On a day with heart rate logged every 5 or 10 minutes, the Activity card showed a load from 0 to 21 that was hard to read, and a brisk walk added almost nothing to it. It now says how long your heart rate was raised, for example "Heart rate raised for 38 m, high for 12 m of it." Raised begins at 40% of your heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. With logging every 10 minutes each reading counted for 5 minutes only, so the old minutes were half of what they should have been. The load range beside the step target is gone. Like the load, the minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says what they can't tell.
 - Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
 
 ### Removed

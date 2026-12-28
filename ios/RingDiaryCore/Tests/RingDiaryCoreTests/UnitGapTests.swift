@@ -96,10 +96,8 @@ final class UnitGapTests: XCTestCase {
         lines.append(WeekReviewWording.amount(.asleep, 425))
         lines.append(WeekReviewWording.change(.asleep, 25, higher: true))
         lines.append(WeekReviewWording.change(.asleep, 30, higher: false))
-        let strain = CardioStrain.compute(samples: [CardioHRSample(minuteOfDay: 600, bpm: 145, durationMinutes: 30)])
-        XCTAssertGreaterThan(strain.cardioMinutes, 0)
-        let cardio = CardioStrainWording.summaryLine(strain: strain, target: .forDay(readiness: 86))
-        lines.append(cardio)
+        let raised = DailyTargetWording.line(raised: RaisedHeartRate(minutes: 65, highMinutes: 12), target: .forDay(readiness: 86))
+        lines.append(raised)
         // This test's own list, 24 lengths from the two formatters and 14 lines: a line dropped from it,
         // or one added without a look at what it should read, is noticed.
         XCTAssertEqual(lines.count, 38)
@@ -117,7 +115,7 @@ final class UnitGapTests: XCTestCase {
             + "7 days, kept between 7\u{00A0}h and 9\u{00A0}h).")
         XCTAssertEqual(tag, "Time in bed was shorter on the 8 nights after: 6\u{00A0}h\u{00A0}15\u{00A0}m, "
             + "against 7\u{00A0}h\u{00A0}30\u{00A0}m on 21 other nights.")
-        XCTAssertTrue(cardio.contains(", \(strain.cardioMinutes)\u{00A0}m aerobic+). "), cardio)
+        XCTAssertTrue(raised.hasPrefix("Heart rate raised for 1\u{00A0}h\u{00A0}05\u{00A0}m, high for 12\u{00A0}m of it. "), raised)
     }
 
     /// The note and the score lines arrive worded with the Mac's form ("7h 54m"): shown with the gap.
