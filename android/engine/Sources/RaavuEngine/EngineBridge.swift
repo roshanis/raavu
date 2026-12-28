@@ -19,8 +19,8 @@ import RingTime
 /// - Deriving local wall-clock "today" from `Date` + `TimeZone.current`:
 ///   mirrors `PhoneRingStore.phoneNow()` in `ios/RingDiary/RingDiary/PhoneRingStore.swift`.
 public enum EngineBridge {
-    /// Engine bridge version string for Part 1 (Release 0.7.5).
-    public static let engineVersion = "0.7.5-part1"
+    /// Engine bridge version string for Part 2 (Release 0.7.5).
+    public static let engineVersion = "0.7.5-part2"
 
     /// Serializes SQLite access across calls (`SQLiteConnection` must be used from one thread at a time).
     /// Shared with `SampleDatabase.seed` in debug builds so seeding and reading cannot race on the same file.

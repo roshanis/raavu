@@ -178,12 +178,15 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var pairedToThisPhone: Bool
     public var isFinding: Bool
     public var connectingToName: String?
+    public var connectingMessage: String?
     public var isSyncing: Bool
     public var syncFraction: Double?
     public var syncStageLabel: String?
     public var syncProblemCode: String?
     public var syncProblemText: String?
     public var searched: Bool
+    public var nothingFoundText: String?
+    public var tapYourRingText: String
     public var candidates: [SyncCandidateSnapshot]
     public var confirmingPeripheralID: String?
     public var confirmTitle: String?
@@ -196,6 +199,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var loggingIsOn: Bool?
     public var loggingPrefs: RingLoggingPreferences
     public var hasData: Bool
+    public var dataGeneration: Int
     public var pretendRingEnabled: Bool
 
     public init(
@@ -204,12 +208,15 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         pairedToThisPhone: Bool,
         isFinding: Bool,
         connectingToName: String?,
+        connectingMessage: String? = nil,
         isSyncing: Bool,
         syncFraction: Double?,
         syncStageLabel: String?,
         syncProblemCode: String?,
         syncProblemText: String?,
         searched: Bool,
+        nothingFoundText: String? = nil,
+        tapYourRingText: String = "",
         candidates: [SyncCandidateSnapshot],
         confirmingPeripheralID: String?,
         confirmTitle: String?,
@@ -222,6 +229,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         loggingIsOn: Bool?,
         loggingPrefs: RingLoggingPreferences,
         hasData: Bool,
+        dataGeneration: Int = 0,
         pretendRingEnabled: Bool
     ) {
         self.hasRing = hasRing
@@ -229,12 +237,15 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         self.pairedToThisPhone = pairedToThisPhone
         self.isFinding = isFinding
         self.connectingToName = connectingToName
+        self.connectingMessage = connectingMessage
         self.isSyncing = isSyncing
         self.syncFraction = syncFraction
         self.syncStageLabel = syncStageLabel
         self.syncProblemCode = syncProblemCode
         self.syncProblemText = syncProblemText
         self.searched = searched
+        self.nothingFoundText = nothingFoundText
+        self.tapYourRingText = tapYourRingText
         self.candidates = candidates
         self.confirmingPeripheralID = confirmingPeripheralID
         self.confirmTitle = confirmTitle
@@ -247,6 +258,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         self.loggingIsOn = loggingIsOn
         self.loggingPrefs = loggingPrefs
         self.hasData = hasData
+        self.dataGeneration = dataGeneration
         self.pretendRingEnabled = pretendRingEnabled
     }
 }
