@@ -152,6 +152,8 @@ public enum AndroidStateStoreError: Error, Equatable, Sendable, CustomStringConv
     case newerVersion(Int)
     case corrupt(String)
     case ioFailed(String)
+    case missingPhoneBindingTag
+    case bindingTagMismatch
 
     public var description: String {
         switch self {
@@ -159,6 +161,8 @@ public enum AndroidStateStoreError: Error, Equatable, Sendable, CustomStringConv
         case .newerVersion(let v): return "State store was written by a newer version (schema \(v))."
         case .corrupt(let msg): return "State store could not be decoded: \(msg)"
         case .ioFailed(let msg): return "State store I/O failed: \(msg)"
+        case .missingPhoneBindingTag: return "Phone ring identity key is unavailable; refusing to save a ring pin without a binding tag."
+        case .bindingTagMismatch: return "Phone ring identity key does not match the saved ring binding; refusing to overwrite pin."
         }
     }
 }
@@ -260,7 +264,13 @@ public final class AndroidStateStore: @unchecked Sendable {
     }
 
     /// Saves a new pinned ring along with this phone's `phoneBindingTag` atomically.
+    /// Refuses to write a non-nil pin without a non-empty `phoneBindingTag` (Promise R3).
     public func savePinnedRing(_ pin: RingPin?, phoneBindingTag: String?, ringName: String? = nil) throws {
+        if pin != nil {
+            guard let tag = phoneBindingTag, !tag.isEmpty else {
+                throw AndroidStateStoreError.missingPhoneBindingTag
+            }
+        }
         try update { s in
             s.pinnedRing = pin
             s.phoneBindingTag = pin == nil ? nil : phoneBindingTag
@@ -274,7 +284,8 @@ public final class AndroidStateStore: @unchecked Sendable {
 
     /// Commits a newly reached ring AND its device-sync reset (when switching rings) or sync-log
     /// cleanup (when re-selecting the same ring) in **one** atomic POSIX write.
-    /// If writing fails, neither the old pin nor the old sync state changes on disk or in memory.
+    /// If writing fails or `phoneBindingTag` is missing/empty, neither the old pin nor the old
+    /// sync state changes on disk or in memory.
     public func commitReachedRing(
         _ pin: RingPin,
         phoneBindingTag: String?,
@@ -282,6 +293,9 @@ public final class AndroidStateStore: @unchecked Sendable {
         switchedRing: Bool,
         wallNow: WallSecond
     ) throws {
+        guard let tag = phoneBindingTag, !tag.isEmpty else {
+            throw AndroidStateStoreError.missingPhoneBindingTag
+        }
         let nextMinute = (wallNow.minute.adding(minutes: 1) ?? wallNow.minute).iso
         try update { s in
             if switchedRing {
@@ -304,7 +318,7 @@ public final class AndroidStateStore: @unchecked Sendable {
                 )
             }
             s.pinnedRing = pin
-            s.phoneBindingTag = phoneBindingTag
+            s.phoneBindingTag = tag
             if let ringName {
                 s.ringName = ringName
             }
@@ -566,9 +580,15 @@ public final class AndroidStateStore: @unchecked Sendable {
     }
 }
 
+/// Extension of `RingPinStore` whose `saveChecked` validates phone binding and surfaces disk
+/// write errors instead of silently ignoring them (Promise R3).
+public protocol CheckedRingPinStore: RingPinStore {
+    func saveChecked(_ pin: RingPin) throws
+}
+
 /// `RingPinStore` adapter backed by `AndroidStateStore` so `TrialPinStore`, `RingTryout`, and
 /// `AndroidRingLink` read/write the pinned ring through the atomic store with R3 phone binding.
-public final class AndroidStatePinStore: RingPinStore, @unchecked Sendable {
+public final class AndroidStatePinStore: CheckedRingPinStore, @unchecked Sendable {
     private let store: AndroidStateStore
     private let bindingTagProvider: @Sendable () -> String?
 
@@ -581,8 +601,23 @@ public final class AndroidStatePinStore: RingPinStore, @unchecked Sendable {
         store.effectivePin(currentPhoneBindingTag: bindingTagProvider())
     }
 
+    /// Validates that a live phone binding tag is present and matches any existing saved binding,
+    /// then persists `pin` atomically. Throws on missing/mismatched tag or disk write failure.
+    public func saveChecked(_ pin: RingPin) throws {
+        guard let tag = bindingTagProvider(), !tag.isEmpty else {
+            throw AndroidStateStoreError.missingPhoneBindingTag
+        }
+        guard store.isPinnedRingBoundToCurrentPhone(tag) else {
+            throw AndroidStateStoreError.bindingTagMismatch
+        }
+        try store.savePinnedRing(pin, phoneBindingTag: tag)
+    }
+
     public func save(_ pin: RingPin?) {
-        let tag = bindingTagProvider()
-        try? store.savePinnedRing(pin, phoneBindingTag: tag)
+        if let pin {
+            _ = try? saveChecked(pin)
+        } else {
+            try? store.savePinnedRing(nil, phoneBindingTag: nil)
+        }
     }
 }

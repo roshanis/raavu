@@ -56,7 +56,7 @@ public enum AndroidSyncRuntime {
             switch storeErr {
             case .newerVersion: code = "newer_format"
             case .invalidPath: code = "invalid_path"
-            case .corrupt, .ioFailed: code = "state_store_error"
+            case .corrupt, .ioFailed, .missingPhoneBindingTag, .bindingTagMismatch: code = "state_store_error"
             }
             return EngineBridge.encodeEnvelope(
                 EngineEnvelope<SyncStatusSnapshot>.failure(code: code, message: storeErr.description)

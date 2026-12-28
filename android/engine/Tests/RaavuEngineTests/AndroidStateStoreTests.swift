@@ -410,4 +410,64 @@ final class AndroidStateStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.clockOtherRing)
         XCTAssertEqual(reloaded.batterySinceISO, "2026-11-16T09:16")
     }
+
+    func testSavePinnedRingAndCommitReachedRingRefuseMissingOrMismatchedPhoneBindingTag() throws {
+        let store = try AndroidStateStore(directoryURL: tempDir)
+        let id = UUID()
+        let initialPin = RingPin(address: nil, peripheralID: id)
+        let learnedAddr = try XCTUnwrap(RingAddress(bytes: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55]))
+        let learnedPin = RingPin(address: learnedAddr, peripheralID: id)
+
+        try store.savePinnedRing(initialPin, phoneBindingTag: "tag-phone-a", ringName: "R09 A")
+
+        // Saving a non-nil pin with nil or empty binding tag must fail and leave disk untouched.
+        XCTAssertThrowsError(try store.savePinnedRing(learnedPin, phoneBindingTag: nil)) { err in
+            XCTAssertEqual(err as? AndroidStateStoreError, .missingPhoneBindingTag)
+        }
+        XCTAssertThrowsError(try store.savePinnedRing(learnedPin, phoneBindingTag: "")) { err in
+            XCTAssertEqual(err as? AndroidStateStoreError, .missingPhoneBindingTag)
+        }
+        let wall = try XCTUnwrap(WallSecond(iso: "2026-11-16T09:15:30"))
+        XCTAssertThrowsError(
+            try store.commitReachedRing(learnedPin, phoneBindingTag: "", ringName: "R09 A", switchedRing: false, wallNow: wall)
+        ) { err in
+            XCTAssertEqual(err as? AndroidStateStoreError, .missingPhoneBindingTag)
+        }
+
+        // CheckedRingPinStore refuses nil tag, mismatched tag, and unwritable directory.
+        final class TagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var tag: String?
+            init(_ tag: String?) { self.tag = tag }
+            func get() -> String? { lock.withLock { tag } }
+            func set(_ next: String?) { lock.withLock { tag = next } }
+        }
+        let tagBox = TagBox(nil)
+        let checked = store.makePinStore { tagBox.get() }
+
+        XCTAssertThrowsError(try checked.saveChecked(learnedPin)) { err in
+            XCTAssertEqual(err as? AndroidStateStoreError, .missingPhoneBindingTag)
+        }
+        // Even plain RingPinStore.save must never write a pin with a nil tag!
+        checked.save(learnedPin)
+        var reloaded = try AndroidStateStore(directoryURL: tempDir).state
+        XCTAssertEqual(reloaded.pinnedRing, initialPin)
+        XCTAssertEqual(reloaded.phoneBindingTag, "tag-phone-a")
+
+        // Different phone binding tag must throw .bindingTagMismatch and not overwrite.
+        tagBox.set("tag-phone-b")
+        XCTAssertThrowsError(try checked.saveChecked(learnedPin)) { err in
+            XCTAssertEqual(err as? AndroidStateStoreError, .bindingTagMismatch)
+        }
+        reloaded = try AndroidStateStore(directoryURL: tempDir).state
+        XCTAssertEqual(reloaded.pinnedRing, initialPin)
+        XCTAssertEqual(reloaded.phoneBindingTag, "tag-phone-a")
+
+        // Matching tag succeeds and updates the pin atomically.
+        tagBox.set("tag-phone-a")
+        try checked.saveChecked(learnedPin)
+        reloaded = try AndroidStateStore(directoryURL: tempDir).state
+        XCTAssertEqual(reloaded.pinnedRing, learnedPin)
+        XCTAssertEqual(reloaded.phoneBindingTag, "tag-phone-a")
+    }
 }

@@ -77,6 +77,20 @@ final class AndroidSyncTests: XCTestCase {
             )
         }
 
+        func setPhoneBindingTag(_ tag: String?) {
+            lock.withLock {
+                state = RadioStateSnapshot(
+                    bluetoothSupported: state.bluetoothSupported,
+                    bluetoothOn: state.bluetoothOn,
+                    scanPermissionGranted: state.scanPermissionGranted,
+                    connectPermissionGranted: state.connectPermissionGranted,
+                    phoneBindingTag: tag,
+                    phoneIdentityError: state.phoneIdentityError,
+                    heldDevices: state.heldDevices
+                )
+            }
+        }
+
         func emit(_ event: RadioEvent) {
             if let controller {
                 controller.handleRadioEvent(event)
@@ -1544,4 +1558,566 @@ final class AndroidSyncTests: XCTestCase {
         XCTAssertFalse(allNotes.contains("00:FF:00:FF:00:FF"), "P3: MAC from exception must never reach sync_runs.notes: \(allNotes)")
         XCTAssertFalse(allNotes.contains("GATT failure"), "P3: raw exception text must never reach sync_runs.notes: \(allNotes)")
     }
+
+    // MARK: - Round 3 Point 1: failed clock write stays uncertain; non-clock requires matching reply
+
+    #if DEBUG
+    func testFailedClockWriteNeverTrustsClockEvenWithUnsolicitedOrJunkPacketAndNonClockRejectsUnrelatedPackets() async throws {
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let addr = try XCTUnwrap(RingAddress(bytes: [0x02, 0x71, 0x72, 0x73, 0x74, 0x75]))
+        let id = UUID()
+        let zoneMinus6 = try XCTUnwrap(EngineBridge.resolveTimeZone("GMT-06:00"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T15:00:00Z"))
+
+        func runClockErrorScenario(name: String, packet: [UInt8], writeError: String) async throws {
+            let stateDir = tempDir.appendingPathComponent("clock-err-\(name)-state", isDirectory: true)
+            let dbPath = tempDir.appendingPathComponent("clock-err-\(name).db").path
+            try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+            let store = try AndroidStateStore(directoryURL: stateDir)
+            let pin = RingPin(address: addr, peripheralID: id)
+            try store.update { s in
+                s.pinnedRing = pin
+                s.phoneBindingTag = "phone-a"
+                s.ringName = "R09"
+                s.zoneOpen = false
+                s.clockSetPin = pin
+                s.clockSetDay = "2026-11-15"
+                s.clockSetOffsetSeconds = -18_000 // UTC-05 previously trusted
+            }
+
+            let fake = FakeRing(today: day)
+            let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+            let link = AndroidRingLink(radio: radio, pinStore: store.makePinStore { radio.queryState().phoneBindingTag }, systemHoldDelay: .zero)
+            radio.link = link
+
+            var sawBatteryAfterSetTime = false
+            var sawSetTime = false
+            wireFakeRing(fake, radio: radio, peripheralID: id, address: addr, onWriteIndex: { _, connGen, r in
+                guard let lastWrite = r.writes.last,
+                      lastWrite.characteristicUUID.uppercased() == RingBLE.uartWrite else { return false }
+                if lastWrite.bytes.first == 0x03 && sawSetTime {
+                    sawBatteryAfterSetTime = true
+                }
+                guard lastWrite.bytes.first == 0x01 else { return false }
+                sawSetTime = true
+                DispatchQueue.global().async {
+                    // Withhold 0x01 from the ring, deliver unsolicited/junk packet, then fail the write
+                    // while leaving the connection up (Codex 1 + Claude exact reproduction).
+                    r.emitPacket(connGen: connGen, channel: .uart, bytes: packet)
+                    r.emit(.writeCompleted(connGen: connGen, opID: lastWrite.opID, error: writeError))
+                }
+                return true
+            })
+
+            let ringStore = try AndroidRingStore(dbPath: dbPath)
+            let result = await ringStore.sync(
+                link: link,
+                stateStore: store,
+                bindingTag: "phone-a",
+                timeZone: zoneMinus6,
+                scope: .full,
+                trigger: .manual,
+                timeouts: SyncTimeouts(connect: .seconds(3), discovery: .seconds(3), firstReply: .seconds(1), stall: .milliseconds(300), request: .seconds(3), bigDataRequest: .seconds(3), optionalReply: .milliseconds(50), endMarkerGrace: .milliseconds(50), bigDataFrameGap: .milliseconds(50), settle: .milliseconds(20)),
+                now: { fixedInstant },
+                progress: { _ in }
+            )
+            let res = try XCTUnwrap(result)
+            XCTAssertTrue(sawSetTime, "[\(name)] Expected setTime attempt")
+            XCTAssertNotEqual(res.outcome, .complete, "[\(name)] Failed setTime must never complete the sync")
+            XCTAssertFalse(sawBatteryAfterSetTime, "[\(name)] Closing battery must not settle a failed setTime")
+            let reopened = try AndroidStateStore(directoryURL: stateDir)
+            XCTAssertTrue(
+                reopened.isRingZoneOpen(for: reopened.state.pinnedRing, currentPhoneBindingTag: "phone-a"),
+                "[\(name)] Failed setTime must leave ring clock zone open (uncertain), never trusting UTC-06"
+            )
+        }
+
+        // Case 1: unsolicited 0x73 + write_status_133
+        var unsolicited0x73 = [UInt8](repeating: 0, count: 16)
+        unsolicited0x73[0] = 0x73
+        unsolicited0x73[15] = unsolicited0x73[0..<15].reduce(0, &+)
+        try await runClockErrorScenario(name: "unsolicited73", packet: unsolicited0x73, writeError: "write_status_133")
+
+        // Case 2: 1-byte junk notification + write_timed_out
+        try await runClockErrorScenario(name: "junk1byte", packet: [0x01], writeError: "write_timed_out")
+
+        // Case 3: even a valid 0x01 echo on setTime must NEVER turn a write error into success!
+        var valid0x01 = [UInt8](repeating: 0, count: 16)
+        valid0x01[0] = 0x01
+        valid0x01[15] = valid0x01[0..<15].reduce(0, &+)
+        try await runClockErrorScenario(name: "echo01", packet: valid0x01, writeError: "write_status_133")
+
+        // Case 4: Non-clock UART command (0x43) must NOT treat 0x73, 1-byte junk, bad-checksum 0x43,
+        // or unrelated 0x03 battery reply as a matching reply when write fails!
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+        let link = AndroidRingLink(radio: radio, pinStore: MemoryPinStore(RingPin(address: addr, peripheralID: id)), systemHoldDelay: .zero)
+        radio.link = link
+        radio.onStartScan = { scanID, r in
+            DispatchQueue.global().async {
+                r.emit(.scanResult(scanID: scanID, peripheralID: id, name: "R09", rssi: -45, manufacturerData: Self.manufacturerData(for: addr)))
+            }
+            return nil
+        }
+        radio.onConnect = { connGen, _, _, r in DispatchQueue.global().async { r.emit(.connected(connGen: connGen)) }; return nil }
+        radio.onDiscover = { connGen, _, r in DispatchQueue.global().async { r.emit(.discovered(connGen: connGen)) }; return nil }
+        radio.onWrite = { call, r in
+            DispatchQueue.global().async {
+                var badChecksum0x43 = [UInt8](repeating: 0, count: 16)
+                badChecksum0x43[0] = 0x43
+                badChecksum0x43[15] = 0x99 // invalid checksum
+                var battery0x03 = [UInt8](repeating: 0, count: 16)
+                battery0x03[0] = 0x03
+                battery0x03[1] = 80
+                battery0x03[15] = battery0x03[0..<15].reduce(0, &+)
+                r.emitPacket(connGen: call.connGen, channel: .uart, bytes: unsolicited0x73)
+                r.emitPacket(connGen: call.connGen, channel: .uart, bytes: [0x43])
+                r.emitPacket(connGen: call.connGen, channel: .uart, bytes: badChecksum0x43)
+                r.emitPacket(connGen: call.connGen, channel: .uart, bytes: battery0x03)
+                r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: "write_status_133"))
+            }
+            return nil
+        }
+        try await link.connect(timeout: .seconds(1))
+        try await link.discover(timeout: .seconds(1))
+        let ctx = GuardContext(buildMode: .owner, markerMode: .owner, hostNow: WallSecond(iso: "2026-11-16T09:00:00")!, historyPulled: false)
+        let actWrite = try PacketGuard.prepare(.activity(daysAgo: 0), context: ctx)
+        do {
+            _ = try await link.write(actWrite, onlyIf: { true })
+            XCTFail("Unrelated/broken packets must not turn a 0x43 write error into success")
+        } catch let err as RingLinkError {
+            XCTAssertEqual(err, .writeFailed("write_status_133"))
+        }
+        await link.disconnect()
+    }
+
+    // MARK: - Round 3 Point 2: V2 replies before disconnect & UART replies before Swift write timer
+
+    func testV2RepliesBeforeDisconnectAndUartRepliesBeforeSwiftWriteTimerAreSavedWhileKeepingFailure() async throws {
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let addr = try XCTUnwrap(RingAddress(bytes: [0x02, 0x81, 0x82, 0x83, 0x84, 0x85]))
+        let id = UUID()
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T15:00:00Z"))
+
+        // Subtest A (Codex 2): Complete V2 sleep reply in 2 chunks -> disconnect -> late writeCompleted.
+        // SQLite must contain 2 sleep rows in raw_packets AND the sync must still report failure!
+        do {
+            let fake = FakeRing(today: day)
+            let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+            let stateDir = tempDir.appendingPathComponent("v2-d1-state", isDirectory: true)
+            let store = try AndroidStateStore(directoryURL: stateDir)
+            try store.savePinnedRing(RingPin(address: addr, peripheralID: id), phoneBindingTag: "phone-a", ringName: "R09")
+            let link = AndroidRingLink(radio: radio, pinStore: store.makePinStore { radio.queryState().phoneBindingTag }, systemHoldDelay: .zero)
+            radio.link = link
+
+            radio.onStartScan = { scanID, r in
+                DispatchQueue.global().async {
+                    r.emit(.scanResult(scanID: scanID, peripheralID: id, name: "R09", rssi: -45, manufacturerData: Self.manufacturerData(for: addr)))
+                }
+                return nil
+            }
+            radio.onConnect = { connGen, _, _, r in
+                DispatchQueue.global().async {
+                    Task {
+                        try? await fake.connect(timeout: .seconds(2))
+                        r.emit(.connected(connGen: connGen))
+                    }
+                }
+                return nil
+            }
+            radio.onDiscover = { connGen, _, r in
+                DispatchQueue.global().async {
+                    Task {
+                        try? await fake.discover(timeout: .seconds(2))
+                        r.emit(.discovered(connGen: connGen))
+                    }
+                }
+                return nil
+            }
+            radio.onWrite = { call, r in
+                DispatchQueue.global().async {
+                    let hostWall = WallSecond(minute: WallMinute(day: day, hour: 9, minute: 0)!, second: 0)!
+                    let targetChar: RingCharacteristic = (call.characteristicUUID.uppercased() == RingBLE.uartWrite) ? .uartWrite : .v2Write
+                    let cmd = Self.decodeCommandForFake(bytes: call.bytes, char: targetChar, writeKind: call.writeKind)
+                    let ctx = GuardContext(buildMode: .owner, markerMode: .owner, hostNow: hostWall, historyPulled: true)
+                    if let cmd, let guarded = try? PacketGuard.prepare(cmd, context: ctx) {
+                        Task {
+                            try? await fake.write(guarded)
+                            var uartFrames: [[UInt8]] = []
+                            var v2Frames: [[UInt8]] = []
+                            while let ev = try? await fake.nextEvent(timeout: .milliseconds(250)) {
+                                switch ev {
+                                case .uart(let b): uartFrames.append(b)
+                                case .bigData(let b): v2Frames.append(b)
+                                case .disconnected: break
+                                }
+                            }
+                            if case .v2(.sleep) = cmd {
+                                // Split full V2 sleep reply into exactly 2 chunks, deliver BOTH, then
+                                // disconnect BEFORE writeCompleted (Codex 2 exact reproduction).
+                                let combined = v2Frames.flatMap { $0 }
+                                let splitAt = max(BigDataFrame.headerLength, combined.count / 2)
+                                let chunk1 = Array(combined[..<splitAt])
+                                let chunk2 = Array(combined[splitAt...])
+                                r.emitPacket(connGen: call.connGen, channel: .v2, bytes: chunk1)
+                                r.emitPacket(connGen: call.connGen, channel: .v2, bytes: chunk2)
+                                r.emit(.disconnected(connGen: call.connGen, reason: "gatt_status_8"))
+                                r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                            } else {
+                                r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                                for f in uartFrames { r.emitPacket(connGen: call.connGen, channel: .uart, bytes: f) }
+                                for f in v2Frames { r.emitPacket(connGen: call.connGen, channel: .v2, bytes: f) }
+                            }
+                        }
+                    }
+                }
+                return nil
+            }
+
+            let dbPath = tempDir.appendingPathComponent("v2-d1.db").path
+            let ringStore = try AndroidRingStore(dbPath: dbPath)
+            let result = await ringStore.sync(
+                link: link,
+                stateStore: store,
+                bindingTag: "phone-a",
+                timeZone: zone,
+                scope: .full,
+                trigger: .manual,
+                timeouts: SyncTimeouts(connect: .seconds(3), discovery: .seconds(3), firstReply: .seconds(1), stall: .milliseconds(300), request: .seconds(3), bigDataRequest: .seconds(3), optionalReply: .milliseconds(50), endMarkerGrace: .milliseconds(50), bigDataFrameGap: .milliseconds(50), settle: .milliseconds(20)),
+                now: { fixedInstant },
+                progress: { _ in }
+            )
+            let res = try XCTUnwrap(result)
+            XCTAssertNotEqual(res.outcome, .complete, "V2 disconnect must still fail the sync")
+            let history = try RingHistory(path: dbPath)
+            let sleepRaw = try history.database.rawPackets().filter { $0.label.contains("big:sleep") }
+            XCTAssertEqual(sleepRaw.count, 2, "Point 2: both V2 sleep chunks received before disconnect must be saved in raw_packets")
+        }
+
+        // Subtest B (Codex 2): 4 UART 0x43 frames followed by silence until Swift's own backup write
+        // timer expires (writeCompleted never arrives) -> all 4 rows saved AND sync fails!
+        do {
+            let fake = FakeRing(today: day)
+            let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+            let stateDir = tempDir.appendingPathComponent("swift-timer-d1-state", isDirectory: true)
+            let store = try AndroidStateStore(directoryURL: stateDir)
+            try store.savePinnedRing(RingPin(address: addr, peripheralID: id), phoneBindingTag: "phone-a", ringName: "R09")
+            let link = AndroidRingLink(
+                radio: radio,
+                pinStore: store.makePinStore { radio.queryState().phoneBindingTag },
+                systemHoldDelay: .zero,
+                writeTimeout: .milliseconds(120)
+            )
+            radio.link = link
+
+            radio.onStartScan = { scanID, r in
+                DispatchQueue.global().async {
+                    r.emit(.scanResult(scanID: scanID, peripheralID: id, name: "R09", rssi: -45, manufacturerData: Self.manufacturerData(for: addr)))
+                }
+                return nil
+            }
+            radio.onConnect = { connGen, _, _, r in
+                DispatchQueue.global().async {
+                    Task {
+                        try? await fake.connect(timeout: .seconds(2))
+                        r.emit(.connected(connGen: connGen))
+                    }
+                }
+                return nil
+            }
+            radio.onDiscover = { connGen, _, r in
+                DispatchQueue.global().async {
+                    Task {
+                        try? await fake.discover(timeout: .seconds(2))
+                        r.emit(.discovered(connGen: connGen))
+                    }
+                }
+                return nil
+            }
+            radio.onWrite = { call, r in
+                DispatchQueue.global().async {
+                    let hostWall = WallSecond(minute: WallMinute(day: day, hour: 9, minute: 0)!, second: 0)!
+                    let targetChar: RingCharacteristic = (call.characteristicUUID.uppercased() == RingBLE.uartWrite) ? .uartWrite : .v2Write
+                    let cmd = Self.decodeCommandForFake(bytes: call.bytes, char: targetChar, writeKind: call.writeKind)
+                    let ctx = GuardContext(buildMode: .owner, markerMode: .owner, hostNow: hostWall, historyPulled: true)
+                    if let cmd, let guarded = try? PacketGuard.prepare(cmd, context: ctx) {
+                        Task {
+                            try? await fake.write(guarded)
+                            var uartFrames: [[UInt8]] = []
+                            while let ev = try? await fake.nextEvent(timeout: .milliseconds(250)) {
+                                if case .uart(let b) = ev { uartFrames.append(b) }
+                            }
+                            if case .activity = cmd {
+                                // Deliver 4 valid 0x43 frames, then TOTAL SILENCE until Swift's
+                                // backup write timer fires (no writeCompleted, no disconnect).
+                                for frame in uartFrames.prefix(4) {
+                                    r.emitPacket(connGen: call.connGen, channel: .uart, bytes: frame)
+                                }
+                            } else {
+                                r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                                for frame in uartFrames {
+                                    r.emitPacket(connGen: call.connGen, channel: .uart, bytes: frame)
+                                }
+                            }
+                        }
+                    }
+                }
+                return nil
+            }
+
+            let dbPath = tempDir.appendingPathComponent("swift-timer-d1.db").path
+            let ringStore = try AndroidRingStore(dbPath: dbPath)
+            let result = await ringStore.sync(
+                link: link,
+                stateStore: store,
+                bindingTag: "phone-a",
+                timeZone: zone,
+                scope: .full,
+                trigger: .manual,
+                timeouts: SyncTimeouts(connect: .seconds(3), discovery: .seconds(3), firstReply: .seconds(1), stall: .milliseconds(300), request: .seconds(3), bigDataRequest: .seconds(3), optionalReply: .milliseconds(50), endMarkerGrace: .milliseconds(50), bigDataFrameGap: .milliseconds(50), settle: .milliseconds(20)),
+                now: { fixedInstant },
+                progress: { _ in }
+            )
+            let res = try XCTUnwrap(result)
+            XCTAssertNotEqual(res.outcome, .complete, "Swift backup write timer expiry must still fail the sync")
+            XCTAssertFalse(radio.disconnectCalls.isEmpty, "Write timeout must retire/disconnect the timed-out connection")
+            let history = try RingHistory(path: dbPath)
+            let raw0x43 = try history.database.rawPackets().filter { $0.payload?.first == 0x43 }
+            XCTAssertEqual(raw0x43.count, 4, "Point 2: all 4 UART 0x43 frames received before Swift backup write timer expired must be saved")
+        }
+
+        // Subtest C: Wrong-type V2 frame (0xBC 0x2A SpO2) and 1-byte junk during V2 sleep (0xBC 0x27)
+        // write must NOT count as a matching reply when disconnected.
+        do {
+            let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+            let link = AndroidRingLink(radio: radio, pinStore: MemoryPinStore(RingPin(address: addr, peripheralID: id)), systemHoldDelay: .zero)
+            radio.link = link
+            radio.onStartScan = { scanID, r in
+                DispatchQueue.global().async {
+                    r.emit(.scanResult(scanID: scanID, peripheralID: id, name: "R09", rssi: -45, manufacturerData: Self.manufacturerData(for: addr)))
+                }
+                return nil
+            }
+            radio.onConnect = { connGen, _, _, r in DispatchQueue.global().async { r.emit(.connected(connGen: connGen)) }; return nil }
+            radio.onDiscover = { connGen, _, r in DispatchQueue.global().async { r.emit(.discovered(connGen: connGen)) }; return nil }
+            radio.onWrite = { call, r in
+                DispatchQueue.global().async {
+                    r.emitPacket(connGen: call.connGen, channel: .v2, bytes: [0x00])
+                    r.emitPacket(connGen: call.connGen, channel: .v2, bytes: [0xBC, 0x2A, 0x00, 0x00, 0x00, 0x00])
+                    r.emit(.disconnected(connGen: call.connGen, reason: "gatt_status_8"))
+                }
+                return nil
+            }
+            try await link.connect(timeout: .seconds(1))
+            try await link.discover(timeout: .seconds(1))
+            let ctx = GuardContext(buildMode: .owner, markerMode: .owner, hostNow: WallSecond(iso: "2026-11-16T09:00:00")!, historyPulled: false)
+            let sleepWrite = try PacketGuard.prepare(.v2(.sleep), context: ctx)
+            do {
+                _ = try await link.write(sleepWrite, onlyIf: { true })
+                XCTFail("Wrong-type V2 reply and junk must not mask disconnect failure")
+            } catch let err as RingLinkError {
+                XCTAssertEqual(err, .notConnected)
+            }
+        }
+    }
+    #endif
+
+    // MARK: - Round 3 Point 4: learning an address refuses missing phone tag or failed save
+
+    func testLearningAddressRefusesConnectAndSendsZeroCommandsWhenPhoneTagMissingOrSaveFails() async throws {
+        let learnedAddr = try XCTUnwrap(RingAddress(bytes: [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE]))
+        let id = UUID()
+        let initialPin = RingPin(address: nil, peripheralID: id)
+
+        for bonded in [false, true] {
+            for failureMode in ["missingTag", "unwritableDir"] {
+                let caseDir = tempDir.appendingPathComponent("learn-\(bonded ? "bonded" : "scan")-\(failureMode)", isDirectory: true)
+                try FileManager.default.createDirectory(at: caseDir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: caseDir.path) }
+
+                let store = try AndroidStateStore(directoryURL: caseDir)
+                try store.savePinnedRing(initialPin, phoneBindingTag: "phone-a", ringName: "R09 ID-only")
+
+                let held = bonded ? [RadioHeldDevice(peripheralID: id, name: "R09 ID-only", isConnected: false, isBonded: true)] : []
+                let radio = MockAndroidRadio(phoneBindingTag: "phone-a", heldDevices: held)
+                let link = AndroidRingLink(
+                    radio: radio,
+                    pinStore: store.makePinStore { radio.queryState().phoneBindingTag },
+                    systemHoldDelay: .zero,
+                    bondedScanWindow: .milliseconds(300)
+                )
+                radio.link = link
+
+                radio.onStartScan = { scanID, r in
+                    // Right when the ring advertises its address, drop the phone tag OR make dir read-only!
+                    if failureMode == "missingTag" {
+                        r.setPhoneBindingTag(nil)
+                    } else {
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: caseDir.path)
+                    }
+                    DispatchQueue.global().async {
+                        r.emit(.scanResult(
+                            scanID: scanID,
+                            peripheralID: id,
+                            name: "R09 ID-only",
+                            rssi: -42,
+                            manufacturerData: Self.manufacturerData(for: learnedAddr)
+                        ))
+                    }
+                    return nil
+                }
+
+                do {
+                    try await link.connect(timeout: .seconds(1))
+                    XCTFail("[\(bonded ? "bonded" : "scan")/\(failureMode)] Connect must fail when learned address cannot be saved with live tag")
+                } catch {
+                    // Expected refusal!
+                }
+
+                XCTAssertTrue(
+                    radio.connectCalls.isEmpty,
+                    "[\(bonded ? "bonded" : "scan")/\(failureMode)] Must NEVER connect when learned pin save fails"
+                )
+                XCTAssertTrue(radio.writes.isEmpty)
+
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: caseDir.path)
+                let reopened = try AndroidStateStore(directoryURL: caseDir).state
+                XCTAssertEqual(reopened.pinnedRing, initialPin, "[\(bonded ? "bonded" : "scan")/\(failureMode)] Original pin must stay untouched")
+                XCTAssertEqual(reopened.phoneBindingTag, "phone-a", "[\(bonded ? "bonded" : "scan")/\(failureMode)] Original phone binding tag must NEVER be cleared to nil")
+            }
+        }
+    }
+
+    // MARK: - Round 3 Point 5: Cancel racing tryout-to-first-sync saves nothing and never reconnects
+
+    #if DEBUG
+    func testCancelBetweenTryoutReachedAndFirstSyncSavesNothingAndNeverReconnects() async throws {
+        let addrA = try XCTUnwrap(RingAddress(bytes: [0x02, 0x0A, 0x00, 0x00, 0x00, 0x01]))
+        let addrB = try XCTUnwrap(RingAddress(bytes: [0x02, 0x0B, 0x00, 0x00, 0x00, 0x02]))
+        let idA = UUID()
+        let idB = UUID()
+        let pinA = RingPin(address: addrA, peripheralID: idA)
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+
+        for useCancelChoosing in [false, true] {
+            let caseDir = tempDir.appendingPathComponent("cancel-race-\(useCancelChoosing ? "choose" : "sync")", isDirectory: true)
+            let dbPath = tempDir.appendingPathComponent("cancel-race-\(useCancelChoosing ? "choose" : "sync").db").path
+            try FileManager.default.createDirectory(at: caseDir, withIntermediateDirectories: true)
+
+            let store = try AndroidStateStore(directoryURL: caseDir)
+            try store.update { s in
+                s.pinnedRing = pinA
+                s.phoneBindingTag = "phone-a"
+                s.ringName = "R09 A"
+                s.lastSync = StoredLastSync(atUnixSeconds: 1_794_840_000, battery: 82, batteryAtUnixSeconds: 1_794_840_000, rows: 42)
+            }
+
+            let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+            let controller = try AndroidSyncController(
+                storageDir: caseDir.path,
+                dbPath: dbPath,
+                timeZone: zone,
+                radio: radio,
+                timeouts: SyncTimeouts(connect: .seconds(2), discovery: .seconds(2), firstReply: .seconds(1), stall: .milliseconds(300), request: .seconds(2), bigDataRequest: .seconds(2), optionalReply: .milliseconds(50), endMarkerGrace: .milliseconds(50), bigDataFrameGap: .milliseconds(50), settle: .milliseconds(20)),
+                searchDuration: .milliseconds(40),
+                systemHoldDelay: .zero
+            )
+            radio.controller = controller
+
+            radio.onStartScan = { scanID, r in
+                DispatchQueue.global().async {
+                    r.emit(.scanResult(scanID: scanID, peripheralID: idB, name: "R09 B", rssi: -45, manufacturerData: Self.manufacturerData(for: addrB)))
+                }
+                return nil
+            }
+            radio.onConnect = { connGen, _, _, r in
+                DispatchQueue.global().async { r.emit(.connected(connGen: connGen)) }
+                return nil
+            }
+            radio.onDiscover = { connGen, _, r in
+                DispatchQueue.global().async { r.emit(.discovered(connGen: connGen)) }
+                return nil
+            }
+
+            // Search so B is in candidates.
+            _ = controller.startSearch(timeZone: zone)
+            await controller.waitForIdle()
+            XCTAssertEqual(controller.statusSnapshot().candidates.count, 1)
+
+            // Pause deterministically right AFTER RingTryout.run returns .reached and BEFORE
+            // keepReachedRing enters its atomic lock decision (Codex 7 exact race).
+            final class Gate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var enteredCont: CheckedContinuation<Void, Never>?
+                private var resumeCont: CheckedContinuation<Void, Never>?
+                private var didEnter = false
+                private var didRelease = false
+
+                func waitUntilEntered() async {
+                    await withCheckedContinuation { cont in
+                        let already: Bool = lock.withLock {
+                            if didEnter { return true }
+                            enteredCont = cont
+                            return false
+                        }
+                        if already { cont.resume() }
+                    }
+                }
+
+                func signalEnteredAndWaitRelease() async {
+                    let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                        didEnter = true
+                        let c = enteredCont
+                        enteredCont = nil
+                        return c
+                    }
+                    waiter?.resume()
+                    await withCheckedContinuation { cont in
+                        let already: Bool = lock.withLock {
+                            if didRelease { return true }
+                            resumeCont = cont
+                            return false
+                        }
+                        if already { cont.resume() }
+                    }
+                }
+
+                func release() {
+                    let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                        didRelease = true
+                        let c = resumeCont
+                        resumeCont = nil
+                        return c
+                    }
+                    waiter?.resume()
+                }
+            }
+            let gate = Gate()
+            controller.debugBeforeKeepReachedRing = {
+                await gate.signalEnteredAndWaitRelease()
+            }
+
+            _ = controller.chooseRing(peripheralID: idB, confirmed: true, timeZone: zone)
+            await gate.waitUntilEntered()
+            XCTAssertEqual(radio.connectCalls.count, 1, "Expected tryout connection #1 to ring B")
+
+            // Cancel arrives right after ring B answered and before first sync starts!
+            if useCancelChoosing {
+                _ = controller.cancelChoosing()
+            } else {
+                _ = controller.cancelSync()
+            }
+            gate.release()
+            await controller.waitForIdle()
+
+            let reopened = try AndroidStateStore(directoryURL: caseDir).state
+            XCTAssertEqual(reopened.pinnedRing, pinA, "Point 5: Cancel before first sync must NOT save ring B")
+            XCTAssertEqual(reopened.ringName, "R09 A")
+            XCTAssertNotNil(reopened.lastSync, "Point 5: Ring A's saved sync metadata must remain untouched")
+            XCTAssertEqual(radio.connectCalls.count, 1, "Point 5: Cancel must NEVER open a second connection to ring B")
+            XCTAssertTrue(radio.writes.isEmpty, "Point 5: Cancel must NEVER write any command to ring B")
+            XCTAssertFalse(radio.disconnectCalls.isEmpty, "Point 5: Connection #1 to ring B must be disconnected")
+        }
+    }
+    #endif
 }
