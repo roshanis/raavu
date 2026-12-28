@@ -404,6 +404,32 @@ class PrivacyManifestContractTest {
             ReleaseArtifactVerifier.verifyManifestAndBackupRules(withSdk23Perm, resXmlDir())
         }
 
+        // tools:node="remove" is accepted only for AndroidX Core's synthetic API < 33 broadcast
+        // permission, never for INTERNET or any other permission, and never without tools:node="remove".
+        val internetWithRemove = tempFolder.newFile("internet-remove-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.INTERNET\" tools:node=\"remove\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(internetWithRemove, resXmlDir())
+        }
+
+        val androidxPermWithoutRemove = tempFolder.newFile("androidx-perm-no-remove-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "tools:node=\"remove\"",
+                    ""
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(androidxPermWithoutRemove, resXmlDir())
+        }
+
         // Dropping neverForLocation from BLUETOOTH_SCAN must fail the manifest verifier.
         val scanWithoutFlag = tempFolder.newFile("scan-no-flag-manifest.xml").apply {
             writeText(baseXml.replace("android:usesPermissionFlags=\"neverForLocation\"", ""))

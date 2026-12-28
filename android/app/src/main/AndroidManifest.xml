@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Privacy: no INTERNET permission and no analytics, crash reporting, or location permissions. -->
     <!-- Android 12+ (minSdk 31) Bluetooth permissions only; neverForLocation keeps location off. -->
@@ -8,6 +9,16 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission
         android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- AndroidX Core adds a signature-level permission for ContextCompat.registerReceiver on API < 33.
+         Raavu calls platform Context.registerReceiver directly and never uses ContextCompat's fallback,
+         so remove it to keep the merged manifest strictly on the two Bluetooth permissions. -->
+    <permission
+        android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove" />
+    <uses-permission
+        android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove" />
 
     <uses-feature
         android:name="android.hardware.bluetooth_le"

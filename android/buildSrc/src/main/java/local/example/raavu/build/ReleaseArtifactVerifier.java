@@ -51,6 +51,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  */
 public final class ReleaseArtifactVerifier {
     public static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+    public static final String TOOLS_NS = "http://schemas.android.com/tools";
+    public static final String REMOVED_ANDROIDX_RECEIVER_PERMISSION =
+        "${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
 
     // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
     public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
@@ -150,6 +153,16 @@ public final class ReleaseArtifactVerifier {
                     ? item.getAttributes().getNamedItemNS(ANDROID_NS, "name")
                     : null;
                 String perm = attr != null ? attr.getNodeValue() : "<unnamed>";
+                Node toolsNodeAttr = item.getAttributes() != null
+                    ? item.getAttributes().getNamedItemNS(TOOLS_NS, "node")
+                    : null;
+                if (REMOVED_ANDROIDX_RECEIVER_PERMISSION.equals(perm)
+                    && toolsNodeAttr != null
+                    && "remove".equals(toolsNodeAttr.getNodeValue())) {
+                    // Explicit source-manifest removal directive for AndroidX Core's synthetic
+                    // API < 33 broadcast permission; absent in the merged Release manifest.
+                    continue;
+                }
                 if (!ALLOWED_PERMISSIONS.contains(perm)) {
                     unexpectedPermissions.add(perm);
                 } else if (PERMISSION_BLUETOOTH_SCAN.equals(perm)) {

@@ -8,6 +8,7 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // Local, untracked applicationId override (mirrors ios/RingDiary/Config/Local.xcconfig).
@@ -78,6 +79,10 @@ android {
             // Uncompressed page-aligned native libraries for Android 15+/16 KB memory page support.
             useLegacyPackaging = false
         }
+    }
+
+    buildFeatures {
+        compose = true
     }
 
     compileOptions {
@@ -180,7 +185,12 @@ androidComponents {
 }
 
 dependencies {
-    // Zero runtime third-party dependencies in Part 1.
+    // Minimal pinned Jetpack Compose dependencies for Part 3a (no chart library, no icon pack, no network).
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
 
     // JVM unit tests only (never packaged into the app)
     testImplementation(libs.junit)
@@ -189,7 +199,11 @@ dependencies {
     testImplementation(files(rootProject.file("buildSrc/build/libs/buildSrc.jar")))
 
     // Android emulator instrumentation tests only (never packaged into the app)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(platform(libs.androidx.compose.bom))
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
