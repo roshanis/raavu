@@ -1897,8 +1897,8 @@ fun ActivitySectionCard(
                 if (!activity.stepPaceLine.isNullOrBlank()) {
                     Text(text = activity.stepPaceLine, style = RaavuType.footnote, color = colors.inkSecondary)
                 }
-                if (!activity.cardioOrTargetLine.isNullOrBlank()) {
-                    Text(text = activity.cardioOrTargetLine, style = RaavuType.footnote, color = colors.inkSecondary)
+                if (!activity.targetLine.isNullOrBlank()) {
+                    Text(text = activity.targetLine, style = RaavuType.footnote, color = colors.inkSecondary)
                 }
                 if (!activity.asOfLine.isNullOrBlank()) {
                     Text(text = activity.asOfLine, style = RaavuType.footnote, color = colors.inkSecondary)

@@ -1891,7 +1891,7 @@ public enum TodayPageBuilder {
                 wellPastLine: nil,
                 detailsLine: nil,
                 stepPaceLine: nil,
-                cardioOrTargetLine: nil,
+                targetLine: nil,
                 asOfLine: asOfLine,
                 emptyMessage: "No step data for this day.",
                 hourlyChart: nil
@@ -1920,18 +1920,11 @@ public enum TodayPageBuilder {
             )?.summaryLine
         }()
 
-        // Cardio load or daily target line (mirrors ActivityCard.cardioOrTargetLine).
-        let dayHR = intraday.hr.filter { $0.time.ringDay == entry.date }
-        let cardioOrTargetLine: String = {
-            guard !dayHR.isEmpty else {
-                guard let target else { return CardioStrainWording.noTargetLine }
-                return CardioStrainWording.targetOnlyLine(target: target)
-            }
-            let rhr = entry.baseline.restingHR?.mean ?? m.restingHR ?? 60.0
-            let samples = dayHR.map { CardioHRSample(minuteOfDay: $0.time.minuteOfDay, bpm: $0.value) }
-            let strain = CardioStrain.compute(samples: samples, restingHR: rhr)
-            return CardioStrainWording.summaryLine(strain: strain, target: target)
-        }()
+        // The day's step target, after the minutes of raised heart rate (mirrors ActivityCard.targetLine).
+        let readings = intraday.hr.filter { $0.time.ringDay == entry.date }
+            .map { RaisedHeartRate.Reading(minuteOfDay: $0.time.minuteOfDay, bpm: $0.value) }
+        let raised = RaisedHeartRate.compute(readings, restingHR: entry.baseline.restingHR?.mean ?? m.restingHR ?? 60)
+        let targetLine = DailyTargetWording.line(raised: raised, target: target)
 
         // Hourly steps chart.
         let hourlyChart: TodayHourlyStepsPayload? = intraday.stepsHourly.map { hourly in
@@ -1976,10 +1969,10 @@ public enum TodayPageBuilder {
             targetSuffix: targetSuffix,
             barPercent: target?.barPercent(steps: steps),
             isWellPast: wellPast,
-            wellPastLine: wellPast ? CardioStrainWording.wellPastLine : nil,
+            wellPastLine: wellPast ? DailyTargetWording.wellPastLine : nil,
             detailsLine: detailsLine,
             stepPaceLine: stepPaceLine,
-            cardioOrTargetLine: cardioOrTargetLine,
+            targetLine: targetLine,
             asOfLine: asOfLine,
             emptyMessage: "No step data for this day.",
             hourlyChart: hourlyChart
