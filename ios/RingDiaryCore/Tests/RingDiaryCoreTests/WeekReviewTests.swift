@@ -178,6 +178,17 @@ final class WeekReviewRuleTests: XCTestCase {
                        + "and some against fixed ones, and that alone can move the score.")
         XCTAssertEqual(WeekReviewWording.headline(jump), "Sleep can't be compared this week, because Raavu scored some nights against "
                        + "your own usual hours and some against fixed ones. Each number is last week's average.")
+        // With Readiness not compared either, the headline names both.
+        let both = review((0..<35).map { back in
+            day(back) {
+                ($0.readiness, $0.readinessParts) = (90, back < 7 ? ["hrv", "resting_hr"] : ["hrv", "resting_hr", "sleep"])
+                ($0.sleep, $0.sleepWithFixedHours, $0.sleepOwnHours) = (back < 10 ? 92 : 82, 82, back < 10)
+                $0.sleepCouldBe = back < 10 ? nil : 72...92
+            }
+        })
+        XCTAssertEqual(WeekReviewWording.headline(both), "Readiness and Sleep can't be compared this week, because other readings "
+                       + "counted on some days, and Raavu scored some nights against your own usual hours and some against fixed "
+                       + "ones. Each number is last week's average.")
         // The same when the own hours are lost again.
         XCTAssertEqual(week { $0 < 7 ? (82, 82, false) : (92, 82, true) }.facts[.sleep]?.unlike, true)
         // "About the same" can hide a worse week behind the gain.
@@ -225,6 +236,12 @@ final class WeekReviewRuleTests: XCTestCase {
         for (left, direction) in [(1, WeekFact.Direction.same), (14, nil)] {
             let f = week { $0 < 7 ? (99, 95, true) : $0 < 35 - left ? (99, 99, true) : (99, 99, false) }.facts[.sleep]
             XCTAssertEqual(f?.direction, direction)
+        }
+        // The same with the fixed nights in the week itself (own hours lost again), up to a gap of 2 points at either end.
+        for (left, could, direction) in [(3, 85...95, WeekFact.Direction.same), (3, 84...94, nil), (3, 86...96, nil),
+                                         (7, 88...92, .same), (7, 88...93, nil), (7, 87...92, nil)] {
+            let f = week(could: could) { $0 < left ? (90, 90, false) : (90, 80, true) }.facts[.sleep]
+            XCTAssertEqual(f?.direction, direction, "\(left) \(could)")
         }
         // Codex, round 5: with both ends of what the fixed nights could have scored these are about the same, because the
         // limit moves too. Yet they are 4 lower (84 against 88) and 7 higher (98 against 91) with fixed hours for all

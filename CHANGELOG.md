@@ -4,12 +4,16 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+For 0.7.3, the fitness release.
+
 ### Changed
 
 - Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
 
 ### Fixed
 
+- **Last week's headline when no score can be compared.** When neither Readiness nor Sleep could be compared, because their days were scored in different ways, it named Readiness only. It now names both, with both reasons ([#252](https://github.com/roshanis/raavu/issues/252)).
+- **The spare Mac sync after a flight.** It counted back to sleep, HRV, stress, SpO2 and temperature from the Mac's date, so a ring that was still on another date had them saved a day off. It now files them by the ring's own date, when the ring's activity shows the same date before and after they were read. When the activity before or after them shows no date, it uses the Mac's only if nothing speaks against the ring's clock ([README](README.md) has the details). Otherwise it keeps the readings raw, says which they are and asks for one more sync. When a sync gets to its end with more than one thing missing, it now names them all. It also says when an answer from the ring did not come in time. The commands to the ring and their order are the same ([#219](https://github.com/roshanis/raavu/issues/219)).
 - **The note under Readiness's "about your usual"** in "Why this score?" names fixed sleep hours or a fixed temperature swing only when one of the compared days used it ([#252](https://github.com/roshanis/raavu/issues/252)).
 
 ## 0.7.2 - 2026-12-27

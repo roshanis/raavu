@@ -73,6 +73,11 @@ def test_an_experiment_reads_its_own_days_and_lets_a_sync_go_first():
     store = _body(_code(APP / "PhoneRingStore.swift"), "func experimentDays(")
     assert "guard !syncing else { throw StoreError.busy }" in store
     assert "whole.contains($0.date)" in store, "a day's steps count once the ring has sent them all"
+    # Every reading the answers can use is handed over from the trend day.
+    handed = EXPERIMENTS.split("extension ExperimentDay {")[1][:500]
+    for reading in ["inBedMinutes: d.nightMinutes", "asleepMinutes: d.asleepMinutes", "bedtimeMinute: d.bedtimeMinute",
+                    "restingHR: d.restingHR", "hrv: d.hrv", "steps: wholeSteps ? d.steps : nil", "warningNights: d.warningNights"]:
+        assert reading in handed, reading
 
 
 def test_the_experiments_card_shows_one_answer_and_the_rest_on_request():
