@@ -1,7 +1,8 @@
 import Foundation
 
-/// today.json, written by build_dashboard.py on the Mac each morning (docs/IPHONE.md).
-/// Times in it are the Mac's local wall-clock time, without a time zone, as on the dashboard.
+/// Today's short summary: the scores of the last days and this morning's note. The phone builds it from its own
+/// ring data; reference/build_dashboard.py writes the same shape (docs/IPHONE.md), which the tests and sample mode
+/// read. Its times are local wall-clock times, without a time zone, as on the dashboard.
 public struct TodaySummary: Codable, Equatable, Sendable {
     public static let supportedSchema = 1
     public static let fileName = "today.json"
@@ -146,25 +147,14 @@ public struct TodaySummary: Codable, Equatable, Sendable {
     public var latest: Day? { days.last }
 }
 
-public enum SummaryError: Error, Equatable, CustomStringConvertible {
+public enum SummaryError: Error, Equatable {
     case notASummary
     case newerFormat(Int)
     case unreadable(String)
-
-    public var description: String {
-        switch self {
-        case .notASummary:
-            return "This file isn't a Raavu summary."
-        case .newerFormat:
-            return "Your Mac wrote a newer kind of summary. The next app refresh will read it."
-        case .unreadable:
-            return "The summary from your Mac couldn't be read. It will be tried again."
-        }
-    }
 }
 
 public extension TodaySummary {
-    /// Decode today.json. Refuses other files and summaries from a newer Mac version.
+    /// Decode a summary. Refuses other files and newer formats.
     static func decode(_ data: Data) throws -> TodaySummary {
         struct Header: Decodable { var schema: Int?; var kind: String? }
         let header: Header

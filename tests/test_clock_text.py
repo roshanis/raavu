@@ -38,7 +38,7 @@ def test_no_text_holds_a_fixed_or_a_stored_time():
 
 
 def test_worded_texts_are_shown_on_the_phones_clock():
-    """The note, the score lines and the Mac's "last sync" arrive with stored times in them."""
+    """The note and the score lines arrive with stored times in them."""
     app = IOS / "RingDiary" / "RingDiary"
     for path in app.glob("*.swift"):
         if path.name != "DashboardData.swift":   # the score lines, whose times are done where they are drawn
@@ -46,7 +46,6 @@ def test_worded_texts_are_shown_on_the_phones_clock():
     assert "Text(ClockText.inText(block.insight))" in (app / "DashboardCards.swift").read_text(encoding="utf-8")
     today = (app / "TodayView.swift").read_text(encoding="utf-8")
     assert "Text(Wording.forScreen(note.text))" in today
-    assert "Wording.stampForScreen($0)" in today
 
 
 def test_what_stays_open_follows_a_change_of_the_clock():
@@ -82,7 +81,7 @@ def test_the_app_and_the_widget_follow_the_phone_before_they_draw():
     app = (IOS / "RingDiary" / "RingDiary" / "RingDiaryApp.swift").read_text(encoding="utf-8")
     assert "    init() {\n        ClockText.followPhone()\n" in app
     active = app[app.index("if phase == .active {"):]
-    assert active.index("ClockText.followPhone()") < active.index("model.reload()") < active.index("ring.appBecameActive()")
+    assert active.index("ClockText.followPhone()") < active.index("ring.appBecameActive()")
     widget = (IOS / "RingDiary" / "RingWidget" / "ScoresProvider.swift").read_text(encoding="utf-8")
     for name in ("getSnapshot", "getTimeline"):
         body = widget[widget.index(f"func {name}("):]

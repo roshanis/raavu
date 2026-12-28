@@ -80,7 +80,7 @@ The $99 a year developer account would make the signature last a year.
 
 **Why principles?** As the code base got bigger I started using Antigravity and Codex besides Claude. I needed rules between the three agents. So I set up `AGENTS.md` and the principles. Any change has to fit the principles and cannot clash with them. The principles cover autonomy and psychological well-being, comparisons with your own history, privacy, scores from 0 to 100 or blank, careful nudges, keeping every reading, and sending only approved commands to the ring.
 
-**How much space does the data take?** The ring's readings are in one SQLite database on the phone. On a year of made-up sample data that database's readings came to about 4 MB, about 39 bytes a reading. So 10 years of readings is about 40 MB. The saved raw replies from the ring add to that. Some things are kept in separate small files, not in that database: daily tags, morning check-ins, experiments, and the record of what was sent to Apple Health. So a copy of the database alone does not bring those back. `docs/PRIVACY.md` lists every file.
+**How much space does the data take?** The ring's readings are in one SQLite database on the phone. On a year of made-up sample data that database's readings came to about 4 MB, about 39 bytes a reading. So 10 years of readings is about 40 MB. The saved raw replies from the ring add to that. Some things are kept in separate small files, not in that database: daily tags, morning check-ins, experiments, dreams, corrected sleep times, how scores changed in the last 14 days, and the record of what was sent to Apple Health. The copies Your backups makes include the tags, check-ins and experiments since 0.7.1, but not the others. `docs/PRIVACY.md` lists every file.
 
 ## Quality and safety
 
@@ -110,7 +110,7 @@ The biggest one: for 2 days the ring would not connect. We were working with the
 
 ## Privacy, accuracy and wellness
 
-**Where does my data go?** It stays on your phone. There's no account and no server. The app sends data out only if you turn something on: Apple Health export, a backups folder you choose (which can be in iCloud Drive), or a doctor report or plain data file you share yourself. Your iPhone's own backup (iCloud Backup, or a backup to a computer) is a different thing. It is a setting of the phone, not of the app, and it can include the app's files. Turning off the app's backups folder does not change it.
+**Where does my data go?** It stays on your phone. There's no account and no server. The app sends data out only if you turn something on: Apple Health export, a backups folder you choose (which can be in iCloud Drive), or a doctor report, a plain data file or the file with all your days, which you share yourself. Your iPhone's own backup (iCloud Backup, or a backup to a computer) is a different thing. It is a setting of the phone, not of the app, and it can include the app's files. Turning off the app's backups folder does not change it.
 
 **What does Claude see in the morning note?** Nothing from the phone. The phone's note uses fixed rules. Earlier I tried a Claude note from the Mac with my own key. It got a few phrases about the night, without the numbers. That Mac feature is removed.
 

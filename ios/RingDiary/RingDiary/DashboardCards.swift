@@ -105,7 +105,7 @@ struct DayHeader: View {
     }
 }
 
-/// A screen's large title without a day menu (the Mac's summary is always today).
+/// A screen's large title without a day menu.
 struct PageHeader: View {
     let title: String
     let subtitle: String?
@@ -190,7 +190,7 @@ struct ScoreHero: View {
     let heading: String
     let scores: [HeroScore]
     let note: TodaySummary.Note?
-    /// The strip's vitals (`DayPage.stripVitals`). Empty for the Mac's summary, which has none, and then
+    /// The strip's vitals (`DayPage.stripVitals`). Empty for the short summary, which has none, and then
     /// the strip is left out. A missing value shows as "–" ("no reading yet"), even when all four are.
     var vitals: [VitalBlock] = []
     var calibratingNights: Int? = nil
@@ -201,7 +201,7 @@ struct ScoreHero: View {
     /// earlier days are all among `trends` (`UsualComparison.windowIsLoaded`): today and yesterday.
     var todayISO: String? = nil
     /// The first score's card data (its parts and one-line reason), for "Why this score?". Nil where the
-    /// parts are not known (the Mac's summary, the loading placeholder), and then the link is left out.
+    /// parts are not known (the short summary, the loading placeholder), and then the link is left out.
     var leadBlock: ScoreBlock? = nil
     /// Sample mode only (screenshots): the card that opens by itself once the hero is on screen
     /// (TodayView.demoExplainer). Always nil in normal use.

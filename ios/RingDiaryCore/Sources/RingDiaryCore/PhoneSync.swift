@@ -594,32 +594,15 @@ public enum MorningReminder {
     public static let body = "Tap to load last night"
 }
 
-/// Which summary the Today screen shows.
+/// What the Today screen shows.
 public enum TodaySource: String, Codable, Equatable, Sendable {
     /// Scores worked out on this phone from its own ring data.
     case ring
-    /// The summary the Mac wrote (today.json).
-    case mac
-    /// Neither is there yet.
+    /// Nothing yet.
     case none
 
-    /// The phone's own data whenever the phone has any ring data (it syncs the ring itself now, so
-    /// the Mac's summary goes stale); otherwise the Mac's summary. `preferred` is the person's choice
-    /// on the Today screen, honoured when that source has something to show.
-    public static func choose(phoneHasData: Bool, hasMacSummary: Bool,
-                              preferred: TodaySource? = nil) -> TodaySource {
-        switch preferred {
-        case .mac? where hasMacSummary: return .mac
-        case .ring? where phoneHasData: return .ring
-        default: break
-        }
-        if phoneHasData { return .ring }
-        if hasMacSummary { return .mac }
-        return .none
-    }
-
     /// What Today draws for `source`: nothing but the header and the line that says to update while the
-    /// phone's history is from a newer version, whatever the source (a Mac summary would suggest a sync).
+    /// phone's history is from a newer version, whatever the source.
     public static func shown(_ source: TodaySource, problem: SyncProblem?) -> TodaySource {
         problem == .dataFromNewerVersion ? .none : source
     }

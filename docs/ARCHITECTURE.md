@@ -101,7 +101,7 @@ These rules apply to every AI feature in the Raavu iPhone app.
 3. **No recurring AI inference costs.** Running AI must incur no per-request or subscription fees.
 4. **AI never generates or changes numerical scores.** Raavu calculates each score using the [scoring rules](SCORES.md). AI may explain the result.
 5. **No medical diagnoses.** All wording follows the [general wellness rules](PROMISES.md#wording).
-6. **Fall back automatically.** If Apple Intelligence is unavailable, disabled or fails, Raavu uses its built-in rules. The morning note the phone writes is always the plain version (its Apple Intelligence wording was retired in 0.6.0); a summary saved earlier keeps its own note. For Ask Raavu, nothing changes but the "Did you mean" button: a typed question is answered only when it is on the fixed list, with or without AI.
+6. **Fall back automatically.** If Apple Intelligence is unavailable, disabled or fails, Raavu uses its built-in rules. The morning note the phone writes is always the plain version (its Apple Intelligence wording was retired in 0.6.0). For Ask Raavu, nothing changes but the "Did you mean" button: a typed question is answered only when it is on the fixed list, with or without AI.
 7. **Show the dashboard without waiting for AI.** Today displays the available data and plain note immediately.
 8. **Protect [human autonomy and psychological well-being](#core-design-principles).** A morning note must never use worry or suspense to get someone to check again.
 
@@ -117,7 +117,7 @@ See [Privacy](PRIVACY.md) for the separate choices you control about backups, Ap
 | `reference/build_dashboard.py` | The dashboard's numbers (`build_data`, `day_baseline`, `today_payload`), the reference for the phone's Today and Trends |
 | `scripts/ring_sync.sh`, `scripts/backup_db.sh`, `reference/settings.py`, `reference/raavu.py` | The spare manual sync, its verified gzipped local backups, its logging settings and the `./raavu` command |
 | `ios/RingKit/` | Cross-platform Swift package (builds and tests on both Linux CI and macOS/iOS): `RingTime`, `RingProtocol`, `RingGuard`, `RingDecode`, `RingStore`, `RingIngest`, `RingScores`, `RingSync`, `RingHealth`, `RingReport` |
-| `ios/RingDiaryCore/` | Pure Swift core for the iPhone app: `today.json` decoding, wording rules, backup state, tags, weekly review, widget snapshot |
+| `ios/RingDiaryCore/` | Pure Swift core for the iPhone app: Today's short summary, wording rules, backup state, tags, weekly review, widget snapshot |
 | `ios/RingDiary/` | SwiftUI iPhone app (`RingDiary`) and home-screen widget extension (`RingWidget`) |
 | `tools/make_*_golden.py` | Generators and `--check` verifiers for cross-language golden fixtures |
 | `tests/` | Python unit, property (Hypothesis), doc-rule, and iOS project-rule tests |
@@ -140,7 +140,7 @@ Generator scripts under `tools/` keep Python and Swift aligned without duplicati
 | `tools/make_promise_golden.py` | 40 random made-up months through the scores and the nudge, with the promises in `docs/PROMISES.md` checked on both sides |
 | `tools/make_dashboard_golden.py` | Dashboard day metrics, trends, and battery overview |
 | `tools/make_e2e_golden.py` | End-to-end raw packet ingest -> SQLite -> scores replay |
-| `tools/make_today_fixture.py` | `today.json` payload contract between Mac and iPhone |
+| `tools/make_today_fixture.py` | Fixture for the short summary's shape, the same in Python and Swift |
 
 Run every parity check locally with:
 

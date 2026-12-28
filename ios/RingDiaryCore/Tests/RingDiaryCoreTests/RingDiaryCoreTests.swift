@@ -134,7 +134,6 @@ final class WordingTests: XCTestCase {
         let words = ["diagnos", "disease", "illness", "treat", "symptom", "medical advice", "doctor"]
         var texts = [Wording.notMedical.replacingOccurrences(of: "Not a medical device", with: "")]
         texts += Wording.Band.allValues.map(\.rawValue)
-        texts += [Freshness.olderBy(days: 1).message!, Freshness.olderBy(days: 3).message!]
         texts += [AppExpiry.message(.expired)!]
         for t in texts {
             for w in words { XCTAssertFalse(t.lowercased().contains(w), "\(t) contains \(w)") }
@@ -144,23 +143,6 @@ final class WordingTests: XCTestCase {
 
 extension Wording.Band {
     static var allValues: [Wording.Band] { [.good, .fair, .low, .none] }
-}
-
-final class FreshnessTests: XCTestCase {
-    func testTodayAndOlder() throws {
-        let s = try TodaySummary.decode(fixture())
-        XCTAssertEqual(Freshness.of(s, now: at("2026-11-13T23:59"), calendar: calendar()), .today)
-        XCTAssertEqual(Freshness.of(s, now: at("2026-11-14T00:01"), calendar: calendar()), .olderBy(days: 1))
-        XCTAssertEqual(Freshness.of(s, now: at("2026-11-16T09:00"), calendar: calendar()), .olderBy(days: 3))
-        XCTAssertTrue(Freshness.olderBy(days: 1).message!.contains("yesterday"))
-        XCTAssertNil(Freshness.today.message)
-    }
-
-    func testAcrossTheClockChange() throws {
-        var s = try TodaySummary.decode(fixture())
-        s.day = "2026-11-01"   // the day the clocks went back in Chicago
-        XCTAssertEqual(Freshness.of(s, now: at("2026-11-02T08:00"), calendar: calendar()), .olderBy(days: 1))
-    }
 }
 
 final class AppExpiryTests: XCTestCase {

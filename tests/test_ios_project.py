@@ -620,7 +620,6 @@ def test_a_widget_tap_opens_today_on_its_day():
             "            guard WidgetShare.opensToday(url) else { return }\n"
             "            showExperiments = false\n"
             "            tab = .today\n"
-            "            if ring.phoneHasData { ring.preferredSource = .ring }\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
             "        }\n") in main
     dash = _code(APP / "DashboardModel.swift")
@@ -1120,13 +1119,12 @@ def test_pull_down_syncs_on_every_tab():
     today = (APP / "TodayView.swift").read_text(encoding="utf-8")
     body = re.search(r"enum PullToSync \{\n(.*?)\n\}\n", today, re.S).group(1)
     assert [line.strip() for line in body.splitlines()] == [
-        "static func run(summary: SummaryModel, dash: DashboardModel, ring: RingSyncModel) async {",
-        "summary.reload()",
+        "static func run(dash: DashboardModel, ring: RingSyncModel) async {",
         "dash.reload(store: ring.dashboardStore)",
         "if ring.hasRing { await ring.syncNowAndWait() }",
         "}",
     ]
-    pulled = ".refreshable {\n                    await PullToSync.run(summary: model, dash: dash, ring: ring)\n                }"
+    pulled = ".refreshable {\n                    await PullToSync.run(dash: dash, ring: ring)\n                }"
     for name in ["TodayView.swift", "TrendsScreen.swift", "RingScreen.swift"]:
         text = (APP / name).read_text(encoding="utf-8")
         assert text.count(".refreshable") == 1 and pulled in text, name
@@ -1617,8 +1615,25 @@ def test_privacy_lists_every_backup_file():
     privacy = (HERE / "docs" / "PRIVACY.md").read_text()
     for name in ("ring-phone-<date>.db", "roshi-ring-backups.json"):
         assert name in privacy, name
-    for doc in ("docs/PRIVACY.md", "docs/IPHONE.md", "CHANGELOG.md"):
-        assert "not on any phone yet" in (HERE / doc).read_text(), doc
+
+
+def test_docs_do_not_call_a_shipped_feature_missing():
+    # Your backups and the widget come with the app. The guides said for weeks that neither was on a phone.
+    for doc in [HERE / "README.md", HERE / "SECURITY.md", *sorted((HERE / "docs").glob("*.md"))]:
+        assert "not on any phone yet" not in doc.read_text(), doc.name
+
+
+def test_the_guides_name_what_leaves_or_stays():
+    # Six statements that misled people until 0.7.3: each guide must name the exception or the missing item.
+    read = lambda name: (HERE / name).read_text()
+    for doc in ("docs/FAQ.md", "SECURITY.md", "docs/PRIVACY.md"):
+        assert "all your days" in read(doc).lower(), doc
+    assert "the file with all your days" in read("docs/BUILD-FAQ.md")
+    assert "The copies Your backups makes include the tags, check-ins and experiments" in read("docs/BUILD-FAQ.md")
+    assert "heart rate interval, SpO2 and daytime stress" in read("docs/PRIVACY.md")
+    assert "In the app only one date stays" in read("README.md") and "Only one date without readings stays" in read("docs/PROMISES.md")
+    for doc in ("docs/PRIVACY.md", "docs/PROMISES.md"):
+        assert "the widget may still show" in read(doc), doc
 
 
 
@@ -1731,17 +1746,13 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
 
 
 def test_small_files_are_read_with_a_size_limit():
-    # today.json, the backups folder's marker and the cached summary go through CappedRead (1 MB); the cached
-    # summary is a protected file next to ring.db, no longer in UserDefaults.
+    # The backups folder's marker goes through CappedRead (1 MB).
     summary = _code(APP / "SummaryModel.swift")
     # The one whole read left is the app's own provisioning profile, inside its bundle.
     assert summary.count("Data(contentsOf:") == 1 and 'withExtension: "mobileprovision"' in summary
     assert "Data(contentsOf:" not in _code(APP / "PhoneBackupFiles.swift")
-    assert summary.count("CappedRead.read(url)") == 1 and "CappedRead.data(url)" in summary
     assert "CappedRead.read(url)" in _function(_code(APP / "PhoneBackupFiles.swift"), "readMarker")
     assert "defaults.set(data" not in summary
-    assert "RingFolder.file(TodaySummary.fileName)" in summary
-    assert ".completeFileProtectionUntilFirstUserAuthentication" in summary
 
 
 def test_ring_folder_is_made_in_one_place_for_these_files():
@@ -1752,7 +1763,7 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
     assert "attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]" in folder
     made = folder[folder.index("static func url() throws"):]
     assert made.index("try DataGate.shared.check()") < made.index("createDirectory(")
-    users = {"HealthExportRunner.swift", "SummaryModel.swift", "PhoneRingStore.swift",
+    users = {"HealthExportRunner.swift", "PhoneRingStore.swift",
              "DashboardModel.swift", "DashboardCards.swift", "TodayView.swift", "ExperimentsCard.swift"}
     for path in APP.rglob("*.swift"):
         code = _code(path)
@@ -1762,16 +1773,6 @@ def test_ring_folder_is_made_in_one_place_for_these_files():
             assert "applicationSupportDirectory" not in code and 'Component("Ring"' not in code, path.name
 
 
-def test_the_cached_summary_moves_only_once_a_good_copy_is_in_the_file():
-    # Codex review of PR 61: an empty or damaged today.json in the file never costs the old good summary.
-    summary = _code(APP / "SummaryModel.swift")
-    move = _body(summary, "static func moveOut(of defaults: UserDefaults, key: String)")
-    assert "CacheMove.decide(old: defaults.data(forKey: key), current: read(), isGood: isGood)" in move
-    # D4: the old copy goes only after the file was written and reads back good.
-    assert "if let old = defaults.data(forKey: key), write(old)," in move
-    assert "CacheMove.mayRemoveAfterWrite(readBack: read(), isGood: isGood)" in move
-    # Until the move finishes the old copy is still shown.
-    assert "else if let old = defaults.data(forKey: oldSummaryKey), let s = try? TodaySummary.decode(old)" in summary
 def test_last_night_says_when_its_stages_could_not_be_read():
     # #22: a night of only unknown stage codes shows SleepStagesState's line in place of the chart, a night
     # with some unknown minutes adds the line under the stage totals, and the chart draws only readable spans.

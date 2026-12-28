@@ -43,8 +43,8 @@ def test_both_pages_still_cover_their_numbers():
         assert "@AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false" in text
         assert ".redacted(reason: privacyMode" not in text
         assert "privacyMode ||" not in text
-    # Today: the day's cards, the short summary and the Mac summary; Trends: last week and the charts.
-    assert today.count(".privacyCover(privacyMode)") == 4
+    # Today: the day's cards, the day kept while another is read, and the short summary; Trends: last week and the charts.
+    assert today.count(".privacyCover(privacyMode)") == 3
     assert trends.count(".privacyCover(privacyMode)") == 2
     # A covered week is not marked as read.
     assert "guard !privacyMode, let week = dash.week" in trends

@@ -70,7 +70,6 @@ public enum CheckInFirst {
                                summary: Bool, waits: (String) -> Bool) -> String? {
         switch source {
         case .none: return nil
-        case .mac: return clockDay
         case .ring:
             guard let day = today ?? (summary ? clockDay : nil) else { return nil }
             return (selected ?? day) == day && !asking && waits(day) ? nil : day

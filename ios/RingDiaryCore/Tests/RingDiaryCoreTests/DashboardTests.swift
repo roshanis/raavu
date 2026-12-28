@@ -235,10 +235,7 @@ final class DashboardWordingTests: XCTestCase {
                      DashboardWording.Caption.spo2Trend, DashboardWording.Caption.stressTrend,
                      DashboardWording.Caption.stepsTrend]
         texts += VitalKind.allCases.flatMap { [$0.label, $0.why, $0.calibrating] }
-        texts += [Freshness.olderBy(days: 5).macNote(phoneHasData: true)!,
-                  Freshness.olderBy(days: 1).macNote(phoneHasData: true)!,
-                  Freshness.olderBy(days: 5).macNote(phoneHasData: false)!,
-                  BatteryWording.projection(rate: 1, hoursLeft: 20, daysLeft: 0.8, warn: true)]
+        texts += [BatteryWording.projection(rate: 1, hoursLeft: 20, daysLeft: 0.8, warn: true)]
         texts += DashboardWording.readinessMethod
         // The Last night card's bedtime line and overnight heart rate sentence.
         texts += [TonightBedtime.title]
@@ -522,29 +519,6 @@ final class DesignPassWordingTests: XCTestCase {
         let note = TodaySummary.Note(day: "2026-11-15", text: "A note.", author: "claude", newerData: false)
         XCTAssertEqual(Wording.noteAuthor(note), "Written on your Mac")
         XCTAssertFalse(Wording.noteAuthor(note).contains("Claude"))
-    }
-}
-
-final class MacFallbackTests: XCTestCase {
-    func testTheMacStoppedNote() {
-        XCTAssertNil(Freshness.today.macNote(phoneHasData: true))
-        // A day or two old, with no ring data on the phone: the usual line (the Mac still syncs).
-        XCTAssertEqual(Freshness.olderBy(days: 1).macNote(phoneHasData: false), Freshness.olderBy(days: 1).message)
-        XCTAssertEqual(Freshness.olderBy(days: 2).macNote(phoneHasData: false), Freshness.olderBy(days: 2).message)
-        // With ring data on the phone, the phone syncs the ring: never the Mac's 08:00 promise.
-        XCTAssertEqual(Freshness.olderBy(days: 1).macNote(phoneHasData: true),
-                       "This is your Mac's summary from yesterday. This phone syncs the ring now: tap Show this phone's data for the latest.")
-        XCTAssertEqual(Freshness.olderBy(days: 2).macNote(phoneHasData: true),
-                       "This is your Mac's summary from 2 days ago. This phone syncs the ring now: tap Show this phone's data for the latest.")
-        for days in 1...9 {
-            XCTAssertFalse(Freshness.olderBy(days: days).macNote(phoneHasData: true)!.contains("08:00"))
-            XCTAssertTrue(Freshness.olderBy(days: days).macNote(phoneHasData: true)!.contains("tap " + Freshness.showPhoneData))
-        }
-        // Older than 2 days: the Mac stopped syncing.
-        XCTAssertEqual(Freshness.olderBy(days: 3).macNote(phoneHasData: true),
-                       "Your Mac stopped syncing the ring: its last summary is from 3 days ago. This phone syncs the ring now: tap Show this phone's data for the latest.")
-        XCTAssertTrue(Freshness.olderBy(days: 9).macNote(phoneHasData: false)!.contains("the Ring tab"))
-        XCTAssertNil(Freshness.unknown.macNote(phoneHasData: true))
     }
 }
 

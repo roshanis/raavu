@@ -80,9 +80,17 @@ def test_no_private_files_are_tracked():
     assert bad == []
 
 
+def in_build_folder(name):
+    """In any spelling: on a Mac, Git can list a file under .Build that lies in .build on disk."""
+    return ".build" in name.lower().split("/")
+
+
 def test_no_build_output_is_tracked():
     # Other tests skip what `swift test` writes into .build, so nothing of ours may be in one.
-    assert [name for name in tracked_files() if ".build" in name.split("/")] == []
+    assert [name for name in tracked_files() if in_build_folder(name)] == []
+    for name in ("Kit/.build/debug/A.swift", "Kit/.Build/A.swift", "Kit/Sources/.BUILD/A.swift", ".build"):
+        assert in_build_folder(name), name
+    assert not in_build_folder("Kit/.builder/A.swift")
 
 
 def test_no_private_details_in_tracked_text():

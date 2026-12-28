@@ -96,9 +96,8 @@ def test_the_phone_summary_shown_before_the_dashboard_waits_too_and_honours_priv
     assert fallback.index("if waiting {") < card < cards
     assert fallback.count("summaryCards(") == 1 and ".privacyCover(privacyMode)" in fallback[cards:]
     assert "onSkip: { checkInSkippedDay = day }" in fallback
-    # The Mac's summary is another path and is left as it was.
-    mac = _body(TODAY, "func macContent(")
-    assert "checkInWaits" not in mac and "MorningCheckInCard(" not in mac
+    # No other page shows a score without that wait.
+    assert TODAY.count("summaryCards(s, proxy: proxy)") == 1
 
 
 def test_docs_and_the_screenshot():

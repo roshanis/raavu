@@ -26,8 +26,8 @@ def test_everything_is_off_until_turned_on():
 
 
 def test_a_dream_can_be_told_on_every_today_page_and_in_privacy_mode():
-    """The notification led to a page that was one "Readings hidden" cover, and Today without readings or with the Mac's
-    summary never asked."""
+    """The notification led to a page that was one "Readings hidden" cover, and Today without readings
+    never asked."""
     page = " ".join(_body(PAGE, "struct DreamDiaryPage").split())
     # The cover stands over the earlier dreams and their nights only: it closes the lazy list, below Write and Record.
     assert page.index("DreamInput(sample: sample) { writing = NewDream() }") < page.index("LazyVStack(")
@@ -37,7 +37,6 @@ def test_a_dream_can_be_told_on_every_today_page_and_in_privacy_mode():
     card = _body(TODAY, "var dreamCard")
     assert "DreamQuestionCard(" in card and "privacy" not in card and "dash." not in card
     assert _body(TODAY, "var dreamQuestion").count("dreamCard") == 1
-    assert "banners\n        dreamCard\n" in _body(TODAY, "func macContent(")
     assert "if ring.syncProblem != .dataFromNewerVersion { dreamCard }" in _body(TODAY, "var noneContent")
 
 

@@ -20,7 +20,7 @@ Separating decoded readings from raw packet storage (which depends on how often 
 | **Decoded readings (`samples`)** | ~3.7 to 5.8 MB | ~37 to 58 MB | Up to **504 rows/day** (183,960/year) with every slot filled at 30-minute HR (`3.69 MB` on the 365-day `demo_data.py` simulation). Stored in a `WITHOUT ROWID` table on `(kind, ts)`, so SQLite keeps no duplicate primary-key index and repeated syncs upsert in place. |
 | **Raw Bluetooth replies (`raw_packets`)** | ~13.5 to 19 MB | ~135 to 190 MB | Separate from `samples`; grows with sync frequency. Every reply batch is saved verbatim as binary `BLOB`s before decoding (~65 B/row on disk including timestamp, label, batch number, and `idx_raw_batch`). One morning 7-day `.full` pull writes ~580 packet rows (re-reading the ring's 7-day window), and daytime `.todayOnly`/`.steps` syncs add ~100 to 230 rows/day. Raw-packet deduplication is not done: every raw reply is kept (`Promise D1`). |
 | **Sleep, battery, sync logs, tags & check-ins** | ~1 MB | ~10 MB | Sleep sessions and stages (~4 MB/10 yr), plus small local JSON files (voice recordings in the dream diary come on top) and the Apple Health export ledger. |
-| **Rolling / overwritten caches** | < 50 KB | < 50 KB | `score-revisions.json` keeps only the last 14 days; `today.json` and the widget cache overwrite in place. |
+| **Rolling / overwritten caches** | < 50 KB | < 50 KB | `score-revisions.json` keeps only the last 14 days; the widget cache overwrites in place. |
 | **Estimated total live storage on iPhone** | **~18 to 25 MB** | **~180 to 250 MB** | Switching heart-rate logging from 30 min (48/day) to 5 min (288/day) adds 240 rows/day (**744 rows/day** total, ~8.0 MB/year for `samples`). Every raw reply is retained without deduplication so `reparse()` can replay history offline exactly as received. |
 
 SQLite stays fast even after 10 years because Today and Trends read indexed date ranges via `(kind, ts)` instead of scanning every row.
@@ -57,9 +57,9 @@ No by default. There is no account, no cloud server, and no analytics, and the i
 
 1. **Your backups (off by default):** saves AES-256-GCM-encrypted `ring-phone-YYYY-MM-DD.db.gz` copies of `ring.db`, with your tags, morning check-ins and experiments, to a folder you choose, sealed with a 256-bit key stored in your iCloud Keychain.
 2. **Apple Health (off by default):** writes sleep stages and/or 15-minute steps to Apple Health on the same iPhone when authorized.
-3. **Report for your doctor & Share plain data (manual share only):** generates PDF/FHIR R4 or JSON/CSV files locally and hands them to the iOS share sheet only when you tap **Share report** or **Share plain data**.
+3. **Report for your doctor, Share plain data & All your days in one file (manual share only):** generates PDF/FHIR R4 or JSON/CSV files locally and hands them to the iOS share sheet only when you tap **Share report**, **Share plain data** or the button on the **All your days in one file** page.
 
-The morning note the phone writes is always the plain one, from fixed rules (its Apple Intelligence wording was retired in 0.6.0). A summary saved earlier, such as one from the Mac, keeps the note and author it had.
+The morning note the phone writes is always the plain one, from fixed rules (its Apple Intelligence wording was retired in 0.6.0).
 
 Full file-by-file details live in [docs/PRIVACY.md](PRIVACY.md).
 
