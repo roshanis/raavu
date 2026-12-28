@@ -80,6 +80,11 @@ def test_no_private_files_are_tracked():
     assert bad == []
 
 
+def test_no_build_output_is_tracked():
+    # Other tests skip what `swift test` writes into .build, so nothing of ours may be in one.
+    assert [name for name in tracked_files() if ".build" in name.split("/")] == []
+
+
 def test_no_private_details_in_tracked_text():
     problems = []
     for name in tracked_files():
