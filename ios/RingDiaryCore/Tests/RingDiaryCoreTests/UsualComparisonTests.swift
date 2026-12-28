@@ -544,6 +544,42 @@ final class UsualComparisonTests: XCTestCase {
         }
     }
 
+    /// The note names a fixed value only when its part counts and one of these days used it (issue 252).
+    func testTheNoteNamesOnlyTheFixedValuesThatWereUsed() throws {
+        // Seven days at 89, then a day at 91 that has `new` as well: 2 points that come from it alone.
+        func note(_ parts: Set<String>, before: Set<String> = [], new: String) throws -> String {
+            let then = ScoreBasis(parts: parts, own: before, scoreWithOnly: [before: 89])
+            let now = ScoreBasis(parts: parts, own: before.union([new]), scoreWithOnly: [before.union([new]): 91, before: 89])
+            let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 91, basis: now,
+                                                          points: days(Array(repeating: (89, then), count: 7))))
+            XCTAssertTrue(u.couldBeTheYardstick, "\(parts)")
+            return u.detail
+        }
+        let hours = "Some days used fixed sleep hours. ", swing = "Some days used a fixed temperature swing. "
+        let either = "Some days used fixed sleep hours or a fixed temperature swing. "
+        let sleep = "sleep_hours", temperature = "temperature"
+        XCTAssertTrue(try note(["total", "timing"], new: sleep).contains(hours))
+        XCTAssertTrue(try note(["sleep", "hrv"], new: sleep).contains(hours))
+        XCTAssertTrue(try note(["hrv", "temperature"], new: temperature).contains(swing))
+        let whole: Set<String> = ["sleep", "hrv", "temperature"]
+        XCTAssertTrue(try note(whole, new: sleep).contains(either), "no day had an own temperature swing")
+        XCTAssertTrue(try note(whole, new: temperature).contains(either))
+        XCTAssertTrue(try note(whole, before: [temperature], new: sleep).contains(hours))
+        XCTAssertTrue(try note(whole, before: [sleep], new: temperature).contains(swing))
+        // Today alone fell back to a fixed swing, and a day that isn't compared used fixed hours.
+        let owned = own(91, hours: 89, temperature: 91, neither: 89)
+        let back = ScoreBasis(parts: all, own: [sleep], scoreWithOnly: [[sleep]: 89, []: 89])
+        let other = ScoreBasis(parts: ["hrv", "sleep"], scoreWithOnly: [[]: 91])
+        let u = try XCTUnwrap(UsualComparison.compute(day: "2026-11-29", score: 89, basis: back,
+                                                      points: days([(91, other)] + Array(repeating: (91, owned), count: 7))))
+        XCTAssertTrue(u.couldBeTheYardstick)
+        XCTAssertTrue(u.detail.contains(swing), u.detail)
+        // Nothing is kept where there is no note, so two comparisons that read the same are equal.
+        let same = ScoreBasis(parts: ["sleep", "hrv"]), seven = days(Array(repeating: (80, same), count: 7))
+        XCTAssertEqual(UsualComparison.compute(day: "2026-11-29", score: 85, basis: same, points: seven),
+                       UsualComparison(usual: 80, delta: 5, days: 7))
+    }
+
     func testAnUncertainComparisonNeverGetsAFourWeekHigh() throws {
         let fixed = ScoreBasis(parts: all, scoreWithOnly: [[]: 89])
         let recent = own(89, hours: 89, temperature: 89, neither: 89)

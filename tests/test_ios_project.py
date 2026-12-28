@@ -693,7 +693,8 @@ def test_the_keychain_entry_is_written_by_the_app_only_and_never_deleted():
     assert "kSecAttrAccessibleAfterFirstUnlock" in backup and "ThisDeviceOnly" not in backup
     for path in (HERE / "ios" / "RingKit", HERE / "ios" / "RingDiaryCore"):
         for p in path.rglob("*.swift"):
-            assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
+            if p.relative_to(path).parts[0] != ".build":  # what `swift test` writes there isn't ours
+                assert not re.search(r"\bSecItem\w*\(", _code(p)), p.name
     keychain = swift["Shared/WidgetKeychain.swift"]
     query = _body(keychain, "static var query: [CFString: Any]")
     assert ("[kSecClass: kSecClassGenericPassword, kSecAttrService: service,\n"
@@ -1162,7 +1163,7 @@ def test_a_damaged_check_in_file_is_said_on_its_card():
     # As Daily tags and Personal experiments do: the old answers are kept aside, and the card says so.
     today = " ".join(_code(APP / "TodayView.swift").split())
     assert ("if let notice = contents.notice { ChartCaption(notice) } "
-            'ChartCaption("How did you feel this morning?")') in today
+            'ChartCaption(CheckInFirst.prompt)') in today
 
 
 def test_trends_words_its_spinner_while_no_day_is_loaded():

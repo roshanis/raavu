@@ -4,6 +4,14 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
+
+### Fixed
+
+- **The note under Readiness's "about your usual"** in "Why this score?" names fixed sleep hours or a fixed temperature swing only when one of the compared days used it ([#252](https://github.com/roshanis/raavu/issues/252)).
+
 ## 0.7.2 - 2026-12-27
 
 The thirteenth tagged release: a simpler first setup. It starts with one question, "Do you have a ring?". With a ring it goes one step at a time, up to the pairing request and the first sync. Without one it shows an example morning with made-up numbers. New people see what Raavu can do once, on four short pages, and people who use Raavu already see what an update brought once, under "New in Raavu". Sparkles fall over the Activity card on a day well past its step target. "Compared with you" for Sleep uses only nights that were scored alike. No new request is sent to the ring, and nothing about its sync changed.

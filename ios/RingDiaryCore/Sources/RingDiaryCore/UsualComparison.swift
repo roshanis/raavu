@@ -30,6 +30,8 @@ public struct UsualComparison: Equatable, Sendable {
     public private(set) var leftOut: String?
     /// Changing how sleep or temperature counts makes the direction uncertain.
     public private(set) var couldBeTheYardstick = false
+    /// The fixed values that some of these days used, in the note.
+    private(set) var fixedValues = ""
 
     public var standing: Standing {
         couldBeTheYardstick ? .atUsual : Self.standing(delta: delta)
@@ -64,7 +66,7 @@ public struct UsualComparison: Equatable, Sendable {
     }
 
     private var yardstickNote: String {
-        couldBeTheYardstick ? " Some days used fixed sleep hours or a fixed temperature swing. "
+        couldBeTheYardstick ? " Some days used \(fixedValues). "
             + "That makes the comparison less certain, so this one counts as about your usual." : ""
     }
 
@@ -91,12 +93,24 @@ public struct UsualComparison: Equatable, Sendable {
         var out = UsualComparison(usual: usual, delta: score - usual, days: same.count)
         if let basis, out.delta != 0 {
             out.couldBeTheYardstick = out.uncertain(basis, same)
+            if out.couldBeTheYardstick { out.fixedValues = fixedValues([basis] + same.compactMap(\.basis)) }
         }
         if let basis, same.count < earlier.count {
             out.scoredDays = earlier.count
             out.leftOut = differences(basis, earlier).first
         }
         return out
+    }
+
+    /// The fixed values used on at least one of `days`, which all have the same parts. A value whose part doesn't count is
+    /// left out: Sleep has no temperature part, and in Readiness a part can be missing.
+    private static func fixedValues(_ days: [ScoreBasis]) -> String {
+        func used(_ own: String) -> Bool { days.contains { !$0.own.contains(own) } }
+        let temperature = days.first?.part("temperature") != nil
+        let hours = !temperature || days.first?.part("sleep") != nil
+        return [hours && used("sleep_hours") ? "fixed sleep hours" : nil,
+                temperature && used("temperature") ? "a fixed temperature swing" : nil]
+            .compactMap { $0 }.joined(separator: " or ")
     }
 
     /// Whether the difference can come from the yardsticks alone. It can't when it also shows with one way of scoring for

@@ -752,6 +752,24 @@ def test_ci_builds_the_app_in_debug_and_release_on_every_pull_request():
     check(not problems, "\n".join(problems))
 
 
+def test_ci_runs_the_python_tests_on_a_mac_and_asks_github_for_one():
+    """GitHub often has no free Mac and cancels the job, so an ordinary run asks for a single one."""
+    import yaml
+
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = data["jobs"]
+    # The screenshots job runs only when it is asked for by hand.
+    macs = [name for name, job in jobs.items() if "macos" in str(job["runs-on"]) and name != "screenshots"]
+    assert macs == ["ios"]
+    # Both steps run when an earlier one failed, and neither can fail quietly.
+    setup, run = jobs["ios"]["steps"][-2:]
+    assert setup["uses"].startswith("actions/setup-python@") and setup["with"]["python-version"] == "3.12"
+    assert run["run"].splitlines() == ["python -m pip install -r requirements-dev.txt", "python -m pytest -q"]
+    for step in (setup, run):
+        assert step["if"] == "${{ !cancelled() }}" and not step.get("continue-on-error") and "shell" not in step
+    assert "working-directory" not in run and "defaults" not in jobs["ios"] and "defaults" not in data
+
+
 def test_a_ci_build_split_by_a_missing_backslash_fails():
     """Codex: with a line-continuation backslash deleted, bash runs `-destination ...` as a second command,
     and the joined check still passed. The broken steps are made here, whatever the workflow's own wrapping:
