@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -804,36 +805,38 @@ private fun VitalStripGrid(
     onTap: (TodayVital) -> Unit
 ) {
     val fontScale = LocalDensity.current.fontScale
-    when {
-        fontScale >= 1.55f -> {
-            Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-                for (v in vitals) {
-                    VitalStripCell(vital = v, onTap = { onTap(v) }, modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-        fontScale >= 1.2f -> {
-            Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-                vitals.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.l)
-                    ) {
-                        for (v in pair) {
-                            VitalStripCell(vital = v, onTap = { onTap(v) }, modifier = Modifier.weight(1f))
-                        }
-                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        when {
+            fontScale >= 1.55f -> {
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+                    for (v in vitals) {
+                        VitalStripCell(vital = v, onTap = { onTap(v) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
-        }
-        else -> {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                for (v in vitals) {
-                    VitalStripCell(vital = v, onTap = { onTap(v) }, singleLineLabel = true)
+            fontScale >= 1.2f || maxWidth < 290.dp -> {
+                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+                    vitals.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+                        ) {
+                            for (v in pair) {
+                                VitalStripCell(vital = v, onTap = { onTap(v) }, modifier = Modifier.weight(1f))
+                            }
+                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            else -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    for (v in vitals) {
+                        VitalStripCell(vital = v, onTap = { onTap(v) }, singleLineLabel = true)
+                    }
                 }
             }
         }

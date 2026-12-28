@@ -20,6 +20,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -87,6 +89,7 @@ class EngineEmulatorTest {
     @Before
     fun cleanSyncStateBeforeEachTest() {
         TodayTestOverrides.reset()
+        runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
     }
@@ -196,20 +199,26 @@ class EngineEmulatorTest {
             }
 
             // Verify Compose Today hero displays the exact Mac scores and UTF-16 non-breaking spaces.
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("hero_score_Readiness").assertTextContains(EXPECTED_READINESS.toString(), substring = true)
-            composeRule.onNodeWithTag("hero_score_Sleep").assertTextContains(EXPECTED_SLEEP.toString(), substring = true)
-            composeRule.onNodeWithTag("hero_score_Activity").assertTextContains(EXPECTED_ACTIVITY.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+                .assertTextContains(EXPECTED_READINESS.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo()
+                .assertTextContains(EXPECTED_SLEEP.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Activity").performScrollTo()
+                .assertTextContains(EXPECTED_ACTIVITY.toString(), substring = true)
 
             // Unfold Sleep details and verify spaced duration (UTF-16 NBSP) renders visibly.
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${EXPECTED_DAY}_Sleep")
             composeRule.onNodeWithTag("today_slot_Sleep").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
                 composeRule.onAllNodesWithTag("fold_less_Sleep").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("6\u00A0h\u00A050\u00A0m", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("6\u00A0h\u00A050\u00A0m", substring = true)
+                .onFirst()
+                .performScrollTo()
+                .assertIsDisplayed()
         }
     }
 

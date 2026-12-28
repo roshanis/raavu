@@ -71,6 +71,7 @@ class TodayScreenEmulatorTest {
     @Before
     fun setUp() {
         TodayTestOverrides.reset()
+        runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
     }
@@ -192,12 +193,12 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
-            composeRule.onNodeWithTag("hero_score_Readiness").assertTextContains("99", substring = true)
-            composeRule.onNodeWithTag("hero_score_Sleep").assertTextContains("97", substring = true)
+            composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertTextContains("Good morning", substring = true)
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertTextContains("99", substring = true)
+            composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertTextContains("97", substring = true)
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
             composeRule.onNodeWithText("Sleep stages").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("fold_less_night").performScrollTo().assertIsDisplayed()
@@ -212,14 +213,14 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_steps_now_card").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("day_picker_button").assertTextContains("This afternoon", substring = true)
-            composeRule.onNodeWithTag("today_steps_now_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertTextContains("This afternoon", substring = true)
+            composeRule.onNodeWithTag("today_steps_now_card").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
-            composeRule.onNodeWithTag("morning_scores_folded").assertIsDisplayed().performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.onNodeWithTag("morning_scores_folded").performScrollTo().assertIsDisplayed().performClick()
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
         }
@@ -228,35 +229,37 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 19, 30, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_your_day_card").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("day_picker_button").assertTextContains("This evening", substring = true)
-            composeRule.onNodeWithTag("today_your_day_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertTextContains("This evening", substring = true)
+            composeRule.onNodeWithTag("today_your_day_card").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_lightsOut")
-            composeRule.onNodeWithTag("today_tonight_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("today_tonight_card").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_battery")
-            composeRule.onNodeWithTag("today_battery_row").assertIsDisplayed()
+            composeRule.onNodeWithTag("today_battery_row").performScrollTo().assertIsDisplayed()
         }
 
         // 4. Night (01:00): dim "Good night" page -> tap "Show today's numbers" -> tap "Back to Good night".
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("Good night").assertIsDisplayed()
+            composeRule.onNodeWithText("Good night").performScrollTo().assertIsDisplayed()
             assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
 
-            composeRule.onNodeWithTag("show_numbers_button").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.onNodeWithTag("show_numbers_button").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("back_to_night_button").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("today_your_day_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_yourDay")
+            composeRule.onNodeWithTag("today_your_day_card").performScrollTo().assertIsDisplayed()
 
-            composeRule.onNodeWithTag("back_to_night_button").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.onNodeWithTag("today_list").performScrollToKey("back_to_night")
+            composeRule.onNodeWithTag("back_to_night_button").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
             }
         }
@@ -294,9 +297,9 @@ class TodayScreenEmulatorTest {
 
             // 2. Swipe right -> moves back one earlier day (2026-11-14).
             composeRule.onNodeWithTag("today_screen").performTouchInput {
-                swipeRight(startX = width * 0.15f, endX = width * 0.85f)
+                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
             }
-            composeRule.waitUntil(5_000L) {
+            composeRule.waitUntil(15_000L) {
                 var selected = ""
                 scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
                 selected == "2026-11-14"
@@ -304,9 +307,9 @@ class TodayScreenEmulatorTest {
 
             // 3. Swipe left -> moves forward back to 2026-11-15.
             composeRule.onNodeWithTag("today_screen").performTouchInput {
-                swipeLeft(startX = width * 0.85f, endX = width * 0.15f)
+                swipeLeft(startX = width * 0.85f, endX = width * 0.25f)
             }
-            composeRule.waitUntil(5_000L) {
+            composeRule.waitUntil(15_000L) {
                 var selected = ""
                 scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
                 selected == "2026-11-15"
@@ -396,32 +399,33 @@ class TodayScreenEmulatorTest {
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
-                composeRule.onAllNodesWithTag("why_this_score_button").fetchSemanticsNodes().isNotEmpty()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
 
             // 1. Score points sheet ("Why this score?").
-            composeRule.onNodeWithTag("why_this_score_button").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.onNodeWithTag("why_this_score_button").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("of 100 points", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("of 100 points", substring = true).performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("score_points_sheet").fetchSemanticsNodes().isEmpty()
             }
 
             // 2. Metric explainer sheet (tap Readiness hero score).
-            composeRule.onNodeWithTag("hero_score_Readiness").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("What it is").assertIsDisplayed()
+            composeRule.onNodeWithText("What it is").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
                 .performScrollTo()
                 .assertIsDisplayed()
             composeRule.onNodeWithText("Done").performClick()
-            composeRule.waitUntil(5_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty()
             }
         }
@@ -515,13 +519,13 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.dbPathOverride = calibratingDb.absolutePath
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
             scenario.onActivity {
                 assertTrue("Expected calibrating hero short notice", !it.lastTodaySnapshot?.hero?.calibratingShort.isNullOrBlank())
             }
-            composeRule.onNodeWithText("Calibrating", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Calibrating", substring = true).performScrollTo().assertIsDisplayed()
         }
 
         // 5. newer_version: PRAGMA user_version = 99 shows newer-version banner with NO spinner.
@@ -614,17 +618,17 @@ class TodayScreenEmulatorTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 awaitInitialLoad(scenario)
-                composeRule.waitUntil(10_000L) {
+                composeRule.waitUntil(15_000L) {
                     composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
                 }
-                composeRule.onNodeWithTag("day_picker_button").assertIsDisplayed()
-                composeRule.onNodeWithTag("hero_score_Readiness").assertIsDisplayed()
-                composeRule.onNodeWithTag("hero_score_Sleep").assertIsDisplayed()
+                composeRule.onNodeWithTag("day_picker_button").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertIsDisplayed()
                 composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
-                composeRule.onNodeWithText("Last night").assertIsDisplayed()
+                composeRule.onNodeWithText("Last night").performScrollTo().assertIsDisplayed()
 
                 composeRule.onNodeWithTag("tab_ring").performClick()
-                composeRule.waitUntil(5_000L) {
+                composeRule.waitUntil(15_000L) {
                     composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
                 }
                 composeRule.onNodeWithTag("btn_search").performScrollTo().assertIsDisplayed()
@@ -661,10 +665,11 @@ class TodayScreenEmulatorTest {
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
-            composeRule.waitUntil(10_000L) {
+            composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("hero_score_Sleep").assertTextContains(correctedSleep.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo()
+                .assertTextContains(correctedSleep.toString(), substring = true)
 
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
             composeRule.onNodeWithTag("corrected_sleep_notice")

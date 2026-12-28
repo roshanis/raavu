@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -103,17 +104,18 @@ fun TodayScreen(
         )
     }
 
+    val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
     val swipeModifier = if (snapshot != null && snapshot.emptyState == null && !showingNightPage && snapshot.availableDays.size > 1) {
         var totalDrag by remember { mutableFloatStateOf(0f) }
-        Modifier.pointerInput(snapshot.selectedIso, snapshot.availableDays.size) {
+        Modifier.pointerInput(snapshot.selectedIso, snapshot.availableDays.size, swipeThresholdPx) {
             detectHorizontalDragGestures(
                 onDragStart = { totalDrag = 0f },
                 onDragEnd = {
                     val sinceScrub = SystemClock.elapsedRealtime() - lastScrubMs
                     if (sinceScrub > 600L) {
-                        if (totalDrag > 120f) {
+                        if (totalDrag > swipeThresholdPx) {
                             onMoveDay(-1)
-                        } else if (totalDrag < -120f) {
+                        } else if (totalDrag < -swipeThresholdPx) {
                             onMoveDay(1)
                         }
                     }
