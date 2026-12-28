@@ -69,6 +69,8 @@ object RaavuSyncHost {
     var latestStatus: SyncStatus? = null
         private set
 
+    private var highWaterRevision: Long = -1L
+
     @Volatile
     var lastBluetoothBroadcastIsOn: Boolean? = null
         private set
@@ -240,6 +242,10 @@ object RaavuSyncHost {
         if (configured is EngineResult.Success) {
             synchronized(initLock) { initialized = true }
             publish(configured.data)
+        } else {
+            synchronized(statusLock) {
+                latestStatus = null
+            }
         }
         return configured
     }
@@ -320,6 +326,7 @@ object RaavuSyncHost {
     internal fun clearCachedStatusForTest() {
         synchronized(statusLock) {
             latestStatus = null
+            highWaterRevision = -1L
         }
     }
 
@@ -346,10 +353,10 @@ object RaavuSyncHost {
      */
     internal fun publish(status: SyncStatus): Boolean {
         synchronized(statusLock) {
-            val current = latestStatus
-            if (current != null && status.revision <= current.revision) {
+            if (status.revision <= highWaterRevision) {
                 return false
             }
+            highWaterRevision = status.revision
             latestStatus = status
         }
         for (listener in listeners) {

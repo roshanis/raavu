@@ -89,6 +89,30 @@ class EngineEmulatorTest {
         RaavuSyncHost.engineClient.resetPretendRing()
     }
 
+    private fun waitForHostSyncStatus(
+        timeoutMs: Long = 15_000L,
+        predicate: (SyncStatus) -> Boolean
+    ): SyncStatus {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last: SyncStatus? = null
+        while (System.currentTimeMillis() < deadline) {
+            val hostStatus = RaavuSyncHost.latestStatus
+            if (hostStatus != null) {
+                last = hostStatus
+                if (predicate(hostStatus)) {
+                    return hostStatus
+                }
+            }
+            Thread.sleep(30L)
+        }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for RaavuSyncHost.latestStatus; last=$last")
+    }
+
+    private fun runShellCommand(command: String): String {
+        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
+    }
+
     private fun waitForSyncStatus(
         timeoutMs: Long = 15_000L,
         predicate: (SyncStatus) -> Boolean
@@ -374,8 +398,9 @@ class EngineEmulatorTest {
                 scenario.onActivity { activity ->
                     activity.findViewById<Button>(R.id.btn_search).performClick()
                 }
-                val afterSearch = waitForSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
+                val afterSearch = waitForHostSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
                 assertEquals(3, afterSearch.candidates.size)
+                assertTrue("Expected positive snapshot revision", afterSearch.revision > 0L)
 
                 // Verify UI rendered 3 candidate buttons.
                 val uiWaitDeadline = System.currentTimeMillis() + 5_000L
@@ -421,9 +446,10 @@ class EngineEmulatorTest {
                 scenario.onActivity { activity ->
                     activity.findViewById<Button>(R.id.btn_sync).performClick()
                 }
-                val afterRecovery = waitForSyncStatus(timeoutMs = 20_000L) {
+                val afterRecovery = waitForHostSyncStatus(timeoutMs = 20_000L) {
                     !it.isSyncing && it.syncProblemText == null && it.lastSync != null && it.hasData
                 }
+                assertTrue("Expected revision to rise past search snapshot", afterRecovery.revision > afterSearch.revision)
                 assertTrue("Expected rows synced after recovery", (afterRecovery.lastSync?.rows ?: 0) > 0)
                 assertNotNull("Expected battery percent from pretend ring", afterRecovery.lastSync?.battery)
                 assertNotNull("Expected confirmed logging summary", afterRecovery.loggingSummary)
@@ -504,10 +530,11 @@ class EngineEmulatorTest {
                 }
                 assertTrue("Expected confirmation AlertDialog when switching rings", confirmedViaDialog)
 
-                val afterSwitch = waitForSyncStatus(timeoutMs = 20_000L) {
+                val afterSwitch = waitForHostSyncStatus(timeoutMs = 20_000L) {
                     !it.isFinding && !it.isSyncing && it.ringName == "R09 pretend (works)" &&
                         it.lastSync != null && it.hasData
                 }
+                assertTrue("Expected revision to keep rising", afterSwitch.revision > afterRecovery.revision)
                 assertNull(afterSwitch.syncProblemText)
 
                 // Wait for MainActivity to reload live scores from the synced database.
@@ -528,7 +555,8 @@ class EngineEmulatorTest {
                 scenario.onActivity { activity ->
                     activity.findViewById<Button>(R.id.btn_forget).performClick()
                 }
-                val afterForget = waitForSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
+                val afterForget = waitForHostSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
+                assertTrue("Expected revision to rise after forgetRing", afterForget.revision > afterSwitch.revision)
                 assertNull(afterForget.ringName)
                 assertNull(afterForget.lastSync)
                 assertNull(afterForget.loggingSummary)
@@ -704,6 +732,112 @@ class EngineEmulatorTest {
         } finally {
             replyThread.quitSafely()
             probeDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bluetoothStateBroadcastsArriveThroughExportedReceiverOnAndroid16() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val init = RaavuSyncHost.ensureInitialized(context)
+        assertTrue("Expected RaavuSyncHost to initialize: $init", init is EngineResult.Success)
+
+        val offLatch = CountDownLatch(1)
+        val onLatch = CountDownLatch(1)
+        val listener: (Boolean) -> Unit = { isOn ->
+            if (!isOn) offLatch.countDown() else onLatch.countDown()
+        }
+        RaavuSyncHost.addBluetoothBroadcastListener(listener)
+        try {
+            // Ensure Bluetooth starts ON before disabling so STATE_OFF transition always fires.
+            runShellCommand("cmd bluetooth_manager enable")
+            runShellCommand("cmd bluetooth_manager wait-for-state:STATE_ON")
+
+            runShellCommand("cmd bluetooth_manager disable")
+            runShellCommand("cmd bluetooth_manager wait-for-state:STATE_OFF")
+            assertTrue(
+                "Point 6: ACTION_STATE_CHANGED (OFF) broadcast did not reach RaavuSyncHost receiver (requires RECEIVER_EXPORTED on API 33+)",
+                offLatch.await(15, TimeUnit.SECONDS)
+            )
+            assertEquals(false, RaavuSyncHost.lastBluetoothBroadcastIsOn)
+
+            runShellCommand("cmd bluetooth_manager enable")
+            runShellCommand("cmd bluetooth_manager wait-for-state:STATE_ON")
+            assertTrue(
+                "Point 6: ACTION_STATE_CHANGED (ON) broadcast did not reach RaavuSyncHost receiver",
+                onLatch.await(15, TimeUnit.SECONDS)
+            )
+            assertEquals(true, RaavuSyncHost.lastBluetoothBroadcastIsOn)
+        } finally {
+            RaavuSyncHost.removeBluetoothBroadcastListener(listener)
+            runShellCommand("cmd bluetooth_manager enable")
+            runShellCommand("cmd bluetooth_manager wait-for-state:STATE_ON")
+        }
+    }
+
+    @Test
+    fun startupWithStoredReadingsAndFalsePhoneHasDataUsesRealDatabaseInsteadOfSampleDay() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempSeed = File(context.filesDir, "sample-interrupted-seed.db")
+        try {
+            // Seed synthetic readings into a temporary DB, copy to ring-debug.db, and write state
+            // with phoneHasData=false (simulating a process killed halfway through first sync).
+            val seeded = RaavuSyncHost.engineClient.seedSampleDatabase(tempSeed.absolutePath, "2026-11-20")
+            assertTrue("Seed failed: $seeded", seeded is EngineResult.Success)
+            val syncDb = SampleDataSupport.syncDatabaseFile(context)
+            tempSeed.copyTo(syncDb, overwrite = true)
+            File(context.filesDir, "raavu-sync-state.json").writeText("""{"schemaVersion":1,"phoneHasData":false}""")
+            val reinit = RaavuSyncHost.resetAndReconfigure(context)
+            assertTrue("Expected reconfigure to succeed: $reinit", reinit is EngineResult.Success)
+            assertTrue("Point 8: startup must report hasData=true from ring.db", (reinit as EngineResult.Success).data.hasData)
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var latch: CountDownLatch? = null
+                scenario.onActivity { latch = it.loadLatch }
+                assertTrue("MainActivity did not finish loading", latch!!.await(15, TimeUnit.SECONDS))
+                scenario.onActivity { activity ->
+                    assertEquals(true, activity.lastSyncStatus?.hasData)
+                    assertNotEquals(
+                        "Point 8: MainActivity must NOT show sample day when ring-debug.db already has readings",
+                        EXPECTED_DAY,
+                        activity.lastScores?.day
+                    )
+                }
+            }
+        } finally {
+            tempSeed.delete()
+            cleanupDefaultSyncFiles(context)
+        }
+    }
+
+    @Test
+    fun corruptStateFileSurfacesInitErrorVisiblyOnMainActivity() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        try {
+            File(context.filesDir, "raavu-sync-state.json").writeText("{not valid json")
+            // Force RaavuSyncHost to re-read the corrupt file on MainActivity launch.
+            val failed = RaavuSyncHost.resetAndReconfigure(context)
+            assertTrue("Expected corrupt state file to fail ensureInitialized: $failed", failed is EngineResult.Failure)
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var latch: CountDownLatch? = null
+                scenario.onActivity { latch = it.loadLatch }
+                assertTrue("MainActivity did not finish loading", latch!!.await(15, TimeUnit.SECONDS))
+                scenario.onActivity { activity ->
+                    val err = activity.lastSyncInitError
+                    assertNotNull("Point 12: MainActivity must record ensureInitialized failure", err)
+                    assertEquals("state_store_error", err!!.code)
+                    val msgView = activity.findViewById<TextView>(R.id.sync_message_label)
+                    assertEquals(View.VISIBLE, msgView.visibility)
+                    assertTrue(
+                        "Expected state_store_error shown on page, got: ${msgView.text}",
+                        msgView.text.toString().contains("state_store_error")
+                    )
+                    assertFalse(activity.findViewById<Button>(R.id.btn_search).isEnabled)
+                    assertFalse(activity.findViewById<Button>(R.id.btn_sync).isEnabled)
+                }
+            }
+        } finally {
+            cleanupDefaultSyncFiles(context)
         }
     }
 }
