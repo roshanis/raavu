@@ -191,6 +191,7 @@ fun RaavuApp(
                         TodayScreen(
                             snapshot = todaySnapshot,
                             loadError = todayLoadError,
+                            liveSyncStatus = syncStatus,
                             isRefreshing = isRefreshingToday,
                             isLoadingDifferentDay = isLoadingDifferentDay,
                             nightNumbersDay = nightNumbersDay,

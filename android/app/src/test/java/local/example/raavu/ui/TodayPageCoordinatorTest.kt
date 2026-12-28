@@ -1,12 +1,28 @@
 package local.example.raavu.ui
 
+import local.example.raavu.MainActivity
+import local.example.raavu.engine.LoggingPrefsInfo
+import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
+import local.example.raavu.engine.TodaySlot
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TodayPageCoordinatorTest {
-    private fun stubSnapshot(generation: Long): TodayPageSnapshot = TodayPageSnapshot(
+    private fun stubSnapshot(
+        generation: Long,
+        todayIso: String = "2026-11-16",
+        selectedIso: String = "2026-11-16",
+        barTitle: String = "Today",
+        selectedLongDay: String = "Mon, Nov 16",
+        headerSubtitle: String? = "Mon, Nov 16 · Last synced 07:42",
+        showUpdating: Boolean = false,
+        slots: List<TodaySlot> = emptyList()
+    ): TodayPageSnapshot = TodayPageSnapshot(
         snapshotGeneration = generation,
         emptyState = null,
         emptyTitle = null,
@@ -18,27 +34,27 @@ class TodayPageCoordinatorTest {
         calibrating = false,
         use24HourClock = true,
         momentSleepNeedMinutes = 480,
-        todayIso = "2026-11-16",
-        selectedIso = "2026-11-16",
-        selectedLongDay = "Mon, Nov 16",
-        isToday = true,
+        todayIso = todayIso,
+        selectedIso = selectedIso,
+        selectedLongDay = selectedLongDay,
+        isToday = selectedIso == todayIso,
         hasData = true,
         availableDays = emptyList(),
         headerTitle = "Good morning",
-        barTitle = "Today",
-        headerSubtitle = null,
-        canJumpToToday = false,
-        moment = "morning",
+        barTitle = barTitle,
+        headerSubtitle = headerSubtitle,
+        canJumpToToday = selectedIso != todayIso,
+        moment = if (selectedIso == todayIso) "morning" else null,
         nightPageDefault = false,
         momentSymbol = "sunrise",
         momentGlow = "morning",
-        showUpdating = false,
+        showUpdating = showUpdating,
         syncProblemText = null,
         heroFolds = false,
         morningFoldTitle = "This morning",
         morningFoldLine = null,
         backToNightLabel = "Back to Good night",
-        slots = emptyList(),
+        slots = slots,
         hero = null,
         stepsNow = null,
         yourDay = null,
@@ -56,10 +72,57 @@ class TodayPageCoordinatorTest {
         footerLines = emptyList()
     )
 
+    private fun stubSyncStatus(
+        isSyncing: Boolean = false,
+        syncStageLabel: String? = null,
+        syncProblemCode: String? = null,
+        syncProblemText: String? = null,
+        hasData: Boolean = true
+    ): SyncStatus = SyncStatus(
+        revision = 1L,
+        hasRing = true,
+        ringName = "R09 pretend (works)",
+        pairedToThisPhone = false,
+        isFinding = false,
+        connectingToName = null,
+        connectingMessage = null,
+        isSyncing = isSyncing,
+        syncFraction = if (isSyncing) 0.5 else null,
+        syncStageLabel = syncStageLabel,
+        syncProblemCode = syncProblemCode,
+        syncProblemText = syncProblemText,
+        searched = false,
+        nothingFoundText = null,
+        tapYourRingText = "",
+        candidates = emptyList(),
+        confirmingPeripheralId = null,
+        confirmTitle = null,
+        confirmMessage = null,
+        confirmActionLabel = null,
+        choiceMessage = null,
+        message = null,
+        lastSync = null,
+        loggingSummary = null,
+        loggingIsOn = true,
+        loggingPrefs = LoggingPrefsInfo(30, true, true),
+        hasData = hasData,
+        dataGeneration = 1,
+        pretendRingEnabled = true
+    )
+
+    private fun slot(key: String, foldable: Boolean, isOpen: Boolean): TodaySlot = TodaySlot(
+        key = key,
+        title = key,
+        foldable = foldable,
+        isOpen = isOpen,
+        foldedSummary = null,
+        foldedSpoken = null,
+        showLessLabel = "Show less",
+        openHint = "Tap to show"
+    )
+
     @Test
     fun dropsOlderResultImmediatelyWhileNewerRequestIsStillPending() {
-        // Point 2 (C4): req1 starts, req2 starts before req1 finishes. When req1 completes while
-        // req2 is still in flight, req1 MUST be dropped immediately (never applied!).
         val coord = TodayPageCoordinator()
         val req1 = coord.beginRequest()
         val req2 = coord.beginRequest()
@@ -75,21 +138,187 @@ class TodayPageCoordinatorTest {
         val req1 = coord.beginRequest()
         val req2 = coord.beginRequest()
 
-        // Request 2 completes first with generation 10 -> accepted.
         assertTrue(coord.shouldApply(req2, stubSnapshot(10L)))
-        // Request 1 completes later (even with a higher generation!) -> rejected because requestId < latestRequestId.
         assertFalse(coord.shouldApply(req1, stubSnapshot(11L)))
 
-        // Request 3 completes with stale/duplicate generation 10 -> rejected.
         val req3 = coord.beginRequest()
         assertFalse(coord.shouldApply(req3, stubSnapshot(10L)))
         assertFalse(coord.shouldApply(req3, stubSnapshot(9L)))
-        // Request 3 with newer generation 12 -> accepted.
         assertTrue(coord.shouldApply(req3, stubSnapshot(12L)))
 
-        // Stale error from request 1 is also rejected.
         assertFalse(coord.shouldApplyError(req1))
         val req4 = coord.beginRequest()
         assertTrue(coord.shouldApplyError(req4))
+    }
+
+    @Test
+    fun reverseSwipeThroughPendingTodayCountsFromTodayNotStaleEarlierDay() {
+        // Point 1: Oct 31 is displayed on screen (`selectedIso = "2026-10-31"`), user asked for
+        // Nov 1 Today (`requestedDayIso = null`), then swipes back BEFORE Nov 1 arrives.
+        // Anchor MUST resolve to "2026-11-01" so delta=-1 lands on "2026-10-31", NOT "2026-10-30"!
+        val days = listOf("2026-10-30", "2026-10-31", "2026-11-01")
+        val anchor = TodayStateLogic.resolveSwipeAnchorIso(
+            requestedDayIso = null,
+            todayIso = "2026-11-01",
+            selectedIso = "2026-10-31",
+            availableDayIsos = days
+        )
+        assertEquals("2026-11-01", anchor)
+        assertEquals("2026-10-31", days[days.indexOf(anchor) - 1])
+
+        // When an explicit earlier day is requested, anchor uses requestedDayIso directly.
+        assertEquals(
+            "2026-10-31",
+            TodayStateLogic.resolveSwipeAnchorIso("2026-10-31", "2026-11-01", "2026-11-01", days)
+        )
+
+        // When todayIso is absent from availableDayIsos (empty today fallback), fall back to selectedIso.
+        assertEquals(
+            "2026-10-31",
+            TodayStateLogic.resolveSwipeAnchorIso(null, "2026-11-02", "2026-10-31", listOf("2026-10-30", "2026-10-31"))
+        )
+    }
+
+    @Test
+    fun pendingFoldOverlayPreservesTapAcrossWaitingReadAndQueuedCallbackAndRespectsForcedOpenCards() {
+        // Point 2: A read started BEFORE a tap (waiting read) AND a callback already queued when the
+        // tap occurs must NEVER undo the fold, while keeping the rest of the new snapshot intact and
+        // never folding a forced-open card (`foldable == false`).
+        val overlay = PendingFoldOverlay()
+
+        // 1. Read R1 starts before any tap (readStartFoldSeq = 0).
+        val r1Seq = overlay.captureReadFoldSeq()
+        // User taps Sleep open while R1 is still waiting/running.
+        val t1 = overlay.recordToggle("Sleep", desiredOpen = true)
+        // R1 lands with updated headerSubtitle ("Fresh sync") and old fold state (Sleep=false, night forced open).
+        val r1Snap = stubSnapshot(
+            generation = 2L,
+            headerSubtitle = "Fresh sync",
+            slots = listOf(
+                slot("night", foldable = false, isOpen = true),
+                slot("Sleep", foldable = true, isOpen = false)
+            )
+        )
+        val merged1 = overlay.applyToSnapshot(r1Snap, r1Seq)
+        assertEquals("Fresh sync", merged1.headerSubtitle)
+        assertTrue("Pending Sleep open must be overlaid onto waiting read R1", merged1.slots.first { it.key == "Sleep" }.isOpen)
+
+        // 2. Callback already queued on main thread (captured seq 0 before toggle finished persisting at seq 1):
+        // Even AFTER t1 finishes persisting on disk, a stale callback with readStartFoldSeq = 0 STILL keeps Sleep open!
+        overlay.markPersisted("Sleep", t1)
+        val mergedQueued = overlay.applyToSnapshot(r1Snap.copy(snapshotGeneration = 3L), readStartFoldSeq = r1Seq)
+        assertTrue("Queued callback started before toggle persisted must keep Sleep open", mergedQueued.slots.first { it.key == "Sleep" }.isOpen)
+
+        // 3. A newer read R2 started AFTER t1 persisted sees disk truth and clears the pending entry cleanly.
+        val r2Seq = overlay.captureReadFoldSeq()
+        val r2Snap = stubSnapshot(
+            generation = 4L,
+            slots = listOf(
+                slot("night", foldable = false, isOpen = true),
+                slot("Sleep", foldable = true, isOpen = true)
+            )
+        )
+        val merged2 = overlay.applyToSnapshot(r2Snap, r2Seq)
+        assertTrue(merged2.slots.first { it.key == "Sleep" }.isOpen)
+
+        // 4. Forced-open card (Morning's Last night, foldable == false) is NEVER folded closed by an overlay!
+        val tNight = overlay.recordToggle("night", desiredOpen = false)
+        val morningSnap = stubSnapshot(
+            generation = 5L,
+            slots = listOf(slot("night", foldable = false, isOpen = true))
+        )
+        val mergedMorning = overlay.applyToSnapshot(morningSnap, readStartFoldSeq = 0L)
+        assertTrue("Forced-open card (foldable=false) must stay open", mergedMorning.slots.first { it.key == "night" }.isOpen)
+
+        // 5. Failed toggle clears the pending entry so reload restores disk truth.
+        overlay.markFailed("night", tNight)
+        val afternoonSnap = stubSnapshot(
+            generation = 6L,
+            slots = listOf(slot("night", foldable = true, isOpen = true))
+        )
+        assertTrue(overlay.applyToSnapshot(afternoonSnap, readStartFoldSeq = 0L).slots.first { it.key == "night" }.isOpen)
+    }
+
+    @Test
+    fun liveHeaderTracksSyncStagesWithoutBumpingDbFingerprintWhileProblemTextChangesDoBumpFingerprint() {
+        // Point 3 & Addition C:
+        val todaySnap = stubSnapshot(
+            generation = 1L,
+            todayIso = "2026-11-16",
+            selectedIso = "2026-11-16",
+            barTitle = "Today",
+            selectedLongDay = "Mon, Nov 16",
+            headerSubtitle = "Mon, Nov 16 · Connecting…",
+            showUpdating = true
+        )
+        val stage1 = stubSyncStatus(isSyncing = true, syncStageLabel = "Checking ring settings… 14 of 43", hasData = true)
+        val stage2 = stubSyncStatus(isSyncing = true, syncStageLabel = "Reading HRV… 35 of 43", hasData = true)
+
+        // Live header immediately advances from live SyncStatus without needing a new DB snapshot!
+        val h1 = TodayStateLogic.resolveLiveHeaderStatus(todaySnap, stage1)
+        val h2 = TodayStateLogic.resolveLiveHeaderStatus(todaySnap, stage2)
+        assertTrue(h1.showUpdating)
+        assertEquals("Mon, Nov 16 · Checking ring settings… 14 of 43", h1.subtitle)
+        assertEquals("Mon, Nov 16 · Reading HRV… 35 of 43", h2.subtitle)
+
+        // Fingerprint stays IDENTICAL across stage ticks when hasData == true (zero extra DB reads!).
+        assertEquals(MainActivity.syncUiFingerprint(stage1), MainActivity.syncUiFingerprint(stage2))
+
+        // Earlier day header stays untouched during sync.
+        val pastSnap = stubSnapshot(
+            generation = 2L,
+            todayIso = "2026-11-16",
+            selectedIso = "2026-11-15",
+            barTitle = "Yesterday",
+            selectedLongDay = "Sun, Nov 15",
+            headerSubtitle = "Sun, Nov 15",
+            showUpdating = false
+        )
+        val pastHeader = TodayStateLogic.resolveLiveHeaderStatus(pastSnap, stage2)
+        assertFalse(pastHeader.showUpdating)
+        assertEquals("Sun, Nov 15", pastHeader.subtitle)
+
+        // Addition C: Changed syncProblemText with the SAME syncProblemCode MUST change fingerprint!
+        val probA = stubSyncStatus(syncProblemCode = "interrupted", syncProblemText = "Message A")
+        val probB = stubSyncStatus(syncProblemCode = "interrupted", syncProblemText = "Message B")
+        assertNotEquals(
+            "Changed problem text with same problem code must trigger Today banner update",
+            MainActivity.syncUiFingerprint(probA),
+            MainActivity.syncUiFingerprint(probB)
+        )
+    }
+
+    @Test
+    fun heldSleepNeedPreservesNoneOnSameDayAndResetsOnNewDay() {
+        // Point 4: Hold "none" (null) when heldNeedDayIso matches currentTodayIso.
+        val unheld = TodayStateLogic.resolveHeldNeed(null, null, "2026-11-16")
+        assertNull(unheld.minutes)
+        assertFalse(unheld.holdEmptyNeed)
+
+        val heldNone = TodayStateLogic.resolveHeldNeed("2026-11-16", null, "2026-11-16")
+        assertNull(heldNone.minutes)
+        assertTrue("Held null sleep need on same day must set holdEmptyNeed=true", heldNone.holdEmptyNeed)
+
+        val heldValue = TodayStateLogic.resolveHeldNeed("2026-11-16", 430, "2026-11-16")
+        assertEquals(430, heldValue.minutes)
+        assertFalse(heldValue.holdEmptyNeed)
+
+        val nextDay = TodayStateLogic.resolveHeldNeed("2026-11-16", null, "2026-11-17")
+        assertNull(nextDay.minutes)
+        assertFalse("New calendar day must release prior day's held need", nextDay.holdEmptyNeed)
+    }
+
+    @Test
+    fun newCalendarDayResetsSelectionAndTodayIsAlwaysNormalizedToNull() {
+        // Point 9 & Addition F (including Honolulu sequence):
+        assertFalse(TodayStateLogic.shouldResetSelectionForNewDay("2026-11-16", "2026-11-16"))
+        assertTrue(TodayStateLogic.shouldResetSelectionForNewDay("2026-11-16", "2026-11-17"))
+        assertTrue(TodayStateLogic.shouldResetSelectionForNewDay("2026-11-17", "2026-11-16"))
+
+        // If user had "2026-11-16" explicitly open in Chicago on Nov 17, then moved to Honolulu where
+        // "2026-11-16" IS Today, normalizeRequestedDayAfterLoad normalizes it to null so the next
+        // midnight in Honolulu moves to Nov 17 cleanly!
+        assertNull(TodayStateLogic.normalizeRequestedDayAfterLoad("2026-11-16", "2026-11-16", "2026-11-16"))
+        assertEquals("2026-11-15", TodayStateLogic.normalizeRequestedDayAfterLoad("2026-11-15", "2026-11-16", "2026-11-15"))
     }
 }

@@ -2,11 +2,15 @@ package local.example.raavu
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Color as AndroidColor
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -346,6 +350,23 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
 
+            // Point 4: Pull to refresh must ALSO keep the held Morning moment (must NOT shift to Day under the reader's finger!).
+            val genBeforePull = run {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g
+            }
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(10_000L) {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g > genBeforePull
+            }
+            scenario.onActivity {
+                assertEquals("Point 4: Pull to refresh must keep held Morning moment", "morning", it.lastTodaySnapshot?.moment)
+            }
+            composeRule.onNodeWithTag("day_picker_button").assertTextContains("Good morning", substring = true)
+
             // Leave Today for Ring tab, then return to Today -> moment re-reads as Day ("This afternoon")!
             composeRule.onNodeWithTag("tab_ring").performClick()
             composeRule.waitUntil(5_000L) {
@@ -398,7 +419,8 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_2026-11-16_hero")
             composeRule.onNodeWithTag("today_hero_card").assertIsDisplayed()
 
-            // Overnight recreate (clock now 2026-11-17 01:00): opens on 2026-11-17 with Good night closed again!
+            // Overnight recreate (clock now 2026-11-17 01:00): opens on 2026-11-17 with BOTH
+            // nightNumbersDay AND morningOpen reset (Addition E: fails if either reset is removed!).
             controlledNow.set(unixSeconds(2026, 11, 17, 1, 0, TIME_ZONE_CHICAGO))
             scenario.recreate()
             awaitInitialLoad(scenario)
@@ -411,10 +433,26 @@ class TodayScreenEmulatorTest {
                 }
                 today == "2026-11-17" && sel == "2026-11-17"
             }
+            scenario.onActivity {
+                assertEquals("Addition E: nightNumbersDay must reset to null on overnight restart", null, it.currentNightNumbersDay)
+                assertFalse("Addition E: morningOpen must reset to false on overnight restart", it.isMorningOpen)
+            }
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("Good night").assertIsDisplayed()
+
+            // Reveal numbers on the new day -> "This morning" MUST start folded (fails if morningOpen wasn't reset!).
+            composeRule.onNodeWithTag("show_numbers_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("back_to_night_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_2026-11-17_hero")
+            composeRule.onNodeWithTag("morning_scores_folded").performScrollTo().assertIsDisplayed()
+            assertTrue(
+                "Addition E: Morning scores must stay folded after overnight restart until tapped",
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty()
+            )
         }
     }
 
@@ -482,6 +520,36 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("day_picker_button").assertTextContains("Yesterday", substring = true)
             composeRule.onNodeWithTag("jump_today_button").assertIsDisplayed()
+
+            // 2b. Point 1 (reverse swipe through pending Today): With Yesterday (2026-11-15) on screen
+            // and a 450 ms load delay, ask for Today (2026-11-16) via Today button and immediately
+            // swipe right before Today arrives -> MUST stay on 2026-11-15, NOT skip to 2026-11-14!
+            TodayTestOverrides.loadDelayMs = 450L
+            try {
+                val genBeforeReverse = run {
+                    var g = 0L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                    g
+                }
+                composeRule.onNodeWithTag("jump_today_button").performClick()
+                composeRule.onNodeWithTag("today_screen").performTouchInput {
+                    swipeRight(startX = width * 0.25f, endX = width * 0.85f)
+                }
+                composeRule.waitUntil(15_000L) {
+                    var g = 0L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                    g > genBeforeReverse
+                }
+                scenario.onActivity {
+                    assertEquals(
+                        "Point 1: Swiping back while Today is loading must land on Yesterday (2026-11-15), not skip to 2026-11-14",
+                        "2026-11-15",
+                        it.lastTodaySnapshot?.selectedIso
+                    )
+                }
+            } finally {
+                TodayTestOverrides.loadDelayMs = 0L
+            }
 
             // 3. TalkBack custom action "Previous day" on day_picker_button moves to 2026-11-14.
             val headerNode = composeRule.onNodeWithTag("day_picker_button").fetchSemanticsNode()
@@ -584,6 +652,11 @@ class TodayScreenEmulatorTest {
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
         TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
 
+        // Session 1:
+        // (a) Point 2: Start a delayed reload, tap Readiness open while the read is waiting/in flight,
+        //     let the read land (verifying generation advanced), and assert Readiness stays OPEN!
+        // (b) Addition A: Tap Sleep open and IMMEDIATELY close Activity #1 WITHOUT waiting for the
+        //     state file on disk -> FoldPersistence must survive onDestroy() and save it!
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
             composeRule.waitUntil(10_000L) {
@@ -592,25 +665,40 @@ class TodayScreenEmulatorTest {
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
             assertTrue(composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty())
 
-            composeRule.onNodeWithTag("today_slot_Readiness").performClick()
-            composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isNotEmpty()
+            TodayTestOverrides.loadDelayMs = 450L
+            try {
+                val genBefore = run {
+                    var g = 0L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                    g
+                }
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+                composeRule.onNodeWithTag("today_slot_Readiness").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isNotEmpty()
+                }
+                // Wait for the waiting read to land -> must NOT discard the read AND must NOT undo Readiness!
+                composeRule.waitUntil(15_000L) {
+                    var g = 0L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                    g > genBefore
+                }
+                composeRule.onNodeWithTag("fold_less_Readiness").performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithText("How Readiness works").performScrollTo().assertIsDisplayed()
+            } finally {
+                TodayTestOverrides.loadDelayMs = 0L
             }
-            composeRule.onNodeWithText("How Readiness works").performScrollTo().assertIsDisplayed()
-            // Wait briefly for async persistence write to finish before closing activity.
-            val stateFile = File(context.filesDir, "raavu-sync-state.json")
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline && (!stateFile.isFile || !stateFile.readText().contains("Readiness"))) {
-                Thread.sleep(30L)
+
+            // Addition A: Tap Sleep open and close Activity IMMEDIATELY without polling the file first!
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Sleep")
+            composeRule.onNodeWithTag("today_slot_Sleep").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("fold_less_Sleep").fetchSemanticsNodes().isNotEmpty()
             }
         }
 
-        val stateFile = File(context.filesDir, "raavu-sync-state.json")
-        assertTrue("Expected raavu-sync-state.json written on fold toggle", stateFile.isFile)
-        val persistedOpen = JSONObject(stateFile.readText()).optString("openCards")
-        assertTrue("Expected Readiness persisted in openCards, got: '$persistedOpen'", persistedOpen.contains("Readiness"))
-
-        // Session 2 (fresh Activity launch): Readiness is STILL open; tap "Show less" to fold again.
+        // Session 2 (fresh Activity launch immediately after Session 1 closed):
+        // Both Readiness and Sleep MUST be open (Addition A: FoldPersistence survived onDestroy!).
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitInitialLoad(scenario)
             composeRule.waitUntil(10_000L) {
@@ -618,16 +706,35 @@ class TodayScreenEmulatorTest {
             }
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
             composeRule.onNodeWithTag("fold_less_Readiness").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Sleep")
+            composeRule.onNodeWithTag("fold_less_Sleep").performScrollTo().assertIsDisplayed()
 
-            composeRule.onNodeWithTag("fold_less_Readiness").performClick()
+            val stateFile = File(context.filesDir, "raavu-sync-state.json")
+            assertTrue("Expected raavu-sync-state.json written on fold toggle", stateFile.isFile)
+            val persistedOpen = JSONObject(stateFile.readText()).optString("openCards")
+            assertTrue("Expected Readiness persisted in openCards, got: '$persistedOpen'", persistedOpen.contains("Readiness"))
+            assertTrue("Expected Sleep persisted in openCards without pre-close wait, got: '$persistedOpen'", persistedOpen.contains("Sleep"))
+
+            // Addition A (rotation): Tap "Show less" on Readiness and IMMEDIATELY recreate() without waiting for disk!
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
+            composeRule.onNodeWithTag("fold_less_Readiness").performScrollTo().performClick()
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty()
             }
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline && stateFile.readText().contains("Readiness")) {
-                Thread.sleep(30L)
+            scenario.recreate()
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_list").fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
+            assertTrue(
+                "Addition A: Fold tapped right before recreate() must stay folded after rotation",
+                composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty()
+            )
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Sleep")
+            composeRule.onNodeWithTag("fold_less_Sleep").performScrollTo().assertIsDisplayed()
         }
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
         val persistedAfterFold = JSONObject(stateFile.readText()).optString("openCards")
         assertFalse("Expected Readiness removed from openCards after folding", persistedAfterFold.contains("Readiness"))
     }
@@ -1110,8 +1217,56 @@ class TodayScreenEmulatorTest {
                 today == "2026-11-16"
             }
 
-            // 1. Advance past midnight in America/Chicago (23:55 -> 00:05) -> today rolls to 2026-11-17.
+            // 1. Point 9: With an earlier day (2026-11-15) open on 2026-11-16 23:55 in America/Chicago,
+            //    advancing past midnight to 2026-11-17 00:05 MUST move to the new Today (2026-11-17)!
+            composeRule.onNodeWithTag("day_picker_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("day_choice_2026-11-15").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("day_choice_2026-11-15").performClick()
+            composeRule.waitUntil(5_000L) {
+                var selected = ""
+                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
+                selected == "2026-11-15"
+            }
+
             controlledNow.set(unixSeconds(2026, 11, 17, 0, 5, TIME_ZONE_CHICAGO))
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var selected = ""
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    selected = it.lastTodaySnapshot?.selectedIso ?: ""
+                }
+                today == "2026-11-17" && selected == "2026-11-17"
+            }
+
+            // 1b. Addition F (Honolulu sequence): Open 2026-11-16 explicitly in Chicago after midnight
+            //     (2026-11-17 00:05 Chicago), then switch to Pacific/Honolulu where 2026-11-16 IS today,
+            //     then cross the next midnight in Honolulu -> MUST move to 2026-11-17!
+            composeRule.onNodeWithTag("today_screen").performTouchInput {
+                swipeRight(startX = width * 0.25f, endX = width * 0.85f)
+            }
+            composeRule.waitUntil(10_000L) {
+                var selected = ""
+                scenario.onActivity { selected = it.lastTodaySnapshot?.selectedIso ?: "" }
+                selected == "2026-11-16"
+            }
+            // Same UTC instant (2026-11-17 06:05 UTC) is 2026-11-16 20:05 in Pacific/Honolulu -> 2026-11-16 is Today!
+            TodayTestOverrides.timeZoneIdOverride = "Pacific/Honolulu"
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var selected = ""
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    selected = it.lastTodaySnapshot?.selectedIso ?: ""
+                }
+                today == "2026-11-16" && selected == "2026-11-16"
+            }
+            // Advance past Honolulu midnight (2026-11-17 00:05 Pacific/Honolulu) -> MUST roll to 2026-11-17!
+            controlledNow.set(unixSeconds(2026, 11, 17, 0, 5, "Pacific/Honolulu"))
             scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
             composeRule.waitUntil(10_000L) {
                 var today = ""
@@ -1153,6 +1308,189 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("today_night_page").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText("Good night").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun firstStartFailureShowsPlainWordsAndPullRetriesFullStartup() {
+        // Point 10: When the very first start fails before initialization, Today shows plain words
+        // (no raw technical error), and pulling to refresh retries the full startup so Today loads
+        // and sets `initialLoadDone == true` (allowing later syncs and reloads to refresh Today).
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTempDirOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Couldn't read your ring data just now. Pull down to try again.")
+                .assertIsDisplayed()
+            assertTrue(
+                "Point 10: Raw error detail must NOT be shown under first-read error message",
+                composeRule.onAllNodesWithText("Simulated", substring = true).fetchSemanticsNodes().isEmpty()
+            )
+            assertTrue(
+                "Point 10: Raw error code must NOT be shown under first-read error message",
+                composeRule.onAllNodesWithText("temp_dir_failed", substring = true).fetchSemanticsNodes().isEmpty()
+            )
+            scenario.onActivity {
+                assertFalse("initialLoadDone must stay false after failed startup", it.isInitialLoadDone)
+            }
+
+            // Pull to refresh retries full startup cleanly!
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity {
+                assertTrue("Point 10: Full startup retry must set initialLoadDone = true", it.isInitialLoadDone)
+                assertEquals(SAMPLE_DAY, it.lastTodaySnapshot?.selectedIso)
+            }
+
+            // Verify subsequent reloads work after recovery.
+            val genAfterRecovery = run {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g
+            }
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            composeRule.waitUntil(10_000L) {
+                var g = 0L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: 0L }
+                g > genAfterRecovery
+            }
+        }
+    }
+
+    @Test
+    fun liveSyncStageAdvancesInTodayHeaderWithoutExtraDatabaseReads() {
+        // Point 3: Once Today has data, live sync stages advance in Today's header subtitle from
+        // live SyncStatus without issuing a new database read for every stage tick.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempSeed = seedTempSampleDb(context, SAMPLE_DAY)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        tempSeed.copyTo(syncDb, overwrite = true)
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+        assertTrue("Expected hasData=true on seeded ring-debug.db", (reinit as EngineResult.Success).data.hasData)
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
+
+        val pretendFast = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendFast", pretendFast is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        RaavuSyncHost.startSearch()
+        val searchDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < searchDeadline &&
+            (RaavuSyncHost.latestStatus?.isFinding != false || (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) < 3)
+        ) {
+            Thread.sleep(30L)
+        }
+        val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("day_picker_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            try {
+                RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
+                RaavuSyncHost.chooseRing(worksId, confirmed = false)
+
+                val observedStages = LinkedHashSet<String>()
+                var genAtFirstStage = -1L
+                var genAtDistinctStage = -1L
+                val deadline = System.currentTimeMillis() + 20_000L
+                while (System.currentTimeMillis() < deadline && observedStages.size < 2) {
+                    val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
+                    val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
+                        ?.joinToString("") ?: ""
+                    if (text.contains("Checking") || text.contains("Reading") || text.contains("Connecting")) {
+                        if (observedStages.add(text)) {
+                            var gen = -1L
+                            scenario.onActivity { gen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                            if (observedStages.size == 1) genAtFirstStage = gen
+                            if (observedStages.size == 2) genAtDistinctStage = gen
+                        }
+                    }
+                    Thread.sleep(80L)
+                }
+                assertTrue(
+                    "Point 3: Expected Today header to advance across at least 2 live sync stages, observed: $observedStages",
+                    observedStages.size >= 2
+                )
+                assertTrue(
+                    "Point 3: Stage ticks must update header without forcing a DB reload on every stage (gen1=$genAtFirstStage, gen2=$genAtDistinctStage)",
+                    genAtDistinctStage - genAtFirstStage <= 1L
+                )
+            } finally {
+                RaavuSyncHost.cancelSync()
+                val stopDeadline = System.currentTimeMillis() + 10_000L
+                while (System.currentTimeMillis() < stopDeadline && RaavuSyncHost.latestStatus?.isSyncing == true) {
+                    Thread.sleep(30L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun ringTabDisabledCancelButtonLooksVisiblyDimmedInLightMode() {
+        // Point 11: In the Ring tab when idle, Cancel is disabled and its label must be dimmed
+        // (not rendered at full inkPrimary strength like enabled OutlinedButtons).
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val syncUnix = unixSeconds(2026, 11, 16, 7, 42, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = syncUnix, stepsReadUnix = syncUnix, hasRing = true, phoneHasData = true)
+
+        TodayTestOverrides.forceDarkTheme = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("btn_cancel").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_cancel").performScrollTo().assertIsNotEnabled()
+            composeRule.onNodeWithTag("btn_forget").performScrollTo().assertIsDisplayed()
+
+            fun minInteriorLuminance(tag: String): Float {
+                val bmp = composeRule.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+                var minLuma = 1.0f
+                val xStart = (bmp.width * 0.15f).toInt()
+                val xEnd = (bmp.width * 0.85f).toInt()
+                val yStart = (bmp.height * 0.25f).toInt()
+                val yEnd = (bmp.height * 0.75f).toInt()
+                for (y in yStart until yEnd) {
+                    for (x in xStart until xEnd) {
+                        val px = bmp.getPixel(x, y)
+                        val r = AndroidColor.red(px) / 255f
+                        val g = AndroidColor.green(px) / 255f
+                        val b = AndroidColor.blue(px) / 255f
+                        val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                        if (luma < minLuma) minLuma = luma
+                    }
+                }
+                return minLuma
+            }
+
+            val forgetMinLuma = minInteriorLuminance("btn_forget")
+            val cancelMinLuma = minInteriorLuminance("btn_cancel")
+            assertTrue(
+                "Enabled Forget button text should render at full dark ink strength (minLuma=$forgetMinLuma)",
+                forgetMinLuma < 0.25f
+            )
+            assertTrue(
+                "Point 11: Disabled Cancel button text must look visibly dimmed, not full strength (cancelMinLuma=$cancelMinLuma, forgetMinLuma=$forgetMinLuma)",
+                cancelMinLuma > 0.45f
+            )
         }
     }
 }

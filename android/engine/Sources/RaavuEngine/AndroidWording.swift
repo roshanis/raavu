@@ -6,7 +6,7 @@ import RingDiaryCore
 /// Part 4 Settings screens.
 public enum AndroidWording {
     public static let bluetoothOff =
-        "Bluetooth is off. Turn it on in Quick Settings or Android Settings > Bluetooth."
+        "Bluetooth is off. Turn it on in Quick Settings or in Android's Settings."
 
     public static let bluetoothNotAllowed =
         "Raavu isn't allowed to use Bluetooth. Allow Nearby devices for Raavu in Android Settings > Apps > Raavu > Permissions."
@@ -33,6 +33,14 @@ public enum AndroidWording {
         case .notFound, .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion:
             return RingWording.text(for: problem)
         }
+    }
+
+    public static let pairedToThisPhone = "Paired to this phone"
+
+    /// Choose-my-ring subtitle matching `RingWording.candidateNote`, naming "this phone" instead of "this iPhone".
+    public static func candidateNote(paired: Bool, chosen: Bool?) -> String? {
+        RingWording.candidateNote(paired: paired, chosen: chosen)?
+            .replacingOccurrences(of: RingWording.pairedToThisPhone, with: pairedToThisPhone)
     }
 
     /// Ring-chooser intro matching `RingWording.tapYourRing`, naming "this phone" instead of "this iPhone".

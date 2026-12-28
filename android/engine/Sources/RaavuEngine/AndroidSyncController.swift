@@ -1260,7 +1260,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let rows: [SyncCandidateSnapshot] = candidates.map { c in
             let chosen = currentPin.map { !RingPin.needsConfirmation(c, current: $0) }
             let needsConfirm = RingPin.needsConfirmation(c, current: currentPin)
-            let subtitle = RingWording.candidateNote(paired: c.pairedToThisPhone, chosen: chosen)
+            let subtitle = AndroidWording.candidateNote(paired: c.pairedToThisPhone, chosen: chosen)
             return SyncCandidateSnapshot(
                 peripheralID: c.peripheralID.uuidString,
                 displayName: RingWording.candidateName(c.name),

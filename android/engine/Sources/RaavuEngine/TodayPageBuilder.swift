@@ -105,6 +105,7 @@ public enum TodayPageBuilder {
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
         heldNeedMinutes: Int? = nil,
+        holdEmptyNeed: Bool = false,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
@@ -293,6 +294,7 @@ public enum TodayPageBuilder {
                 now: now,
                 momentNow: momentNow,
                 heldNeedMinutes: heldNeedMinutes,
+                holdEmptyNeed: holdEmptyNeed,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
                 units: units,
@@ -479,6 +481,7 @@ public enum TodayPageBuilder {
         now: Date,
         momentNow: Date,
         heldNeedMinutes: Int?,
+        holdEmptyNeed: Bool,
         timeZone: TimeZone,
         use24HourClock: Bool,
         units: UnitSystem,
@@ -500,7 +503,16 @@ public enum TodayPageBuilder {
         let momentComps = cal.dateComponents([.hour, .minute], from: momentNow)
         let momentMinute = (momentComps.hour ?? 0) * 60 + (momentComps.minute ?? 0)
 
-        let effectiveMomentNeed = heldNeedMinutes ?? data.sleepBalance?.needMinutes
+        // Hold either a specific need (N minutes) or an explicitly held "none" (holdEmptyNeed == true,
+        // mirroring `momentNeedDay == page.iso ? momentNeed : page.balance?.needMinutes` in TodayView.swift).
+        let effectiveMomentNeed: Int?
+        if let held = heldNeedMinutes {
+            effectiveMomentNeed = held
+        } else if holdEmptyNeed {
+            effectiveMomentNeed = nil
+        } else {
+            effectiveMomentNeed = data.sleepBalance?.needMinutes
+        }
         let moment: TodayMoment.Moment? = isToday
             ? TodayMoment.moment(
                 minuteOfDay: momentMinute,
@@ -1437,23 +1449,6 @@ public enum TodayPageBuilder {
         }()
         let paceLine = pace.flatMap { TodayMoment.paceLine(usualByNow: $0.usualByNow, throughHour: $0.throughHour) }
 
-        if !hasRead {
-            // Before today's first read: show only the dash and the plain explanation (mirrors YourDayCard).
-            return TodayYourDayPayload(
-                title: TodayMoment.yourDayTitle,
-                hasReadToday: false,
-                stepsValue: TodayMoment.stepsValue(steps: steps, read: false),
-                stepsUnit: nil,
-                emptyLine: TodayMoment.noStepsYet,
-                paceLine: nil,
-                activeHoursText: nil,
-                activeHoursLabel: nil,
-                activityValue: nil,
-                activityLabel: nil,
-                activityInProgress: activityInProgress
-            )
-        }
-
         let activityVal: String?
         let activityLbl: String?
         if activityInProgress {
@@ -1467,13 +1462,16 @@ public enum TodayPageBuilder {
             activityLbl = nil
         }
 
+        // Mirrors MomentCards.swift:256-281: even before today's first step read, always keep the
+        // MomentPair ("hours with movement" with "–" when unknown, plus Activity) under the dash
+        // and explanation sentence.
         return TodayYourDayPayload(
             title: TodayMoment.yourDayTitle,
-            hasReadToday: true,
-            stepsValue: TodayMoment.stepsValue(steps: steps, read: true),
-            stepsUnit: steps == 1 ? "step" : "steps",
-            emptyLine: nil,
-            paceLine: paceLine,
+            hasReadToday: hasRead,
+            stepsValue: TodayMoment.stepsValue(steps: steps, read: hasRead),
+            stepsUnit: hasRead ? (steps == 1 ? "step" : "steps") : nil,
+            emptyLine: hasRead ? nil : TodayMoment.noStepsYet,
+            paceLine: hasRead ? paceLine : nil,
             activeHoursText: activeHours.map(String.init) ?? "–",
             activeHoursLabel: TodayMoment.hoursLabel(activeHours),
             activityValue: activityVal,

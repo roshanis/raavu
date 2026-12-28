@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import local.example.raavu.engine.EngineError
+import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 
 /**
@@ -65,6 +66,7 @@ import local.example.raavu.engine.TodayPageSnapshot
 fun TodayScreen(
     snapshot: TodayPageSnapshot?,
     loadError: EngineError?,
+    liveSyncStatus: SyncStatus? = null,
     isRefreshing: Boolean,
     isLoadingDifferentDay: Boolean,
     nightNumbersDay: String?,
@@ -266,7 +268,7 @@ fun TodayScreen(
                                     )
                                     TodayEmptyStateCard(
                                         message = "Couldn't read your ring data just now. Pull down to try again.",
-                                        detail = loadError.message.takeIf { it.isNotBlank() },
+                                        detail = null,
                                         spinning = false,
                                         actionLabel = null,
                                         onAction = {},
@@ -377,15 +379,16 @@ fun TodayScreen(
                         val hasNext = dayIndex >= 0 && dayIndex < snapshot.availableDays.lastIndex
 
                         item(key = "day_header") {
+                            val headerStatus = TodayStateLogic.resolveLiveHeaderStatus(snapshot, liveSyncStatus)
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 DayHeaderSection(
                                     title = snapshot.headerTitle,
                                     selectedLongDay = snapshot.selectedLongDay,
-                                    subtitle = snapshot.headerSubtitle,
+                                    subtitle = headerStatus.subtitle,
                                     momentSymbol = snapshot.momentSymbol,
                                     momentGlow = snapshot.momentGlow,
                                     canJumpToToday = snapshot.canJumpToToday,
-                                    showUpdating = snapshot.showUpdating,
+                                    showUpdating = headerStatus.showUpdating,
                                     hasPreviousDay = hasPrev,
                                     hasNextDay = hasNext,
                                     onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },

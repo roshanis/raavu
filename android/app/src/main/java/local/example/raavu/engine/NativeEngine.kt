@@ -66,6 +66,9 @@ object NativeEngine {
         }
     }
 
+    const val HELD_NEED_UNHELD = -1
+    const val HELD_NEED_NONE = -2
+
     // Exact 14 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
@@ -126,11 +129,14 @@ class NativeEngineClient {
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         momentNowUnixSeconds: Long = nowUnixSeconds,
         heldNeedMinutes: Int? = null,
+        holdEmptyNeed: Boolean = false,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
         alwaysOpen: Boolean = false
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
+            val encodedNeed = heldNeedMinutes
+                ?: if (holdEmptyNeed) NativeEngine.HELD_NEED_NONE else NativeEngine.HELD_NEED_UNHELD
             NativeEngine.nativeTodayPage(
                 storageDir,
                 dbPath,
@@ -138,7 +144,7 @@ class NativeEngineClient {
                 timeZoneId,
                 nowUnixSeconds,
                 momentNowUnixSeconds,
-                heldNeedMinutes ?: -1,
+                encodedNeed,
                 use24HourClock,
                 useImperialUnits,
                 alwaysOpen

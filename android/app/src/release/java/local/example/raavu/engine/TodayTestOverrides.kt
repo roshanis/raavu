@@ -16,6 +16,8 @@ object TodayTestOverrides {
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
 
+    fun consumeFailTempDirOnce(): Boolean = false
+
     fun overrideUnixSecondsOrNull(): Long? = null
 
     fun currentUnixSeconds(): Long = System.currentTimeMillis() / 1000L

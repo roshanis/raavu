@@ -1,5 +1,6 @@
 package local.example.raavu.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -197,6 +198,14 @@ fun RingTabScreen(
 
                 Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
                     val hasRing = status?.hasRing == true
+                    val outlinedColors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = colors.inkPrimary,
+                        disabledContentColor = colors.inkPrimary.copy(alpha = 0.38f)
+                    )
+                    fun outlinedBorder(enabled: Boolean): BorderStroke = BorderStroke(
+                        width = 1.dp,
+                        color = if (enabled) colors.inkSecondary.copy(alpha = 0.45f) else colors.hairline.copy(alpha = 0.65f)
+                    )
                     // Match Palette.swift: one high-contrast prominent button (`Surface.prominent` +
                     // `Ink.onProminent`, >= 10.9:1 in light and dark) for the primary action.
                     if (hasRing) {
@@ -216,9 +225,12 @@ fun RingTabScreen(
                             Text(text = stringResource(R.string.btn_sync_now), style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
                         }
 
+                        val searchEnabled = initError == null && !busy
                         OutlinedButton(
                             onClick = onSearch,
-                            enabled = initError == null && !busy,
+                            enabled = searchEnabled,
+                            colors = outlinedColors,
+                            border = outlinedBorder(searchEnabled),
                             contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -227,8 +239,7 @@ fun RingTabScreen(
                         ) {
                             Text(
                                 text = stringResource(R.string.btn_search_rings),
-                                style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.inkPrimary
+                                style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                     } else {
@@ -269,25 +280,31 @@ fun RingTabScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
                     ) {
+                        val cancelEnabled = initError == null && (busy || status?.confirmingPeripheralId != null)
                         OutlinedButton(
                             onClick = onCancel,
-                            enabled = initError == null && (busy || status?.confirmingPeripheralId != null),
+                            enabled = cancelEnabled,
+                            colors = outlinedColors,
+                            border = outlinedBorder(cancelEnabled),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("btn_cancel")
                         ) {
-                            Text(text = stringResource(R.string.btn_cancel), color = colors.inkPrimary)
+                            Text(text = stringResource(R.string.btn_cancel))
                         }
+                        val forgetEnabled = initError == null && !busy && status?.hasRing == true
                         OutlinedButton(
                             onClick = onForget,
-                            enabled = initError == null && !busy && status?.hasRing == true,
+                            enabled = forgetEnabled,
+                            colors = outlinedColors,
+                            border = outlinedBorder(forgetEnabled),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("btn_forget")
                         ) {
-                            Text(text = stringResource(R.string.btn_forget_ring), color = colors.inkPrimary)
+                            Text(text = stringResource(R.string.btn_forget_ring))
                         }
                     }
                 }
@@ -296,10 +313,20 @@ fun RingTabScreen(
             if (status != null && status.candidates.isNotEmpty()) {
                 DashCard(title = status.tapYourRingText.ifBlank { "Nearby rings" }) {
                     Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.s)) {
+                        val candidateColors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = colors.inkPrimary,
+                            disabledContentColor = colors.inkPrimary.copy(alpha = 0.38f)
+                        )
                         for (candidate in status.candidates) {
+                            val candidateEnabled = !busy && !candidate.mustBeAlone
                             OutlinedButton(
                                 onClick = { onChooseCandidate(candidate.peripheralId, false) },
-                                enabled = !busy && !candidate.mustBeAlone,
+                                enabled = candidateEnabled,
+                                colors = candidateColors,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (candidateEnabled) colors.inkSecondary.copy(alpha = 0.45f) else colors.hairline.copy(alpha = 0.65f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 52.dp)
@@ -312,14 +339,13 @@ fun RingTabScreen(
                                 ) {
                                     Text(
                                         text = candidate.displayName,
-                                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.inkPrimary
+                                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold)
                                     )
                                     if (!candidate.subtitle.isNullOrBlank()) {
                                         Text(
                                             text = candidate.subtitle,
                                             style = RaavuType.footnote,
-                                            color = colors.inkSecondary
+                                            color = if (candidateEnabled) colors.inkSecondary else colors.inkSecondary.copy(alpha = 0.45f)
                                         )
                                     }
                                 }

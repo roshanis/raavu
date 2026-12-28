@@ -37,6 +37,15 @@ object TodayTestOverrides {
     @Volatile
     var loadDelayMs: Long = 0L
 
+    @Volatile
+    var failTempDirOnce: Boolean = false
+
+    fun consumeFailTempDirOnce(): Boolean {
+        if (!failTempDirOnce) return false
+        failTempDirOnce = false
+        return true
+    }
+
     fun overrideUnixSecondsOrNull(): Long? = clockUnixSecondsProvider?.invoke()
 
     fun currentUnixSeconds(): Long =
@@ -56,5 +65,6 @@ object TodayTestOverrides {
         dbPathOverride = null
         initialDayOverride = null
         loadDelayMs = 0L
+        failTempDirOnce = false
     }
 }

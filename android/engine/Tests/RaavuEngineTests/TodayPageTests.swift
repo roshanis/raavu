@@ -75,10 +75,144 @@ final class TodayPageTests: XCTestCase {
 
         let leftOutKeys: Set<String> = ["checkin", "experiments", "timeline", "tags"]
 
-        // Expected base slots for the 30-day sample DB (no drift, no nudges, no bedtime in morning).
+        // Expected exact slots for the 30-day sample DB across all moments and past day.
         let expectedMorningSlots = ["hero", "night", "Readiness", "Sleep", "Activity", "vitals", "activity", "day"]
         let expectedDaySlots = ["stepsNow", "hero", "day", "activity", "Readiness", "Sleep", "Activity", "night", "vitals"]
+        let expectedEveningSlots = ["yourDay", "lightsOut", "battery", "hero", "day", "activity", "Readiness", "Sleep", "Activity", "night", "vitals"]
         let expectedPastSlots = ["hero", "Readiness", "Sleep", "Activity", "night", "vitals", "activity", "day"]
+
+        let todayStart = todayDay.midnight
+        let todayEnd = try XCTUnwrap(todayDay.adding(days: 1)).midnight
+        let expectedTodayStress = directTodayIntraday.stress.filter { $0.time >= todayStart && $0.time < todayEnd }.count
+        let expectedTodayHrv = directTodayIntraday.hrv.filter { $0.time >= todayStart && $0.time < todayEnd }.count
+        let expectedTodayTemp = directTodayIntraday.temp.filter { $0.time >= todayStart && $0.time < todayEnd }.count
+
+        let yStart = yesterdayDay.midnight
+        let yEnd = todayDay.midnight
+        let expectedYesterdayStress = directYesterdayIntraday.stress.filter { $0.time >= yStart && $0.time < yEnd }.count
+        let expectedYesterdayHrv = directYesterdayIntraday.hrv.filter { $0.time >= yStart && $0.time < yEnd }.count
+        let expectedYesterdayTemp = directYesterdayIntraday.temp.filter { $0.time >= yStart && $0.time < yEnd }.count
+        let directYesterdayAsleep = (directYesterday.night?.stages ?? [])
+            .filter { $0.minutes > 0 && ($0.stage == "light" || $0.stage == "deep" || $0.stage == "rem") }
+            .map(\.minutes).reduce(0, +)
+
+        // Independent full-card verifier checked on EVERY page (Morning, Day, Evening, dim/revealed Night, Yesterday)
+        // so omitting any card (e.g. Evening's Readings or revealed Night's Sleep score) fails immediately.
+        func verifyAllCards(
+            _ page: TodayPageSnapshot,
+            label: String,
+            expectedSlots: [String],
+            expectedNightForcedOpen: Bool,
+            directEntry: DashboardDay,
+            expectedSteps: String,
+            expectedAsleepMinutes: Int,
+            expectedActivityInProgress: Bool,
+            expectedStressCount: Int,
+            expectedHrvCount: Int,
+            expectedTempCount: Int
+        ) throws {
+            XCTAssertEqual(page.slots.map(\.key), expectedSlots, "\(label): exact ordered slot list must match")
+            XCTAssertTrue(Set(page.slots.map(\.key)).isDisjoint(with: leftOutKeys), "\(label): no deferred slots allowed")
+
+            let slotMap = Dictionary(uniqueKeysWithValues: page.slots.map { ($0.key, $0) })
+            XCTAssertEqual(slotMap["hero"]?.foldable, false, "\(label): hero is never a FoldCard")
+            XCTAssertEqual(slotMap["hero"]?.isOpen, true, "\(label): hero slot is open")
+            XCTAssertEqual(slotMap["night"]?.foldable, !expectedNightForcedOpen, "\(label): night foldable rule")
+            XCTAssertEqual(slotMap["night"]?.isOpen, expectedNightForcedOpen, "\(label): night default open state")
+            for foldedKey in ["Readiness", "Sleep", "Activity", "vitals", "activity", "day"] {
+                let s = try XCTUnwrap(slotMap[foldedKey], "\(label): missing slot \(foldedKey)")
+                XCTAssertTrue(s.foldable, "\(label): \(foldedKey) must be foldable")
+                XCTAssertFalse(s.isOpen, "\(label): \(foldedKey) starts folded")
+                XCTAssertFalse(s.title.isEmpty, "\(label): \(foldedKey) title must be non-empty")
+                XCTAssertNotNil(s.foldedSpoken, "\(label): \(foldedKey) needs folded TalkBack text")
+            }
+
+            // Hero card: all 3 scores, labels, points sheet, vitals strip.
+            let h = try XCTUnwrap(page.hero, "\(label): hero must be present")
+            XCTAssertEqual(h.scores.map(\.title), ["Readiness", "Sleep", "Activity"], "\(label): hero score titles")
+            let rHero = try XCTUnwrap(h.scores.first(where: { $0.title == "Readiness" }))
+            let sHero = try XCTUnwrap(h.scores.first(where: { $0.title == "Sleep" }))
+            let aHero = try XCTUnwrap(h.scores.first(where: { $0.title == "Activity" }))
+            XCTAssertEqual(rHero.score, directEntry.scores.readiness.score, "\(label): hero Readiness score")
+            XCTAssertEqual(sHero.score, directEntry.scores.sleep.score, "\(label): hero Sleep score")
+            XCTAssertEqual(aHero.score, directEntry.scores.activity.score, "\(label): hero Activity score")
+            XCTAssertEqual(rHero.displayValue, String(directEntry.scores.readiness.score!), "\(label): hero Readiness display")
+            XCTAssertEqual(sHero.displayValue, String(directEntry.scores.sleep.score!), "\(label): hero Sleep display")
+            XCTAssertEqual(aHero.inProgress, expectedActivityInProgress, "\(label): hero Activity inProgress")
+            XCTAssertTrue(rHero.spokenLabel.contains("Readiness") && !rHero.spokenLabel.contains("Sleep") && !rHero.spokenLabel.contains("Activity"))
+            XCTAssertTrue(sHero.spokenLabel.contains("Sleep"))
+            XCTAssertTrue(aHero.spokenLabel.contains("Activity"))
+            let lp = try XCTUnwrap(h.leadPoints, "\(label): hero leadPoints")
+            XCTAssertEqual(lp.title, "Readiness")
+            XCTAssertEqual(lp.score, directEntry.scores.readiness.score)
+            XCTAssertFalse(lp.rows.isEmpty)
+            XCTAssertFalse(lp.totalLine.isEmpty)
+            XCTAssertEqual(lp.footer, AndroidExplainers.footer)
+            XCTAssertEqual(h.vitalsStrip.map(\.kind), ["restingHR", "hrv", "temperature", "spo2"], "\(label): hero vitals strip")
+
+            // All 3 score detail cards: scores, labels, insights, contributors.
+            for (title, expectedScore, expectInProgress) in [
+                ("Readiness", directEntry.scores.readiness.score, false),
+                ("Sleep", directEntry.scores.sleep.score, false),
+                ("Activity", directEntry.scores.activity.score, expectedActivityInProgress),
+            ] {
+                let card = try XCTUnwrap(page.scoreCards[title], "\(label): scoreCards[\(title)] missing")
+                XCTAssertEqual(card.title, title, "\(label): \(title) card title")
+                XCTAssertEqual(card.score, expectedScore, "\(label): \(title) detail score must match RingHistory")
+                XCTAssertEqual(card.inProgress, expectInProgress, "\(label): \(title) detail inProgress")
+                XCTAssertFalse(card.label.isEmpty, "\(label): \(title) label non-empty")
+                XCTAssertFalse(card.insight.isEmpty, "\(label): \(title) insight non-empty")
+                XCTAssertFalse(card.shownContributors.isEmpty, "\(label): \(title) contributors non-empty")
+                XCTAssertNotNil(slotMap[title]?.foldedSummary, "\(label): \(title) folded summary")
+            }
+
+            // Last night card: times, duration, stages, hypnogram, overnight HR + 14-day average.
+            let ln = try XCTUnwrap(page.lastNight, "\(label): lastNight missing")
+            XCTAssertTrue(ln.hasNight, "\(label): lastNight.hasNight")
+            XCTAssertNotNil(ln.inBedLine, "\(label): lastNight.inBedLine")
+            XCTAssertEqual(ln.asleepText, Wording.duration(minutes: expectedAsleepMinutes), "\(label): asleep duration")
+            XCTAssertEqual(ln.stages.map(\.stage), DashboardWording.stages, "\(label): sleep stage order")
+            let hyp = try XCTUnwrap(ln.hypnogram, "\(label): hypnogram")
+            XCTAssertGreaterThanOrEqual(hyp.xTicks.count, 3)
+            XCTAssertFalse(ln.overnightHR.points.isEmpty)
+            XCTAssertNotNil(ln.overnightHR.usualMean)
+            XCTAssertTrue(ln.overnightHR.spokenSummary.contains("14-day average"), "\(label): overnightHR 14-day average")
+
+            // Readings (Vitals) card: all 5 vitals with real values and units.
+            let vt = try XCTUnwrap(page.vitals, "\(label): Readings (vitals) card missing")
+            XCTAssertFalse(vt.allMissing, "\(label): vitals must not be allMissing")
+            XCTAssertEqual(vt.rows.map(\.kind), ["restingHR", "hrv", "temperature", "spo2", "stress"], "\(label): vitals row order")
+            for row in vt.rows {
+                XCTAssertFalse(row.label.isEmpty, "\(label): vital \(row.kind) label")
+                XCTAssertFalse(row.spoken.isEmpty, "\(label): vital \(row.kind) spoken")
+                XCTAssertNotNil(row.valueText, "\(label): vital \(row.kind) valueText")
+            }
+
+            // Activity card: steps, details, hourly chart.
+            let act = try XCTUnwrap(page.activity, "\(label): activity card missing")
+            XCTAssertTrue(act.hasSteps, "\(label): activity.hasSteps")
+            XCTAssertEqual(act.stepsText, expectedSteps, "\(label): activity.stepsText")
+            XCTAssertNotNil(act.detailsLine, "\(label): activity.detailsLine")
+            let hc = try XCTUnwrap(act.hourlyChart, "\(label): hourlyChart")
+            XCTAssertEqual(hc.xTicks.map(\.position), [0.0, 6.0, 12.0, 18.0])
+
+            // Through the day card: all 3 daytime series and exact sample counts.
+            let ttd = try XCTUnwrap(page.throughTheDay, "\(label): throughTheDay missing")
+            XCTAssertEqual(ttd.series.map(\.title), ["Stress", "HRV", "Skin temperature"], "\(label): throughTheDay series")
+            XCTAssertEqual(ttd.series[0].points.count, expectedStressCount, "\(label): Stress point count")
+            XCTAssertEqual(ttd.series[1].points.count, expectedHrvCount, "\(label): HRV point count")
+            XCTAssertEqual(ttd.series[2].points.count, expectedTempCount, "\(label): Skin temp point count")
+            for s in ttd.series {
+                XCTAssertFalse(s.latestText.isEmpty, "\(label): \(s.title) latestText")
+                XCTAssertFalse(s.spokenSummary.isEmpty, "\(label): \(s.title) spokenSummary")
+            }
+
+            // Explainers (10 kinds) and wellness footer.
+            XCTAssertEqual(page.explainers.count, AndroidExplainers.Kind.allCases.count, "\(label): explainers count")
+            XCTAssertEqual(AndroidExplainers.Kind.allCases.count, 10)
+            XCTAssertEqual(page.availableDays.count, 30, "\(label): 30 available days")
+            XCTAssertFalse(page.footerLines.isEmpty, "\(label): footerLines")
+        }
 
         // 1. Morning (08:30): Good morning, hero open, night open & NOT foldable, full independent checks.
         let morningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: "America/Chicago")
@@ -106,85 +240,19 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(morning.momentGlow, "morning")
         XCTAssertFalse(morning.nightPageDefault)
         XCTAssertFalse(morning.heroFolds)
-        XCTAssertEqual(morning.slots.map(\.key), expectedMorningSlots, "Exact Morning slot order including Through the day")
-        XCTAssertTrue(Set(morning.slots.map(\.key)).isDisjoint(with: leftOutKeys))
-
-        // Exact fold states in Morning: hero non-foldable, night forced open (foldable == false!), others folded.
-        let morningSlotMap = Dictionary(uniqueKeysWithValues: morning.slots.map { ($0.key, $0) })
-        XCTAssertEqual(morningSlotMap["hero"]?.foldable, false)
-        XCTAssertEqual(morningSlotMap["hero"]?.isOpen, true)
-        XCTAssertEqual(morningSlotMap["night"]?.foldable, false, "Last night must not offer Show less while Morning holds it open")
-        XCTAssertEqual(morningSlotMap["night"]?.isOpen, true)
-        for foldedKey in ["Readiness", "Sleep", "Activity", "vitals", "activity", "day"] {
-            XCTAssertEqual(morningSlotMap[foldedKey]?.foldable, true, "\(foldedKey) must be foldable")
-            XCTAssertEqual(morningSlotMap[foldedKey]?.isOpen, false, "\(foldedKey) starts folded by default")
-        }
-
-        // Hero scores + per-score spoken labels (Point 15/24: Readiness names ONLY Readiness, not Sleep/Activity).
-        let hero = try XCTUnwrap(morning.hero)
-        XCTAssertEqual(hero.scores.map(\.title), ["Readiness", "Sleep", "Activity"])
-        let readinessHero = try XCTUnwrap(hero.scores.first(where: { $0.title == "Readiness" }))
-        let sleepHero = try XCTUnwrap(hero.scores.first(where: { $0.title == "Sleep" }))
-        let activityHero = try XCTUnwrap(hero.scores.first(where: { $0.title == "Activity" }))
-        XCTAssertEqual(readinessHero.score, directToday.scores.readiness.score)
-        XCTAssertEqual(sleepHero.score, directToday.scores.sleep.score)
-        XCTAssertEqual(activityHero.score, directToday.scores.activity.score)
-        XCTAssertTrue(activityHero.inProgress)
-        XCTAssertTrue(readinessHero.spokenLabel.contains("Readiness"))
-        XCTAssertFalse(readinessHero.spokenLabel.contains("Sleep"), "Readiness button label must name only Readiness")
-        XCTAssertFalse(readinessHero.spokenLabel.contains("Activity"), "Readiness button label must name only Readiness")
-        XCTAssertTrue(sleepHero.spokenLabel.contains("Sleep"))
-        XCTAssertTrue(activityHero.spokenLabel.contains("Activity"))
-
-        // Points sheet: only in Hero (Point 21), with Total line and AndroidExplainers.footer (Point 11).
-        let leadPoints = try XCTUnwrap(hero.leadPoints)
-        XCTAssertEqual(leadPoints.title, "Readiness")
-        XCTAssertEqual(leadPoints.score, directToday.scores.readiness.score)
-        XCTAssertFalse(leadPoints.totalLine.isEmpty)
-        XCTAssertEqual(leadPoints.footer, AndroidExplainers.footer)
-        XCTAssertEqual(hero.vitalsStrip.map(\.kind), ["restingHR", "hrv", "temperature", "spo2"])
-
-        // Score cards match direct RingHistory exactly.
-        XCTAssertEqual(morning.scoreCards["Readiness"]?.score, directToday.scores.readiness.score)
-        XCTAssertEqual(morning.scoreCards["Sleep"]?.score, directToday.scores.sleep.score)
-        XCTAssertEqual(morning.scoreCards["Activity"]?.score, directToday.scores.activity.score)
-
-        // Last night card: hypnogram, stages, overnight HR + 14-day average in spokenSummary (Point 1/C9).
-        let lastNight = try XCTUnwrap(morning.lastNight)
-        XCTAssertTrue(lastNight.hasNight)
-        XCTAssertEqual(lastNight.asleepText, Wording.duration(minutes: directAsleepMinutes))
-        XCTAssertEqual(lastNight.stages.map(\.stage), DashboardWording.stages)
-        let hyp = try XCTUnwrap(lastNight.hypnogram)
-        XCTAssertGreaterThanOrEqual(hyp.xTicks.count, 3, "Hypnogram must emit all 2-hour gridlines")
-        XCTAssertFalse(lastNight.overnightHR.points.isEmpty)
-        XCTAssertNotNil(lastNight.overnightHR.usualMean)
-        XCTAssertTrue(
-            lastNight.overnightHR.spokenSummary.contains("14-day average"),
-            "Overnight HR spoken summary must include the 14-day average: \(lastNight.overnightHR.spokenSummary)"
+        XCTAssertEqual(morning.activity?.hourlyChart?.nowHour ?? -1, 8.5, accuracy: 0.05)
+        try verifyAllCards(
+            morning, label: "Morning",
+            expectedSlots: expectedMorningSlots,
+            expectedNightForcedOpen: true,
+            directEntry: directToday,
+            expectedSteps: expectedStepsToday,
+            expectedAsleepMinutes: directAsleepMinutes,
+            expectedActivityInProgress: true,
+            expectedStressCount: expectedTodayStress,
+            expectedHrvCount: expectedTodayHrv,
+            expectedTempCount: expectedTodayTemp
         )
-
-        // Vitals, Activity, and Through the day (dropping Through the day fails here!).
-        XCTAssertEqual(morning.vitals?.rows.map(\.kind), ["restingHR", "hrv", "temperature", "spo2", "stress"])
-        let activityCard = try XCTUnwrap(morning.activity)
-        XCTAssertTrue(activityCard.hasSteps)
-        XCTAssertEqual(activityCard.stepsText, expectedStepsToday)
-        let hourlyChart = try XCTUnwrap(activityCard.hourlyChart)
-        XCTAssertEqual(hourlyChart.xTicks.map(\.position), [0.0, 6.0, 12.0, 18.0])
-        XCTAssertEqual(hourlyChart.nowHour ?? -1, 8.5, accuracy: 0.05)
-
-        let todayStart = todayDay.midnight
-        let todayEnd = try XCTUnwrap(todayDay.adding(days: 1)).midnight
-        let expectedTodayStress = directTodayIntraday.stress.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-        let expectedTodayHrv = directTodayIntraday.hrv.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-        let expectedTodayTemp = directTodayIntraday.temp.filter { $0.time >= todayStart && $0.time < todayEnd }.count
-        let throughTheDay = try XCTUnwrap(morning.throughTheDay)
-        XCTAssertEqual(throughTheDay.series.map(\.title), ["Stress", "HRV", "Skin temperature"])
-        XCTAssertEqual(throughTheDay.series[0].points.count, expectedTodayStress)
-        XCTAssertEqual(throughTheDay.series[1].points.count, expectedTodayHrv)
-        XCTAssertEqual(throughTheDay.series[2].points.count, expectedTodayTemp)
-        XCTAssertEqual(morning.explainers.count, AndroidExplainers.Kind.allCases.count)
-        XCTAssertEqual(morning.availableDays.count, 30)
-        XCTAssertFalse(morning.footerLines.isEmpty)
 
         // 2. Day (14:00): This afternoon, stepsNow first with exact steps & active hours & ribbon, hero folds.
         let dayUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 14, minute: 0, timeZoneID: "America/Chicago")
@@ -205,9 +273,18 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(day.momentSymbol, "sun.max")
         XCTAssertTrue(day.heroFolds)
         XCTAssertEqual(day.morningFoldLine, "Readiness \(directToday.scores.readiness.score!) · Sleep \(directToday.scores.sleep.score!)")
-        XCTAssertEqual(day.slots.map(\.key), expectedDaySlots)
-        XCTAssertEqual(day.slots.first(where: { $0.key == "night" })?.foldable, true)
-        XCTAssertEqual(day.slots.first(where: { $0.key == "night" })?.isOpen, false)
+        try verifyAllCards(
+            day, label: "Day",
+            expectedSlots: expectedDaySlots,
+            expectedNightForcedOpen: false,
+            directEntry: directToday,
+            expectedSteps: expectedStepsToday,
+            expectedAsleepMinutes: directAsleepMinutes,
+            expectedActivityInProgress: true,
+            expectedStressCount: expectedTodayStress,
+            expectedHrvCount: expectedTodayHrv,
+            expectedTempCount: expectedTodayTemp
+        )
 
         // Exact Steps so far verification (Codex's 999,999 steps mutation fails immediately!).
         let stepsNow = try XCTUnwrap(day.stepsNow)
@@ -223,7 +300,7 @@ final class TodayPageTests: XCTestCase {
         XCTAssertFalse(ribbon.usualPoints.isEmpty)
         XCTAssertTrue(day.snapshotGeneration > morning.snapshotGeneration)
 
-        // 3. Evening (19:30): This evening, yourDay first with exact YourDayCard fields, hero folds.
+        // 3. Evening (19:30): This evening, full card verification including Readings, Tonight, Battery, Your day.
         let eveningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 19, minute: 30, timeZoneID: "America/Chicago")
         let eveningEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
@@ -241,9 +318,19 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(evening.headerTitle, "This evening")
         XCTAssertEqual(evening.momentSymbol, "sunset")
         XCTAssertTrue(evening.heroFolds)
-        XCTAssertEqual(evening.slots.first?.key, "yourDay")
-        XCTAssertTrue(evening.slots.contains { $0.key == "day" }, "Through the day must be present in Evening")
-        XCTAssertTrue(evening.slots.contains { $0.key == "battery" })
+        XCTAssertEqual(evening.morningFoldLine, "Readiness \(directToday.scores.readiness.score!) · Sleep \(directToday.scores.sleep.score!)")
+        try verifyAllCards(
+            evening, label: "Evening",
+            expectedSlots: expectedEveningSlots,
+            expectedNightForcedOpen: false,
+            directEntry: directToday,
+            expectedSteps: expectedStepsToday,
+            expectedAsleepMinutes: directAsleepMinutes,
+            expectedActivityInProgress: true,
+            expectedStressCount: expectedTodayStress,
+            expectedHrvCount: expectedTodayHrv,
+            expectedTempCount: expectedTodayTemp
+        )
         let yourDay = try XCTUnwrap(evening.yourDay)
         XCTAssertTrue(yourDay.hasReadToday)
         XCTAssertEqual(yourDay.title, TodayMoment.yourDayTitle)
@@ -255,10 +342,14 @@ final class TodayPageTests: XCTestCase {
         XCTAssertTrue(yourDay.activityInProgress)
         XCTAssertEqual(yourDay.activityValue, "…")
         XCTAssertEqual(yourDay.activityLabel, "Activity, in progress")
-        XCTAssertNotNil(evening.tonightBattery)
+        let eveningTonight = try XCTUnwrap(evening.tonight)
+        XCTAssertFalse(eveningTonight.bedWindow.isEmpty)
+        XCTAssertFalse(eveningTonight.caption.contains("Ring tab > Settings"))
+        let eveningBattery = try XCTUnwrap(evening.tonightBattery)
+        XCTAssertFalse(eveningBattery.line.isEmpty)
         XCTAssertTrue(evening.snapshotGeneration > day.snapshotGeneration)
 
-        // 4. Night (01:00 on 2026-11-16): dim night page with footer, same evening order when revealed.
+        // 4. Night (01:00 on 2026-11-16): dim night page AND full verification of every revealed/opened card!
         let nightUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 1, minute: 0, timeZoneID: "America/Chicago")
         let nightEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
@@ -274,16 +365,31 @@ final class TodayPageTests: XCTestCase {
         let night = try XCTUnwrap(nightEnv.data)
         XCTAssertEqual(night.moment, "night")
         XCTAssertTrue(night.nightPageDefault)
+        XCTAssertTrue(night.heroFolds)
         XCTAssertEqual(night.nightPage?.title, TodayMoment.nightTitle)
         XCTAssertEqual(night.nightPage?.line, TodayMoment.nightLine)
         XCTAssertEqual(night.nightPage?.wakeLine, "07:30")
         XCTAssertEqual(night.nightPage?.showNumbersLabel, TodayMoment.showNumbers)
-        XCTAssertEqual(night.slots.first?.key, "yourDay")
-        XCTAssertTrue(night.slots.contains { $0.key == "day" })
-        XCTAssertFalse(night.footerLines.isEmpty)
+        XCTAssertEqual(night.backToNightLabel, TodayMoment.backToNight)
+        XCTAssertEqual(night.morningFoldLine, "Readiness \(directToday.scores.readiness.score!) · Sleep \(directToday.scores.sleep.score!)")
+        try verifyAllCards(
+            night, label: "Revealed Night",
+            expectedSlots: expectedEveningSlots,
+            expectedNightForcedOpen: false,
+            directEntry: directToday,
+            expectedSteps: expectedStepsToday,
+            expectedAsleepMinutes: directAsleepMinutes,
+            expectedActivityInProgress: true,
+            expectedStressCount: expectedTodayStress,
+            expectedHrvCount: expectedTodayHrv,
+            expectedTempCount: expectedTodayTemp
+        )
+        XCTAssertEqual(night.yourDay?.stepsValue, expectedStepsToday)
+        XCTAssertNotNil(night.tonight)
+        XCTAssertNotNil(night.tonightBattery)
         XCTAssertTrue(night.snapshotGeneration > evening.snapshotGeneration)
 
-        // 5. Past day ("2026-11-15"): fixed order, no moment, canJumpToToday = true, matches directYesterday.
+        // 5. Past day ("2026-11-15"): fixed order, no moment, canJumpToToday = true, full card verification against directYesterday.
         let pastEnv = TodayPageBuilder.build(
             storageDir: tempDir.path,
             dbPath: dbPath,
@@ -300,20 +406,42 @@ final class TodayPageTests: XCTestCase {
         XCTAssertFalse(past.isToday)
         XCTAssertTrue(past.canJumpToToday)
         XCTAssertEqual(past.headerTitle, "Yesterday")
-        let yStart = yesterdayDay.midnight
-        let yEnd = todayDay.midnight
-        let expectedYesterdayStress = directYesterdayIntraday.stress.filter { $0.time >= yStart && $0.time < yEnd }.count
         XCTAssertEqual(past.selectedLongDay, DashboardWording.longDay("2026-11-15"))
-        XCTAssertEqual(past.slots.map(\.key), expectedPastSlots)
-        XCTAssertEqual(past.slots.first(where: { $0.key == "night" })?.foldable, true)
-        XCTAssertEqual(past.slots.first(where: { $0.key == "night" })?.isOpen, false)
-        XCTAssertEqual(past.scoreCards["Readiness"]?.score, directYesterday.scores.readiness.score)
-        XCTAssertEqual(past.scoreCards["Sleep"]?.score, directYesterday.scores.sleep.score)
-        XCTAssertEqual(past.scoreCards["Activity"]?.score, directYesterday.scores.activity.score)
-        XCTAssertEqual(past.scoreCards["Activity"]?.inProgress, false)
-        XCTAssertEqual(past.activity?.stepsText, Wording.steps(directYesterdaySteps))
-        XCTAssertEqual(past.throughTheDay?.series.map(\.title), ["Stress", "HRV", "Skin temperature"])
-        XCTAssertEqual(past.throughTheDay?.series[0].points.count, expectedYesterdayStress)
+        try verifyAllCards(
+            past, label: "Yesterday (2026-11-15)",
+            expectedSlots: expectedPastSlots,
+            expectedNightForcedOpen: false,
+            directEntry: directYesterday,
+            expectedSteps: try XCTUnwrap(Wording.steps(directYesterdaySteps)),
+            expectedAsleepMinutes: directYesterdayAsleep,
+            expectedActivityInProgress: false,
+            expectedStressCount: expectedYesterdayStress,
+            expectedHrvCount: expectedYesterdayHrv,
+            expectedTempCount: expectedYesterdayTemp
+        )
+
+        // Point 4 (hold empty sleep need = "none"): at 00:15 with wake 07:30, the 30-day DB has a
+        // ~430 min sleep need (bedtime ~00:20 -> night starts ~00:50 -> 00:15 is "evening").
+        // When `holdEmptyNeed == true` (mirroring iPhone `momentNeedDay == today` with `momentNeed == nil`),
+        // Swift holds "none" (8h default -> bedtime 23:30 -> night starts 00:00 -> 00:15 stays "night")!
+        let earlyAfterMidnightUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 0, minute: 15, timeZoneID: "America/Chicago")
+        let unheldNeedPage = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+            nowUnixSeconds: earlyAfterMidnightUnix, momentNowUnixSeconds: earlyAfterMidnightUnix,
+            heldNeedMinutes: nil, holdEmptyNeed: false,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+        ).data)
+        XCTAssertEqual(unheldNeedPage.moment, "evening", "With live ~430 min sleep need, 00:15 is still evening")
+        XCTAssertNotNil(unheldNeedPage.momentSleepNeedMinutes)
+
+        let heldEmptyNeedPage = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+            nowUnixSeconds: earlyAfterMidnightUnix, momentNowUnixSeconds: earlyAfterMidnightUnix,
+            heldNeedMinutes: nil, holdEmptyNeed: true,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+        ).data)
+        XCTAssertEqual(heldEmptyNeedPage.moment, "night", "Point 4: holdEmptyNeed must keep 'none' (8h default -> night at 00:15) even after a sleep need arrives")
+        XCTAssertNil(heldEmptyNeedPage.momentSleepNeedMinutes)
     }
 
     func testYourDayBeforeFirstReadSingularStepAndFinalizedEveningActivity() throws {
@@ -335,22 +463,34 @@ final class TodayPageTests: XCTestCase {
 
         let eveningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 19, minute: 30, timeZoneID: "America/Chicago")
 
-        // 1. Before today's first step read: dash and explanation ONLY (no unit, no hours/activity pair).
-        let unread = try XCTUnwrap(TodayPageBuilder.build(
-            storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+        // 1. Addition B: Before today's first step read, keep the dash and explanation sentence AND
+        // ALWAYS show the MomentPair ("hours with movement" with "–" when unknown + Activity), as
+        // MomentCards.swift:250-281 does on iPhone!
+        let emptyStepsDb = tempDir.appendingPathComponent("your-day-empty-steps.db").path
+        let emptyStepsHistory = try RingHistory(path: emptyStepsDb)
+        _ = try emptyStepsHistory.database.upsertSleep([
+            RingStore.SleepSession(start: bed, end: wake, stages: [
+                RingStore.SleepStage(start: bed, stage: "light", minutes: 240),
+                RingStore.SleepStage(start: try XCTUnwrap(bed.adding(minutes: 240)), stage: "deep", minutes: 90),
+                RingStore.SleepStage(start: try XCTUnwrap(bed.adding(minutes: 330)), stage: "rem", minutes: 90),
+            ])
+        ])
+        let unreadUnknownHours = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: emptyStepsDb, dayISO: "", timeZoneID: "America/Chicago",
             nowUnixSeconds: eveningUnix, momentNowUnixSeconds: eveningUnix,
             use24HourClock: true, useImperialUnits: false, alwaysOpen: false
         ).data)
-        let unreadYourDay = try XCTUnwrap(unread.yourDay)
+        let unreadYourDay = try XCTUnwrap(unreadUnknownHours.yourDay)
         XCTAssertFalse(unreadYourDay.hasReadToday)
         XCTAssertEqual(unreadYourDay.stepsValue, "–")
         XCTAssertNil(unreadYourDay.stepsUnit)
         XCTAssertEqual(unreadYourDay.emptyLine, TodayMoment.noStepsYet)
         XCTAssertNil(unreadYourDay.paceLine)
-        XCTAssertNil(unreadYourDay.activeHoursText)
-        XCTAssertNil(unreadYourDay.activeHoursLabel)
-        XCTAssertNil(unreadYourDay.activityValue)
-        XCTAssertNil(unreadYourDay.activityLabel)
+        XCTAssertEqual(unreadYourDay.activeHoursText, "–", "Addition B: unknown active hours shows '–' before first read")
+        XCTAssertEqual(unreadYourDay.activeHoursLabel, "hours with movement")
+        XCTAssertTrue(unreadYourDay.activityInProgress)
+        XCTAssertEqual(unreadYourDay.activityValue, "…")
+        XCTAssertEqual(unreadYourDay.activityLabel, "Activity, in progress")
 
         // 2. Read at 19:00 with exactly 1 step: singular "step", Activity in progress ("…").
         let store = try AndroidStateStore(storageDir: tempDir.path)
@@ -782,9 +922,14 @@ final class TodayPageTests: XCTestCase {
         XCTAssertFalse(stressSeries.latestText.contains("95"))
     }
 
-    func testAndroidWordingHasNoIPhoneOrUnavailableSettingsReferences() throws {
-        // Point 14 / C6: every Android wording override and generated bedtime/shortUsual string must avoid
-        // iPhone-only terms ("iPhone", "Control Center") and unavailable Part 4 "Ring tab > Settings".
+    func testAndroidWordingHasNoIPhoneOrUnavailableSettingsReferences() async throws {
+        // Point 14 / C6 + Point 5 + Addition D: every Android wording override, paired candidate note,
+        // and generated bedtime/shortUsual string must avoid iPhone-only terms ("iPhone", "Control Center"),
+        // phone-specific Settings paths for Bluetooth-off, and unavailable Part 4 "Ring tab > Settings".
+        XCTAssertEqual(
+            AndroidWording.bluetoothOff,
+            "Bluetooth is off. Turn it on in Quick Settings or in Android's Settings."
+        )
         let allProblems: [SyncProblem] = [
             .bluetoothOff, .bluetoothNotAllowed, .anotherRingPaired,
             .ringNotRecognised, .noRingChosen, .notFound, .partial,
@@ -796,6 +941,35 @@ final class TodayPageTests: XCTestCase {
             XCTAssertFalse(text.contains("Control Center"), "\(problem) must not mention Control Center: \(text)")
             XCTAssertFalse(text.contains("Ring tab > Settings"), "\(problem) must not mention unavailable Settings: \(text)")
         }
+
+        // Point 5: candidateNote routes through AndroidWording ("Paired to this phone", never "iPhone").
+        XCTAssertEqual(AndroidWording.candidateNote(paired: true, chosen: nil), "Paired to this phone")
+        XCTAssertEqual(AndroidWording.candidateNote(paired: true, chosen: true), "Paired to this phone · the ring you chose before")
+        XCTAssertEqual(AndroidWording.candidateNote(paired: true, chosen: false), "Paired to this phone · may not be the ring you chose before")
+        XCTAssertEqual(AndroidWording.candidateNote(paired: false, chosen: true), "The ring you chose before")
+        XCTAssertNil(AndroidWording.candidateNote(paired: false, chosen: nil))
+
+        // Live bonded R09 candidate through AndroidSyncController.startSearch must show "Paired to this phone".
+        let bondedDir = tempDir.appendingPathComponent("bonded-wording-check", isDirectory: true)
+        try FileManager.default.createDirectory(at: bondedDir, withIntermediateDirectories: true)
+        let bondedID = UUID()
+        let bondedRadio = DummyIdleRadio(heldDevices: [
+            RadioHeldDevice(peripheralID: bondedID, name: "R09 Bonded", isConnected: false, isBonded: true)
+        ])
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let bondedCtrl = try AndroidSyncController(
+            storageDir: bondedDir.path,
+            dbPath: bondedDir.appendingPathComponent("ring.db").path,
+            timeZone: tz,
+            radio: bondedRadio,
+            searchDuration: .milliseconds(30)
+        )
+        _ = bondedCtrl.startSearch(timeZone: tz)
+        await bondedCtrl.waitForIdle()
+        let bondedCandidate = try XCTUnwrap(bondedCtrl.statusSnapshot().candidates.first(where: { $0.peripheralID == bondedID.uuidString }))
+        XCTAssertTrue(bondedCandidate.pairedToThisPhone)
+        XCTAssertEqual(bondedCandidate.subtitle, "Paired to this phone")
+        XCTAssertFalse(bondedCandidate.subtitle?.contains("iPhone") == true)
 
         let tapLine = AndroidWording.tapYourRing(.standard)
         XCTAssertFalse(tapLine.contains("iPhone"), "tapYourRing must say phone, not iPhone: \(tapLine)")
@@ -928,11 +1102,84 @@ final class TodayPageTests: XCTestCase {
     }
 
     #if DEBUG
+    /// Waits for `controller` (in pretend-ring mode) to reach a matching status snapshot during an
+    /// active sync, failing cleanly if the sync ends early or times out.
+    private func waitForSyncCondition(
+        controller: AndroidSyncController,
+        timeout: Duration = .seconds(15),
+        predicate: @escaping @Sendable (SyncStatusSnapshot) -> Bool,
+        action: @escaping @Sendable () -> Void
+    ) async -> SyncStatusSnapshot? {
+        final class WaitBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var matched: SyncStatusSnapshot?
+            private var done = false
+            private var cont: CheckedContinuation<SyncStatusSnapshot?, Never>?
+
+            func setContinuation(_ c: CheckedContinuation<SyncStatusSnapshot?, Never>) {
+                lock.withLock {
+                    if done {
+                        c.resume(returning: matched)
+                    } else {
+                        cont = c
+                    }
+                }
+            }
+
+            func resolve(_ snap: SyncStatusSnapshot?) {
+                let c: CheckedContinuation<SyncStatusSnapshot?, Never>? = lock.withLock {
+                    guard !done else { return nil }
+                    done = true
+                    matched = snap
+                    let out = cont
+                    cont = nil
+                    return out
+                }
+                c?.resume(returning: snap)
+            }
+        }
+        let box = WaitBox()
+        controller.setStateObserver { status in
+            if predicate(status) {
+                box.resolve(status)
+            } else if !status.isSyncing && status.syncProblemCode != nil {
+                box.resolve(nil)
+            }
+        }
+        action()
+        let result = await withCheckedContinuation { (c: CheckedContinuation<SyncStatusSnapshot?, Never>) in
+            box.setContinuation(c)
+            Task {
+                try? await Task.sleep(for: timeout)
+                box.resolve(nil)
+            }
+        }
+        controller.setStateObserver(nil)
+        return result
+    }
+
+    /// Finds and returns the real working pretend ring's peripheral ID via `startSearch` (never random UUIDs).
+    private func findWorkingPretendRingID(
+        controller: AndroidSyncController,
+        timeZone: TimeZone
+    ) async throws -> UUID {
+        _ = controller.setPretendRingMode(enabled: true, fastPace: true)
+        _ = controller.resetPretendRing()
+        _ = controller.startSearch(timeZone: timeZone)
+        await controller.waitForIdle()
+        let works = try XCTUnwrap(controller.statusSnapshot().candidates.first(where: { $0.displayName.contains("(works)") }))
+        return try XCTUnwrap(UUID(uuidString: works.peripheralID))
+    }
+
     func testInFlightSyncPublishesEarlyStepsAndReadTimeTogetherAndRequiresLiveWalReader() async throws {
-        // Point 5 (C1) + Codex Mutation #3 (live WAL reader):
-        // During a first sync at 14:00, once `showsTodayEarly` advances the WAL snapshot while the sync is
-        // STILL running (`isSyncing == true`), `Steps so far` and `Activity` MUST agree on both the steps
-        // count and the read time — while bypassing `liveController` sees no on-disk `stepsReadAt` yet!
+        // Point 5 (C1) + Point 7 (live WAL reader mutation):
+        // During a real working pretend-ring sync at 14:00:
+        // 1. At `showsTodayEarly` while `isSyncing == true`, `Steps so far` and `Activity` agree on both
+        //    steps and read time ("Steps read at 14:00").
+        // 2. While the sync continues to a later stage (holding the `showsTodayEarly` WAL snapshot and
+        //    refusing idle `sleep-times.json` reloads), `liveController` reads the held WAL snapshot
+        //    whereas bypassing `liveController.readTodayHistorySync` (`TodayPageBuilder.swift:172`)
+        //    reads fresh disk state and diverges immediately!
         let dbPath = tempDir.appendingPathComponent("ring-early-steps.db").path
         let dummyRadio = DummyIdleRadio()
         let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
@@ -947,128 +1194,274 @@ final class TodayPageTests: XCTestCase {
             searchDuration: .milliseconds(30),
             now: { fixed1400 }
         )
-        _ = controller.setPretendRingMode(enabled: true, fastPace: true)
-        _ = controller.resetPretendRing()
+        let chosenID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
+        let nowSec = Int64(fixed1400.timeIntervalSince1970)
+        let targetDay = try XCTUnwrap(RingDay(iso: "2026-11-16"))
 
-        // Search and pick the working pretend ring, then pause right when early steps arrive during sync.
-        _ = controller.startSearch(timeZone: tz)
-        await controller.waitForIdle()
-        let works = try XCTUnwrap(controller.statusSnapshot().candidates.first(where: { $0.displayName.contains("(works)") }))
-        let chosenID = try XCTUnwrap(UUID(uuidString: works.peripheralID))
-
-        // Capture a TodayPageSnapshot at the exact instant `showsTodayEarly` publishes during the first sync.
-        final class EarlyCaptureBox: @unchecked Sendable {
-            private let lock = NSLock()
-            var live: TodayPageSnapshot?
-            var noLive: TodayPageSnapshot?
-            private var continuation: CheckedContinuation<Bool, Never>?
-
-            func setContinuation(_ c: CheckedContinuation<Bool, Never>) {
-                lock.withLock {
-                    if live != nil {
-                        c.resume(returning: true)
-                    } else {
-                        continuation = c
-                    }
-                }
-            }
-
-            func alreadyCaptured() -> Bool { lock.withLock { live != nil } }
-
-            func store(live: TodayPageSnapshot?, noLive: TodayPageSnapshot?) {
-                let c: CheckedContinuation<Bool, Never>? = lock.withLock {
-                    guard self.live == nil else { return nil }
-                    self.live = live
-                    self.noLive = noLive
-                    let out = continuation
-                    continuation = nil
-                    return out
-                }
-                c?.resume(returning: true)
-            }
-
-            func timeout() {
-                let c: CheckedContinuation<Bool, Never>? = lock.withLock {
-                    let out = continuation
-                    continuation = nil
-                    return out
-                }
-                c?.resume(returning: false)
-            }
-        }
-        let box = EarlyCaptureBox()
-        let storageDirPath = tempDir.path
-
-        // Slow pace so sync remains in flight long enough for our synchronous read right on the early snapshot!
+        // Slow pace so the real pretend-ring transfer stays in flight through both checks.
         _ = controller.setPretendRingMode(enabled: true, fastPace: false)
-        controller.setStateObserver { status in
-            guard status.isSyncing, status.dataGeneration > 0, !box.alreadyCaptured() else { return }
-            let nowSec = Int64(fixed1400.timeIntervalSince1970)
-            let liveSnap = TodayPageBuilder.build(
-                storageDir: storageDirPath,
-                dbPath: dbPath,
-                dayISO: "",
-                timeZoneID: "America/Chicago",
-                nowUnixSeconds: nowSec,
-                momentNowUnixSeconds: nowSec,
-                use24HourClock: true,
-                useImperialUnits: false,
-                alwaysOpen: false,
-                liveController: controller
-            ).data
-            let noLiveSnap = TodayPageBuilder.build(
-                storageDir: storageDirPath,
-                dbPath: dbPath,
-                dayISO: "",
-                timeZoneID: "America/Chicago",
-                nowUnixSeconds: nowSec,
-                momentNowUnixSeconds: nowSec,
-                use24HourClock: true,
-                useImperialUnits: false,
-                alwaysOpen: false,
-                liveController: nil
-            ).data
-            box.store(live: liveSnap, noLive: noLiveSnap)
+        let earlyStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: { $0.isSyncing && $0.syncProblemCode == nil && $0.dataGeneration > 0 }
+        ) {
+            _ = controller.chooseRing(peripheralID: chosenID, confirmed: false, timeZone: tz)
         }
+        XCTAssertNotNil(earlyStatus, "Expected showsTodayEarly during real pretend-ring transfer")
 
-        _ = controller.chooseRing(peripheralID: chosenID, confirmed: false, timeZone: tz)
-        let captured = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            box.setContinuation(cont)
-            Task {
-                try? await Task.sleep(for: .seconds(15))
-                box.timeout()
-            }
-        }
-        _ = controller.cancelSync()
-        await controller.waitForIdle()
-        controller.setStateObserver(nil)
-
-        XCTAssertTrue(captured, "Expected showsTodayEarly callback during slow pretend-ring sync")
-        let live = try XCTUnwrap(box.live)
-        XCTAssertNil(live.emptyState)
-        XCTAssertTrue(live.showUpdating)
-        let liveStepsNow = try XCTUnwrap(live.stepsNow)
-        let liveActivity = try XCTUnwrap(live.activity)
+        let liveEarly = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing, "Sync must still be running after early read")
+        XCTAssertNil(liveEarly.emptyState)
+        XCTAssertTrue(liveEarly.showUpdating)
+        let liveStepsNow = try XCTUnwrap(liveEarly.stepsNow)
+        let liveActivity = try XCTUnwrap(liveEarly.activity)
         XCTAssertTrue(liveStepsNow.hasReadToday, "Early WAL snapshot must publish in-flight stepsReadAt together with steps")
         XCTAssertNotEqual(liveStepsNow.stepsValue, "–")
-        XCTAssertEqual(liveStepsNow.stepsValue, liveActivity.stepsText, "Steps so far and Activity must show the same steps during sync")
+        XCTAssertEqual(liveStepsNow.stepsValue, liveActivity.stepsText, "Steps so far and Activity must agree during sync")
         XCTAssertEqual(liveStepsNow.readLine, "Steps read at 14:00")
         XCTAssertNotNil(liveActivity.asOfLine)
 
-        // Contrast against bypassing liveController (Codex Mutation #3): on-disk syncLog.stepsReadAt is still nil
-        // during an in-flight first sync, so the non-live path disagrees and cannot satisfy the live check!
-        if let noLive = box.noLive {
-            XCTAssertFalse(noLive.showUpdating, "Non-live read cannot know sync is running")
-            if let noLiveSteps = noLive.stepsNow {
-                XCTAssertFalse(noLiveSteps.hasReadToday, "On-disk syncLog has no stepsReadAt yet before sync finishes")
-                XCTAssertEqual(noLiveSteps.stepsValue, "–")
-            }
+        // While sync is still paused/running on its held WAL snapshot, write a sleep-times.json correction
+        // for the just-synced night. A live WAL reader read MUST stay on its held snapshot (uncorrected),
+        // whereas bypassing `liveController.readTodayHistorySync` (`TodayPageBuilder.swift:172`) opens a
+        // fresh standalone reader that sees the new disk correction and diverges!
+        let diskHistory = try RingHistory(path: dbPath)
+        let recordedNight = try XCTUnwrap(diskHistory.recordedNight(for: targetDay))
+        var times = SleepTimes()
+        times[targetDay] = SleepCorrection(start: try XCTUnwrap(recordedNight.start.adding(minutes: 120)), end: nil)
+        try times.write(to: tempDir.appendingPathComponent(SleepTimes.fileName))
+
+        let liveDuringTransfer = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: true,
+            liveController: controller
+        ).data)
+        let standaloneDiskRead = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: true,
+            liveController: nil
+        ).data)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing, "Sync must still be running after WAL comparison")
+        XCTAssertNil(controller.statusSnapshot().syncProblemCode)
+
+        XCTAssertNil(
+            liveDuringTransfer.lastNight?.correctedLine,
+            "Held live WAL reader must not see new sleep-times.json while sync runs (bypassing liveController.readTodayHistorySync fails here!)"
+        )
+        XCTAssertNotNil(
+            standaloneDiskRead.lastNight?.correctedLine,
+            "Fresh standalone disk read sees the new sleep-times.json immediately"
+        )
+        XCTAssertNotEqual(
+            liveDuringTransfer.scoreCards["Sleep"]?.score,
+            standaloneDiskRead.scoreCards["Sleep"]?.score,
+            "Held WAL snapshot reader and fresh disk read must differ while sync is active"
+        )
+        XCTAssertFalse(standaloneDiskRead.showUpdating)
+        if let noLiveSteps = standaloneDiskRead.stepsNow {
+            XCTAssertFalse(noLiveSteps.hasReadToday, "On-disk syncLog has no stepsReadAt yet before sync finishes")
+            XCTAssertEqual(noLiveSteps.stepsValue, "–")
         }
+
+        _ = controller.cancelSync()
+        await controller.waitForIdle()
+    }
+
+    func testStoreCacheResetsOnEarlyPublicationAndSyncCompletion() async throws {
+        // Point 7: Seed through 2026-11-14 (so BOTH 2026-11-15 and 2026-11-16 start empty), warm
+        // `AndroidRingStore.dashboardCache` before a real working pretend-ring sync, then assert:
+        // 1. Mid-sync after `showsTodayEarly`, 2026-11-16 reflects today's newly published readings
+        //    while 2026-11-15 is still empty (fails if `dataChanged()` in `showStoredSoFar()` is removed).
+        // 2. After sync completion, 2026-11-15 reflects the older-day readings downloaded after
+        //    `showsTodayEarly` (fails if `dataChanged()` in `AndroidRingStore.sync` defer is removed).
+        let dbPath = tempDir.appendingPathComponent("sample-cache-reset.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-14").ok)
+
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixed1400 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 14, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let nowSec = Int64(fixed1400.timeIntervalSince1970)
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            searchDuration: .milliseconds(30),
+            now: { fixed1400 }
+        )
+
+        // Warm `dashboardCache` before sync: both 2026-11-16 and 2026-11-15 start empty.
+        let beforeToday = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertFalse(beforeToday.hasData, "2026-11-16 starts empty before sync")
+        XCTAssertNil(beforeToday.scoreCards["Sleep"]?.score)
+
+        let worksID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
+        // Re-warm cache immediately before sync begins.
+        _ = TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        )
+
+        _ = controller.setPretendRingMode(enabled: true, fastPace: false)
+        let earlyStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: { $0.isSyncing && $0.syncProblemCode == nil && $0.dataGeneration > 0 }
+        ) {
+            _ = controller.chooseRing(peripheralID: worksID, confirmed: false, timeZone: tz)
+        }
+        XCTAssertNotNil(earlyStatus, "Expected showsTodayEarly during working pretend-ring sync")
+
+        // Read mid-sync right after `showsTodayEarly`: 2026-11-16 MUST now be populated (catches missing
+        // `showStoredSoFar` cache reset!) while 2026-11-15's steps & Activity score have NOT been
+        // downloaded yet in the mid-sync cache!
+        let midToday = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        let midYesterday = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-15", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing, "Sync must still be running at early read")
+        XCTAssertTrue(midToday.hasData, "showStoredSoFar() cache reset must expose today's early data")
+        XCTAssertNotNil(midToday.scoreCards["Sleep"]?.score, "Early sync must surface Sleep score after cache reset")
+        XCTAssertEqual(midYesterday.activity?.hasSteps, false, "2026-11-15 steps are not downloaded yet at showsTodayEarly")
+        XCTAssertNil(midYesterday.scoreCards["Activity"]?.score, "2026-11-15 Activity score is nil before second half of sync")
+
+        // Let the sync run to completion (downloads older days' steps/HR/etc. including 2026-11-15).
+        await controller.waitForIdle()
+        let doneStatus = controller.statusSnapshot()
+        XCTAssertFalse(doneStatus.isSyncing)
+        XCTAssertNil(doneStatus.syncProblemCode, "Working pretend-ring sync must finish cleanly: \(String(describing: doneStatus.syncProblemText))")
+
+        // Read 2026-11-15 after sync completes: MUST now have steps & Activity score (catches missing
+        // end-of-sync `dataChanged()` at AndroidRingStore.swift:314!).
+        let afterYesterday = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-15", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertEqual(afterYesterday.activity?.hasSteps, true, "End-of-sync cache reset must expose newly synced 2026-11-15 steps")
+        XCTAssertNotNil(afterYesterday.scoreCards["Activity"]?.score, "End-of-sync cache reset must expose 2026-11-15 Activity score")
+    }
+
+    func testCancelledSyncKeepsPriorReadTimeBeforeEarlyStepsAndKeepsNewReadTimeAfterEarlySteps() async throws {
+        // Addition E: Verify Today's steps read time after a cancelled sync both BEFORE today's steps arrive
+        // (keeps prior 13:00 read time) and AFTER `showsTodayEarly` publishes today's steps (keeps 14:00).
+        let dbPath = tempDir.appendingPathComponent("sample-cancel-readtime.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let yesterdaySync = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 15, hour: 20, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let prior1300 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 13, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let sync1400 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 14, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let nowSec = Int64(sync1400.timeIntervalSince1970)
+
+        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
+        try stateStore.update { s in
+            s.phoneHasData = true
+            // Keep lastFullSync on yesterday so the sync plans a multi-day pull where showsTodayEarly fires.
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: prior1300,
+                lastFullSync: yesterdaySync,
+                stepsReadAt: prior1300,
+                yesterdaysStepsReadAt: yesterdaySync
+            )
+        }
+
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            searchDuration: .milliseconds(30),
+            now: { sync1400 }
+        )
+        let worksID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
+
+        // 1. Cancel BEFORE today's steps arrive (right as Checking ring settings starts, dataGeneration == 0).
+        _ = controller.setPretendRingMode(enabled: true, fastPace: false)
+        let preStepsStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: {
+                $0.isSyncing && $0.syncProblemCode == nil && $0.dataGeneration == 0 &&
+                    ($0.syncStageLabel?.contains("Checking") == true)
+            }
+        ) {
+            _ = controller.chooseRing(peripheralID: worksID, confirmed: false, timeZone: tz)
+        }
+        XCTAssertNotNil(preStepsStatus, "Expected pre-steps Checking stage on working pretend ring")
+        _ = controller.cancelSync()
+        await controller.waitForIdle()
+
+        let afterEarlyCancel = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertEqual(
+            afterEarlyCancel.stepsNow?.readLine,
+            "Steps read at 13:00",
+            "Sync cancelled before today's steps arrived must keep the prior 13:00 read time"
+        )
+
+        // 2. Cancel AFTER today's steps arrive (`showsTodayEarly` advanced dataGeneration > 0).
+        let genBefore = controller.statusSnapshot().dataGeneration
+        let postStepsStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: { $0.isSyncing && $0.syncProblemCode == nil && $0.dataGeneration > genBefore }
+        ) {
+            _ = controller.startSync(timeZone: tz)
+        }
+        XCTAssertNotNil(postStepsStatus, "Expected showsTodayEarly on second sync")
+        XCTAssertTrue(controller.statusSnapshot().isSyncing)
+        _ = controller.cancelSync()
+        await controller.waitForIdle()
+
+        let afterLateCancel = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false,
+            liveController: controller
+        ).data)
+        XCTAssertEqual(
+            afterLateCancel.stepsNow?.readLine,
+            "Steps read at 14:00",
+            "Sync cancelled after today's steps arrived must keep the new 14:00 read time"
+        )
     }
 
     func testSleepTimesNeverMutatedWhileSyncRunsAndReloadWhenIdle() async throws {
-        // Point 18: AndroidRingStore must load sleep-times.json on open and NEVER mutate history.sleepTimes
-        // while a sync is running, then reload it once idle.
+        // Point 18 + Point 6: Pin the REAL working pretend ring, wait until an active transfer stage
+        // (`Checking` / `Reading` with positive fraction), write sleep-times.json, read Today, assert
+        // sync is STILL running with no error after the read and sleepTimes was not mutated, then cancel
+        // and verify the idle read picks up the correction.
         let dbPath = tempDir.appendingPathComponent("sample-sleeptimes-sync.db").path
         XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
         let targetDay = try XCTUnwrap(RingDay(iso: "2026-11-16"))
@@ -1076,12 +1469,6 @@ final class TodayPageTests: XCTestCase {
         let recorded = try XCTUnwrap(baseHistory.recordedNight(for: targetDay))
         let uncorrectedScore = try baseHistory.dashboardDay(for: targetDay).scores.sleep.score
 
-        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
-        try stateStore.savePinnedRing(
-            RingPin(address: RingAddress(text: "00:FF:00:FF:00:FF"), peripheralID: UUID()),
-            phoneBindingTag: "raavu-debug-pretend-ring-binding",
-            ringName: "R09 pretend (works)"
-        )
         let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
         let fixedMorning = Date(timeIntervalSince1970: Double(try unixSeconds(
             year: 2026, month: 11, day: 16, hour: 9, minute: 0, timeZoneID: "America/Chicago"
@@ -1094,11 +1481,22 @@ final class TodayPageTests: XCTestCase {
             searchDuration: .milliseconds(30),
             now: { fixedMorning }
         )
+        let worksID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
         _ = controller.setPretendRingMode(enabled: true, fastPace: false)
-        _ = controller.startSync(timeZone: tz)
+        let transferStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: {
+                $0.isSyncing && $0.syncProblemCode == nil &&
+                    ($0.syncFraction ?? 0) > 0 &&
+                    ($0.syncStageLabel?.contains("Checking") == true || $0.syncStageLabel?.contains("Reading") == true)
+            }
+        ) {
+            _ = controller.chooseRing(peripheralID: worksID, confirmed: false, timeZone: tz)
+        }
+        XCTAssertNotNil(transferStatus, "Expected real pretend ring to reach active transfer stage")
         XCTAssertTrue(controller.statusSnapshot().isSyncing)
 
-        // Write a sleep correction while sync is actively running.
+        // Write a sleep correction while the working transfer is actively running.
         let cutStart = try XCTUnwrap(recorded.start.adding(minutes: 120))
         var times = SleepTimes()
         times[targetDay] = SleepCorrection(start: cutStart, end: nil)
@@ -1112,6 +1510,9 @@ final class TodayPageTests: XCTestCase {
             use24HourClock: true, useImperialUnits: false, alwaysOpen: true,
             liveController: controller
         ).data)
+        let statusAfterRead = controller.statusSnapshot()
+        XCTAssertTrue(statusAfterRead.isSyncing, "Working transfer must STILL be running after the Today read")
+        XCTAssertNil(statusAfterRead.syncProblemCode, "Working transfer must not have errored: \(String(describing: statusAfterRead.syncProblemText))")
         XCTAssertNil(duringSync.lastNight?.correctedLine, "Must not reload/mutate sleepTimes while a sync runs")
         XCTAssertEqual(duringSync.scoreCards["Sleep"]?.score, uncorrectedScore)
 
@@ -1130,16 +1531,10 @@ final class TodayPageTests: XCTestCase {
     }
 
     func testThirtyDayTodayReadCachingAndLatencyBenchmark() async throws {
-        // Point 7: Verify 30-day dashboardCache accelerates repeated idle reads and measure real latency
-        // alone (cold + cached) and during an active sync.
+        // Point 7 + Point 6: Measure 30-day Today page read latency cold, cached, and DURING an active
+        // transfer of the real working pretend ring (verified still syncing with no error after the read).
         let dbPath = tempDir.appendingPathComponent("sample-30day-bench.db").path
         XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
-        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
-        try stateStore.savePinnedRing(
-            RingPin(address: RingAddress(text: "00:FF:00:FF:FF:FF"), peripheralID: UUID()),
-            phoneBindingTag: "raavu-debug-pretend-ring-binding",
-            ringName: "R09 pretend (works)"
-        )
         let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
         let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 9, minute: 0, timeZoneID: "America/Chicago")
         let controller = try AndroidSyncController(
@@ -1179,9 +1574,21 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(coldSnap.availableDays.count, 30)
         XCTAssertEqual(cachedSnap.scoreCards["Readiness"]?.score, coldSnap.scoreCards["Readiness"]?.score)
 
-        // Start a slow sync and measure a 30-day read during sync.
+        // Pin the REAL working pretend ring and wait until it reaches an active transfer stage (`Reading` / `Checking`).
+        let worksID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
         _ = controller.setPretendRingMode(enabled: true, fastPace: false)
-        _ = controller.startSync(timeZone: tz)
+        let transferStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: {
+                $0.isSyncing && $0.syncProblemCode == nil &&
+                    ($0.syncFraction ?? 0) > 0 &&
+                    ($0.syncStageLabel?.contains("Checking") == true || $0.syncStageLabel?.contains("Reading") == true)
+            }
+        ) {
+            _ = controller.chooseRing(peripheralID: worksID, confirmed: false, timeZone: tz)
+        }
+        let stageBefore = try XCTUnwrap(transferStatus?.syncStageLabel, "Expected active transfer stage on real pretend ring")
+
         let duringSync = measureMs {
             TodayPageBuilder.build(
                 storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
@@ -1190,6 +1597,10 @@ final class TodayPageTests: XCTestCase {
                 liveController: controller
             ).data
         }
+        let statusAfter = controller.statusSnapshot()
+        XCTAssertTrue(statusAfter.isSyncing, "Real pretend-ring transfer must STILL be running after timed read")
+        XCTAssertNil(statusAfter.syncProblemCode, "Real pretend-ring transfer must not fail: \(String(describing: statusAfter.syncProblemText))")
+
         let duringSnap = try XCTUnwrap(duringSync.snap)
         XCTAssertTrue(duringSnap.showUpdating)
         XCTAssertEqual(duringSnap.availableDays.count, 30)
@@ -1198,20 +1609,14 @@ final class TodayPageTests: XCTestCase {
         await controller.waitForIdle()
 
         print(String(
-            format: "BENCHMARK_30DAY_TODAY: cold=%.2fms cached=%.2fms duringSync=%.2fms",
-            cold.ms, cached.ms, duringSync.ms
+            format: "BENCHMARK_30DAY_TODAY: cold=%.2fms cached=%.2fms duringSync=%.2fms stage='%@'",
+            cold.ms, cached.ms, duringSync.ms, stageBefore
         ))
     }
 
     func testFirstSyncRunningEmptyStateAndBodyDriftPayload() async throws {
-        // 1. First sync running on an empty DB with a saved ring -> preserves FirstSetup guidance + stage detail + footer.
+        // 1. First sync running on an empty DB using the REAL working pretend ring -> preserves FirstSetup guidance + stage detail + footer.
         let emptySyncDb = tempDir.appendingPathComponent("ring-first-sync.db").path
-        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
-        try stateStore.savePinnedRing(
-            RingPin(address: RingAddress(text: "00:FF:00:FF:FF:00"), peripheralID: UUID()),
-            phoneBindingTag: "raavu-debug-pretend-ring-binding",
-            ringName: "R09 pretend (works)"
-        )
         let dummyRadio = DummyIdleRadio()
         let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
         let controller = try AndroidSyncController(
@@ -1221,8 +1626,19 @@ final class TodayPageTests: XCTestCase {
             radio: dummyRadio,
             searchDuration: .milliseconds(50)
         )
+        let worksID = try await findWorkingPretendRingID(controller: controller, timeZone: tz)
         _ = controller.setPretendRingMode(enabled: true, fastPace: false)
-        _ = controller.startSync(timeZone: tz)
+        let transferStatus = await waitForSyncCondition(
+            controller: controller,
+            predicate: {
+                $0.isSyncing && $0.syncProblemCode == nil &&
+                    $0.dataGeneration == 0 &&
+                    ($0.syncStageLabel?.contains("Checking") == true)
+            }
+        ) {
+            _ = controller.chooseRing(peripheralID: worksID, confirmed: false, timeZone: tz)
+        }
+        XCTAssertNotNil(transferStatus, "Expected active pre-data transfer stage on empty DB")
         XCTAssertTrue(controller.statusSnapshot().isSyncing)
 
         let nowUnix = Int64(Date().timeIntervalSince1970)
@@ -1238,6 +1654,8 @@ final class TodayPageTests: XCTestCase {
             alwaysOpen: false,
             liveController: controller
         ).data)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing)
+        XCTAssertNil(controller.statusSnapshot().syncProblemCode)
         XCTAssertEqual(firstSync.emptyState, "first_sync_running")
         XCTAssertTrue(firstSync.emptySpinning)
         XCTAssertTrue(
@@ -1337,10 +1755,11 @@ final class TodayPageTests: XCTestCase {
             nowUnixSeconds: 0,
             momentNowUnixSeconds: 0,
             heldNeedMinutes: nil,
+            holdEmptyNeed: true,
             use24HourClock: true,
             useImperialUnits: false,
             alwaysOpen: false
-        ) { _, _, _, _, _, _, _, _, _, _ in
+        ) { _, _, _, _, _, _, _, _, _, _, _ in
             dispatched = true
             return "{}"
         })
@@ -1353,6 +1772,12 @@ final class TodayPageTests: XCTestCase {
 }
 
 private final class DummyIdleRadio: AndroidRadioTransport, @unchecked Sendable {
+    private let heldDevices: [RadioHeldDevice]
+
+    init(heldDevices: [RadioHeldDevice] = []) {
+        self.heldDevices = heldDevices
+    }
+
     func queryState() -> RadioStateSnapshot {
         RadioStateSnapshot(
             bluetoothSupported: true,
@@ -1360,7 +1785,7 @@ private final class DummyIdleRadio: AndroidRadioTransport, @unchecked Sendable {
             scanPermissionGranted: true,
             connectPermissionGranted: true,
             phoneBindingTag: "test-binding-tag",
-            heldDevices: []
+            heldDevices: heldDevices
         )
     }
     func startScan(scanID: Int64) -> String? { nil }

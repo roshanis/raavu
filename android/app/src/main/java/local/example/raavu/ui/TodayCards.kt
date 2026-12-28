@@ -471,7 +471,12 @@ fun DayHeaderSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!subtitle.isNullOrBlank()) {
-                    Text(text = subtitle, style = RaavuType.footnote, color = quietInk)
+                    Text(
+                        text = subtitle,
+                        style = RaavuType.footnote,
+                        color = quietInk,
+                        modifier = Modifier.testTag("day_header_subtitle")
+                    )
                 }
                 if (showUpdating) {
                     CircularProgressIndicator(
@@ -1196,17 +1201,19 @@ fun YourDayMomentCard(card: TodayYourDay) {
                 if (!card.paceLine.isNullOrBlank()) {
                     MomentPillBadge(text = card.paceLine)
                 }
-                if (!card.activeHoursText.isNullOrBlank() && !card.activeHoursLabel.isNullOrBlank()) {
-                    val right = if (!card.activityValue.isNullOrBlank() && !card.activityLabel.isNullOrBlank()) {
-                        card.activityValue to card.activityLabel
-                    } else {
-                        null
-                    }
-                    MomentPairBlock(
-                        left = card.activeHoursText to card.activeHoursLabel,
-                        right = right
-                    )
+            }
+            // Addition B: Always show the MomentPair ("hours with movement" + Activity) beneath
+            // the dash and sentence before today's first read too (MomentCards.swift:256-281).
+            if (!card.activeHoursText.isNullOrBlank() && !card.activeHoursLabel.isNullOrBlank()) {
+                val right = if (!card.activityValue.isNullOrBlank() && !card.activityLabel.isNullOrBlank()) {
+                    card.activityValue to card.activityLabel
+                } else {
+                    null
                 }
+                MomentPairBlock(
+                    left = card.activeHoursText to card.activeHoursLabel,
+                    right = right
+                )
             }
         }
     }

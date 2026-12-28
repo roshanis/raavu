@@ -95,6 +95,7 @@ public enum AndroidSyncRuntime {
         nowUnixSeconds: Int64,
         momentNowUnixSeconds: Int64,
         heldNeedMinutes: Int?,
+        holdEmptyNeed: Bool = false,
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool
@@ -108,6 +109,7 @@ public enum AndroidSyncRuntime {
             nowUnixSeconds: nowUnixSeconds,
             momentNowUnixSeconds: momentNowUnixSeconds,
             heldNeedMinutes: heldNeedMinutes,
+            holdEmptyNeed: holdEmptyNeed,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
