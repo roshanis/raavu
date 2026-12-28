@@ -6,6 +6,7 @@ import Foundation
 public enum AndroidSyncRuntime {
     private static let lock = NSLock()
     private static var activeController: AndroidSyncController?
+    private static var runtimeGeneration: Int64 = 0
 
     /// Configures (or re-configures) the process-level `AndroidSyncController`.
     public static func configure(
@@ -33,15 +34,19 @@ public enum AndroidSyncRuntime {
             )
         }
 
-        let previous = lock.withLock { () -> AndroidSyncController? in
+        let (previous, myGen) = lock.withLock { () -> (AndroidSyncController?, Int64) in
+            runtimeGeneration += 1
             let current = activeController
             activeController = nil
-            return current
+            return (current, runtimeGeneration)
         }
         _ = previous?.cancelSync()
 
+        // Guard late callbacks emitted by retired controllers during/after forced reconfiguration.
         let stateCallback: (@Sendable (SyncStatusSnapshot) -> Void)? = onStateChanged.map { emit in
             { @Sendable snapshot in
+                let isActive = lock.withLock { runtimeGeneration == myGen }
+                guard isActive else { return }
                 emit(EngineBridge.encodeEnvelope(EngineEnvelope.success(snapshot)))
             }
         }
@@ -53,7 +58,14 @@ public enum AndroidSyncRuntime {
                 radio: radio,
                 onStateChanged: stateCallback
             )
-            lock.withLock { activeController = controller }
+            let installed = lock.withLock { () -> Bool in
+                guard runtimeGeneration == myGen else { return false }
+                activeController = controller
+                return true
+            }
+            if !installed {
+                _ = controller.cancelSync()
+            }
             return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
         } catch let storeErr as AndroidStateStoreError {
             let code: String
@@ -74,6 +86,7 @@ public enum AndroidSyncRuntime {
 
     public static func resetForTests() {
         let prev = lock.withLock { () -> AndroidSyncController? in
+            runtimeGeneration += 1
             let current = activeController
             activeController = nil
             return current

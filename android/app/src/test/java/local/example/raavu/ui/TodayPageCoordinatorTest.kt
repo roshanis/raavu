@@ -431,4 +431,90 @@ class TodayPageCoordinatorTest {
             )
         )
     }
+
+    @Test
+    fun syncEndingIdleStatusClearsStaleConnectingSubtitleWithoutSpinner() {
+        // Round 3 follow-up: When live status turns idle before the post-sync read lands, do not
+        // display the old snapshot's "Connecting…" subtitle without a spinner.
+        val inSyncSnap = stubSnapshot(
+            generation = 5L,
+            todayIso = "2026-11-16",
+            selectedIso = "2026-11-16",
+            barTitle = "Today",
+            selectedLongDay = "Mon, Nov 16",
+            headerSubtitle = "Mon, Nov 16 · Connecting…",
+            showUpdating = true
+        )
+        val idleStatus = stubSyncStatus(isSyncing = false, syncStageLabel = null, hasData = true)
+        val resolved = TodayStateLogic.resolveLiveHeaderStatus(inSyncSnap, idleStatus)
+        assertFalse(resolved.showUpdating)
+        assertEquals("Mon, Nov 16", resolved.subtitle)
+        assertFalse(resolved.subtitle?.contains("Connecting") == true)
+    }
+
+    @Test
+    fun foldReconciliationDetectsOppositeDiskStateAfterEarlierFailedWrite() {
+        // Round 3 follow-up: Tap 1 (open) failed on disk, Tap 2 (close) flipped disk to open ->
+        // reconciliation detects diskOpen (true) != desiredOpen (false)!
+        val overlay = PendingFoldOverlay()
+        overlay.recordToggle("Sleep", desiredOpen = true)
+        overlay.recordToggle("Sleep", desiredOpen = false)
+        assertEquals(false, overlay.latestDesiredOpen("Sleep"))
+        assertTrue(TodayStateLogic.needsFoldReconciliation(diskOpen = true, desiredOpen = false))
+        assertFalse(TodayStateLogic.needsFoldReconciliation(diskOpen = false, desiredOpen = false))
+    }
+
+    @Test
+    fun cannotOpenDataRetainsExistingReadablePageWithWarning() {
+        // Round 4 follow-up: A subsequent cannot_open_data snapshot retains a readable page.
+        val readable = stubSnapshot(generation = 10L)
+        val cannotOpen = stubSnapshot(generation = 11L).copy(emptyState = "cannot_open_data")
+        val newerVersion = stubSnapshot(generation = 12L).copy(emptyState = "newer_version")
+
+        assertTrue(TodayStateLogic.shouldRetainReadablePageOnReadError(readable, cannotOpen))
+        assertFalse(TodayStateLogic.shouldRetainReadablePageOnReadError(null, cannotOpen))
+        assertFalse(TodayStateLogic.shouldRetainReadablePageOnReadError(readable, newerVersion))
+    }
+
+    @Test
+    fun explainerResolutionRespectsSourceAndNeverCrossesSleepHrWithVitalsHr() {
+        // Round 2 follow-up: Sleep's overnight HR explainer resolves strictly from lastNight, never
+        // falling back to Vitals' resting HR summary or stale text when lastNight is absent.
+        val vitalHr = local.example.raavu.engine.TodayVital(
+            kind = "restingHR",
+            label = "Resting heart rate",
+            shortLabel = "RHR",
+            valueText = "54",
+            unitText = "bpm",
+            missingText = "–",
+            comparisonText = "1 bpm below average",
+            tone = "good",
+            arrowDirection = "down",
+            shortDelta = "↓1",
+            why = "Lower at rest suggests good recovery.",
+            isCalibrating = false,
+            spoken = "Resting heart rate 54 bpm from Vitals",
+            explainerId = "resting_hr"
+        )
+        val snapWithVitalsOnly = stubSnapshot(generation = 20L).copy(
+            vitals = local.example.raavu.engine.TodayVitals(
+                title = "Vitals",
+                allMissing = false,
+                allCalibrating = false,
+                calibratingBanner = null,
+                emptyMessage = "",
+                rows = listOf(vitalHr),
+                caption = ""
+            ),
+            lastNight = null
+        )
+        assertEquals(
+            "Resting heart rate 54 bpm from Vitals",
+            TodayStateLogic.resolveExplainerCurrent(snapWithVitalsOnly, "vitals", "resting_hr")
+        )
+        assertNull(
+            "Sleep overnight HR explainer must NOT leak Vitals resting HR summary when lastNight is null",
+            TodayStateLogic.resolveExplainerCurrent(snapWithVitalsOnly, "last_night_hr", "resting_hr")
+        )
+    }
 }

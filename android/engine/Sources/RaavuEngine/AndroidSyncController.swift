@@ -534,6 +534,10 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { buildSnapshotLocked() }
     }
 
+    public func currentDataGeneration() -> Int {
+        lock.withLock { dataGeneration }
+    }
+
     /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
@@ -554,7 +558,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
                 wakeMinute: s.wakeMinute,
                 openCards: s.openCards,
-                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:))
+                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
+                dataGeneration: dataGeneration
             )
         }
     }
@@ -971,6 +976,17 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
         if progress.showsTodayEarly {
             Task { [weak self] in
+                // Publish in-memory stepsReadAt BEFORE advancing the WAL snapshot so no concurrent
+                // reader can observe newly stored today rows paired with the older steps read time,
+                // then bump dataGeneration so readers straddling the boundary retry consistently.
+                let stillSyncing = self?.lock.withLock { () -> Bool in
+                    guard let self, self.isSyncing else { return false }
+                    if let startedAt = self.activeSyncStartedAt {
+                        self.inFlightStepsReadAt = startedAt
+                    }
+                    return true
+                } ?? false
+                guard stillSyncing else { return }
                 let advanced = await store.showStoredSoFar()
                 let hasReadingsNow = advanced ? await store.hasReadings() : false
                 if advanced, let self {
@@ -979,8 +995,6 @@ public final class AndroidSyncController: @unchecked Sendable {
                         if hasReadingsNow {
                             self.dbHasReadings = true
                         }
-                        // Publish the in-memory steps read time atomically with the early WAL snapshot
-                        // (mirrors RingSyncModel.swift:1088-1093); disk syncLog is written in finishSync.
                         if let startedAt = self.activeSyncStartedAt {
                             self.inFlightStepsReadAt = startedAt
                         }

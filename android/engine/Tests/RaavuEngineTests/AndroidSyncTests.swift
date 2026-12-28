@@ -2621,5 +2621,58 @@ final class AndroidSyncTests: XCTestCase {
             XCTAssertFalse(radio.disconnectCalls.isEmpty, "Point 5: Connection #1 to ring B must be disconnected")
         }
     }
+
+    func testRetiredControllerCallbacksAreIgnoredAfterForcedReconfigure() async throws {
+        // Round 4 follow-up: A retiring controller emitting late callbacks after AndroidSyncRuntime
+        // replaces or resets it must NEVER invoke the previous caller's state callback.
+        let dir1 = tempDir.appendingPathComponent("retire-1", isDirectory: true)
+        let dir2 = tempDir.appendingPathComponent("retire-2", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        let db1 = dir1.appendingPathComponent("r1.db").path
+        let db2 = dir2.appendingPathComponent("r2.db").path
+
+        final class RetireTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var retired = false
+            private var leaked = 0
+            func markRetired() { lock.withLock { retired = true } }
+            func recordCallback() { lock.withLock { if retired { leaked += 1 } } }
+            func leakedCount() -> Int { lock.withLock { leaked } }
+        }
+        let tracker = RetireTracker()
+        let radio1 = MockAndroidRadio()
+        let radio2 = MockAndroidRadio()
+
+        defer { AndroidSyncRuntime.resetForTests() }
+
+        let cfg1 = AndroidSyncRuntime.configure(
+            storageDir: dir1.path,
+            dbPath: db1,
+            timeZoneID: "America/Chicago",
+            radio: radio1,
+            onStateChanged: { _ in tracker.recordCallback() }
+        )
+        XCTAssertTrue(cfg1.contains("\"ok\":true"), "Expected initial configure to succeed: \(cfg1)")
+
+        // Start a search on controller 1 so it has an active async task that will emit on cancel/exit.
+        _ = AndroidSyncRuntime.startSearchJSON(timeZoneID: "America/Chicago")
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        // Mark retired right before reconfiguring to controller 2; any late callback from controller 1
+        // must be dropped by AndroidSyncRuntime's runtimeGeneration guard.
+        tracker.markRetired()
+        let cfg2 = AndroidSyncRuntime.configure(
+            storageDir: dir2.path,
+            dbPath: db2,
+            timeZoneID: "America/Chicago",
+            radio: radio2,
+            onStateChanged: { _ in }
+        )
+        XCTAssertTrue(cfg2.contains("\"ok\":true"), "Expected reconfigure to succeed: \(cfg2)")
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(tracker.leakedCount(), 0, "Retired controller must emit 0 callbacks after forced reconfiguration")
+    }
     #endif
 }

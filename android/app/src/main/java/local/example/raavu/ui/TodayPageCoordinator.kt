@@ -89,6 +89,9 @@ class PendingFoldOverlay {
     }
 
     @Synchronized
+    fun latestDesiredOpen(cardKey: String): Boolean? = entries[cardKey]?.desiredOpen
+
+    @Synchronized
     fun captureReadFoldSeq(): Long = completedSeqCounter
 
     @Synchronized
@@ -244,6 +247,8 @@ object TodayStateLogic {
     /**
      * Resolves Today's header subtitle and spinner from live `SyncStatus` without triggering a
      * database read for each sync stage tick (Point 3, mirroring `TodayView.swift:372-377`).
+     * When live status has just turned idle while an earlier in-sync snapshot (`snapshot.showUpdating`)
+     * is still on screen, avoid showing a stale in-sync stage string like "Connecting…" without a spinner.
      */
     fun resolveLiveHeaderStatus(
         snapshot: TodayPageSnapshot,
@@ -254,10 +259,50 @@ object TodayStateLogic {
         val stage = liveSyncStatus?.syncStageLabel?.takeIf { it.isNotBlank() }
         val subtitle = if (snapshot.isToday && liveSyncing && stage != null) {
             if (snapshot.barTitle == snapshot.selectedLongDay) stage else "${snapshot.selectedLongDay} · $stage"
+        } else if (snapshot.isToday && liveSyncStatus != null && !liveSyncing && snapshot.showUpdating) {
+            if (snapshot.barTitle == snapshot.selectedLongDay) null else snapshot.selectedLongDay
         } else {
             snapshot.headerSubtitle
         }
         return LiveHeaderStatus(subtitle = subtitle, showUpdating = showUpdating)
+    }
+
+    /**
+     * Returns true when a persisted toggle returned the opposite open state from the user's latest
+     * intent (e.g., an earlier disk write failed so a subsequent toggle flipped to the wrong side).
+     */
+    fun needsFoldReconciliation(diskOpen: Boolean, desiredOpen: Boolean): Boolean =
+        diskOpen != desiredOpen
+
+    /**
+     * Retains a readable Today page on screen with a visible stale-data warning when a subsequent
+     * read fails with `cannot_open_data` instead of wiping out the previously readable page.
+     */
+    fun shouldRetainReadablePageOnReadError(
+        existing: TodayPageSnapshot?,
+        incoming: TodayPageSnapshot
+    ): Boolean =
+        existing != null &&
+            existing.emptyState == null &&
+            incoming.emptyState == "cannot_open_data"
+
+    /**
+     * Resolves the live "Yours" line for an open metric explainer sheet strictly by source +
+     * metric id so Sleep's overnight HR sheet never falls back to Vitals' resting HR summary or
+     * stale remembered text after rotation or sync.
+     */
+    fun resolveExplainerCurrent(
+        snapshot: TodayPageSnapshot,
+        source: String?,
+        explainerId: String
+    ): String? = when (source) {
+        "hero_score" -> snapshot.hero?.scores?.firstOrNull { it.explainerId == explainerId }?.explainerCurrent
+        "hero_vital" -> snapshot.hero?.vitalsStrip?.firstOrNull { it.explainerId == explainerId }?.spoken
+        "last_night_hr" -> snapshot.lastNight?.overnightHR?.valueText
+        "vitals" -> snapshot.vitals?.rows?.firstOrNull { it.explainerId == explainerId }?.spoken
+        "activity", "through_the_day" -> null
+        else -> snapshot.hero?.scores?.firstOrNull { it.explainerId == explainerId }?.explainerCurrent
+            ?: snapshot.vitals?.rows?.firstOrNull { it.explainerId == explainerId }?.spoken
     }
 
     /**

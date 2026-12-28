@@ -1617,6 +1617,33 @@ final class TodayPageTests: XCTestCase {
             "Steps read at 14:00",
             "Sync cancelled after today's steps arrived must keep the new 14:00 read time"
         )
+        // Round 3 follow-up: Verify the late cancel genuinely interrupted transfer before full completion.
+        let lateCancelSnap = controller.statusSnapshot()
+        XCTAssertNil(
+            lateCancelSnap.lastSync,
+            "Cancelled multi-day sync must not record a completed lastSync"
+        )
+        XCTAssertEqual(
+            controller.todaySyncContext().syncLog.lastFullSync,
+            yesterdaySync,
+            "Cancelled multi-day sync must keep prior lastFullSync instead of advancing to full completion"
+        )
+    }
+
+    func testReadinessNightsMatchesEngineNotAvailableDayCount() throws {
+        // Round 2 follow-up: readinessNights reflects Readiness baseline nights, not availableDays.count.
+        let dbPath = tempDir.appendingPathComponent("sample-nights.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: "America/Chicago")
+
+        let engineScores = try XCTUnwrap(EngineBridge.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago").data)
+        let page = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec, momentNowUnixSeconds: nowSec,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+        ).data)
+        XCTAssertEqual(page.readinessNights, engineScores.nights)
+        XCTAssertNotEqual(page.readinessNights, page.availableDays.count, "Sample history has more available days than Readiness baseline window")
     }
 
     func testSleepTimesNeverMutatedWhileSyncRunsAndReloadWhenIdle() async throws {

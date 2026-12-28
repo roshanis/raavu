@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.drawText
@@ -166,26 +167,52 @@ object ChartAxisLayout {
         totalHeightPx: Float,
         topPadPx: Float,
         botPadPx: Float,
-        labelHeightPx: Float
+        labelHeightPx: Float,
+        minGapPx: Float = 2f
     ): List<PlacedTick> {
         if (ticks.isEmpty() || totalHeightPx <= 0f || yMax <= yMin) return emptyList()
         val plotH = (totalHeightPx - topPadPx - botPadPx).coerceAtLeast(1f)
         val span = yMax - yMin
         val maxTop = (totalHeightPx - labelHeightPx).coerceAtLeast(0f)
-        return ticks.sortedByDescending { it.position }.map { t ->
+        val candidates = ticks.sortedByDescending { it.position }.map { t ->
             val frac = ((t.position - yMin) / span).coerceIn(0.0, 1.0)
             val yPx = topPadPx + ((1.0 - frac) * plotH).toFloat()
             val top = (yPx - labelHeightPx / 2f).coerceIn(0f, maxTop)
             PlacedTick(t.label, top)
         }
+        if (candidates.size <= 2) return candidates
+
+        // Keep top and bottom bounds anchored and drop any intermediate label that would collide
+        // vertically at large text sizes (e.g. 200% fontScale).
+        val topTick = candidates.first()
+        val bottomTick = candidates.last()
+        val kept = ArrayList<PlacedTick>(candidates.size)
+        kept.add(topTick)
+        var lastBottom = topTick.positionPx + labelHeightPx
+        for (i in 1 until candidates.lastIndex) {
+            val c = candidates[i]
+            val fitsBelowPrev = c.positionPx >= lastBottom + minGapPx
+            val fitsAboveBottom = (c.positionPx + labelHeightPx + minGapPx) <= bottomTick.positionPx
+            if (fitsBelowPrev && fitsAboveBottom) {
+                kept.add(c)
+                lastBottom = c.positionPx + labelHeightPx
+            }
+        }
+        if (bottomTick.positionPx >= lastBottom + minGapPx) {
+            kept.add(bottomTick)
+        }
+        return kept
     }
 
     /**
      * Formats an exact live touch-scrub hour (0.0..24.0) for the intraday crosshair header when no
-     * reading falls within 90 minutes, matching `DashboardCards.swift:2200-2205`.
+     * reading falls within 90 minutes, truncating seconds to whole minutes (e.g. 14:30:40 -> 14:30),
+     * matching `DashboardCards.swift:2200-2205` and `DesignSystem.swift:849-851`.
      */
     fun formatScrubClock(hourDouble: Double, use24HourClock: Boolean): String {
-        val totalMinutes = (hourDouble.coerceIn(0.0, 23.99) * 60.0).roundToInt().coerceIn(0, 23 * 60 + 59)
+        val totalMinutes = kotlin.math.floor(hourDouble.coerceIn(0.0, 23.9999) * 60.0)
+            .toInt()
+            .coerceIn(0, 23 * 60 + 59)
         val h24 = totalMinutes / 60
         val m = totalMinutes % 60
         return if (use24HourClock) {
@@ -203,8 +230,27 @@ object ChartAxisLayout {
 }
 
 /**
- * Decorative score ring inside labeled accessible hero rows (scales with fontScale so "100" fits
- * comfortably at 200% text size without clipping).
+ * Measures the widest Y-axis label at the active fontScale (including 200%) so axis labels never
+ * ellipsize in a narrow fixed-width column.
+ */
+@Composable
+fun rememberYAxisWidth(labels: List<String>, minWidth: Dp = 36.dp): Dp {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    return remember(labels, density.fontScale, density.density, minWidth) {
+        var maxPx = 0
+        for (label in labels) {
+            val w = textMeasurer.measure(label, style = RaavuType.axis, maxLines = 1, softWrap = false).size.width
+            if (w > maxPx) maxPx = w
+        }
+        val measuredDp = with(density) { maxPx.toDp() } + 4.dp
+        if (measuredDp > minWidth) measuredDp else minWidth
+    }
+}
+
+/**
+ * Decorative score ring inside labeled accessible hero rows (scales with fontScale and measured
+ * "100" width so "100" fits comfortably inside the ring at 200% text size without clipping).
  */
 @Composable
 fun ScoreRingCanvas(
@@ -214,12 +260,24 @@ fun ScoreRingCanvas(
     size: Dp = 56.dp
 ) {
     val colors = LocalRaavuColors.current
-    val fontScale = LocalDensity.current.fontScale
-    val scaledSize = (size.value * fontScale.coerceIn(1f, 1.85f)).dp
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val textMeasurer = rememberTextMeasurer()
+    val strokeDp = (5f * fontScale.coerceIn(1f, 1.4f)).dp
+    val measured100Dp = remember(fontScale, density.density) {
+        val m = textMeasurer.measure("100", style = RaavuType.rowNumber, maxLines = 1, softWrap = false)
+        with(density) { maxOf(m.size.width, m.size.height).toDp() }
+    }
+    val scaledSize = maxOf((size.value * fontScale.coerceIn(1f, 1.85f)).dp, measured100Dp + strokeDp * 2 + 12.dp)
     val fill = if (inProgress) color.copy(alpha = colors.inProgressAlpha) else color
-    Box(modifier = Modifier.size(scaledSize), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier
+            .size(scaledSize)
+            .testTag("score_ring_box"),
+        contentAlignment = Alignment.Center
+    ) {
         Canvas(modifier = Modifier.matchParentSize()) {
-            val stroke = (5f * fontScale.coerceIn(1f, 1.4f)).dp.toPx()
+            val stroke = strokeDp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
             drawArc(
@@ -249,7 +307,8 @@ fun ScoreRingCanvas(
             style = RaavuType.rowNumber,
             color = if (score == null) colors.inkSecondary else colors.inkPrimary,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            modifier = Modifier.testTag("score_ring_text")
         )
     }
 }
@@ -464,8 +523,8 @@ fun SleepHypnogramCanvas(
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
-    val chartHeight = (156f * fontScale.coerceIn(1f, 1.55f)).dp
-    val yColWidth = (48f * fontScale.coerceIn(1f, 1.5f)).dp
+    val chartHeight = (156f * fontScale.coerceIn(1f, 1.7f)).dp
+    val yColWidth = rememberYAxisWidth(listOf("Awake", "REM", "Light", "Deep"), minWidth = 44.dp)
 
     Column(
         modifier = modifier
@@ -565,8 +624,8 @@ fun OvernightHrCanvas(
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
-    val chartHeight = (156f * fontScale.coerceIn(1f, 1.55f)).dp
-    val yColWidth = (48f * fontScale.coerceIn(1f, 1.5f)).dp
+    val chartHeight = (156f * fontScale.coerceIn(1f, 1.7f)).dp
+    val yColWidth = rememberYAxisWidth(hr.yTicks.map { it.label }, minWidth = 36.dp)
     val topPad = 8.dp
     val botPad = 14.dp
 
@@ -711,8 +770,8 @@ fun SleepNightsPictureCanvas(
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
-    val chartHeight = (116f * fontScale.coerceIn(1f, 1.5f)).dp
-    val yColWidth = (54f * fontScale.coerceIn(1f, 1.5f)).dp
+    val chartHeight = (116f * fontScale.coerceIn(1f, 1.7f)).dp
+    val yColWidth = rememberYAxisWidth(picture.yTicks.map { it.label }, minWidth = 42.dp)
 
     Column(
         modifier = modifier
@@ -784,9 +843,9 @@ fun HourlyStepsCanvas(
     val fontScale = LocalDensity.current.fontScale
     val textMeasurer = rememberTextMeasurer()
     val nowLabelStyle = RaavuType.axis.copy(color = colors.inkSecondary)
-    val nowTopPad = if (chart.nowHour != null) (16f * fontScale.coerceIn(1f, 1.5f)).dp else 0.dp
-    val chartHeight = (120f * fontScale.coerceIn(1f, 1.5f)).dp + nowTopPad
-    val yColWidth = (48f * fontScale.coerceIn(1f, 1.5f)).dp
+    val nowTopPad = if (chart.nowHour != null) (16f * fontScale.coerceIn(1f, 1.7f)).dp else 0.dp
+    val chartHeight = (120f * fontScale.coerceIn(1f, 1.7f)).dp + nowTopPad
+    val yColWidth = rememberYAxisWidth(chart.yTicks.map { it.label }, minWidth = 36.dp)
 
     Column(
         modifier = modifier
@@ -893,8 +952,8 @@ fun IntradayLineCanvas(
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
-    val chartHeight = (116f * fontScale.coerceIn(1f, 1.5f)).dp
-    val yColWidth = (48f * fontScale.coerceIn(1f, 1.5f)).dp
+    val chartHeight = (116f * fontScale.coerceIn(1f, 1.7f)).dp
+    val yColWidth = rememberYAxisWidth(series.yTicks.map { it.label }, minWidth = 36.dp)
     val topPad = 6.dp
     val botPad = 6.dp
     val lineColor = colors.metricMark(series.colorKey)

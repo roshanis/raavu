@@ -18,6 +18,7 @@ data class TodayPageSnapshot(
     val emptyActionLabel: String?,
     val sqliteVersion: String,
     val calibrating: Boolean,
+    val readinessNights: Int = 0,
     val use24HourClock: Boolean,
     val momentSleepNeedMinutes: Int?,
     val todayIso: String,
@@ -71,7 +72,7 @@ data class TodayPageSnapshot(
         readinessInsight = scoreCards["Readiness"]?.insight ?: "",
         activityInsight = scoreCards["Activity"]?.insight ?: "",
         calibrating = calibrating,
-        nights = availableDays.size,
+        nights = readinessNights,
         sqliteVersion = sqliteVersion
     )
 }
@@ -511,6 +512,7 @@ object TodayJsonParser {
             emptyActionLabel = optStr(d, "emptyActionLabel"),
             sqliteVersion = d.optString("sqliteVersion", ""),
             calibrating = d.optBoolean("calibrating", false),
+            readinessNights = d.optInt("readinessNights", 0),
             use24HourClock = d.optBoolean("use24HourClock", true),
             momentSleepNeedMinutes = optInt(d, "momentSleepNeedMinutes"),
             todayIso = d.getString("todayIso"),

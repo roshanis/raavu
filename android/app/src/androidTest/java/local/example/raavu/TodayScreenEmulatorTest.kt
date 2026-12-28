@@ -12,10 +12,12 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -26,6 +28,7 @@ import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -970,14 +973,12 @@ class TodayScreenEmulatorTest {
                 scenario.onActivity {
                     val snap = it.lastTodaySnapshot
                     assertNotNull("Expected snapshot during first sync", snap)
-                    if (snap!!.emptyState != null) {
-                        assertEquals("first_sync_running", snap.emptyState)
-                        assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
-                        assertTrue(
-                            "Expected 'Keep it close to the phone.' during first sync",
-                            snap.emptyMessage?.contains("Keep it close to the phone.") == true
-                        )
-                    }
+                    assertEquals("first_sync_running", snap!!.emptyState)
+                    assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
+                    assertTrue(
+                        "Expected 'Keep it close to the phone.' during first sync",
+                        snap.emptyMessage?.contains("Keep it close to the phone.") == true
+                    )
                 }
             }
         } finally {
@@ -1436,31 +1437,51 @@ class TodayScreenEmulatorTest {
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
                 RaavuSyncHost.chooseRing(worksId, confirmed = false)
 
-                val observedStages = LinkedHashSet<String>()
-                var genAtFirstStage = -1L
-                var genAtDistinctStage = -1L
-                val deadline = System.currentTimeMillis() + 20_000L
-                while (System.currentTimeMillis() < deadline && observedStages.size < 2) {
+                // Wait until isSyncing has begun and its initial transition reload has settled,
+                // then verify >= 3 distinct live stages render while dataGeneration stays constant
+                // with ZERO extra database reads (Round 3 follow-up: stricter than <= 1 across 2 stages).
+                composeRule.waitUntil(10_000L) {
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
-                    if (text.contains("Checking") || text.contains("Reading") || text.contains("Connecting")) {
-                        if (observedStages.add(text)) {
-                            var gen = -1L
-                            scenario.onActivity { gen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
-                            if (observedStages.size == 1) genAtFirstStage = gen
-                            if (observedStages.size == 2) genAtDistinctStage = gen
+                    text.contains("Checking") || text.contains("Reading")
+                }
+                val observedByDataGen = LinkedHashMap<Int, MutableList<Pair<String, Long>>>()
+                val deadline = System.currentTimeMillis() + 20_000L
+                var matchedBucket: List<Pair<String, Long>>? = null
+                while (System.currentTimeMillis() < deadline && matchedBucket == null) {
+                    val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
+                    val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
+                        ?.joinToString("") ?: ""
+                    if (text.contains("Checking") || text.contains("Reading")) {
+                        var snapGen = -1L
+                        var dataGen = -1
+                        scenario.onActivity {
+                            snapGen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                            dataGen = it.lastSyncStatus?.dataGeneration ?: -1
+                        }
+                        if (snapGen > 0L && dataGen >= 0) {
+                            val list = observedByDataGen.getOrPut(dataGen) { mutableListOf() }
+                            if (list.none { it.first == text }) {
+                                list.add(text to snapGen)
+                            }
+                            if (list.size >= 3) {
+                                matchedBucket = list
+                            }
                         }
                     }
-                    Thread.sleep(80L)
+                    Thread.sleep(60L)
                 }
-                assertTrue(
-                    "Point 3: Expected Today header to advance across at least 2 live sync stages, observed: $observedStages",
-                    observedStages.size >= 2
+                assertNotNull(
+                    "Expected Today header to advance across at least 3 live sync stages at constant dataGeneration, observed: $observedByDataGen",
+                    matchedBucket
                 )
-                assertTrue(
-                    "Point 3: Stage ticks must update header without forcing a DB reload on every stage (gen1=$genAtFirstStage, gen2=$genAtDistinctStage)",
-                    genAtDistinctStage - genAtFirstStage <= 1L
+                val firstGen = matchedBucket!!.first().second
+                val lastGen = matchedBucket!!.last().second
+                assertEquals(
+                    "Live sync stage ticks at constant dataGeneration must trigger ZERO extra DB reads (observed=$matchedBucket)",
+                    firstGen,
+                    lastGen
                 )
             } finally {
                 RaavuSyncHost.cancelSync()
@@ -1971,6 +1992,100 @@ class TodayScreenEmulatorTest {
                 scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
                 st != null && st.revision > revBefore && !st.isSyncing && g > genAfterRecover
             }
+        }
+    }
+
+    @Test
+    fun calibratingBannerLongPressSleepAndActivityAnd200PercentScoreRingAndSheetBounds() {
+        // Round 2 follow-ups:
+        // 1) Calibration banner displays on a short (<3 nights) history.
+        // 2) Long-press on Sleep and Activity opens their comparison dialogs.
+        // 3) At 200% fontScale on a narrow 320x640 screen, score text fits inside score_ring_box
+        //    and points_sheet_title fits without overlapping Done.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // 1. Calibrating DB (keep only last 2 days of sample history so Readiness is calibrating).
+        val calDb = seedTempSampleDb(context, SAMPLE_DAY)
+        SQLiteDatabase.openDatabase(calDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM sleep_sessions WHERE wake_day < '2026-11-15'")
+            db.execSQL("DELETE FROM sleep_stages WHERE session < '2026-11-14T18:00:00'")
+            db.execSQL("DELETE FROM samples WHERE ts < '2026-11-14T18:00:00'")
+        }
+        TodayTestOverrides.dbPathOverride = calDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("hero_calibrating_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_calibrating_banner").performScrollTo().assertIsDisplayed()
+        }
+
+        // 2 & 3. Full sample DB at 200% fontScale: long-press Sleep & Activity, measure ring & sheet title bounds.
+        val fullDb = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.reset()
+        TodayTestOverrides.dbPathOverride = fullDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        runShellCommand("settings put system font_scale 2.0")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitInitialLoad(scenario)
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("hero_score_Readiness").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+
+                // Verify score ring text bounds fit cleanly inside the ring box at 200% fontScale.
+                val ringBoxes = composeRule.onAllNodesWithTag("score_ring_box", useUnmergedTree = true).fetchSemanticsNodes()
+                val ringTexts = composeRule.onAllNodesWithTag("score_ring_text", useUnmergedTree = true).fetchSemanticsNodes()
+                assertTrue("Expected score ring boxes at 200%", ringBoxes.isNotEmpty())
+                assertTrue("Expected score ring texts at 200%", ringTexts.isNotEmpty())
+                val boxRect = ringBoxes.first().boundsInRoot
+                val txtRect = ringTexts.first().boundsInRoot
+                assertTrue(
+                    "Score ring text ($txtRect) must fit horizontally inside ring box ($boxRect) at 200%",
+                    txtRect.left >= boxRect.left && txtRect.right <= boxRect.right
+                )
+                assertTrue(
+                    "Score ring text ($txtRect) must fit vertically inside ring box ($boxRect) at 200%",
+                    txtRect.top >= boxRect.top && txtRect.bottom <= boxRect.bottom
+                )
+
+                // Open points sheet at 200% and verify title bounds do not overlap Done button.
+                composeRule.onNodeWithTag("why_this_score_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("points_sheet_title").fetchSemanticsNodes().isNotEmpty()
+                }
+                val titleBounds = composeRule.onNodeWithTag("points_sheet_title").getUnclippedBoundsInRoot()
+                val doneBounds = composeRule.onNodeWithText("Done").getUnclippedBoundsInRoot()
+                assertTrue(
+                    "Points sheet title ($titleBounds) must stay to the left of Done ($doneBounds) at 200%",
+                    titleBounds.right <= doneBounds.left + 1.dp
+                )
+                composeRule.onNodeWithText("Done").performClick()
+                composeRule.waitForIdle()
+
+                // Long-press Sleep and Activity to open their comparison dialogs.
+                composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().performTouchInput { longClick() }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithText("About Sleep").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Close").performClick()
+                composeRule.waitForIdle()
+
+                composeRule.onNodeWithTag("hero_score_Activity").performScrollTo().performTouchInput { longClick() }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithText("About Activity").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Close").performClick()
+                composeRule.waitForIdle()
+            }
+        } finally {
+            runShellCommand("settings put system font_scale ${initialFontScale ?: "1.0"}")
         }
     }
 }

@@ -58,6 +58,7 @@ public enum TodayPageBuilder {
         public let batterySince: WallMinute?
         public let stateErrorCode: String?
         public let stateErrorMessage: String?
+        public let dataGeneration: Int
 
         public init(
             hasRing: Bool = false,
@@ -73,7 +74,8 @@ public enum TodayPageBuilder {
             openCards: String = "",
             batterySince: WallMinute? = nil,
             stateErrorCode: String? = nil,
-            stateErrorMessage: String? = nil
+            stateErrorMessage: String? = nil,
+            dataGeneration: Int = 0
         ) {
             self.hasRing = hasRing
             self.isSyncing = isSyncing
@@ -89,6 +91,7 @@ public enum TodayPageBuilder {
             self.batterySince = batterySince
             self.stateErrorCode = stateErrorCode
             self.stateErrorMessage = stateErrorMessage
+            self.dataGeneration = dataGeneration
         }
     }
 
@@ -141,13 +144,20 @@ public enum TodayPageBuilder {
             : now
         let units: UnitSystem = useImperialUnits ? .imperial : .metric
 
-        // Resolve sync/state context (from live controller when available, else from AndroidStateStore).
-        let syncContext: SyncContext
-        if let liveController, liveController.dbPath == trimmedDB {
-            syncContext = liveController.todaySyncContext()
-        } else {
-            syncContext = readSyncContextFromDisk(storageDir: trimmedStorage)
+        // Sample sync context and history together, retrying if the live controller's dataGeneration
+        // advances mid-read so newly stored rows are never paired with an older read time.
+        var syncContext: SyncContext
+        var historyData: TodayHistoryData?
+        let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
+
+        func readContext() -> SyncContext {
+            if useLive, let liveController {
+                return liveController.todaySyncContext()
+            }
+            return readSyncContextFromDisk(storageDir: trimmedStorage)
         }
+
+        syncContext = readContext()
 
         // If the state store itself was written by a newer version, surface that immediately.
         if syncContext.stateErrorCode == "newer_format" {
@@ -168,25 +178,37 @@ public enum TodayPageBuilder {
         }
 
         // Read database history (through live WAL actor when synced DB matches, else standalone).
-        let historyData: TodayHistoryData
         do {
-            if let liveController, liveController.dbPath == trimmedDB {
-                historyData = try liveController.readTodayHistorySync(
-                    requestedDay: requestedDay,
-                    now: now,
-                    timeZone: timeZone,
-                    batterySince: syncContext.batterySince,
-                    ownSleepNeed: nil
-                )
-            } else {
-                historyData = try readStandaloneHistory(
-                    dbPath: trimmedDB,
-                    requestedDay: requestedDay,
-                    now: now,
-                    timeZone: timeZone,
-                    batterySince: syncContext.batterySince,
-                    ownSleepNeed: nil
-                )
+            for attempt in 0..<3 {
+                if attempt > 0 {
+                    syncContext = readContext()
+                }
+                if useLive, let liveController {
+                    let read = try liveController.readTodayHistorySync(
+                        requestedDay: requestedDay,
+                        now: now,
+                        timeZone: timeZone,
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: nil
+                    )
+                    let genAfter = liveController.currentDataGeneration()
+                    historyData = read
+                    if genAfter == syncContext.dataGeneration {
+                        break
+                    }
+                    // Generation changed during read; refresh syncContext so read time matches rows.
+                    syncContext = liveController.todaySyncContext()
+                } else {
+                    historyData = try readStandaloneHistory(
+                        dbPath: trimmedDB,
+                        requestedDay: requestedDay,
+                        now: now,
+                        timeZone: timeZone,
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: nil
+                    )
+                    break
+                }
             }
         } catch is RingSchemaError {
             let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
@@ -246,6 +268,10 @@ public enum TodayPageBuilder {
                 use24HourClock: use24HourClock,
                 syncProblemText: msg
             ))
+        }
+
+        guard let historyData else {
+            return .failure(code: "read_failed", message: "Could not read ring history.")
         }
 
         // If the database holds no readings at all yet, return the exact FirstSetup empty state.
@@ -426,6 +452,7 @@ public enum TodayPageBuilder {
                 emptyActionLabel: emptyActionLabel,
                 sqliteVersion: RingSchema.sqliteVersion,
                 calibrating: false,
+                readinessNights: 0,
                 use24HourClock: use24HourClock,
                 momentSleepNeedMinutes: nil,
                 todayIso: todayISO,
@@ -900,6 +927,7 @@ public enum TodayPageBuilder {
             emptyActionLabel: nil,
             sqliteVersion: RingSchema.sqliteVersion,
             calibrating: scores.readiness.calibrating,
+            readinessNights: scores.readiness.nights,
             use24HourClock: use24HourClock,
             momentSleepNeedMinutes: effectiveMomentNeed,
             todayIso: todayISO,

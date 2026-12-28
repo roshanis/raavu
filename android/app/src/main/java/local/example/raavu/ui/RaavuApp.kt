@@ -56,6 +56,7 @@ fun RaavuApp(
     onSelectTab: (AppTab) -> Unit,
     todaySnapshot: TodayPageSnapshot?,
     todayLoadError: EngineError?,
+    staleReadWarning: String? = null,
     isRefreshingToday: Boolean,
     isLoadingDifferentDay: Boolean,
     nightNumbersDay: String?,
@@ -191,6 +192,7 @@ fun RaavuApp(
                         TodayScreen(
                             snapshot = todaySnapshot,
                             loadError = todayLoadError,
+                            staleReadWarning = staleReadWarning,
                             liveSyncStatus = syncStatus,
                             isRefreshing = isRefreshingToday,
                             isLoadingDifferentDay = isLoadingDifferentDay,

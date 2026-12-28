@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
     private var selectedTab by mutableStateOf(AppTab.TODAY)
     private var todaySnapshotState by mutableStateOf<TodayPageSnapshot?>(null)
     private var todayLoadErrorState by mutableStateOf<EngineError?>(null)
+    private var staleReadWarningState by mutableStateOf<String?>(null)
     private var isRefreshingToday by mutableStateOf(false)
     private var pendingDaySwitch by mutableStateOf(false)
     private var nightNumbersDay by mutableStateOf<String?>(null)
@@ -185,19 +186,31 @@ class MainActivity : ComponentActivity() {
                 requestedDayIso = null
                 nightNumbersDay = null
                 morningOpen = false
+                momentNowUnixSeconds = nowOnCreate
+                heldNeedDayIso = null
+                heldNeedMinutes = null
             } else {
-                // Same day (e.g., rotation / configuration change): preserve day and open states.
+                // Same day (e.g., rotation / configuration change): preserve day, open states,
+                // held moment clock, and held sleep need (Round 2 follow-up).
                 requestedDayIso = savedInstanceState.getString(STATE_REQUESTED_DAY)?.takeIf { it.isNotBlank() }
                 nightNumbersDay = savedInstanceState.getString(STATE_NIGHT_NUMBERS_DAY)
                 morningOpen = savedInstanceState.getBoolean(STATE_MORNING_OPEN, false)
+                val savedMoment = savedInstanceState.getLong(STATE_MOMENT_NOW_SEC, 0L)
+                momentNowUnixSeconds = if (savedMoment > 0L) savedMoment else nowOnCreate
+                heldNeedDayIso = savedInstanceState.getString(STATE_HELD_NEED_DAY)
+                heldNeedMinutes = if (savedInstanceState.getBoolean(STATE_HELD_NEED_HAS_VALUE, false)) {
+                    savedInstanceState.getInt(STATE_HELD_NEED_MINUTES)
+                } else {
+                    null
+                }
             }
         } else {
             requestedDayIso = TodayTestOverrides.initialDayOverride?.takeIf { it.isNotBlank() }
+            momentNowUnixSeconds = nowOnCreate
+            heldNeedDayIso = null
+            heldNeedMinutes = null
         }
 
-        momentNowUnixSeconds = nowOnCreate
-        heldNeedDayIso = null
-        heldNeedMinutes = null
         lastObservedTimeZoneId = tzIdOnCreate
         lastObservedDayIso = wallTodayOnCreate
 
@@ -215,6 +228,7 @@ class MainActivity : ComponentActivity() {
                 },
                 todaySnapshot = todaySnapshotState,
                 todayLoadError = todayLoadErrorState,
+                staleReadWarning = staleReadWarningState,
                 isRefreshingToday = isRefreshingToday,
                 isLoadingDifferentDay = isLoadingDifferentDay,
                 nightNumbersDay = nightNumbersDay,
@@ -238,7 +252,8 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        runInitialStartup(isRetry = false, preserveHeldMoment = false)
+        val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
+        runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
     }
 
     /**
@@ -460,6 +475,10 @@ class MainActivity : ComponentActivity() {
         )
         outState.putString(STATE_NIGHT_NUMBERS_DAY, nightNumbersDay)
         outState.putBoolean(STATE_MORNING_OPEN, morningOpen)
+        outState.putLong(STATE_MOMENT_NOW_SEC, momentNowUnixSeconds)
+        outState.putString(STATE_HELD_NEED_DAY, heldNeedDayIso)
+        outState.putBoolean(STATE_HELD_NEED_HAS_VALUE, heldNeedMinutes != null)
+        heldNeedMinutes?.let { outState.putInt(STATE_HELD_NEED_MINUTES, it) }
     }
 
     override fun onStart() {
@@ -601,6 +620,10 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SAVED_TODAY = "raavu.savedToday"
         private const val STATE_NIGHT_NUMBERS_DAY = "raavu.nightNumbersDay"
         private const val STATE_MORNING_OPEN = "raavu.morningOpen"
+        private const val STATE_MOMENT_NOW_SEC = "raavu.momentNowSec"
+        private const val STATE_HELD_NEED_DAY = "raavu.heldNeedDay"
+        private const val STATE_HELD_NEED_HAS_VALUE = "raavu.heldNeedHasValue"
+        private const val STATE_HELD_NEED_MINUTES = "raavu.heldNeedMinutes"
 
         fun <T> runAfterConfiguringTempDir(
             configureTempDir: () -> EngineError?,
@@ -724,7 +747,7 @@ class MainActivity : ComponentActivity() {
             isRefreshingToday = false
         }
 
-        if (!initialPageLoaded || !reloadTodayOnGenerationChange) {
+        if (!initialPageLoaded || !reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
             return
         }
 
@@ -846,12 +869,20 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val rawSnap = result.data
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
+                if (TodayStateLogic.shouldRetainReadablePageOnReadError(todaySnapshotState, rawSnap)) {
+                    pendingDaySwitch = false
+                    staleReadWarningState = rawSnap.syncProblemText
+                        ?: rawSnap.emptyMessage
+                        ?: "Couldn't read your ring data just now. Showing your last loaded page."
+                    return false
+                }
                 // Point 2: Overlay any pending fold tap not yet seen by this read, respecting forced-open cards.
                 val snap = foldOverlay.applyToSnapshot(rawSnap, readStartFoldSeq)
                 val wasInitialPageLoaded = initialPageLoaded
                 initialPageLoaded = true
                 pendingDaySwitch = false
                 todayLoadErrorState = null
+                staleReadWarningState = null
                 todaySnapshotState = snap
                 lastTodaySnapshot = snap
                 lastError = null
@@ -952,7 +983,24 @@ class MainActivity : ComponentActivity() {
         FoldPersistence.submit {
             val toggled = client.toggleCardFold(storageDir, cardKey)
             if (toggled is EngineResult.Success) {
-                foldOverlay.markPersisted(cardKey, toggleId)
+                val targetOpen = foldOverlay.latestDesiredOpen(cardKey) ?: desiredOpen
+                if (TodayStateLogic.needsFoldReconciliation(toggled.data.isOpen, targetOpen)) {
+                    // An earlier write failed on disk so flipping landed on the opposite boolean;
+                    // toggle once more to reconcile disk truth with the user's latest intent.
+                    val reconciled = client.toggleCardFold(storageDir, cardKey)
+                    if (reconciled is EngineResult.Success && reconciled.data.isOpen == targetOpen) {
+                        foldOverlay.markPersisted(cardKey, toggleId)
+                    } else {
+                        foldOverlay.markFailed(cardKey, toggleId)
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                enqueueTodayReload()
+                            }
+                        }
+                    }
+                } else {
+                    foldOverlay.markPersisted(cardKey, toggleId)
+                }
             } else {
                 foldOverlay.markFailed(cardKey, toggleId)
                 runOnUiThread {

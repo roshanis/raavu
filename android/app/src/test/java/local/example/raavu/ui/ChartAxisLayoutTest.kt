@@ -138,10 +138,46 @@ class ChartAxisLayoutTest {
     }
 
     @Test
-    fun scrubClockFormats12HourAnd24HourCleanly() {
+    fun scrubClockFormats12HourAnd24HourCleanlyAndTruncatesSeconds() {
         assertEquals("00:00", ChartAxisLayout.formatScrubClock(0.0, use24HourClock = true))
         assertEquals("14:30", ChartAxisLayout.formatScrubClock(14.5, use24HourClock = true))
+        // Round 2 follow-up: 14:30:40 must truncate to 14:30 (not round up to 14:31).
+        val fourteenThirtyForty = 14.0 + (30.0 / 60.0) + (40.0 / 3600.0)
+        assertEquals("14:30", ChartAxisLayout.formatScrubClock(fourteenThirtyForty, use24HourClock = true))
+        assertEquals("2:30 PM", ChartAxisLayout.formatScrubClock(fourteenThirtyForty, use24HourClock = false))
         assertEquals("12:00 AM", ChartAxisLayout.formatScrubClock(0.0, use24HourClock = false))
         assertEquals("2:30 PM", ChartAxisLayout.formatScrubClock(14.5, use24HourClock = false))
+    }
+
+    @Test
+    fun yAxisDropsOverlappingIntermediateTicksAt200PercentTextHeight() {
+        // Round 2 follow-up: At 200% fontScale (tall labelHeightPx), intermediate Y ticks that
+        // would collide vertically are dropped while top & bottom bounds stay anchored.
+        val ticks = listOf(
+            TodayAxisTick(40.0, "40"),
+            TodayAxisTick(50.0, "50"),
+            TodayAxisTick(60.0, "60"),
+            TodayAxisTick(70.0, "70"),
+            TodayAxisTick(80.0, "80")
+        )
+        val placed = ChartAxisLayout.placeYTicks(
+            ticks = ticks,
+            yMin = 40.0,
+            yMax = 80.0,
+            totalHeightPx = 120f,
+            topPadPx = 0f,
+            botPadPx = 0f,
+            labelHeightPx = 36f,
+            minGapPx = 2f
+        )
+        assertEquals("80", placed.first().label)
+        assertEquals("40", placed.last().label)
+        for (i in 1 until placed.size) {
+            val prevBottom = placed[i - 1].positionPx + 36f
+            assertTrue(
+                "Adjacent placed Y ticks must not overlap (${placed[i - 1]} vs ${placed[i]})",
+                placed[i].positionPx >= prevBottom + 2f - 0.01f
+            )
+        }
     }
 }

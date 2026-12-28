@@ -66,6 +66,7 @@ import local.example.raavu.engine.TodayPageSnapshot
 fun TodayScreen(
     snapshot: TodayPageSnapshot?,
     loadError: EngineError?,
+    staleReadWarning: String? = null,
     liveSyncStatus: SyncStatus? = null,
     isRefreshing: Boolean,
     isLoadingDifferentDay: Boolean,
@@ -86,11 +87,11 @@ fun TodayScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 110 }
     }
 
-    // Save open sheet identifiers across rotation and resolve live payloads from the latest snapshot.
+    // Save open sheet identifiers + source across rotation and resolve live payloads from the latest snapshot.
     var showDayPicker by rememberSaveable { mutableStateOf(false) }
     var showPointsSheet by rememberSaveable { mutableStateOf(false) }
     var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var activeExplainerCurrent by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeExplainerSource by rememberSaveable { mutableStateOf<String?>(null) }
     var activeComparisonTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var lastScrubMs by remember { mutableLongStateOf(0L) }
 
@@ -327,6 +328,17 @@ fun TodayScreen(
                         val hasPrev = dayIndex > 0
                         val hasNext = dayIndex >= 0 && dayIndex < snapshot.availableDays.lastIndex
 
+                        if (!staleReadWarning.isNullOrBlank()) {
+                            item(key = "night_stale_warning_banner") {
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    RaavuBanner(
+                                        text = staleReadWarning,
+                                        modifier = Modifier.testTag("today_stale_warning_banner")
+                                    )
+                                }
+                            }
+                        }
+
                         if (!snapshot.syncProblemText.isNullOrBlank()) {
                             item(key = "night_sync_problem_banner") {
                                 Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -398,6 +410,17 @@ fun TodayScreen(
                             }
                         }
 
+                        if (!staleReadWarning.isNullOrBlank()) {
+                            item(key = "stale_warning_banner") {
+                                Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                    RaavuBanner(
+                                        text = staleReadWarning,
+                                        modifier = Modifier.testTag("today_stale_warning_banner")
+                                    )
+                                }
+                            }
+                        }
+
                         if (!snapshot.syncProblemText.isNullOrBlank()) {
                             item(key = "sync_problem_banner") {
                                 Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -450,13 +473,13 @@ fun TodayScreen(
                                                         hero = hero,
                                                         onExplainScore = { s ->
                                                             activeExplainerId = s.explainerId
-                                                            activeExplainerCurrent = s.explainerCurrent
+                                                            activeExplainerSource = "hero_score"
                                                         },
                                                         onCompareScore = { s -> activeComparisonTitle = s.title },
                                                         onOpenPoints = { showPointsSheet = true },
                                                         onExplainVital = { v ->
                                                             activeExplainerId = v.explainerId
-                                                            activeExplainerCurrent = v.spoken
+                                                            activeExplainerSource = "hero_vital"
                                                         }
                                                     )
                                                     if (snapshot.heroFolds) {
@@ -519,9 +542,9 @@ fun TodayScreen(
                                             ) {
                                                 LastNightSectionCard(
                                                     lastNight = ln,
-                                                    onOpenExplainer = { id, cur ->
+                                                    onOpenExplainer = { id, _ ->
                                                         activeExplainerId = id
-                                                        activeExplainerCurrent = cur
+                                                        activeExplainerSource = "last_night_hr"
                                                     }
                                                 )
                                             }
@@ -538,7 +561,7 @@ fun TodayScreen(
                                                     vitals = vt,
                                                     onOpenVital = { v ->
                                                         activeExplainerId = v.explainerId
-                                                        activeExplainerCurrent = v.spoken
+                                                        activeExplainerSource = "vitals"
                                                     }
                                                 )
                                             }
@@ -553,9 +576,9 @@ fun TodayScreen(
                                             ) {
                                                 ActivitySectionCard(
                                                     activity = act,
-                                                    onOpenExplainer = { id, cur ->
+                                                    onOpenExplainer = { id, _ ->
                                                         activeExplainerId = id
-                                                        activeExplainerCurrent = cur
+                                                        activeExplainerSource = "activity"
                                                     }
                                                 )
                                             }
@@ -572,9 +595,9 @@ fun TodayScreen(
                                                     throughTheDay = ttd,
                                                     use24HourClock = snapshot.use24HourClock,
                                                     onScrubActivity = { lastScrubMs = SystemClock.elapsedRealtime() },
-                                                    onOpenExplainer = { id, cur ->
+                                                    onOpenExplainer = { id, _ ->
                                                         activeExplainerId = id
-                                                        activeExplainerCurrent = cur
+                                                        activeExplainerSource = "through_the_day"
                                                     }
                                                 )
                                             }
@@ -629,21 +652,22 @@ fun TodayScreen(
         activeExplainerId?.let { id ->
             val exp = snapshot.explainers[id]
             if (exp != null) {
-                // Re-resolve live "Yours" line when available on the current hero/vitals/lastNight.
-                val liveCurrent = snapshot.hero?.scores?.firstOrNull { it.explainerId == id }?.explainerCurrent
-                    ?: snapshot.vitals?.rows?.firstOrNull { it.explainerId == id }?.spoken
-                    ?: activeExplainerCurrent
+                val liveCurrent = TodayStateLogic.resolveExplainerCurrent(
+                    snapshot = snapshot,
+                    source = activeExplainerSource,
+                    explainerId = id
+                )
                 MetricExplainerBottomSheet(
                     explainer = exp,
                     currentLine = liveCurrent,
                     onDismiss = {
                         activeExplainerId = null
-                        activeExplainerCurrent = null
+                        activeExplainerSource = null
                     }
                 )
             } else {
                 activeExplainerId = null
-                activeExplainerCurrent = null
+                activeExplainerSource = null
             }
         }
 
@@ -654,7 +678,7 @@ fun TodayScreen(
                     score = liveScore,
                     onExplain = {
                         activeExplainerId = liveScore.explainerId
-                        activeExplainerCurrent = liveScore.explainerCurrent
+                        activeExplainerSource = "hero_score"
                     },
                     onDismiss = { activeComparisonTitle = null }
                 )
