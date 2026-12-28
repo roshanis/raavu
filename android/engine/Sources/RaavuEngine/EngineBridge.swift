@@ -9,7 +9,7 @@ import RingTime
 /// Thin, thread-safe entry points between the Android Kotlin shell and the shared Swift engine
 /// (`ios/RingKit` and `ios/RingDiaryCore`).
 ///
-/// Pieces mirrored from `ios/RingDiary` instead of moving them while 0.7.2/0.7.5 are active:
+/// Pieces mirrored from `ios/RingDiary` instead of moving them while the iPhone app is being changed:
 /// - Opening a `RingHistory` with optional WAL mode and computing a day's scores:
 ///   mirrors `PhoneRingStore.open()` and `PhoneRingStore.dayPage(_:)` in
 ///   `ios/RingDiary/RingDiary/PhoneRingStore.swift`.
@@ -19,8 +19,8 @@ import RingTime
 /// - Deriving local wall-clock "today" from `Date` + `TimeZone.current`:
 ///   mirrors `PhoneRingStore.phoneNow()` in `ios/RingDiary/RingDiary/PhoneRingStore.swift`.
 public enum EngineBridge {
-    /// Engine bridge version string for Part 1 (Release 0.7.3).
-    public static let engineVersion = "0.7.3-part1"
+    /// Engine bridge version string for Part 1 (Release 0.7.5).
+    public static let engineVersion = "0.7.5-part1"
 
     /// Serializes SQLite access across calls (`SQLiteConnection` must be used from one thread at a time).
     /// Shared with `SampleDatabase.seed` in debug builds so seeding and reading cannot race on the same file.

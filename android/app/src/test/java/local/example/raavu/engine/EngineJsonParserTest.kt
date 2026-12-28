@@ -10,12 +10,12 @@ class EngineJsonParserTest {
     @Test
     fun parsesEngineInfoSuccessEnvelope() {
         val json = """
-            {"ok":true,"data":{"engineVersion":"0.7.3-part1","sqliteVersion":"3.55.0","sampleDataEnabled":true}}
+            {"ok":true,"data":{"engineVersion":"0.7.5-part1","sqliteVersion":"3.55.0","sampleDataEnabled":true}}
         """.trimIndent()
         val result = EngineJsonParser.parseEngineInfo(json)
         assertTrue(result is EngineResult.Success)
         val info = (result as EngineResult.Success).data
-        assertEquals("0.7.3-part1", info.engineVersion)
+        assertEquals("0.7.5-part1", info.engineVersion)
         assertEquals("3.55.0", info.sqliteVersion)
         assertTrue(info.sampleDataEnabled)
     }
