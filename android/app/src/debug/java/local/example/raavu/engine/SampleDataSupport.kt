@@ -49,6 +49,7 @@ fun NativeEngineClient.resetPretendRing(): EngineResult<SyncStatus> = callNative
  */
 object SyncModeSupport {
     const val IS_TEST_MODE_AVAILABLE = true
+    const val TEST_MODE_LABEL = "Use pretend ring"
 
     fun setTestMode(
         client: NativeEngineClient,

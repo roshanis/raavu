@@ -14,6 +14,7 @@ data class LaunchDatabase(
  */
 object SyncModeSupport {
     const val IS_TEST_MODE_AVAILABLE = false
+    const val TEST_MODE_LABEL = ""
 
     fun setTestMode(
         client: NativeEngineClient,

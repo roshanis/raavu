@@ -90,6 +90,7 @@ public final class ReleaseArtifactVerifier {
     // Debug-only symbols/classes/strings that must never ship in Release .so or .dex.
     public static final List<String> FORBIDDEN_DEBUG_TOKENS = List.of(
         "DebugNativeEngine",
+        "ProcessRestartProbeService",
         "nativeSeedSampleDatabase",
         "nativeProbeRuntime",
         "nativeSetPretendRingMode",

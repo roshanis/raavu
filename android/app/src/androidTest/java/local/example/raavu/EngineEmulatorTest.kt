@@ -1,27 +1,57 @@
 package local.example.raavu
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.DialogInterface
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
 import android.system.Os
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import local.example.raavu.ble.AndroidKeyStoreIdentity
+import local.example.raavu.ble.PhoneIdentityStatus
+import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.EngineJsonParser
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
+import local.example.raavu.engine.ProcessRestartProbeService
+import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.probeRuntime
+import local.example.raavu.engine.resetPretendRing
 import local.example.raavu.engine.seedSampleDatabase
+import local.example.raavu.engine.setPretendRingMode
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class EngineEmulatorTest {
@@ -38,6 +68,44 @@ class EngineEmulatorTest {
             android.Manifest.permission.BLUETOOTH_SCAN,
             android.Manifest.permission.BLUETOOTH_CONNECT
         )
+    }
+
+    @Before
+    fun cleanSyncStateBeforeEachTest() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupDefaultSyncFiles(context)
+    }
+
+    private fun cleanupDefaultSyncFiles(context: Context) {
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "raavu-sync-state.json")
+        ).forEach { it.delete() }
+        RaavuSyncHost.resetAndReconfigure(context)
+        RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
+        RaavuSyncHost.engineClient.resetPretendRing()
+    }
+
+    private fun waitForSyncStatus(
+        timeoutMs: Long = 15_000L,
+        predicate: (SyncStatus) -> Boolean
+    ): SyncStatus {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last: SyncStatus? = null
+        while (System.currentTimeMillis() < deadline) {
+            val res = RaavuSyncHost.engineClient.syncStatus()
+            if (res is EngineResult.Success) {
+                last = res.data
+                if (predicate(res.data)) {
+                    return res.data
+                }
+            }
+            Thread.sleep(30L)
+        }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for SyncStatus; last=$last")
     }
 
     @Test
@@ -214,6 +282,11 @@ class EngineEmulatorTest {
             unexpected
         )
         assertEquals(
+            "Expected exact Bluetooth permissions in installed app",
+            ALLOWED_PERMISSIONS,
+            requested
+        )
+        assertEquals(
             "allowBackup must be disabled",
             0,
             context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP
@@ -256,6 +329,381 @@ class EngineEmulatorTest {
             } else {
                 Os.setenv("TMPDIR", priorTmpDir, true)
             }
+        }
+    }
+
+    @Test
+    fun liveAndroidKeyStoreIdentityPersistsAndDerivesStablePhoneBoundUuid() {
+        val first = AndroidKeyStoreIdentity()
+        val status1 = first.status()
+        assertTrue("Real AndroidKeyStore must be available on emulator: $status1", status1 is PhoneIdentityStatus.Available)
+        val tag1 = (status1 as PhoneIdentityStatus.Available).bindingTag
+        assertTrue("Expected non-blank binding tag", tag1.isNotBlank())
+
+        val uuidUpper = first.peripheralIdForAddress("00:FF:00:FF:00:FF")
+        val uuidLower = first.peripheralIdForAddress("00:ff:00:ff:00:ff")
+        assertNotNull(uuidUpper)
+        assertEquals(uuidUpper, uuidLower)
+        val parsed = UUID.fromString(uuidUpper!!)
+        assertEquals(5, parsed.version())
+        assertEquals(2, parsed.variant())
+
+        // Fresh instance reads the same non-exportable AndroidKeyStore key.
+        val second = AndroidKeyStoreIdentity()
+        val status2 = second.status() as PhoneIdentityStatus.Available
+        assertEquals(tag1, status2.bindingTag)
+        assertEquals(uuidUpper, second.peripheralIdForAddress("00:FF:00:FF:00:FF"))
+        assertNotEquals(uuidUpper, second.peripheralIdForAddress("00:FF:00:FF:00:00"))
+    }
+
+    @Test
+    fun pretendRingFullUiFlowCoversFailureDropRecoveryDoubleTapCancelConfirmScoresAndForget() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var latch: CountDownLatch? = null
+                scenario.onActivity { latch = it.loadLatch }
+                assertTrue("MainActivity did not initialize in time", latch!!.await(15, TimeUnit.SECONDS))
+
+                // Enable pretend ring (fast pace) cleanly through the Debug bridge.
+                val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+                assertTrue("Failed to enable pretend ring mode: $pretendOn", pretendOn is EngineResult.Success)
+                RaavuSyncHost.engineClient.resetPretendRing()
+
+                // 1. Tap Search for rings on the plain test screen -> all 3 pretend candidates appear.
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_search).performClick()
+                }
+                val afterSearch = waitForSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
+                assertEquals(3, afterSearch.candidates.size)
+
+                // Verify UI rendered 3 candidate buttons.
+                val uiWaitDeadline = System.currentTimeMillis() + 5_000L
+                var buttonCount = 0
+                while (System.currentTimeMillis() < uiWaitDeadline && buttonCount != 3) {
+                    scenario.onActivity { activity ->
+                        buttonCount = activity.findViewById<LinearLayout>(R.id.candidates_container).childCount
+                    }
+                    if (buttonCount != 3) Thread.sleep(30L)
+                }
+                assertEquals("Expected 3 candidate buttons on screen", 3, buttonCount)
+
+                // 2. Tap "R09 pretend (can't connect)" -> fails cleanly and keeps no ring pinned.
+                scenario.onActivity { activity ->
+                    val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
+                    val noAnswerBtn = (0 until container.childCount)
+                        .map { container.getChildAt(it) as Button }
+                        .first { it.text.toString().contains("can't connect") }
+                    noAnswerBtn.performClick()
+                }
+                val afterNoAnswer = waitForSyncStatus {
+                    !it.isFinding && !it.isSyncing && it.choiceMessage != null
+                }
+                assertFalse("Unreachable ring must NOT be pinned", afterNoAnswer.hasRing)
+                assertNotNull(afterNoAnswer.choiceMessage)
+
+                // 3. Tap "R09 pretend (stops once)" -> first sync drops halfway, ring stays saved,
+                //    partial readings stay, and tapping Sync now recovers cleanly!
+                scenario.onActivity { activity ->
+                    val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
+                    val stopsOnceBtn = (0 until container.childCount)
+                        .map { container.getChildAt(it) as Button }
+                        .first { it.text.toString().contains("stops once") }
+                    stopsOnceBtn.performClick()
+                }
+                val afterDrop = waitForSyncStatus(timeoutMs = 20_000L) {
+                    !it.isFinding && !it.isSyncing && it.hasRing && it.syncProblemText != null
+                }
+                assertEquals("R09 pretend (stops once)", afterDrop.ringName)
+                assertNotNull("Expected clear problem message after halfway drop", afterDrop.syncProblemText)
+
+                // Second sync via UI Sync now button recovers and finishes cleanly.
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_sync).performClick()
+                }
+                val afterRecovery = waitForSyncStatus(timeoutMs = 20_000L) {
+                    !it.isSyncing && it.syncProblemText == null && it.lastSync != null && it.hasData
+                }
+                assertTrue("Expected rows synced after recovery", (afterRecovery.lastSync?.rows ?: 0) > 0)
+                assertNotNull("Expected battery percent from pretend ring", afterRecovery.lastSync?.battery)
+                assertNotNull("Expected confirmed logging summary", afterRecovery.loggingSummary)
+
+                // 4. Double-tap guard + Cancel mid-sync + Recovery:
+                // Switch to usual pace briefly so the sync stays in flight long enough to test double-tap & cancel.
+                RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
+                scenario.onActivity { activity ->
+                    val syncBtn = activity.findViewById<Button>(R.id.btn_sync)
+                    syncBtn.performClick()
+                    // Rapid second tap must be ignored without crashing or launching a second sync.
+                    syncBtn.performClick()
+                }
+                val inFlight = waitForSyncStatus(timeoutMs = 10_000L) { it.isSyncing }
+                assertTrue(inFlight.isSyncing)
+
+                // Tap Cancel mid-sync.
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_cancel).performClick()
+                }
+                val afterCancel = waitForSyncStatus(timeoutMs = 10_000L) { !it.isSyncing }
+                assertTrue("Readings must remain after cancelling sync", afterCancel.hasData)
+
+                // Switch back to fast pace and verify leaving the screen (onStop) mid-sync lets
+                // RaavuSyncHost finish cleanly and MainActivity picks up the result on return (onStart).
+                RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_sync).performClick()
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                val afterBackgroundSync = waitForSyncStatus(timeoutMs = 20_000L) {
+                    !it.isSyncing && it.syncProblemText == null && it.lastSync != null
+                }
+                assertNull(afterBackgroundSync.syncProblemText)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+
+                // 5. Switch to "R09 pretend (works)" via UI tap -> AlertDialog asks confirmation
+                //    first, then clicking the dialog's positive button confirms and syncs!
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_search).performClick()
+                }
+                waitForSyncStatus { !it.isFinding && it.searched && it.candidates.size == 3 }
+
+                val worksBtnDeadline = System.currentTimeMillis() + 5_000L
+                var tappedWorks = false
+                while (System.currentTimeMillis() < worksBtnDeadline && !tappedWorks) {
+                    scenario.onActivity { activity ->
+                        val container = activity.findViewById<LinearLayout>(R.id.candidates_container)
+                        val btn = (0 until container.childCount)
+                            .map { container.getChildAt(it) as Button }
+                            .firstOrNull { it.text.toString().contains("(works)") && it.isEnabled }
+                        if (btn != null) {
+                            btn.performClick()
+                            tappedWorks = true
+                        }
+                    }
+                    if (!tappedWorks) Thread.sleep(30L)
+                }
+                assertTrue("Expected enabled '(works)' candidate button", tappedWorks)
+
+                val promptStatus = waitForSyncStatus { it.confirmingPeripheralId != null }
+                assertNotNull(promptStatus.confirmTitle)
+                assertNotNull(promptStatus.confirmMessage)
+                assertNotNull(promptStatus.confirmActionLabel)
+
+                // Wait for AlertDialog to appear and tap its positive confirmation button.
+                val dialogDeadline = System.currentTimeMillis() + 5_000L
+                var confirmedViaDialog = false
+                while (System.currentTimeMillis() < dialogDeadline && !confirmedViaDialog) {
+                    scenario.onActivity { activity ->
+                        val dlg = activity.activeConfirmDialog
+                        if (dlg != null && dlg.isShowing) {
+                            dlg.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+                            confirmedViaDialog = true
+                        }
+                    }
+                    if (!confirmedViaDialog) Thread.sleep(30L)
+                }
+                assertTrue("Expected confirmation AlertDialog when switching rings", confirmedViaDialog)
+
+                val afterSwitch = waitForSyncStatus(timeoutMs = 20_000L) {
+                    !it.isFinding && !it.isSyncing && it.ringName == "R09 pretend (works)" &&
+                        it.lastSync != null && it.hasData
+                }
+                assertNull(afterSwitch.syncProblemText)
+
+                // Wait for MainActivity to reload live scores from the synced database.
+                val scoreDeadline = System.currentTimeMillis() + 10_000L
+                var liveScoresLoaded = false
+                while (System.currentTimeMillis() < scoreDeadline && !liveScoresLoaded) {
+                    scenario.onActivity { activity ->
+                        val s = activity.lastScores
+                        if (s != null && s.hasData && s.day != EXPECTED_DAY) {
+                            liveScoresLoaded = true
+                        }
+                    }
+                    if (!liveScoresLoaded) Thread.sleep(40L)
+                }
+                assertTrue("Expected MainActivity to display live synced scores from ring-debug.db", liveScoresLoaded)
+
+                // 6. Forget ring -> clears ring & sync state, while keeping synced readings in ring-debug.db!
+                scenario.onActivity { activity ->
+                    activity.findViewById<Button>(R.id.btn_forget).performClick()
+                }
+                val afterForget = waitForSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
+                assertNull(afterForget.ringName)
+                assertNull(afterForget.lastSync)
+                assertNull(afterForget.loggingSummary)
+                assertTrue("Forgetting ring must keep stored readings untouched", afterForget.hasData)
+
+                val scoresAfterForget = RaavuSyncHost.engineClient.dayScores(
+                    SampleDataSupport.syncDatabaseFile(context).absolutePath,
+                    "",
+                    TimeZone.getDefault().id
+                )
+                assertTrue(scoresAfterForget is EngineResult.Success)
+                assertTrue((scoresAfterForget as EngineResult.Success).data.hasData)
+
+                scenario.onActivity { activity ->
+                    assertEquals(
+                        context.getString(R.string.ring_none_chosen),
+                        activity.findViewById<TextView>(R.id.ring_status_label).text.toString()
+                    )
+                    assertEquals(View.GONE, activity.findViewById<TextView>(R.id.last_sync_label).visibility)
+                }
+            }
+        } finally {
+            cleanupDefaultSyncFiles(context)
+        }
+    }
+
+    @Test
+    fun persistedSyncStateAndKeyStoreSurviveRealProcessRestart() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val probeDir = File(context.filesDir, "restart-probe-${UUID.randomUUID()}")
+        assertTrue(probeDir.mkdirs())
+        val probeDb = File(probeDir, "ring-restart-probe.db")
+        val tzId = TimeZone.getDefault().id
+
+        val replyThread = HandlerThread("restart-probe-test-reply").apply { start() }
+        try {
+            fun callRemote(
+                command: Int,
+                waitForDisconnectAfterReply: Boolean = false
+            ): Bundle {
+                val bindLatch = CountDownLatch(1)
+                val disconnectLatch = CountDownLatch(1)
+                val serviceMessengerRef = AtomicReference<Messenger?>()
+                val connection = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                        serviceMessengerRef.set(Messenger(service))
+                        bindLatch.countDown()
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName?) {
+                        disconnectLatch.countDown()
+                    }
+                }
+
+                val intent = Intent(context, ProcessRestartProbeService::class.java)
+                assertTrue(
+                    "Failed to bind ProcessRestartProbeService",
+                    context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+                )
+                assertTrue("Timed out waiting for ProcessRestartProbeService bind", bindLatch.await(15, TimeUnit.SECONDS))
+
+                val replyLatch = CountDownLatch(1)
+                val replyRef = AtomicReference<Bundle>()
+                val replyMessenger = Messenger(object : Handler(replyThread.looper) {
+                    override fun handleMessage(msg: Message) {
+                        replyRef.set(Bundle(msg.data))
+                        replyLatch.countDown()
+                    }
+                })
+
+                val req = Message.obtain(null, command).apply {
+                    replyTo = replyMessenger
+                    data = Bundle().apply {
+                        putString(ProcessRestartProbeService.KEY_STORAGE_DIR, probeDir.absolutePath)
+                        putString(ProcessRestartProbeService.KEY_DB_PATH, probeDb.absolutePath)
+                        putString(ProcessRestartProbeService.KEY_TIME_ZONE, tzId)
+                    }
+                }
+                serviceMessengerRef.get()!!.send(req)
+                assertTrue("Timed out waiting for ProcessRestartProbeService reply for cmd=$command", replyLatch.await(30, TimeUnit.SECONDS))
+
+                if (waitForDisconnectAfterReply) {
+                    // Wait for Android to detect that `:restart_probe` actually died from Process.killProcess.
+                    assertTrue(
+                        "Expected :restart_probe process to die and trigger onServiceDisconnected",
+                        disconnectLatch.await(15, TimeUnit.SECONDS)
+                    )
+                }
+                try {
+                    context.unbindService(connection)
+                } catch (_: Exception) {
+                }
+                return replyRef.get()!!
+            }
+
+            // 1. Run full pretend-ring choose + sync in remote OS process #1.
+            val beforeKill = callRemote(ProcessRestartProbeService.MSG_SYNC_AND_RECORD)
+            assertTrue(
+                "Process #1 sync failed: ${beforeKill.getString(ProcessRestartProbeService.KEY_ERROR)}",
+                beforeKill.getBoolean(ProcessRestartProbeService.KEY_OK)
+            )
+            val pid1 = beforeKill.getInt(ProcessRestartProbeService.KEY_PID)
+            val tag1 = beforeKill.getString(ProcessRestartProbeService.KEY_BINDING_TAG)!!
+            val uuid1 = beforeKill.getString(ProcessRestartProbeService.KEY_DERIVED_UUID)!!
+            val status1 = (EngineJsonParser.parseSyncStatus(
+                beforeKill.getString(ProcessRestartProbeService.KEY_STATUS_JSON)!!
+            ) as EngineResult.Success).data
+            val scores1 = (EngineJsonParser.parseDayScores(
+                beforeKill.getString(ProcessRestartProbeService.KEY_SCORES_JSON)!!
+            ) as EngineResult.Success).data
+            val stateObj1 = JSONObject(beforeKill.getString(ProcessRestartProbeService.KEY_STATE_JSON)!!)
+
+            assertTrue(status1.hasRing)
+            assertEquals("R09 pretend (works)", status1.ringName)
+            assertNotNull(status1.lastSync)
+            assertTrue(status1.hasData)
+            assertTrue(scores1.hasData)
+            assertTrue(stateObj1.has("pinnedRing"))
+            assertTrue(stateObj1.getJSONArray("clockSetLog").length() >= 1)
+
+            // 2. Kill OS process #1 via Process.killProcess(Process.myPid()) and await real process death.
+            val killAck = callRemote(
+                ProcessRestartProbeService.MSG_KILL_SELF,
+                waitForDisconnectAfterReply = true
+            )
+            assertEquals(pid1, killAck.getInt(ProcessRestartProbeService.KEY_PID))
+
+            // 3. Re-bind into a BRAND-NEW OS process (#2) and verify all persisted state + KeyStore survived!
+            val afterRestart = callRemote(ProcessRestartProbeService.MSG_READ_AFTER_RESTART)
+            assertTrue(
+                "Process #2 read failed: ${afterRestart.getString(ProcessRestartProbeService.KEY_ERROR)}",
+                afterRestart.getBoolean(ProcessRestartProbeService.KEY_OK)
+            )
+            val pid2 = afterRestart.getInt(ProcessRestartProbeService.KEY_PID)
+            assertNotEquals("Must verify across a genuine OS process restart (pid2 != pid1)", pid1, pid2)
+
+            assertEquals(
+                "AndroidKeyStore binding tag must survive OS process restart",
+                tag1,
+                afterRestart.getString(ProcessRestartProbeService.KEY_BINDING_TAG)
+            )
+            assertEquals(
+                "Derived phone-bound peripheral UUID must survive OS process restart",
+                uuid1,
+                afterRestart.getString(ProcessRestartProbeService.KEY_DERIVED_UUID)
+            )
+
+            val status2 = (EngineJsonParser.parseSyncStatus(
+                afterRestart.getString(ProcessRestartProbeService.KEY_STATUS_JSON)!!
+            ) as EngineResult.Success).data
+            val scores2 = (EngineJsonParser.parseDayScores(
+                afterRestart.getString(ProcessRestartProbeService.KEY_SCORES_JSON)!!
+            ) as EngineResult.Success).data
+            val stateObj2 = JSONObject(afterRestart.getString(ProcessRestartProbeService.KEY_STATE_JSON)!!)
+
+            assertTrue("Saved ring must survive OS process restart", status2.hasRing)
+            assertEquals(status1.ringName, status2.ringName)
+            assertEquals(status1.lastSync, status2.lastSync)
+            assertEquals(status1.loggingSummary, status2.loggingSummary)
+            assertEquals(status1.loggingIsOn, status2.loggingIsOn)
+            assertTrue(status2.hasData)
+            assertEquals("Scores reloaded from ring.db must match across OS restart", scores1, scores2)
+            assertEquals(
+                "ClockSetLog must survive OS process restart",
+                stateObj1.getJSONArray("clockSetLog").length(),
+                stateObj2.getJSONArray("clockSetLog").length()
+            )
+            assertEquals(
+                "Persisted state file JSON must match across OS process restart",
+                stateObj1.toString(),
+                stateObj2.toString()
+            )
+        } finally {
+            replyThread.quitSafely()
+            probeDir.deleteRecursively()
         }
     }
 }

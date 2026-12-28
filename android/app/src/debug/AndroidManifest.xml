@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only remote process used exclusively by EngineEmulatorTest to verify
+             AndroidStateStore, ring.db, and AndroidKeyStore survive a genuine OS process kill. -->
+        <service
+            android:name="local.example.raavu.engine.ProcessRestartProbeService"
+            android:exported="false"
+            android:process=":restart_probe" />
+    </application>
+</manifest>
