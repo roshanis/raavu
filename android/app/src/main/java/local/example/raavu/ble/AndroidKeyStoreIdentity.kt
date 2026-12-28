@@ -5,6 +5,7 @@ import android.security.keystore.KeyProperties
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -95,6 +96,8 @@ class AndroidKeyStoreIdentity(
     @Volatile
     private var cachedBindingTag: String? = null
 
+    private val derivedIdCache = ConcurrentHashMap<String, String>()
+
     private sealed class KeyResolution {
         data class Ready(val key: SecretKey, val bindingTag: String) : KeyResolution()
         data class Failed(val reason: String) : KeyResolution()
@@ -114,32 +117,35 @@ class AndroidKeyStoreIdentity(
             }
             val exists = try {
                 backend.containsKey(keyAlias)
-            } catch (e: Exception) {
-                return KeyResolution.Failed("Keystore temporarily unavailable: ${e.message ?: e.javaClass.simpleName}")
+            } catch (_: Exception) {
+                return KeyResolution.Failed("Phone ring identity key is temporarily unavailable. Try again later.")
             }
 
             val secretKey = if (exists) {
                 try {
                     backend.getKey(keyAlias)
                         ?: return KeyResolution.Failed("Phone ring identity key exists but could not be read right now.")
-                } catch (e: Exception) {
-                    return KeyResolution.Failed("Could not read phone ring identity key: ${e.message ?: e.javaClass.simpleName}")
+                } catch (_: Exception) {
+                    return KeyResolution.Failed("Phone ring identity key could not be read right now. Try again later.")
                 }
             } else {
                 try {
                     backend.generateHmacKey(keyAlias)
-                } catch (e: Exception) {
-                    return KeyResolution.Failed("Could not create phone ring identity key: ${e.message ?: e.javaClass.simpleName}")
+                } catch (_: Exception) {
+                    return KeyResolution.Failed("Phone ring identity key could not be created right now.")
                 }
             }
 
             val tag = try {
                 val digest = backend.hmacSha256(secretKey, BINDING_CHECK_CONTEXT.toByteArray(StandardCharsets.UTF_8))
                 digest.toHexLower()
-            } catch (e: Exception) {
-                return KeyResolution.Failed("Could not verify phone ring identity key: ${e.message ?: e.javaClass.simpleName}")
+            } catch (_: Exception) {
+                return KeyResolution.Failed("Phone ring identity key could not be verified right now.")
             }
 
+            if (cachedBindingTag != tag) {
+                derivedIdCache.clear()
+            }
             cachedKey = secretKey
             cachedBindingTag = tag
             return KeyResolution.Ready(secretKey, tag)
@@ -154,6 +160,7 @@ class AndroidKeyStoreIdentity(
     override fun peripheralIdForAddress(hardwareAddress: String): String? {
         val canonical = normalizeMacAddress(hardwareAddress) ?: return null
         val ready = resolveKey() as? KeyResolution.Ready ?: return null
+        derivedIdCache[canonical]?.let { return it }
         val digest = try {
             backend.hmacSha256(
                 ready.key,
@@ -163,11 +170,17 @@ class AndroidKeyStoreIdentity(
             return null
         }
         if (digest.size < 16) return null
-        return formatUuidV5(digest)
+        val uuid = formatUuidV5(digest)
+        if (derivedIdCache.size >= MAX_CACHE_ENTRIES) {
+            derivedIdCache.clear()
+        }
+        derivedIdCache[canonical] = uuid
+        return uuid
     }
 
     companion object {
         const val DEFAULT_KEY_ALIAS = "raavu.ring.phone-binding.v1"
+        private const val MAX_CACHE_ENTRIES = 512
         private const val BINDING_CHECK_CONTEXT = "raavu-binding-check-v1"
         private const val PERIPHERAL_PREFIX = "raavu-android-peripheral-v1:"
         private val MAC_REGEX = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")

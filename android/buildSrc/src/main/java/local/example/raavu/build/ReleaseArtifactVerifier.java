@@ -87,7 +87,7 @@ public final class ReleaseArtifactVerifier {
         "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket"
     );
 
-    // Debug-only symbols/classes/strings that must never ship in Release .so or .dex.
+    // Debug-only symbols/classes/strings that must never ship in Release .so exports or .dex.
     public static final List<String> FORBIDDEN_DEBUG_TOKENS = List.of(
         "DebugNativeEngine",
         "ProcessRestartProbeService",
@@ -98,6 +98,23 @@ public final class ReleaseArtifactVerifier {
         "PretendRingLink",
         "FakeRing",
         "pretend-ring",
+        "SampleDatabase",
+        "ConcurrencyProbeActor",
+        "sample-raavu-part1.db",
+        "raavu.android.probe"
+    );
+
+    // UTF-8 marker strings that live exclusively in pretend-ring / debug-only native code
+    // (.rodata survives llvm-strip even when no debug symbols are exported).
+    public static final List<String> FORBIDDEN_NATIVE_STRINGS = List.of(
+        "R09 pretend (works)",
+        "R09 pretend (can't connect)",
+        "R09 pretend (stops once)",
+        "pretend-ring.stopped",
+        "pretend-ring.settings-changed",
+        "raavu-debug-pretend-ring-binding",
+        "PretendRingLink",
+        "FakeRing",
         "SampleDatabase",
         "ConcurrencyProbeActor",
         "sample-raavu-part1.db",
@@ -580,6 +597,52 @@ public final class ReleaseArtifactVerifier {
                 "Release native library " + soFile.getName() + " contains forbidden debug symbol(s): " + forbiddenHits
             );
         }
+
+        // Point 11: scan the stripped binary bytes directly for pretend-ring / debug-only literal
+        // markers that survive `llvm-strip` even when dynamic JNI exports are exactly the 12 allowed ones.
+        byte[] rawSoBytes;
+        try {
+            rawSoBytes = Files.readAllBytes(soFile.toPath());
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to read native library bytes from " + soFile + ": " + e.getMessage(), e);
+        }
+        List<String> nativeStringHits = new ArrayList<>();
+        for (String marker : FORBIDDEN_NATIVE_STRINGS) {
+            byte[] needle = marker.getBytes(StandardCharsets.UTF_8);
+            if (containsBytes(rawSoBytes, needle)) {
+                nativeStringHits.add(marker);
+            }
+        }
+        if (!nativeStringHits.isEmpty()) {
+            throw new IllegalStateException(
+                "Release native library " + soFile.getName()
+                    + " contains forbidden debug/pretend-ring marker string(s): " + nativeStringHits
+            );
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        byte first = needle[0];
+        int limit = haystack.length - needle.length;
+        for (int i = 0; i <= limit; i++) {
+            if (haystack[i] != first) {
+                continue;
+            }
+            boolean match = true;
+            for (int j = 1; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean verifyDexBytes(String entryName, byte[] dexBytes) {

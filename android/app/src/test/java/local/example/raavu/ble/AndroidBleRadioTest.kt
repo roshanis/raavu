@@ -42,7 +42,7 @@ class AndroidBleRadioTest {
         }
     }
 
-    private class FakeGattSession(
+    private open class FakeGattSession(
         val callbacks: BleGattCallbacks,
         var hasUart: Boolean = true,
         var hasV2: Boolean = true,
@@ -527,6 +527,263 @@ class AndroidBleRadioTest {
             host.onPacket(9L, AndroidBleRadio.CHANNEL_UART, byteArrayOf(1, 2, 3))
             assertEquals(1, emittedPackets.size)
             assertEquals(9L, emittedPackets[0].first)
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun earlyConnectionCallbacksBeforeConnectGattReturnsArePreservedForSuccessAndFailure() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        val radio = AndroidBleRadio(platform = platform, identity = identity, radioExecutor = exec)
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            // Case 1: STATE_CONNECTED fires and drains on radioExecutor BEFORE connectGatt() returns!
+            val earlySuccessDevice = object : BleDeviceHandle {
+                override val hardwareAddress = "00:00:00:00:00:FF"
+                override val name = "R09 fast"
+                override val isBonded = true
+                var session: FakeGattSession? = null
+                override fun connectGatt(callbacks: BleGattCallbacks): BleGattSession {
+                    val s = FakeGattSession(callbacks)
+                    session = s
+                    callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+                    // Wait for radioExecutor to have already processed the early callback BEFORE returning s!
+                    val drain = CountDownLatch(1)
+                    exec.execute { drain.countDown() }
+                    assertTrue(drain.await(3, TimeUnit.SECONDS))
+                    return s
+                }
+            }
+            platform.bonded.add(earlySuccessDevice)
+            val id1 = radio.queryState().heldDevices.single().peripheralId
+            val c1 = cb.expectEvents(1)
+            assertNull(radio.connect(1L, id1, 5_000L))
+            assertTrue("Early STATE_CONNECTED must be replayed once session is installed: ${cb.events}", c1.await(3, TimeUnit.SECONDS))
+            assertTrue(cb.events.contains("connected:1"))
+
+            // Subsequent discovery MUST succeed (not return "not_connected").
+            val d1 = cb.expectEvents(1)
+            assertNull(radio.discover(1L, 5_000L))
+            assertTrue(d1.await(3, TimeUnit.SECONDS))
+            assertTrue(cb.events.contains("discovered:1"))
+            val disc1 = cb.expectEvents(1)
+            radio.disconnect(1L)
+            assertTrue(disc1.await(3, TimeUnit.SECONDS))
+
+            // Case 2: Immediate failure (status 133) fires and drains BEFORE connectGatt() returns!
+            val earlyFailDevice = object : BleDeviceHandle {
+                override val hardwareAddress = "00:00:00:00:FF:00"
+                override val name = "R09 fast-fail"
+                override val isBonded = false
+                var session: FakeGattSession? = null
+                override fun connectGatt(callbacks: BleGattCallbacks): BleGattSession {
+                    val s = FakeGattSession(callbacks)
+                    session = s
+                    callbacks.onConnectionStateChange(133, BluetoothProfile.STATE_DISCONNECTED)
+                    val drain = CountDownLatch(1)
+                    exec.execute { drain.countDown() }
+                    assertTrue(drain.await(3, TimeUnit.SECONDS))
+                    return s
+                }
+            }
+            platform.bonded.clear()
+            platform.bonded.add(earlyFailDevice)
+            val id2 = radio.queryState().heldDevices.single().peripheralId
+            val c2 = cb.expectEvents(1)
+            assertNull(radio.connect(2L, id2, 5_000L))
+            assertTrue("Early connect failure must be replayed once session is installed: ${cb.events}", c2.await(3, TimeUnit.SECONDS))
+            assertTrue(cb.events.contains("connectFailed:2:gatt_status_133"))
+            assertTrue("Session must be closed after early connect failure", earlyFailDevice.session!!.closed)
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun disconnectDrainsQueuedPacketsInOrderBeforeRetiringGeneration() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        val radio = AndroidBleRadio(platform = platform, identity = identity, radioExecutor = exec)
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            val dev = FakeDeviceHandle("00:FF:00:FF:00:FF", "R09 drain")
+            platform.connected.add(dev)
+            val id = radio.queryState().heldDevices.single().peripheralId
+            val c1 = cb.expectEvents(1)
+            assertNull(radio.connect(7L, id, 5_000L))
+            val session = dev.sessions.single()
+            session.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c1.await(3, TimeUnit.SECONDS))
+
+            // Pause radioExecutor, enqueue a late 0x81 clock rejection packet, call disconnect(7L), then resume.
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            exec.execute {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+
+            val bothLatch = cb.expectEvents(2) // packet + disconnected
+            val reject0x81 = ByteArray(16).apply { this[0] = 0x81.toByte() }
+            session.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, reject0x81)
+            radio.disconnect(7L)
+            release.countDown()
+
+            assertTrue("Queued 0x81 packet and disconnect must both arrive: ${cb.events}", bothLatch.await(3, TimeUnit.SECONDS))
+            val pktIdx = cb.events.indexOf("packet:7:0:16")
+            val discIdx = cb.events.indexOf("disconnected:7:clean")
+            assertTrue("Queued 0x81 packet must arrive strictly BEFORE disconnect: ${cb.events}", pktIdx in 0 until discIdx)
+            assertEquals(0x81.toByte(), cb.packets.single().third[0])
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun platformExceptionsReturnFixedErrorCodesWithoutLeakingNamesOrAddresses() {
+        val platform = object : BlePlatformAdapter {
+            override fun isBluetoothSupported() = true
+            override fun isBluetoothOn() = true
+            override fun hasScanPermission() = true
+            override fun hasConnectPermission() = true
+            override fun connectedGattDevices() = listOf(throwingDevice)
+            override fun bondedDevices() = emptyList<BleDeviceHandle>()
+            override fun startLeScan(serviceUuid: UUID, callbacks: BleScanCallbacks): Boolean {
+                throw IllegalStateException("Scan failed for R09-SECRET 00:FF:00:FF:00:FF")
+            }
+            override fun stopLeScan(callbacks: BleScanCallbacks) {}
+            val throwingDevice = object : BleDeviceHandle {
+                override val hardwareAddress = "00:FF:00:FF:00:FF"
+                override val name = "R09-SECRET"
+                override val isBonded = false
+                override fun connectGatt(callbacks: BleGattCallbacks): BleGattSession {
+                    throw RuntimeException("connectGatt failed on R09-SECRET 00:FF:00:FF:00:FF")
+                }
+            }
+        }
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val radio = AndroidBleRadio(platform = platform, identity = identity)
+        try {
+            val scanErr = radio.startScan(1L)
+            assertEquals("scan_start_failed", scanErr)
+
+            val id = radio.queryState().heldDevices.single().peripheralId
+            val connErr = radio.connect(1L, id, 5_000L)
+            assertEquals("connect_failed", connErr)
+        } finally {
+            radio.shutdown()
+        }
+
+        // Also test discoverServices() and writeCharacteristic() throwing exceptions with ring details.
+        val platform2 = FakePlatformAdapter()
+        val radio2 = AndroidBleRadio(platform = platform2, identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend()))
+        val cb2 = RecordingCallback()
+        radio2.setCallback(cb2)
+        try {
+            var failDiscover = true
+            var failWrite = false
+            val dev = FakeDeviceHandle("00:00:FF:00:00:FF", "R09-SECRET") { callbacks ->
+                object : FakeGattSession(callbacks, acceptMtu = false) {
+                    override fun discoverServices(): Boolean {
+                        if (failDiscover) throw RuntimeException("discover boom R09-SECRET 00:00:FF:00:00:FF")
+                        return super.discoverServices()
+                    }
+                    override fun writeCharacteristic(
+                        serviceUuid: UUID,
+                        characteristicUuid: UUID,
+                        value: ByteArray,
+                        writeKind: BleWriteKind
+                    ): Boolean {
+                        if (failWrite) throw RuntimeException("write boom R09-SECRET 00:00:FF:00:00:FF")
+                        return super.writeCharacteristic(serviceUuid, characteristicUuid, value, writeKind)
+                    }
+                }
+            }
+            platform2.connected.add(dev)
+            val id = radio2.queryState().heldDevices.single().peripheralId
+            val c1 = cb2.expectEvents(1)
+            assertNull(radio2.connect(1L, id, 5_000L))
+            dev.sessions.single().callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c1.await(3, TimeUnit.SECONDS))
+
+            assertEquals("discover_failed", radio2.discover(1L, 5_000L))
+
+            failDiscover = false
+            val d1 = cb2.expectEvents(1)
+            assertNull(radio2.discover(1L, 5_000L))
+            assertTrue(d1.await(3, TimeUnit.SECONDS))
+
+            failWrite = true
+            assertEquals(
+                "write_failed",
+                radio2.write(1L, 1L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
+        } finally {
+            radio2.shutdown()
+        }
+    }
+
+    @Test
+    fun mismatchedWriteCharacteristicCallbackIsIgnoredAndWriteTimeoutClearsMarkerPromptly() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val radio = AndroidBleRadio(platform = platform, identity = identity)
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            val dev = FakeDeviceHandle("00:FF:00:00:FF:00", "R09 write-checks")
+            platform.connected.add(dev)
+            val id = radio.queryState().heldDevices.single().peripheralId
+            val c1 = cb.expectEvents(1)
+            assertNull(radio.connect(1L, id, 5_000L))
+            val session = dev.sessions.single()
+            session.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c1.await(3, TimeUnit.SECONDS))
+            val d1 = cb.expectEvents(1)
+            assertNull(radio.discover(1L, 5_000L))
+            assertTrue(d1.await(3, TimeUnit.SECONDS))
+
+            // Start a V2 write (opId = 1).
+            assertNull(
+                radio.write(1L, 1L, AndroidBleRadio.V2_WRITE_UUID.toString(), BleWriteKind.WITH_RESPONSE, byteArrayOf(0xBC.toByte(), 0x27), 5_000L)
+            )
+            // Inject a stale/duplicate UART onCharacteristicWrite -> must NOT finish the pending V2 write!
+            session.callbacks.onCharacteristicWrite(AndroidBleRadio.UART_WRITE_UUID, BluetoothGatt.GATT_SUCCESS)
+            Thread.sleep(50)
+            assertEquals(
+                "Pending V2 write must still block another op after mismatched UART callback",
+                "operation_in_flight",
+                radio.write(1L, 2L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
+
+            // Now deliver the matching V2 write callback -> completes cleanly!
+            val w1 = cb.expectEvents(1)
+            session.callbacks.onCharacteristicWrite(AndroidBleRadio.V2_WRITE_UUID, BluetoothGatt.GATT_SUCCESS)
+            assertTrue(w1.await(3, TimeUnit.SECONDS))
+            assertTrue(cb.events.contains("writeCompleted:1:1:ok"))
+
+            // Small #4: write timeout uses exact timeoutMs (150ms) and immediately clears activeWriteOpId so retry works!
+            val timeoutLatch = cb.expectEvents(1)
+            val startMs = System.nanoTime() / 1_000_000L
+            assertNull(
+                radio.write(1L, 2L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 150L)
+            )
+            assertTrue(timeoutLatch.await(1, TimeUnit.SECONDS))
+            val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+            assertTrue("Expected write timeout near 150ms (not +2s grace), got ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue(cb.events.contains("writeCompleted:1:2:write_timed_out"))
+
+            // Immediate retry right after timeout must succeed (marker already cleared).
+            assertNull(
+                radio.write(1L, 3L, AndroidBleRadio.UART_WRITE_UUID.toString(), BleWriteKind.WITHOUT_RESPONSE, ByteArray(16), 5_000L)
+            )
         } finally {
             radio.shutdown()
         }

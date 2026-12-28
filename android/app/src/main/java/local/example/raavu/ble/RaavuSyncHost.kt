@@ -37,7 +37,9 @@ import java.util.concurrent.Executors
  */
 object RaavuSyncHost {
     private val initLock = Any()
+    private val statusLock = Any()
     private val listeners = CopyOnWriteArraySet<(SyncStatus) -> Unit>()
+    private val bluetoothBroadcastListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
 
     @Volatile
     private var initialized = false
@@ -67,6 +69,10 @@ object RaavuSyncHost {
     var latestStatus: SyncStatus? = null
         private set
 
+    @Volatile
+    var lastBluetoothBroadcastIsOn: Boolean? = null
+        private set
+
     val engineClient = NativeEngineClient()
 
     private val workExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -81,9 +87,17 @@ object RaavuSyncHost {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                     when (state) {
-                        BluetoothAdapter.STATE_ON -> radio.onBluetoothAdapterStateChanged(true)
+                        BluetoothAdapter.STATE_ON -> {
+                            lastBluetoothBroadcastIsOn = true
+                            for (l in bluetoothBroadcastListeners) l(true)
+                            radio.onBluetoothAdapterStateChanged(true)
+                        }
                         BluetoothAdapter.STATE_OFF,
-                        BluetoothAdapter.STATE_TURNING_OFF -> radio.onBluetoothAdapterStateChanged(false)
+                        BluetoothAdapter.STATE_TURNING_OFF -> {
+                            lastBluetoothBroadcastIsOn = false
+                            for (l in bluetoothBroadcastListeners) l(false)
+                            radio.onBluetoothAdapterStateChanged(false)
+                        }
                     }
                 }
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
@@ -114,6 +128,52 @@ object RaavuSyncHost {
 
     fun removeListener(listener: (SyncStatus) -> Unit) {
         listeners.remove(listener)
+    }
+
+    internal fun addBluetoothBroadcastListener(listener: (Boolean) -> Unit) {
+        bluetoothBroadcastListeners.add(listener)
+    }
+
+    internal fun removeBluetoothBroadcastListener(listener: (Boolean) -> Unit) {
+        bluetoothBroadcastListeners.remove(listener)
+    }
+
+    /**
+     * Registers [receiver] for `ACTION_STATE_CHANGED` and `ACTION_BOND_STATE_CHANGED`.
+     *
+     * On Android 13+ (API 33+), Bluetooth broadcasts originate from the Bluetooth system app under
+     * its own UID rather than `system_server`, so `RECEIVER_NOT_EXPORTED` drops them. Android's
+     * broadcast guidance requires `RECEIVER_EXPORTED` here; the receiver explicitly checks
+     * `intent?.action` for only these two protected Bluetooth actions.
+     */
+    internal fun registerBluetoothReceiver(
+        context: Context?,
+        receiver: BroadcastReceiver,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        registrar: ((BroadcastReceiver, List<String>, Int?) -> Unit)? = null
+    ) {
+        val actions = listOf(
+            BluetoothAdapter.ACTION_STATE_CHANGED,
+            BluetoothDevice.ACTION_BOND_STATE_CHANGED
+        )
+        val flags = if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            Context.RECEIVER_EXPORTED
+        } else {
+            null
+        }
+        if (registrar != null) {
+            registrar(receiver, actions, flags)
+            return
+        }
+        val ctx = requireNotNull(context)
+        val filter = IntentFilter().apply {
+            for (action in actions) addAction(action)
+        }
+        if (flags != null) {
+            ctx.registerReceiver(receiver, filter, flags)
+        } else {
+            ctx.registerReceiver(receiver, filter)
+        }
     }
 
     /**
@@ -164,15 +224,7 @@ object RaavuSyncHost {
                 radioHost = bridgeHost
             }
             if (!receiverRegistered) {
-                val filter = IntentFilter().apply {
-                    addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
-                    addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ctx.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                } else {
-                    ctx.registerReceiver(bluetoothReceiver, filter)
-                }
+                registerBluetoothReceiver(ctx, bluetoothReceiver)
                 receiverRegistered = true
             }
             host = radioHost!!
@@ -256,7 +308,6 @@ object RaavuSyncHost {
     ): EngineResult<SyncStatus> {
         synchronized(initLock) {
             initialized = false
-            latestStatus = null
         }
         return ensureInitialized(
             context = context,
@@ -264,6 +315,12 @@ object RaavuSyncHost {
             dbFile = dbFile,
             forceReconfigure = true
         )
+    }
+
+    internal fun clearCachedStatusForTest() {
+        synchronized(statusLock) {
+            latestStatus = null
+        }
     }
 
     private fun runAction(
@@ -283,8 +340,18 @@ object RaavuSyncHost {
         }
     }
 
-    private fun publish(status: SyncStatus) {
-        latestStatus = status
+    /**
+     * Publishes [status] only if its monotonic Swift `revision` is strictly newer than the last
+     * published snapshot (Point 9), so an older busy snapshot can never overwrite a newer result.
+     */
+    internal fun publish(status: SyncStatus): Boolean {
+        synchronized(statusLock) {
+            val current = latestStatus
+            if (current != null && status.revision <= current.revision) {
+                return false
+            }
+            latestStatus = status
+        }
         for (listener in listeners) {
             try {
                 listener(status)
@@ -292,5 +359,6 @@ object RaavuSyncHost {
                 // Keep broadcasting to remaining listeners.
             }
         }
+        return true
     }
 }

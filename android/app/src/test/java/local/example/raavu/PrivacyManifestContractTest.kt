@@ -852,6 +852,45 @@ class PrivacyManifestContractTest {
             "Expected Release AAB verifier to reject real Debug libRaavuEngineJNI.so: ${realAabErr.message}",
             realAabErr.message!!.contains("DebugNativeEngine")
         )
+
+        // Point 11: even when a stripped native library exports ONLY the exact 12 allowed Release
+        // Java_* symbols, compiling pretend-ring code into the .so must STILL fail on its binary markers!
+        val clean12ExportNm = makeCleanReleaseLlvmNm()
+        val fakeStrippedPretendSo = tempFolder.newFile("stripped-pretend.so").apply {
+            writeBytes("\u007fELF\u0000\u0001R09 pretend (works)\u0000pretend-ring.stopped\u0000".toByteArray())
+        }
+        val markerErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(fakeStrippedPretendSo, clean12ExportNm)
+        }
+        assertTrue(
+            "Expected stripped native pretend-ring marker rejection: ${markerErr.message}",
+            markerErr.message!!.contains("R09 pretend (works)")
+        )
+
+        // Also strip the REAL Debug libRaavuEngineJNI.so with pinned NDK llvm-strip and pair it
+        // with a clean 12-export llvm-nm stub: binary marker scan must STILL reject it in direct, APK, and AAB checks!
+        val realStrip = NdkToolLocator.resolveTool(
+            NdkToolLocator.resolvePinnedNdkDir(File(System.getenv("ANDROID_HOME") ?: "${System.getProperty("user.home")}/Library/Android/sdk"), System.getenv("ANDROID_NDK_HOME"), "30.0.16248370"),
+            "llvm-strip"
+        )
+        val strippedRealDebugSo = tempFolder.newFile("stripped-real-debug.so")
+        val stripProc = ProcessBuilder(
+            realStrip.absolutePath, "--strip-unneeded", "-o", strippedRealDebugSo.absolutePath, realDebugSo.absolutePath
+        ).redirectErrorStream(true).start()
+        assertEquals("llvm-strip failed: ${stripProc.inputStream.bufferedReader().readText()}", 0, stripProc.waitFor())
+
+        val realStrippedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(strippedRealDebugSo, clean12ExportNm)
+        }
+        assertTrue(
+            "Expected stripped real Debug .so with clean 12-export table to fail marker scan: ${realStrippedErr.message}",
+            realStrippedErr.message!!.contains("forbidden debug/pretend-ring marker")
+        )
+        val apkWithStrippedPretend = buildPackagedApkWithAapt2("stripped-pretend", engineSoBytes = strippedRealDebugSo.readBytes())
+        val apkStrippedErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyShippedApk(apkWithStrippedPretend, realAapt2, clean12ExportNm, cleanSrcTree)
+        }
+        assertTrue(apkStrippedErr.message!!.contains("forbidden debug/pretend-ring marker"))
     }
 
     @Test

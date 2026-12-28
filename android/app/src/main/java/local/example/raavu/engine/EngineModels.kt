@@ -77,6 +77,7 @@ data class SyncCandidate(
 )
 
 data class SyncStatus(
+    val revision: Long = 0L,
     val hasRing: Boolean,
     val ringName: String?,
     val pairedToThisPhone: Boolean,
@@ -175,6 +176,7 @@ object EngineJsonParser {
         )
 
         SyncStatus(
+            revision = data.optLong("revision", 0L),
             hasRing = data.getBoolean("hasRing"),
             ringName = optionalString(data, "ringName"),
             pairedToThisPhone = data.getBoolean("pairedToThisPhone"),

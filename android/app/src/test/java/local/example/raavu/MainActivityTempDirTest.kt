@@ -64,4 +64,17 @@ class MainActivityTempDirTest {
         assertTrue(loadedScores)
         assertEquals(EngineResult.Success(sample), result)
     }
+
+    @Test
+    fun formatsSyncInitializationFailureAndGuardsOlderRevisions() {
+        val err = EngineError("state_store_error", "State store could not be decoded.")
+        val text = MainActivity.formatSyncInitError(err)
+        assertTrue(text.contains("state_store_error"))
+        assertTrue(text.contains("State store could not be decoded."))
+
+        assertTrue(MainActivity.shouldApplyStatus(-1L, 1L))
+        assertFalse(MainActivity.shouldApplyStatus(5L, 4L))
+        assertFalse(MainActivity.shouldApplyStatus(5L, 5L))
+        assertTrue(MainActivity.shouldApplyStatus(5L, 6L))
+    }
 }

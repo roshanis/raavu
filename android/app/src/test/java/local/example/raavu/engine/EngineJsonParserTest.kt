@@ -26,6 +26,7 @@ class EngineJsonParserTest {
             {
               "ok": true,
               "data": {
+                "revision": 7,
                 "hasRing": true,
                 "ringName": "R09 pretend (works)",
                 "pairedToThisPhone": false,
@@ -80,6 +81,7 @@ class EngineJsonParserTest {
         val parsed = EngineJsonParser.parseSyncStatus(json)
         assertTrue("Expected SyncStatus success: $parsed", parsed is EngineResult.Success)
         val status = (parsed as EngineResult.Success).data
+        assertEquals(7L, status.revision)
         assertTrue(status.hasRing)
         assertEquals("R09 pretend (works)", status.ringName)
         assertTrue(status.isSyncing)

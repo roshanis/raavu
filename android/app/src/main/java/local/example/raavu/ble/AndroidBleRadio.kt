@@ -70,12 +70,15 @@ class AndroidBleRadio(
     private var activeScanCallback: BleScanCallbacks? = null
 
     private var activeConnGen: Long = 0L
+    private var connectingInProgressGen: Long = 0L
+    private var deferredConnectionEvent: Pair<Int, Int>? = null
     private var activeSession: BleGattSession? = null
     private var activeHardwareAddress: String? = null
     private var activeInitiallyBonded: Boolean = false
     private var isConnected: Boolean = false
     private var discoveryStage: DiscoveryStage = DiscoveryStage.NONE
     private var activeWriteOpId: Long? = null
+    private var activeWriteCharUuid: UUID? = null
     private var activeWatchdog: ScheduledFuture<*>? = null
     private var mtuWatchdog: ScheduledFuture<*>? = null
 
@@ -211,14 +214,14 @@ class AndroidBleRadio(
                 }
             }
             "permission_denied"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             synchronized(gattLock) {
                 if (activeScanId == scanId) {
                     activeScanId = null
                     activeScanCallback = null
                 }
             }
-            e.message ?: "scan_start_failed"
+            "scan_start_failed"
         }
     }
 
@@ -246,11 +249,14 @@ class AndroidBleRadio(
             device = found
             oldSession = resetConnectionLocked()
             activeConnGen = connGen
+            connectingInProgressGen = connGen
+            deferredConnectionEvent = null
             activeHardwareAddress = AndroidKeyStoreIdentity.normalizeMacAddress(device.hardwareAddress)
             activeInitiallyBonded = device.isBonded
             isConnected = false
             discoveryStage = DiscoveryStage.NONE
             activeWriteOpId = null
+            activeWriteCharUuid = null
         }
         closeSessionQuietly(oldSession)
 
@@ -300,11 +306,11 @@ class AndroidBleRadio(
                 if (activeConnGen == connGen) resetConnectionLocked()
             }
             return "permission_denied"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             synchronized(gattLock) {
                 if (activeConnGen == connGen) resetConnectionLocked()
             }
-            return e.message ?: "connect_failed"
+            return "connect_failed"
         }
 
         if (session == null) {
@@ -314,17 +320,29 @@ class AndroidBleRadio(
             return "connect_failed"
         }
 
+        val earlyEvent: Pair<Int, Int>?
         synchronized(gattLock) {
+            if (connectingInProgressGen == connGen) {
+                connectingInProgressGen = 0L
+            }
             if (activeConnGen != connGen) {
+                deferredConnectionEvent = null
                 closeSessionQuietly(session)
                 return null
             }
             activeSession = session
+            earlyEvent = deferredConnectionEvent
+            deferredConnectionEvent = null
             // Watchdog is strictly >= Swift's timeoutMs so Kotlin never cuts a 40s first connect short.
             val watchdogMs = max(timeoutMs, 1L) + WATCHDOG_GRACE_MS
             activeWatchdog = radioExecutor.schedule({
                 handleConnectWatchdogOnExecutor(connGen)
             }, watchdogMs, TimeUnit.MILLISECONDS)
+        }
+        if (earlyEvent != null) {
+            radioExecutor.execute {
+                handleConnectionStateOnExecutor(connGen, earlyEvent.first, earlyEvent.second)
+            }
         }
         return null
     }
@@ -412,22 +430,27 @@ class AndroidBleRadio(
                 return "missing_characteristic:$characteristicUuid"
             }
             activeWriteOpId = opId
+            activeWriteCharUuid = targetUuid
             val started = try {
                 session.writeCharacteristic(serviceUuid, targetUuid, bytes.copyOf(), writeKind)
             } catch (_: SecurityException) {
                 activeWriteOpId = null
+                activeWriteCharUuid = null
                 radioExecutor.execute { callback?.onPermissionRevoked() }
                 return "permission_denied"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 activeWriteOpId = null
-                return e.message ?: "write_failed"
+                activeWriteCharUuid = null
+                return "write_failed"
             }
             if (!started) {
                 activeWriteOpId = null
+                activeWriteCharUuid = null
                 return "write_rejected_by_stack"
             }
             cancelWatchdogsLocked()
-            val watchdogMs = max(timeoutMs, 1L) + WATCHDOG_GRACE_MS
+            // Exact Swift write timeout so Kotlin clears activeWriteOpId on time without wedging retries.
+            val watchdogMs = max(timeoutMs, 1L)
             activeWatchdog = radioExecutor.schedule({
                 handleWriteWatchdogOnExecutor(connGen, opId)
             }, watchdogMs, TimeUnit.MILLISECONDS)
@@ -435,7 +458,18 @@ class AndroidBleRadio(
         }
     }
 
+    /**
+     * Retires `connGen` on the FIFO [radioExecutor] so any `onCharacteristicChanged` packets
+     * already queued ahead of `disconnect` (such as a late `0x81` clock rejection) are delivered
+     * to Swift in order before `activeConnGen` is cleared, GATT closed, and `onDisconnected` sent.
+     */
     override fun disconnect(connGen: Long) {
+        radioExecutor.execute {
+            handleDisconnectRequestOnExecutor(connGen)
+        }
+    }
+
+    private fun handleDisconnectRequestOnExecutor(connGen: Long) {
         val sessionToClose: BleGattSession?
         val wasCurrent: Boolean
         synchronized(gattLock) {
@@ -448,9 +482,7 @@ class AndroidBleRadio(
         }
         closeSessionQuietly(sessionToClose)
         if (wasCurrent) {
-            radioExecutor.execute {
-                callback?.onDisconnected(connGen, null)
-            }
+            callback?.onDisconnected(connGen, null)
         }
     }
 
@@ -555,6 +587,18 @@ class AndroidBleRadio(
     }
 
     private fun handleConnectionStateOnExecutor(connGen: Long, status: Int, newState: Int) {
+        // Point 7: if connectGatt() has not yet returned and installed activeSession, preserve
+        // this early callback (success or failure) and replay it as soon as activeSession is set.
+        val deferred = synchronized(gattLock) {
+            if (activeConnGen == connGen && activeSession == null && connectingInProgressGen == connGen) {
+                deferredConnectionEvent = Pair(status, newState)
+                true
+            } else {
+                false
+            }
+        }
+        if (deferred) return
+
         if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
             val accepted = synchronized(gattLock) {
                 if (activeConnGen != connGen || activeSession == null) return@synchronized false
@@ -638,9 +682,9 @@ class AndroidBleRadio(
         } catch (_: SecurityException) {
             failDiscoveryAndClear(connGen, permissionRevoked = true, reason = "permission_denied")
             return "permission_denied"
-        } catch (e: Exception) {
-            failDiscoveryAndClear(connGen, permissionRevoked = false, reason = e.message ?: "discover_failed")
-            return e.message ?: "discover_failed"
+        } catch (_: Exception) {
+            failDiscoveryAndClear(connGen, permissionRevoked = false, reason = "discover_failed")
+            return "discover_failed"
         }
         if (!started) {
             failDiscoveryAndClear(connGen, permissionRevoked = false, reason = "discover_services_returned_false")
@@ -756,11 +800,12 @@ class AndroidBleRadio(
         }
     }
 
-    private fun handleCharacteristicWriteOnExecutor(connGen: Long, @Suppress("UNUSED_PARAMETER") characteristicUuid: UUID, status: Int) {
+    private fun handleCharacteristicWriteOnExecutor(connGen: Long, characteristicUuid: UUID, status: Int) {
         val completedOpId: Long = synchronized(gattLock) {
-            if (activeConnGen != connGen || activeWriteOpId == null) return
+            if (activeConnGen != connGen || activeWriteOpId == null || activeWriteCharUuid != characteristicUuid) return
             val op = activeWriteOpId!!
             activeWriteOpId = null
+            activeWriteCharUuid = null
             cancelWatchdogsLocked()
             op
         }
@@ -812,6 +857,7 @@ class AndroidBleRadio(
         val timedOut = synchronized(gattLock) {
             if (activeConnGen != connGen || activeWriteOpId != opId) return@synchronized false
             activeWriteOpId = null
+            activeWriteCharUuid = null
             cancelWatchdogsLocked()
             true
         }
@@ -848,11 +894,14 @@ class AndroidBleRadio(
         val old = activeSession
         activeSession = null
         activeConnGen = 0L
+        connectingInProgressGen = 0L
+        deferredConnectionEvent = null
         activeHardwareAddress = null
         activeInitiallyBonded = false
         isConnected = false
         discoveryStage = DiscoveryStage.NONE
         activeWriteOpId = null
+        activeWriteCharUuid = null
         return old
     }
 

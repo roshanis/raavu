@@ -62,6 +62,11 @@ class MainActivity : Activity() {
     var lastSyncStatus: SyncStatus? = null
         private set
 
+    @Volatile
+    var lastSyncInitError: EngineError? = null
+        private set
+
+    private var lastRenderedRevision: Long = -1L
     private var lastRenderedCandidatesKey: String = ""
     private var lastLoadedDataGeneration: Int = -1
     private var lastConfirmingPeripheralId: String? = null
@@ -145,12 +150,13 @@ class MainActivity : Activity() {
         val appCacheDir = cacheDir
         executor.execute {
             var initialSyncStatus: SyncStatus? = null
+            var initSyncError: EngineError? = null
             val result = loadScoresAfterConfiguringTempDir(
                 configureTempDir = { NativeEngine.configureTempDirectory(appCacheDir, overwrite = true) },
                 loadScores = {
-                    val initSync = RaavuSyncHost.ensureInitialized(applicationContext)
-                    if (initSync is EngineResult.Success) {
-                        initialSyncStatus = initSync.data
+                    when (val initSync = RaavuSyncHost.ensureInitialized(applicationContext)) {
+                        is EngineResult.Success -> initialSyncStatus = initSync.data
+                        is EngineResult.Failure -> initSyncError = initSync.error
                     }
                     val syncStatus = initialSyncStatus
                     if (syncStatus != null && syncStatus.hasData) {
@@ -176,9 +182,16 @@ class MainActivity : Activity() {
             runOnUiThread {
                 loadDurationMs = elapsedMs
                 if (!isFinishing && !isDestroyed) {
-                    initialSyncStatus?.let {
-                        lastLoadedDataGeneration = it.dataGeneration
-                        renderSyncStatus(it)
+                    val syncStatus = initialSyncStatus
+                    val syncErr = initSyncError
+                    if (syncStatus != null) {
+                        lastSyncInitError = null
+                        if (shouldApplyStatus(lastRenderedRevision, syncStatus.revision)) {
+                            lastLoadedDataGeneration = syncStatus.dataGeneration
+                            renderSyncStatus(syncStatus)
+                        }
+                    } else if (syncErr != null) {
+                        renderSyncInitError(syncErr)
                     }
                     renderResult(result)
                 }
@@ -249,6 +262,12 @@ class MainActivity : Activity() {
             }
             return loadScores()
         }
+
+        fun shouldApplyStatus(lastRenderedRevision: Long, incomingRevision: Long): Boolean =
+            incomingRevision > lastRenderedRevision
+
+        fun formatSyncInitError(error: EngineError): String =
+            "${error.code}: ${error.message}"
     }
 
     private fun onSearchClicked() {
@@ -288,7 +307,24 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderSyncInitError(error: EngineError) {
+        lastSyncInitError = error
+        searchButton.isEnabled = false
+        syncButton.isEnabled = false
+        cancelButton.isEnabled = false
+        forgetButton.isEnabled = false
+        syncProgressBar.visibility = View.GONE
+        syncStageLabel.visibility = View.GONE
+        syncMessageLabel.visibility = View.VISIBLE
+        syncMessageLabel.text = formatSyncInitError(error)
+    }
+
     private fun renderSyncStatus(status: SyncStatus) {
+        if (!shouldApplyStatus(lastRenderedRevision, status.revision)) {
+            return
+        }
+        lastRenderedRevision = status.revision
+        lastSyncInitError = null
         lastSyncStatus = status
 
         if (SyncModeSupport.IS_TEST_MODE_AVAILABLE && testModeSwitch.isChecked != status.pretendRingEnabled) {

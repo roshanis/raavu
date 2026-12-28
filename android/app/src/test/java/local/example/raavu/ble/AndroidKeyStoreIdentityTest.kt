@@ -20,6 +20,7 @@ class AndroidKeyStoreIdentityTest {
         var throwOnGet: Exception? = null
         var returnNullOnGet: Boolean = false
         var generateCalls = 0
+        var hmacCalls = 0
 
         override fun containsKey(alias: String): Boolean {
             throwOnContains?.let { throw it }
@@ -41,6 +42,7 @@ class AndroidKeyStoreIdentityTest {
         }
 
         override fun hmacSha256(key: SecretKey, message: ByteArray): ByteArray {
+            hmacCalls += 1
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(key)
             return mac.doFinal(message)
@@ -139,5 +141,33 @@ class AndroidKeyStoreIdentityTest {
 
         assertNotEquals("Different phones must have different binding tags", tagA, tagB)
         assertNotEquals("Same physical ring must derive a different peripheralID on Phone B", uuidA, uuidB)
+    }
+
+    @Test
+    fun cachesDerivedIdentifiersInMemoryAndSanitizesKeystoreExceptionText() {
+        val backend = FakeKeyBackend()
+        val identity = AndroidKeyStoreIdentity(backend = backend)
+        assertTrue(identity.status() is PhoneIdentityStatus.Available)
+        val hmacAfterStatus = backend.hmacCalls
+        assertEquals(1, hmacAfterStatus) // binding tag only
+
+        val first = identity.peripheralIdForAddress("00:FF:00:FF:00:FF")
+        assertNotNull(first)
+        assertEquals("First MAC lookup should compute HMAC once", hmacAfterStatus + 1, backend.hmacCalls)
+
+        // Repeated lookups (including different casing) must hit memory cache with zero extra KeyStore HMAC calls.
+        for (addr in listOf("00:FF:00:FF:00:FF", "00:ff:00:ff:00:ff", " 00:FF:00:FF:00:FF ")) {
+            assertEquals(first, identity.peripheralIdForAddress(addr))
+        }
+        assertEquals("Cached lookups must not call KeyStore HMAC again", hmacAfterStatus + 1, backend.hmacCalls)
+
+        // Keystore exception message must never leak into PhoneIdentityStatus.Unavailable.
+        val failingBackend = FakeKeyBackend().apply {
+            throwOnContains = KeyStoreException("sensitive R09-SECRET 00:FF:00:FF:00:FF")
+        }
+        val unavailable = AndroidKeyStoreIdentity(backend = failingBackend).status() as PhoneIdentityStatus.Unavailable
+        assertTrue("Expected non-blank safe message", unavailable.reason.isNotBlank())
+        assertTrue(!unavailable.reason.contains("R09-SECRET"))
+        assertTrue(!unavailable.reason.contains("00:FF:00:FF:00:FF"))
     }
 }
