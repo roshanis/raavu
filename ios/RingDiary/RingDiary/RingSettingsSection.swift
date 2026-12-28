@@ -242,11 +242,12 @@ struct RingSettingsSection: View {
 /// "Details").
 struct MacImportRows: View {
     @EnvironmentObject var ring: RingSyncModel
+    @EnvironmentObject var model: SummaryModel
     @State var showCounts = false
 
     var body: some View {
         Button {
-            ring.importFromMac()
+            ring.importFromMac { model.folderWasFound($0) }
         } label: {
             Label("Import history from your Mac", systemImage: "square.and.arrow.down")
         }

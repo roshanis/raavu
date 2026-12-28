@@ -84,7 +84,7 @@ def test_the_actions_are_still_wired():
     assert "SetupMainButton(FirstSetup.yes) { ring.startWithRing() }" in setup
     rows = _code(APP / "RingSettingsSection.swift")
     rows = rows[rows.index("struct MacImportRows"):]
-    assert re.fullmatch(r"Button \{\s*ring\.importFromMac\(\)\s*\}", _closure(rows, '"Import history from your Mac"'))
+    assert re.fullmatch(r"Button \{\s*ring\.importFromMac \{ model\.folderWasFound\(\$0\) \}\s*\}", _closure(rows, '"Import history from your Mac"'))
     screen = _code(APP / "SettingsPage.swift")
     assert re.fullmatch(r"Button \{\s*picking = true\s*\}", _closure(screen, '"Choose the folder again"'))
     # The picker's folder branch still saves the Mac folder.

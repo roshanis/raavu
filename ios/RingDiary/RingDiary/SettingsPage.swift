@@ -113,6 +113,7 @@ struct SettingsPage: View {
                         } label: {
                             Label("Choose the folder again", systemImage: "folder")
                         }
+                        .disabled(ring.isImporting)
                         if let problem = model.folderProblem {
                             Text(problem).font(.footnote).foregroundStyle(Ink.secondary)
                         }

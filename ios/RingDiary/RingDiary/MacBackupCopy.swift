@@ -21,7 +21,7 @@ enum MacBackupCopy {
         let text: String
     }
 
-    static let noBackup = "There's no ring backup in this folder yet. Your Mac adds one after each morning sync. Check that you chose iCloud Drive > Colmi Ring Backups."
+    static let noBackup = "There's no backup from your Mac in this folder. Check that you chose iCloud Drive > Colmi Ring Backups."
     static let stillDownloading = "The newest backup is still downloading from iCloud. Try again in a minute, with the phone online."
     static let notCopied = "Raavu couldn't copy the newest backup. Try again in a minute."
     static let noFolder = "Choose the backups folder first: Ring tab > Settings > Your Mac > Choose the folder again."
@@ -29,21 +29,21 @@ enum MacBackupCopy {
     /// The copy's own folder in the app's temporary folder starts with this.
     static let folderPrefix = "mac-import-"
 
-    static func newest(bookmark: Data) -> Result<Copied, Problem> {
+    /// The copy, or why there is none, and the folder as it was found (nil when it could not be opened).
+    static func newest(bookmark: Data) -> (copied: Result<Copied, Problem>, found: MacFolderFound?) {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
                                     bookmarkDataIsStale: &stale) else {
-            return .failure(Problem(text: SummaryModel.lostAccess))
+            return (.failure(Problem(text: SummaryModel.lostAccess)), nil)
         }
         let ok = folder.startAccessingSecurityScopedResource()
         defer { if ok { folder.stopAccessingSecurityScopedResource() } }
-        // iOS asks for a new bookmark now and then. It replaces the saved one only if that is still the one used here.
-        let defaults = UserDefaults.standard, key = SummaryModel.folderBookmarkKey
-        if stale, defaults.data(forKey: key) == bookmark,
-           let fresh = try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-            defaults.set(fresh, forKey: key)
-        }
+        // iOS asks for a new bookmark now and then. `SummaryModel.folderWasFound` decides whether to keep it.
+        let fresh = stale ? try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) : nil
+        return (newest(in: folder), MacFolderFound(used: bookmark, fresh: fresh, name: folder.lastPathComponent))
+    }
 
+    private static func newest(in folder: URL) -> Result<Copied, Problem> {
         // The listing includes iCloud's ".ring-YYYY-MM-DD.db.icloud" stand-ins for files not downloaded.
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         guard let newest = MacBackupName.newest(in: names) else { return .failure(Problem(text: noBackup)) }

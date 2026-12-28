@@ -102,9 +102,10 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   holds every day since your first, so it has no such limit.
 - **D7** Restoring a backup only adds history: it never overwrites or deletes, and a locked backup
   without its key is refused with "nothing was changed".
-- **D8** Delete all my data, once confirmed, ends with everything Raavu keeps on the phone gone except one
-  date, or says what is left. The date holds no readings and keeps later exports away from older entries in
-  Health. Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
+- **D8** Delete all my data, once confirmed, ends with your history, everything else you saved in Raavu and
+  its settings gone, or says what is left. Only one date without readings stays in the app, to keep later
+  exports away from older entries in Health. Your backup files stay, and so does the key that opens them.
+  Until then the app opens nothing and saves nothing new, also after it was stopped half-way,
   so it never deletes anything you added later. If removing from Apple Health does not finish, none of
   your data on the phone is deleted until you choose; sending to Health is off from then on. What is
   in Health then is not changed or removed by a later export, also what Raavu has no record of. If you

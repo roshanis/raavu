@@ -86,13 +86,10 @@ final class SummaryModel: ObservableObject {
         removeOldSummary()
     }
 
-    /// Until 0.8.2 Today could show a summary the Mac wrote (today.json), and the app kept a copy of the last one it
-    /// read. That copy goes; the file in the picked folder is left alone.
+    /// The app's own copy of the Mac's last summary goes; the file in the picked folder is left alone.
     private func removeOldSummary() {
         defaults.removeObject(forKey: "lastSummary")   // where an early version kept it
-        if let copy = try? RingFolder.file(TodaySummary.fileName) {
-            try? FileManager.default.removeItem(at: copy)
-        }
+        OldSummaryCopy.remove(from: RingFolder.path)
     }
 
     // MARK: picking the folder
@@ -118,6 +115,16 @@ final class SummaryModel: ObservableObject {
         }
     }
 
+    /// Called with the folder as an import found it: a renewed bookmark and the folder's name are kept together, unless
+    /// another folder was picked in the meantime.
+    func folderWasFound(_ found: MacFolderFound) {
+        guard !DeleteAllRun.shared.blocksWork, !isDemo,
+              let keep = found.keep(saved: defaults.data(forKey: bookmarkKey)) else { return }
+        defaults.set(keep.bookmark, forKey: bookmarkKey)
+        defaults.set(keep.name, forKey: folderNameKey)
+        folderName = keep.name
+    }
+
     // MARK: files in iCloud
 
     nonisolated static let lostAccess = "Raavu lost access to your backups folder. Open the Ring tab, tap Settings, then tap Choose the folder again."
@@ -135,11 +142,13 @@ final class SummaryModel: ObservableObject {
             var url = file
             url.removeAllCachedResourceValues()
             let hasPlaceholder = FileManager.default.fileExists(atPath: placeholder)
-            if let v = try? url.resourceValues(forKeys: keys) {
-                if v.isUbiquitousItem != true || v.ubiquitousItemDownloadingStatus == .current {
-                    return .ready
-                }
-            } else if second >= 5 && !FileManager.default.fileExists(atPath: file.path) && !hasPlaceholder {
+            let isThere = FileManager.default.fileExists(atPath: file.path)
+            let values = try? url.resourceValues(forKeys: keys)
+            if let values, values.isUbiquitousItem == true {
+                if values.ubiquitousItemDownloadingStatus == .current { return .ready }
+            } else if values != nil && isThere {
+                return .ready
+            } else if second >= 5 && !isThere && !hasPlaceholder {
                 // Not even a placeholder after 5 s: iCloud doesn't know this file.
                 return .missing
             }
