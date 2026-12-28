@@ -1,4 +1,3 @@
-# Runtime dependencies for the sync, the dashboard and the exports.
-# Supported Python versions: 3.11, 3.12, 3.13 and newer.
+# Runtime dependencies for the spare Mac sync. The tests run on Python 3.11 and 3.12.
 # On macOS, bleak also installs pyobjc (CoreBluetooth, Foundation), which read_connected.py uses.
 bleak>=0.22.2,<0.23

@@ -1,7 +1,7 @@
 # Everything needed to run the tests: python -m pytest -q
 -r requirements.txt
 pytest>=9.2.0
-# Optional: without hypothesis, only tests/test_decoder_fuzz.py is skipped.
+# Optional: without hypothesis, tests/test_decoder_fuzz.py and tests/test_promises.py are skipped.
 hypothesis>=6.170.40
 # tests/test_release_safety.py reads .github/workflows/ci.yml as YAML.
 pyyaml>=6.0.2

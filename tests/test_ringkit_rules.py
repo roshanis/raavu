@@ -65,7 +65,24 @@ CB_LINK = RINGSYNC / "CoreBluetoothLink.swift"
 
 def _all_swift(*roots: Path):
     for root in roots:
-        yield from sorted(root.rglob("*.swift"))
+        yield from sorted(p for p in root.rglob("*.swift") if not _is_build_output(p, root))
+
+
+def _is_build_output(path: Path, root: Path) -> bool:
+    """`swift test` writes files of its own into the .build beside Package.swift, with the path of the machine in them.
+    Git holds none of them (`test_no_build_output_is_tracked`). A .build above `root` doesn't count."""
+    return any(up.name == ".build" and (root / up.parent / "Package.swift").is_file() for up in path.relative_to(root).parents)
+
+
+def test_the_swift_files_read_here_are_the_projects_own(tmp_path):
+    tmp_path = tmp_path / ".build" / "checkout"  # a copy of the project inside another package's .build
+    tmp_path.mkdir(parents=True)
+    (tmp_path.parent.parent / "Package.swift").write_text("// made up\n")
+    for name in ("Kit/Package.swift", "Kit/Sources/A.swift", "Kit/Sources/.build/B.swift", "Kit/.build/debug/runner.swift"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("// made up\n")
+    for root in (tmp_path, tmp_path / "Kit"):
+        assert [p.name for p in _all_swift(root)] == ["Package.swift", "B.swift", "A.swift"]
 
 
 def test_ringsync_writes_only_guarded_requests_through_one_call():

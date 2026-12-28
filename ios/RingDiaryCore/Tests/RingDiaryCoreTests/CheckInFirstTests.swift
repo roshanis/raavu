@@ -96,6 +96,7 @@ final class CheckInFirstTests: XCTestCase {
     }
 
     func testWordingStaysPlain() {
+        XCTAssertEqual(CheckInFirst.prompt, "How did you feel this morning?")
         for text in [CheckInFirst.prompt, CheckInFirst.waitingLine, CheckInFirst.skip, CheckInFirst.spokenCovered,
                      CheckInFirst.switchTitle, CheckInFirst.switchNote] {
             for word in ["diagnos", "treat", "normal", "must"] {

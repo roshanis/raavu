@@ -1,6 +1,6 @@
 import Foundation
 
-// MorningCheckIn: a 5-second morning check-in ("How do you feel this morning?") stored locally in
+// MorningCheckIn: a 5-second morning check-in ("How did you feel this morning?") stored locally in
 // morning-checkins.json beside ring.db (atomic writes + .damaged preservation), paired with a simple
 // local count of how often morning Readiness lined up with how the person felt (docs/SCORES.md
 // "Morning check-in"). Never part of a score and never sent with the morning note.
