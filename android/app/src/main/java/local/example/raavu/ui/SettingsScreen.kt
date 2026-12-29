@@ -498,7 +498,7 @@ fun ResetSettingsConfirmDialog(
         },
         text = {
             Text(
-                text = "Raavu will keep your earlier settings file beside the new one and start with default settings. Your ring history and readings are not changed.",
+                text = "Raavu will keep your earlier settings file beside the new one and start with default settings. Privacy mode will be off, so your readings show again. Your ring history and readings are not changed.",
                 style = RaavuType.body,
                 color = colors.inkSecondary
             )

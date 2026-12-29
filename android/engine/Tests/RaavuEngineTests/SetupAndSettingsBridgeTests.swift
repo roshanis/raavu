@@ -1121,18 +1121,28 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
     // MARK: - 14. Round 1 Point 8, Point 14 & Point 16: Wake note accuracy, wakeMinute sync-state error, and localeID forwarding
 
     func testWakeNoteAccuracyWakeMinuteSyncStateErrorPropagationAndLocaleIDUse() throws {
-        // Point 8: Wake note distinguishes uncapped early window (from 4:00 AM before wake-up)
-        // from post-wake 3-read cap (after 7:30 AM at most 3 times before 10:00 PM).
-        let note = TodayPageBuilder.formatLock.withLock { () -> String in
+        // Point 8 & Point 26: Wake note clearly separates the early window (between 4:00 AM and
+        // wake-up) from the post-wake 3-read cap (from wake-up to 10:00 PM).
+        let note12 = TodayPageBuilder.formatLock.withLock { () -> String in
             let prev = ClockText.style
             ClockText.style = .hours12
             defer { ClockText.style = prev }
             return AndroidWording.wakeNote(wakeMinute: 7 * 60 + 30)
         }
-        XCTAssertTrue(note.contains("from 4:00"), "Expected early window start in wakeNote: \(note)")
-        XCTAssertTrue(note.contains("before wake-up"), "Expected early window separated from cap: \(note)")
-        XCTAssertTrue(note.contains("and after 7:30"), "Expected post-wake clause: \(note)")
-        XCTAssertTrue(note.contains("at most 3 times before 10:00"), "Expected post-wake cap clause: \(note)")
+        XCTAssertEqual(
+            note12,
+            "Used for Today's morning and night views and Tonight's bedtime. If you slept in, a sync can read last night again: between 4:00\u{00A0}AM and 7:30\u{00A0}AM, and at most 3 times from 7:30\u{00A0}AM to 10:00\u{00A0}PM."
+        )
+        let note24 = TodayPageBuilder.formatLock.withLock { () -> String in
+            let prev = ClockText.style
+            ClockText.style = .hours24
+            defer { ClockText.style = prev }
+            return AndroidWording.wakeNote(wakeMinute: 7 * 60 + 30)
+        }
+        XCTAssertEqual(
+            note24,
+            "Used for Today's morning and night views and Tonight's bedtime. If you slept in, a sync can read last night again: between 04:00 and 07:30, and at most 3 times from 07:30 to 22:00."
+        )
 
         // Point 14: Updating wakeMinute when raavu-sync-state.json is corrupt MUST fail loudly instead of hiding try?.
         let badSyncDir = tempDir.appendingPathComponent("bad-sync-wake", isDirectory: true)

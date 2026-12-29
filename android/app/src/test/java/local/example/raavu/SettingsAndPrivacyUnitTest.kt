@@ -248,6 +248,130 @@ class SettingsAndPrivacyUnitTest {
             } finally {
                 SettingsPersistence.removeListener(listener2)
             }
+
+            // Point 27: Two quick changes where the first fails and the second succeeds MUST retain
+            // the first failure until a live Activity marks it shown!
+            delivered.clear()
+            val burstLatch = CountDownLatch(1)
+            val gateFail = CountDownLatch(1)
+            val listener3: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                delivered.add(outcome)
+                burstLatch.countDown()
+            }
+            SettingsPersistence.addListener(listener3)
+            try {
+                SettingsPersistence.submitUpdate(
+                    activatingPrivacy = false,
+                    reloadPages = true,
+                    resetHeldMoment = true
+                ) {
+                    gateFail.await(5, TimeUnit.SECONDS)
+                    EngineResult.Failure(EngineError("wake_sync_save_failed", "Wake-up save failed"))
+                }
+                SettingsPersistence.submitUpdate(
+                    activatingPrivacy = false,
+                    reloadPages = true,
+                    resetHeldMoment = false
+                ) {
+                    EngineResult.Success(okSnap)
+                }
+                gateFail.countDown()
+                assertTrue(burstLatch.await(5, TimeUnit.SECONDS))
+                assertEquals(1, delivered.size)
+                assertTrue("Second edit succeeded", delivered[0].result is EngineResult.Success)
+                val retained = delivered[0].retainedFailure
+                assertNotNull("Point 27: Earlier failure MUST NOT be dropped when follow-up succeeds", retained)
+                assertEquals("wake_sync_save_failed", retained!!.error.code)
+                assertEquals("Wake-up save failed", retained.error.message)
+
+                // Until markFailureShown is called (e.g. if Activity rotated mid-burst), the failure
+                // stays retained even across a third succeeding edit!
+                assertEquals(retained, SettingsPersistence.peekUnshownFailure())
+                delivered.clear()
+                val thirdLatch = CountDownLatch(1)
+                val listener4: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                    delivered.add(outcome)
+                    thirdLatch.countDown()
+                }
+                SettingsPersistence.removeListener(listener3)
+                SettingsPersistence.addListener(listener4)
+                try {
+                    SettingsPersistence.submitUpdate(
+                        activatingPrivacy = false,
+                        reloadPages = false,
+                        resetHeldMoment = false
+                    ) { EngineResult.Success(okSnap) }
+                    assertTrue(thirdLatch.await(5, TimeUnit.SECONDS))
+                    assertEquals(
+                        "Unshown failure must stay retained until shown",
+                        "wake_sync_save_failed",
+                        delivered[0].retainedFailure?.error?.code
+                    )
+
+                    // Once marked shown, subsequent succeeding edit clears retainedFailure cleanly.
+                    SettingsPersistence.markFailureShown(retained.failureSeq)
+                    assertNull(SettingsPersistence.peekUnshownFailure())
+                    delivered.clear()
+                    val fourthLatch = CountDownLatch(1)
+                    val listener5: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                        delivered.add(outcome)
+                        fourthLatch.countDown()
+                    }
+                    SettingsPersistence.removeListener(listener4)
+                    SettingsPersistence.addListener(listener5)
+                    try {
+                        SettingsPersistence.submitUpdate(
+                            activatingPrivacy = false,
+                            reloadPages = false,
+                            resetHeldMoment = false
+                        ) { EngineResult.Success(okSnap) }
+                        assertTrue(fourthLatch.await(5, TimeUnit.SECONDS))
+                        assertNull(delivered[0].retainedFailure)
+
+                        // Also verify reverse order: first edit succeeds with resetHeldMoment, second fails!
+                        delivered.clear()
+                        val revLatch = CountDownLatch(1)
+                        val gateRev = CountDownLatch(1)
+                        val listener6: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                            delivered.add(outcome)
+                            revLatch.countDown()
+                        }
+                        SettingsPersistence.removeListener(listener5)
+                        SettingsPersistence.addListener(listener6)
+                        try {
+                            SettingsPersistence.submitUpdate(
+                                activatingPrivacy = false,
+                                reloadPages = true,
+                                resetHeldMoment = true
+                            ) {
+                                gateRev.await(5, TimeUnit.SECONDS)
+                                EngineResult.Success(okSnap)
+                            }
+                            SettingsPersistence.submitUpdate(
+                                activatingPrivacy = false,
+                                reloadPages = false,
+                                resetHeldMoment = false
+                            ) {
+                                EngineResult.Failure(EngineError("second_failed", "Second edit failed"))
+                            }
+                            gateRev.countDown()
+                            assertTrue(revLatch.await(5, TimeUnit.SECONDS))
+                            assertTrue(delivered[0].result is EngineResult.Failure)
+                            assertEquals(okSnap, delivered[0].latestSuccessSnapshot)
+                            assertTrue(delivered[0].resetHeldMoment)
+                            assertEquals("second_failed", delivered[0].retainedFailure?.error?.code)
+                        } finally {
+                            SettingsPersistence.removeListener(listener6)
+                        }
+                    } finally {
+                        SettingsPersistence.removeListener(listener5)
+                    }
+                } finally {
+                    SettingsPersistence.removeListener(listener4)
+                }
+            } finally {
+                SettingsPersistence.removeListener(listener3)
+            }
         } finally {
             SettingsPersistence.removeListener(listener)
             SettingsPersistence.resetForTest()

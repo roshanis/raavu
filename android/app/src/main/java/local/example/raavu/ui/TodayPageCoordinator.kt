@@ -188,21 +188,30 @@ object FoldPersistence {
 
 /**
  * Process-scoped serial executor and pending-state coordinator for settings updates (Round 1
- * Points 2 & 14):
+ * Points 2, 14 & 27):
  * - Runs settings writes off the Activity's read worker so a slow Today read never delays a
  *   Privacy mode write, and destroying/rotating the old Activity never drops the write or loses
  *   its result.
- * - Tracks any in-flight fail-closed Privacy mode activation (`pendingPrivacyOverride`) so a
+ * - Tracks any in-flight fail-closed Privacy mode activation (`pendingPrivacyOn`) so a
  *   recreated Activity arms `FLAG_SECURE` and `PrivacyCoverCard` on Frame 1 BEFORE `setContent`.
  * - Tracks sticky `pendingResetHeldMoment` across back-to-back edits so a wake-up time or sleep
  *   need change quickly followed by another toggle never drops the held-moment reset (Point 14).
+ * - Retains any failed write (`unshownFailure`) across subsequent coalesced writes and mid-rotation
+ *   listener gaps until a live Activity actually displays it and calls `markFailureShown` (Point 27).
  */
 object SettingsPersistence {
+    data class RetainedFailure(
+        val failureSeq: Long,
+        val error: local.example.raavu.engine.EngineError
+    )
+
     data class Outcome(
         val seq: Long,
         val result: EngineResult<SettingsSnapshot>,
         val reloadPages: Boolean,
-        val resetHeldMoment: Boolean
+        val resetHeldMoment: Boolean,
+        val retainedFailure: RetainedFailure? = null,
+        val latestSuccessSnapshot: SettingsSnapshot? = null
     )
 
     private val lock = Any()
@@ -216,6 +225,8 @@ object SettingsPersistence {
     private var pendingPrivacyOn: Boolean = false
     private var pendingReloadPages: Boolean = false
     private var pendingResetHeldMoment: Boolean = false
+    private var pendingSuccessSnapshot: SettingsSnapshot? = null
+    private var unshownFailure: RetainedFailure? = null
 
     fun addListener(listener: (Outcome) -> Unit) {
         listeners.add(listener)
@@ -223,6 +234,17 @@ object SettingsPersistence {
 
     fun removeListener(listener: (Outcome) -> Unit) {
         listeners.remove(listener)
+    }
+
+    fun peekUnshownFailure(): RetainedFailure? = synchronized(lock) { unshownFailure }
+
+    fun markFailureShown(failureSeq: Long) {
+        synchronized(lock) {
+            val current = unshownFailure
+            if (current != null && current.failureSeq <= failureSeq) {
+                unshownFailure = null
+            }
+        }
     }
 
     /**
@@ -276,20 +298,36 @@ object SettingsPersistence {
             }
             val outcome: Outcome? = synchronized(lock) {
                 inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
-                if (resetHeldMoment && result is EngineResult.Success) {
-                    pendingResetHeldMoment = true
+                when (result) {
+                    is EngineResult.Success -> {
+                        pendingSuccessSnapshot = result.data
+                        if (resetHeldMoment) {
+                            pendingResetHeldMoment = true
+                        }
+                    }
+                    is EngineResult.Failure -> {
+                        unshownFailure = RetainedFailure(
+                            failureSeq = mySeq,
+                            error = result.error
+                        )
+                    }
                 }
                 if (mySeq == latestSeq) {
                     val finalReload = pendingReloadPages
                     val finalResetHeld = pendingResetHeldMoment
+                    val finalFailure = unshownFailure
+                    val finalSuccess = pendingSuccessSnapshot
                     pendingPrivacyOn = false
                     pendingReloadPages = false
                     pendingResetHeldMoment = false
+                    pendingSuccessSnapshot = null
                     Outcome(
                         seq = mySeq,
                         result = result,
                         reloadPages = finalReload,
-                        resetHeldMoment = finalResetHeld
+                        resetHeldMoment = finalResetHeld,
+                        retainedFailure = finalFailure,
+                        latestSuccessSnapshot = finalSuccess
                     )
                 } else {
                     null
@@ -323,6 +361,8 @@ object SettingsPersistence {
             pendingPrivacyOn = false
             pendingReloadPages = false
             pendingResetHeldMoment = false
+            pendingSuccessSnapshot = null
+            unshownFailure = null
         }
     }
 }

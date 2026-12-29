@@ -214,12 +214,13 @@ public enum AndroidWording {
     }
 
     /// Wake-up time description accurate for Android 0.7.5 (no background auto-sync claim,
-    /// and accurately distinguishing the uncapped early window from the 3-read post-wake cap).
+    /// and clearly separating the early window from the 3-read post-wake cap).
     public static func wakeNote(wakeMinute: Int) -> String {
         let policy = AutoSyncPolicy.forWake(wakeMinute)
-        return "Used for Today's morning and night views, Tonight's bedtime, and when a sync re-reads last night if you slept in "
-            + "(from \(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) before wake-up, and after \(AutoSyncPolicy.clock(wakeMinute)) "
-            + "at most \(policy.maxNightRereads) times before \(AutoSyncPolicy.clock(policy.nightRereadEndMinute)))."
+        let wakeClock = AutoSyncPolicy.clock(policy.wakeMinute)
+        return "Used for Today's morning and night views and Tonight's bedtime. If you slept in, a sync can read last night again: "
+            + "between \(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) and \(wakeClock), "
+            + "and at most \(policy.maxNightRereads) times from \(wakeClock) to \(AutoSyncPolicy.clock(policy.nightRereadEndMinute))."
     }
 
     public static let privacyNote =

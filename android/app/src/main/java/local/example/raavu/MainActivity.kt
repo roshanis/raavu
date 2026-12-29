@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
     // Part 4a: Setup, Settings, Privacy mode, Feature news, and Sleep times state.
     private var settingsSnapshotState by mutableStateOf<SettingsSnapshot?>(null)
     private var settingsSaveErrorState by mutableStateOf<String?>(null)
+    private var settingsSaveErrorOffersReset by mutableStateOf(false)
     private var privacyModeActive by mutableStateOf(false)
     private var showSettingsScreen by mutableStateOf(false)
     private var showFeatureListScreen by mutableStateOf(false)
@@ -260,12 +261,7 @@ class MainActivity : ComponentActivity() {
     private val settingsPersistenceListener: (SettingsPersistence.Outcome) -> Unit = { outcome ->
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
-                val applied = applySettingsResult(
-                    seq = -1L,
-                    result = outcome.result,
-                    fromInitialLaunch = false,
-                    fromPersistence = true
-                )
+                val applied = applySettingsPersistenceOutcome(outcome)
                 if (applied && outcome.reloadPages) {
                     if (outcome.resetHeldMoment) {
                         holdMoment(reload = true)
@@ -319,6 +315,8 @@ class MainActivity : ComponentActivity() {
             showSettingsScreen = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS, false)
             showFeatureListScreen = savedInstanceState.getBoolean(STATE_SHOW_FEATURE_LIST, false)
             showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
+            settingsSaveErrorState = savedInstanceState.getString(STATE_SETTINGS_SAVE_ERROR)
+            settingsSaveErrorOffersReset = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, false)
             val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
             if (!initialPrivacy &&
                 savedInstanceState.getBoolean(STATE_SHOW_FEATURE_NEWS, false) &&
@@ -452,6 +450,7 @@ class MainActivity : ComponentActivity() {
                 onTurnOnLogging = { onTurnOnLoggingClicked() },
                 settingsSnapshot = settingsSnapshotState,
                 settingsSaveError = settingsSaveErrorState,
+                settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
                 onResetSettings = { keepSetupCompleted -> resetSettings(keepSetupCompleted) },
                 privacyModeActive = privacyModeActive,
                 showSettingsScreen = showSettingsScreen,
@@ -460,12 +459,14 @@ class MainActivity : ComponentActivity() {
                 onOpenSettings = {
                     showFeatureListScreen = false
                     settingsSaveErrorState = null
+                    settingsSaveErrorOffersReset = false
                     showSettingsScreen = true
                     enqueueSettingsReload()
                 },
                 onCloseSettings = {
                     showFeatureListScreen = false
                     settingsSaveErrorState = null
+                    settingsSaveErrorOffersReset = false
                     showSettingsScreen = false
                 },
                 onSetWakeMinute = { minute ->
@@ -937,6 +938,8 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
         outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
+        outState.putString(STATE_SETTINGS_SAVE_ERROR, settingsSaveErrorState)
+        outState.putBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, settingsSaveErrorOffersReset)
         val activeNewsIds = if (featureNewsItems.isNotEmpty()) {
             featureNewsItems.map { it.id }
         } else {
@@ -1199,9 +1202,17 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
         private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
+        private const val STATE_SETTINGS_SAVE_ERROR = "raavu.settingsSaveError"
+        private const val STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET = "raavu.settingsSaveErrorOffersReset"
         private const val STATE_SHOW_FEATURE_NEWS = "raavu.showFeatureNews"
         private const val STATE_FEATURE_NEWS_IDS = "raavu.featureNewsIds"
         private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
+        private val RESET_ELIGIBLE_ERROR_CODES = setOf(
+            "settings_problem_reset_required",
+            "settings_unreadable",
+            "settings_newer_version",
+            "settings_damaged_reset_required"
+        )
         private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
         private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
         private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
@@ -2013,7 +2024,10 @@ class MainActivity : ComponentActivity() {
         resetHeldMoment: Boolean = false,
         activatingPrivacy: Boolean = false
     ) {
-        settingsSaveErrorState = null
+        if (SettingsPersistence.peekUnshownFailure() == null) {
+            settingsSaveErrorState = null
+            settingsSaveErrorOffersReset = false
+        }
         val storageDir = filesDir.absolutePath
         val (versionName, buildNumber, _) = resolveAppVersionInfo()
         val use24h = resolveUse24HourClock()
@@ -2041,12 +2055,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applySettingsPersistenceOutcome(outcome: SettingsPersistence.Outcome): Boolean {
+        var appliedSuccess = false
+        when (val res = outcome.result) {
+            is EngineResult.Success -> {
+                appliedSuccess = applySettingsResult(
+                    seq = -1L,
+                    result = res,
+                    fromInitialLaunch = false,
+                    fromPersistence = true,
+                    retainedFailure = outcome.retainedFailure
+                )
+            }
+            is EngineResult.Failure -> {
+                outcome.latestSuccessSnapshot?.let { prevSnap ->
+                    appliedSuccess = applySettingsResult(
+                        seq = -1L,
+                        result = EngineResult.Success(prevSnap),
+                        fromInitialLaunch = false,
+                        fromPersistence = true,
+                        retainedFailure = outcome.retainedFailure
+                    )
+                }
+                applySettingsResult(
+                    seq = -1L,
+                    result = res,
+                    fromInitialLaunch = false,
+                    fromPersistence = true,
+                    retainedFailure = outcome.retainedFailure
+                )
+            }
+        }
+        return appliedSuccess
+    }
+
+    private fun showSettingsError(error: EngineError, failureSeq: Long? = null) {
+        settingsSaveErrorState = error.message.ifBlank {
+            "That change couldn't be saved. Try again."
+        }
+        settingsSaveErrorOffersReset = error.code in RESET_ELIGIBLE_ERROR_CODES
+        if (failureSeq != null) {
+            SettingsPersistence.markFailureShown(failureSeq)
+        }
+    }
+
     private fun applySettingsResult(
         seq: Long,
         result: EngineResult<SettingsSnapshot>,
         fromInitialLaunch: Boolean,
         fromPersistence: Boolean = false,
-        builtAtSyncRevision: Long? = null
+        builtAtSyncRevision: Long? = null,
+        retainedFailure: SettingsPersistence.RetainedFailure? = null
     ): Boolean {
         if (fromPersistence) {
             synchronized(reloadLock) {
@@ -2060,7 +2119,16 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
-                settingsSaveErrorState = null
+                val pendingFailure = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
+                if (pendingFailure != null) {
+                    showSettingsError(pendingFailure.error, pendingFailure.failureSeq)
+                } else if (fromPersistence) {
+                    settingsSaveErrorState = null
+                    settingsSaveErrorOffersReset = false
+                } else if (snap.settingsProblemCode == null && settingsSaveErrorOffersReset) {
+                    settingsSaveErrorState = null
+                    settingsSaveErrorOffersReset = false
+                }
                 settingsSnapshotState = snap
                 lastSettingsSnapshot = snap
                 if (builtAtSyncRevision != null) {
@@ -2117,9 +2185,13 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             is EngineResult.Failure -> {
-                // Point 3: Surface save/reset errors plainly instead of silently reverting.
-                settingsSaveErrorState = result.error.message.ifBlank {
-                    "That change couldn't be saved. Try again."
+                // Point 3 & Point 27: Surface save/reset errors plainly and mark retained persistence
+                // failure shown only once displayed on a live Activity.
+                val failureToShow = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
+                if (failureToShow != null) {
+                    showSettingsError(failureToShow.error, failureToShow.failureSeq)
+                } else {
+                    showSettingsError(result.error, null)
                 }
                 val persistedPrivacy = settingsSnapshotState?.privacyMode
                     ?: SettingsPersistence.effectiveInitialPrivacyMode(filesDir)

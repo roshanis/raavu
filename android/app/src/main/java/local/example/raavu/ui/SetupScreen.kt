@@ -152,6 +152,7 @@ fun SetupScreen(
     settings: SettingsSnapshot,
     syncStatus: SyncStatus?,
     settingsSaveError: String? = null,
+    settingsSaveErrorOffersReset: Boolean = false,
     onResetSettings: () -> Unit = {},
     onStartWithRing: () -> Unit,
     onShowExample: () -> Unit,
@@ -173,6 +174,7 @@ fun SetupScreen(
             setup = setup,
             settingsProblemMessage = settings.settingsProblemMessage,
             settingsSaveError = settingsSaveError,
+            settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
             onResetSettings = onResetSettings,
             onYes = onStartWithRing,
             onNo = onShowExample,
@@ -181,7 +183,10 @@ fun SetupScreen(
         "ring" -> SetupRingScreen(
             setup = setup,
             syncStatus = syncStatus,
+            settingsProblemMessage = settings.settingsProblemMessage,
             settingsSaveError = settingsSaveError,
+            settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+            onResetSettings = onResetSettings,
             onBack = onBackToQuestion,
             onSearch = onSearch,
             onChooseCandidate = onChooseCandidate,
@@ -195,7 +200,10 @@ fun SetupScreen(
         "example" -> SetupExampleScreen(
             setup = setup,
             example = settings.exampleMorning,
+            settingsProblemMessage = settings.settingsProblemMessage,
             settingsSaveError = settingsSaveError,
+            settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+            onResetSettings = onResetSettings,
             onBack = onBackToQuestion,
             onContinue = onLeaveSetup,
             onHaveRing = onStartWithRing,
@@ -205,7 +213,10 @@ fun SetupScreen(
             setup = setup,
             tour = settings.tour,
             hasRing = syncStatus?.hasRing == true,
+            settingsProblemMessage = settings.settingsProblemMessage,
             settingsSaveError = settingsSaveError,
+            settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+            onResetSettings = onResetSettings,
             onTurnPage = onTurnTourPage,
             onStartWithRing = onStartWithRing,
             onFinish = onFinishSetup,
@@ -215,6 +226,7 @@ fun SetupScreen(
             setup = setup,
             settingsProblemMessage = settings.settingsProblemMessage,
             settingsSaveError = settingsSaveError,
+            settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
             onResetSettings = onResetSettings,
             onYes = onStartWithRing,
             onNo = onShowExample,
@@ -447,6 +459,7 @@ private fun SetupQuestionScreen(
     setup: SetupStateInfo,
     settingsProblemMessage: String?,
     settingsSaveError: String?,
+    settingsSaveErrorOffersReset: Boolean,
     onResetSettings: () -> Unit,
     onYes: () -> Unit,
     onNo: () -> Unit,
@@ -454,6 +467,7 @@ private fun SetupQuestionScreen(
 ) {
     val colors = LocalRaavuColors.current
     val hasSettingsProblem = !settingsProblemMessage.isNullOrBlank()
+    val offersReset = hasSettingsProblem || settingsSaveErrorOffersReset
     var confirmingReset by rememberSaveable { mutableStateOf(false) }
 
     SetupPageScaffold(
@@ -463,7 +477,7 @@ private fun SetupQuestionScreen(
         testTag = "setup_question_screen",
         modifier = modifier,
         buttons = {
-            if (hasSettingsProblem) {
+            if (offersReset) {
                 SetupPrimaryButton(
                     label = "Start with fresh settings",
                     onClick = { confirmingReset = true },
@@ -491,7 +505,7 @@ private fun SetupQuestionScreen(
                 modifier = Modifier.testTag("setup_settings_problem_banner")
             )
         }
-        if (!settingsSaveError.isNullOrBlank()) {
+        if (!settingsSaveError.isNullOrBlank() && settingsSaveError != settingsProblemMessage) {
             RaavuBanner(
                 text = settingsSaveError,
                 modifier = Modifier.testTag("settings_save_error_banner")
@@ -533,7 +547,10 @@ private fun SetupQuestionScreen(
 private fun SetupRingScreen(
     setup: SetupStateInfo,
     syncStatus: SyncStatus?,
+    settingsProblemMessage: String?,
     settingsSaveError: String?,
+    settingsSaveErrorOffersReset: Boolean,
+    onResetSettings: () -> Unit,
     onBack: () -> Unit,
     onSearch: () -> Unit,
     onChooseCandidate: (String, Boolean) -> Unit,
@@ -550,19 +567,29 @@ private fun SetupRingScreen(
     val isSyncing = syncStatus?.isSyncing == true
     val phase = setup.phase
     val refusedReady = (phase == "ready" && setup.bluetoothRefused)
+    val hasSettingsProblem = !settingsProblemMessage.isNullOrBlank()
+    val offersReset = hasSettingsProblem || settingsSaveErrorOffersReset
 
     var askingChooseAnother by rememberSaveable { mutableStateOf(false) }
     var showExactChanges by rememberSaveable { mutableStateOf(false) }
     var showSyncDetails by rememberSaveable { mutableStateOf(false) }
+    var confirmingReset by rememberSaveable { mutableStateOf(false) }
 
     SetupPageScaffold(
         isFirst = false,
         backLabel = setup.backLabel,
-        onBack = if (saved || isFinding) null else onBack,
+        onBack = if (saved || isFinding || hasSettingsProblem) null else onBack,
         testTag = "setup_ring_screen",
         scrollResetKey = phase,
         modifier = modifier,
         buttons = {
+            if (offersReset) {
+                SetupPrimaryButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
+            }
             if (phase == "saved" && setup.firstSyncOffersSync) {
                 SetupPrimaryButton(
                     label = setup.syncAgainLabel,
@@ -573,12 +600,14 @@ private fun SetupRingScreen(
                 SetupSecondaryButton(
                     label = setup.goOnLabel,
                     onClick = onLeaveSetup,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_continue_button"
                 )
             } else if (phase == "saved") {
                 SetupPrimaryButton(
                     label = setup.goOnLabel,
                     onClick = onLeaveSetup,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_continue_button"
                 )
             } else if (!setup.searchButtonLabel.isNullOrBlank()) {
@@ -616,13 +645,14 @@ private fun SetupRingScreen(
                     SetupQuietButton(
                         label = setup.keepSavedLabel,
                         onClick = onKeepSavedRing,
-                        enabled = !isFinding,
+                        enabled = !isFinding && !hasSettingsProblem,
                         tag = "setup_keep_saved_button"
                     )
                 } else {
                     SetupQuietButton(
                         label = setup.laterLabel,
                         onClick = onLeaveSetup,
+                        enabled = !hasSettingsProblem,
                         tag = "setup_later_button"
                     )
                 }
@@ -638,6 +668,12 @@ private fun SetupRingScreen(
                 .testTag("setup_ring_title")
         )
 
+        if (hasSettingsProblem) {
+            RaavuBanner(
+                text = settingsProblemMessage!!,
+                modifier = Modifier.testTag("setup_settings_problem_banner")
+            )
+        }
         val choiceProblem = syncStatus?.choiceMessage
         if (!choiceProblem.isNullOrBlank()) {
             RaavuBanner(
@@ -645,7 +681,7 @@ private fun SetupRingScreen(
                 modifier = Modifier.testTag("setup_problem_banner")
             )
         }
-        if (!settingsSaveError.isNullOrBlank()) {
+        if (!settingsSaveError.isNullOrBlank() && settingsSaveError != settingsProblemMessage) {
             RaavuBanner(
                 text = settingsSaveError,
                 modifier = Modifier.testTag("settings_save_error_banner")
@@ -934,6 +970,16 @@ private fun SetupRingScreen(
             }
         )
     }
+
+    if (confirmingReset) {
+        ResetSettingsConfirmDialog(
+            onConfirm = {
+                confirmingReset = false
+                onResetSettings()
+            },
+            onDismiss = { confirmingReset = false }
+        )
+    }
 }
 
 @Composable
@@ -986,30 +1032,70 @@ private fun SetupCandidateRow(
 private fun SetupExampleScreen(
     setup: SetupStateInfo,
     example: ExampleMorningInfo,
+    settingsProblemMessage: String?,
     settingsSaveError: String?,
+    settingsSaveErrorOffersReset: Boolean,
+    onResetSettings: () -> Unit,
     onBack: () -> Unit,
     onContinue: () -> Unit,
     onHaveRing: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasSettingsProblem = !settingsProblemMessage.isNullOrBlank()
+    val offersReset = hasSettingsProblem || settingsSaveErrorOffersReset
+    var confirmingReset by rememberSaveable { mutableStateOf(false) }
+
     SetupPageScaffold(
         isFirst = false,
         backLabel = setup.backLabel,
-        onBack = onBack,
+        onBack = if (hasSettingsProblem) null else onBack,
         testTag = "setup_example_screen",
         modifier = modifier,
         buttons = {
-            SetupPrimaryButton(label = setup.goOnLabel, onClick = onContinue, tag = "setup_example_continue")
-            SetupQuietButton(label = setup.haveRingLabel, onClick = onHaveRing, tag = "setup_example_have_ring")
+            if (offersReset) {
+                SetupPrimaryButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
+            }
+            SetupPrimaryButton(
+                label = setup.goOnLabel,
+                onClick = onContinue,
+                enabled = !hasSettingsProblem,
+                tag = "setup_example_continue"
+            )
+            SetupQuietButton(
+                label = setup.haveRingLabel,
+                onClick = onHaveRing,
+                enabled = !hasSettingsProblem,
+                tag = "setup_example_have_ring"
+            )
         }
     ) {
-        if (!settingsSaveError.isNullOrBlank()) {
+        if (hasSettingsProblem) {
+            RaavuBanner(
+                text = settingsProblemMessage!!,
+                modifier = Modifier.testTag("setup_settings_problem_banner")
+            )
+        }
+        if (!settingsSaveError.isNullOrBlank() && settingsSaveError != settingsProblemMessage) {
             RaavuBanner(
                 text = settingsSaveError,
                 modifier = Modifier.testTag("settings_save_error_banner")
             )
         }
         ExampleMorningContent(example = example)
+    }
+
+    if (confirmingReset) {
+        ResetSettingsConfirmDialog(
+            onConfirm = {
+                confirmingReset = false
+                onResetSettings()
+            },
+            onDismiss = { confirmingReset = false }
+        )
     }
 }
 
@@ -1277,7 +1363,10 @@ private fun SetupTourScreen(
     setup: SetupStateInfo,
     tour: FeatureTourInfo,
     hasRing: Boolean,
+    settingsProblemMessage: String?,
     settingsSaveError: String?,
+    settingsSaveErrorOffersReset: Boolean,
+    onResetSettings: () -> Unit,
     onTurnPage: (Int) -> Unit,
     onStartWithRing: () -> Unit,
     onFinish: () -> Unit,
@@ -1287,47 +1376,68 @@ private fun SetupTourScreen(
     val pageIdx = tour.currentPage.coerceIn(0, (tour.pages.size - 1).coerceAtLeast(0))
     val page = tour.pages.getOrNull(pageIdx) ?: return
     val isLast = pageIdx == tour.pages.lastIndex
+    val hasSettingsProblem = !settingsProblemMessage.isNullOrBlank()
+    val offersReset = hasSettingsProblem || settingsSaveErrorOffersReset
+    var confirmingReset by rememberSaveable { mutableStateOf(false) }
 
     SetupPageScaffold(
         isFirst = false,
         backLabel = setup.backLabel,
-        onBack = if (pageIdx > 0) { { onTurnPage(pageIdx - 1) } } else null,
+        onBack = if (pageIdx > 0 && !hasSettingsProblem) { { onTurnPage(pageIdx - 1) } } else null,
         testTag = "setup_tour_screen",
         scrollResetKey = pageIdx,
         modifier = modifier,
         buttons = {
+            if (offersReset) {
+                SetupPrimaryButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
+            }
             if (!isLast) {
                 SetupPrimaryButton(
                     label = tour.nextLabel,
                     onClick = { onTurnPage(pageIdx + 1) },
+                    enabled = !hasSettingsProblem,
                     tag = "setup_tour_next_button"
                 )
                 SetupQuietButton(
                     label = tour.skipLabel,
                     onClick = onFinish,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_tour_skip_button"
                 )
             } else if (hasRing) {
                 SetupPrimaryButton(
                     label = setup.doneLabel,
                     onClick = onFinish,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_tour_done_button"
                 )
             } else {
                 SetupPrimaryButton(
                     label = setup.haveRingLabel,
                     onClick = onStartWithRing,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_tour_have_ring_button"
                 )
                 SetupQuietButton(
                     label = setup.openWithoutRingLabel,
                     onClick = onFinish,
+                    enabled = !hasSettingsProblem,
                     tag = "setup_tour_open_without_ring_button"
                 )
             }
         }
     ) {
-        if (!settingsSaveError.isNullOrBlank()) {
+        if (hasSettingsProblem) {
+            RaavuBanner(
+                text = settingsProblemMessage!!,
+                modifier = Modifier.testTag("setup_settings_problem_banner")
+            )
+        }
+        if (!settingsSaveError.isNullOrBlank() && settingsSaveError != settingsProblemMessage) {
             RaavuBanner(
                 text = settingsSaveError,
                 modifier = Modifier.testTag("settings_save_error_banner")
@@ -1359,6 +1469,16 @@ private fun SetupTourScreen(
         if (isLast) {
             Text(text = tour.staysIn, style = RaavuType.footnote, color = colors.inkSecondary)
         }
+    }
+
+    if (confirmingReset) {
+        ResetSettingsConfirmDialog(
+            onConfirm = {
+                confirmingReset = false
+                onResetSettings()
+            },
+            onDismiss = { confirmingReset = false }
+        )
     }
 }
 

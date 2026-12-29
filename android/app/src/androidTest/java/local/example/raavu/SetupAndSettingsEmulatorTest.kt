@@ -733,6 +733,9 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
             }
+            // Point 24: "Start with fresh settings?" must tell the user Privacy mode goes off.
+            composeRule.onNodeWithText("Privacy mode will be off, so your readings show again.", substring = true)
+                .assertIsDisplayed()
             composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
             composeRule.waitUntil(10_000L) {
                 damagedBackup.isFile &&
@@ -771,6 +774,9 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
             }
+            // Point 24: "Start with fresh settings?" must tell the user Privacy mode goes off.
+            composeRule.onNodeWithText("Privacy mode will be off, so your readings show again.", substring = true)
+                .assertIsDisplayed()
             composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
             composeRule.waitUntil(10_000L) {
                 previousBackup.isFile &&
@@ -1367,6 +1373,156 @@ class SetupAndSettingsEmulatorTest {
             composeRule.onNodeWithTag("setting_version").performScrollTo().assertIsDisplayed()
             val rowBounds = composeRule.onNodeWithTag("setting_privacy_mode").getUnclippedBoundsInRoot()
             assertTrue("Expected Privacy switch row height >= 48dp at 200%", (rowBounds.bottom - rowBounds.top) >= 48.dp)
+        }
+    }
+
+    @Test
+    fun settingsProblemMidSetupOffersFreshSettingsRecoveryOnRingExampleAndTour() {
+        // Round 1 Points 24 & 25: Settings trouble in the middle of setup (Ring, Example, Tour)
+        // must offer the same "Start with fresh settings" button + Privacy-off confirmation warning.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val damagedBackup = File(context.filesDir, "raavu-settings.json.damaged")
+
+        // 1. Tour page with one bad field -> shows banner, disables Next, offers Start with fresh settings.
+        val badTour = """{"kind":"raavu-android-settings","schema":1,"setupStep":"tour","tourPage":1,"look":"oops"}"""
+        settingsFile.writeText(badTour)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_settings_problem_banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("setup_tour_next_button").assertIsNotEnabled()
+            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Privacy mode will be off, so your readings show again.", substring = true)
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    damagedBackup.isFile
+            }
+            assertEquals(badTour, damagedBackup.readText())
+        }
+
+        // 2. Example page: file becomes damaged mid-setup -> tapping Continue shows error AND offers reset button!
+        cleanupAllFiles(context)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_no_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_example_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText("{broken mid example")
+            composeRule.onNodeWithTag("setup_example_continue").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("reset_settings_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    damagedBackup.isFile
+            }
+            assertEquals("{broken mid example", damagedBackup.readText())
+        }
+
+        // 3. Ring setup page with one bad field -> shows banner, disables "Do this later", offers reset button!
+        cleanupAllFiles(context)
+        val badRing = """{"kind":"raavu-android-settings","schema":1,"setupStep":"ring","look":"oops"}"""
+        settingsFile.writeText(badRing)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_ring_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_settings_problem_banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("setup_later_button").assertIsNotEnabled()
+            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    damagedBackup.isFile
+            }
+            assertEquals(badRing, damagedBackup.readText())
+        }
+    }
+
+    @Test
+    fun failedFirstSettingsEditRemainsVisibleWhenSecondQuickEditSucceeds() {
+        // Round 1 Point 27: Two quick changes on Settings where the first fails (wake-up time when
+        // raavu-sync-state.json is unreadable) and the second succeeds (Compact dashboard toggle)
+        // must keep the failure banner visible on screen while applying the second change!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Corrupt raavu-sync-state.json so the wake-up time update fails while Compact dashboard
+            // (which only writes raavu-settings.json) succeeds right after it in the same burst!
+            File(context.filesDir, "raavu-sync-state.json").writeText("{corrupt sync state")
+            RaavuSyncHost.resetAndReconfigure(context)
+
+            TodayTestOverrides.settingsWriteDelayMs = 400L
+            try {
+                // First quick change: Wake-up time -> 08:00 (will fail with wake_sync_save_failed)
+                composeRule.onNodeWithTag("setting_wake_time").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("option_480").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("option_480").performScrollTo().performClick()
+
+                // Second quick change right after: Compact dashboard ON (succeeds!)
+                composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().performClick()
+            } finally {
+                TodayTestOverrides.settingsWriteDelayMs = 0L
+            }
+
+            // Wait for both queued writes to finish: Compact dashboard MUST be ON AND the wake-up
+            // failure banner MUST be visible on Settings!
+            composeRule.waitUntil(15_000L) {
+                var ok = false
+                scenario.onActivity { act ->
+                    ok = act.lastSettingsSnapshot?.compactDashboard == true
+                }
+                ok && composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("wake-up time couldn't be saved", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
         }
     }
 
