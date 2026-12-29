@@ -1,5 +1,6 @@
 package local.example.raavu.engine
 
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -15,6 +16,9 @@ object TodayTestOverrides {
 
     @Volatile
     var timeZoneIdOverride: String? = null
+
+    @Volatile
+    var localeIdOverride: String? = null
 
     @Volatile
     var use24HourClockOverride: Boolean? = null
@@ -40,9 +44,21 @@ object TodayTestOverrides {
     @Volatile
     var failTempDirOnce: Boolean = false
 
+    @Volatile
+    var failTodayPageOnce: Boolean = false
+
+    @Volatile
+    var onStartupBeforeUiCallback: (() -> Unit)? = null
+
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
         failTempDirOnce = false
+        return true
+    }
+
+    fun consumeFailTodayPageOnce(): Boolean {
+        if (!failTodayPageOnce) return false
+        failTodayPageOnce = false
         return true
     }
 
@@ -54,10 +70,15 @@ object TodayTestOverrides {
     fun currentTimeZoneId(): String =
         timeZoneIdOverride ?: TimeZone.getDefault().id
 
+    fun currentLocaleId(): String =
+        localeIdOverride?.let(EnglishRegionLocale::tagForLanguageTag)
+            ?: EnglishRegionLocale.tagFor(Locale.getDefault())
+
     fun reset() {
         autoSampleEnabled = true
         clockUnixSecondsProvider = null
         timeZoneIdOverride = null
+        localeIdOverride = null
         use24HourClockOverride = null
         useImperialUnitsOverride = null
         alwaysOpenCards = false
@@ -66,5 +87,7 @@ object TodayTestOverrides {
         initialDayOverride = null
         loadDelayMs = 0L
         failTempDirOnce = false
+        failTodayPageOnce = false
+        onStartupBeforeUiCallback = null
     }
 }

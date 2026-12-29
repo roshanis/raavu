@@ -54,9 +54,15 @@ public final class AndroidSyncController: @unchecked Sendable {
     public var debugBeforeKeepReachedRing: (@Sendable () async -> Void)?
     #endif
 
+    private static let waitForSyncBeforeForgetMessage =
+        "Wait for the current sync to finish before forgetting the ring."
+    private static let couldNotSaveLoggingSettingsMessage =
+        "Could not save logging settings on this phone. Try again."
+
     // Live UI state (guarded by `lock`).
     private var isFinding = false
     private var connectingTo: RingCandidate?
+    private var firstSyncInProgress = false
     private var isSyncing = false
     private var syncFraction: Double?
     private var syncStageLabel: String?
@@ -271,6 +277,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let snap = self.lock.withLock { () -> SyncStatusSnapshot in
                     self.isFinding = false
                     if self.opGeneration == setup.gen { self.activeTask = nil }
+                    if self.message == Self.waitForSyncBeforeForgetMessage {
+                        self.message = nil
+                    }
                     if self.searchTracker.isAwaited(setup.asked) {
                         if let btProblem = self.bluetoothProblemLocked(), !setup.isPretend {
                             self.showNotSearchedLocked(error: nil, bluetoothProblem: btProblem)
@@ -286,6 +295,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let snap = self.lock.withLock { () -> SyncStatusSnapshot in
                     self.isFinding = false
                     if self.opGeneration == setup.gen { self.activeTask = nil }
+                    if self.message == Self.waitForSyncBeforeForgetMessage {
+                        self.message = nil
+                    }
                     if self.searchTracker.isAwaited(setup.asked) {
                         let btProblem = setup.isPretend ? nil : self.bluetoothProblemLocked()
                         self.showNotSearchedLocked(error: error, bluetoothProblem: btProblem)
@@ -371,6 +383,10 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let failedSnap = self.lock.withLock { () -> SyncStatusSnapshot in
                     self.isFinding = false
                     self.connectingTo = nil
+                    self.firstSyncInProgress = false
+                    if self.message == Self.waitForSyncBeforeForgetMessage {
+                        self.message = nil
+                    }
                     if self.opGeneration == decision.gen {
                         self.activeTask = nil
                         self.activeOpCancelled = false
@@ -414,16 +430,18 @@ public final class AndroidSyncController: @unchecked Sendable {
         return initialSnap
     }
 
-    /// Cancels an open confirmation dialog or an in-progress first connection.
+    /// Cancels an open confirmation dialog, an in-progress first connection, or a first sync that
+    /// has just started right after choosing a ring (#269, point 6).
     public func cancelChoosing() -> SyncStatusSnapshot {
-        let taskToCancel: Task<Void, Never>? = lock.withLock {
+        let (taskToCancel, storeToCancel): (Task<Void, Never>?, AndroidRingStore?) = lock.withLock {
             confirming = nil
-            if connectingTo != nil {
+            if connectingTo != nil || firstSyncInProgress {
                 activeOpCancelled = true
-                return activeTask
+                return (activeTask, firstSyncInProgress ? ringStore : nil)
             }
-            return nil
+            return (nil, nil)
         }
+        storeToCancel?.running.cancel()
         taskToCancel?.cancel()
         if taskToCancel != nil {
             realLink.cancelConnectionNow()
@@ -436,6 +454,83 @@ public final class AndroidSyncController: @unchecked Sendable {
         return snap
     }
 
+    /// Saves updated sensor logging preferences (HR interval, SpO2, stress) applying only the
+    /// fields passed as non-nil so two rapid UI edits never overwrite each other, and marks the
+    /// ring as needing confirmation on the next sync or when the user taps Apply
+    /// (mirrors `RingSyncModel.setLoggingPreferences`).
+    public func setLoggingPreferences(
+        hrIntervalMinutes: Int?,
+        spo2Enabled: Bool?,
+        stressEnabled: Bool?
+    ) -> SyncStatusSnapshot {
+        let snap = lock.withLock { () -> SyncStatusSnapshot in
+            let current = stateStore.state.loggingPrefs
+            let next = RingLoggingPreferences(
+                hrIntervalMinutes: hrIntervalMinutes ?? current.hrIntervalMinutes,
+                spo2Enabled: spo2Enabled ?? current.spo2Enabled,
+                stressEnabled: stressEnabled ?? current.stressEnabled
+            )
+            if next != current {
+                do {
+                    try stateStore.update { s in
+                        s.loggingPrefs = next
+                        s.loggingIsOn = false
+                    }
+                    if message == Self.couldNotSaveLoggingSettingsMessage {
+                        message = nil
+                    } else if let currentMessage = message,
+                              currentMessage.hasSuffix(AndroidWording.pendingLoggingChangesSuffix) {
+                        message = String(currentMessage.dropLast(AndroidWording.pendingLoggingChangesSuffix.count))
+                    }
+                } catch {
+                    message = Self.couldNotSaveLoggingSettingsMessage
+                }
+            }
+            return buildSnapshotLocked()
+        }
+        notify(snap)
+        return snap
+    }
+
+    /// "Turn on overnight logging" / "Apply logging settings to ring" (mirrors `RingSyncModel.turnOnLogging`):
+    /// runs one sync that writes only the settings differing from `loggingPrefs` and verifies read-back.
+    public func turnOnLogging(timeZone: TimeZone) -> SyncStatusSnapshot {
+        let blockedSnap: SyncStatusSnapshot? = lock.withLock {
+            lastTimeZone = timeZone
+            if syncProblem == .dataFromNewerVersion {
+                message = nil
+                return buildSnapshotLocked()
+            }
+            return nil
+        }
+        if let blockedSnap {
+            notify(blockedSnap)
+            return blockedSnap
+        }
+        let (started, snap) = runSyncInternal(
+            stepsOnly: false,
+            userActive: true,
+            onOpening: false,
+            applyLogging: true,
+            trigger: .manual,
+            timeZone: timeZone
+        )
+        if !started {
+            let errSnap = lock.withLock { () -> SyncStatusSnapshot in
+                // Only tell the user to wait for a sync when one is actually busy;
+                // idle blockers (missing phone identity, unreadable DB, no ring) already
+                // populate `syncProblem` / `customProblemText`.
+                if message == nil && (isSyncing || isFinding || activeTask != nil) {
+                    message = "Raavu couldn't start. Wait for the sync to finish, then try again."
+                }
+                return buildSnapshotLocked()
+            }
+            notify(errSnap)
+            return errSnap
+        }
+        return snap
+    }
+
     /// Starts "Sync now". A second tap while any search, tryout, or sync runs is ignored cleanly
     /// and never starts a second sync.
     public func startSync(timeZone: TimeZone, trigger: SyncTrigger = .manual) -> SyncStatusSnapshot {
@@ -443,7 +538,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             stepsOnly: false,
             userActive: true,
             onOpening: false,
-            profile: nil,
+            applyLogging: false,
             trigger: trigger,
             timeZone: timeZone
         ).snapshot
@@ -478,7 +573,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let refusedSnap: SyncStatusSnapshot? = lock.withLock {
             lastTimeZone = timeZone
             if isSyncing || isFinding || activeTask != nil {
-                message = "Wait for the current sync to finish before forgetting the ring."
+                message = Self.waitForSyncBeforeForgetMessage
                 return buildSnapshotLocked()
             }
             return nil
@@ -534,6 +629,14 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { buildSnapshotLocked() }
     }
 
+    internal var currentOpGeneration: Int64 {
+        lock.withLock { opGeneration }
+    }
+
+    public func currentDataGeneration() -> Int {
+        lock.withLock { dataGeneration }
+    }
+
     /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
@@ -554,8 +657,99 @@ public final class AndroidSyncController: @unchecked Sendable {
                 clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
                 wakeMinute: s.wakeMinute,
                 openCards: s.openCards,
-                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:))
+                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
+                dataGeneration: dataGeneration
             )
+        }
+    }
+
+    /// Snapshot of sync/settings state used by `TrendsPageBuilder` for the live database.
+    public func trendsSyncContext() -> TrendsPageBuilder.SyncContext {
+        lock.withLock {
+            let s = stateStore.state
+            var effectiveLog = s.syncLog
+            if let earlyStepsAt = inFlightStepsReadAt {
+                effectiveLog.stepsReadAt = earlyStepsAt
+            }
+            return TrendsPageBuilder.SyncContext(
+                hasRing: s.pinnedRing != nil,
+                isSyncing: isSyncing,
+                syncStageLabel: syncStageLabel,
+                syncProblemCode: syncProblem.map { String(describing: $0) },
+                syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
+                lastSync: s.lastSync,
+                syncLog: effectiveLog,
+                batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
+                settledWeekEnd: s.settledWeekEnd,
+                seenWeekEnd: s.seenWeekEnd,
+                dataGeneration: dataGeneration
+            )
+        }
+    }
+
+    /// Records a settled weekly summary end date in `AndroidStateStore` (mirrors `RingSyncModel.weekSettled`).
+    public func recordWeekSettled(_ weekEnd: String) {
+        lock.withLock {
+            let stored = stateStore.state.settledWeekEnd
+            if stored.map({ $0 < weekEnd }) ?? true {
+                _ = try? stateStore.update { s in
+                    s.settledWeekEnd = weekEnd
+                }
+            }
+        }
+    }
+
+    /// Marks the shown Last-week summary as seen in `AndroidStateStore` (mirrors `RingSyncModel.markWeekSeen`).
+    public func markWeekSeen(_ weekEnd: String) -> Bool {
+        lock.withLock {
+            if stateStore.state.seenWeekEnd == weekEnd {
+                return true
+            }
+            return (try? stateStore.update { s in
+                s.seenWeekEnd = weekEnd
+            }) != nil
+        }
+    }
+
+    /// Synchronously reads Trends & Last-week data from the live WAL-enabled `AndroidRingStore` actor.
+    public func readTrendsHistorySync(
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?
+    ) throws -> TrendsHistoryData {
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class ResultBox: @unchecked Sendable {
+            var result: Result<TrendsHistoryData, Error>?
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try await store.readTrendsData(
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince
+                )
+                box.result = .success(data)
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let data): return data
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
         }
     }
 
@@ -619,6 +813,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let scope: PullScope
         let engineScope: SyncScope
         let writeProfile: SettingsProfile?
+        let requestedLoggingPrefs: RingLoggingPreferences
         let openedEarly: Bool
         let stepsOnly: Bool
         let userActive: Bool
@@ -716,13 +911,14 @@ public final class AndroidSyncController: @unchecked Sendable {
                 stepsOnly: false,
                 userActive: true,
                 onOpening: false,
-                profile: nil,
+                applyLogging: false,
                 trigger: .manual,
                 timeZone: timeZone,
                 radioState: radioState
             ) else {
                 return .committedNoSync(buildSnapshotLocked())
             }
+            firstSyncInProgress = true
             let syncTask = spawnSyncTask(launch)
             activeTask = syncTask
             return .committedAndStarted(readySnap: readySnap, syncSnap: buildSnapshotLocked())
@@ -752,7 +948,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         stepsOnly: Bool,
         userActive: Bool,
         onOpening: Bool,
-        profile: SettingsProfile?,
+        applyLogging: Bool,
         trigger: SyncTrigger,
         timeZone: TimeZone,
         radioState: RadioStateSnapshot?
@@ -799,11 +995,12 @@ public final class AndroidSyncController: @unchecked Sendable {
         let engineScope: SyncScope = stepsOnly
             ? .steps(yesterday: policy.readsYesterdaysSteps(state.syncLog, now: startedAt))
             : Self.syncScope(scope)
-        let desiredProfile = AndroidRingStore.loggingProfile(for: state.loggingPrefs)
+        let requestedLoggingPrefs = state.loggingPrefs
+        let desiredProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
         let loggingKnown = SettingsKnown(confirmed: state.loggingIsOn, unread: state.loggingUnread)
         let writeProfile: SettingsProfile? = stepsOnly
             ? nil
-            : (profile ?? loggingKnown.toPass(desiredProfile))
+            : (applyLogging ? desiredProfile : loggingKnown.toPass(desiredProfile))
 
         opGeneration += 1
         activeOpCancelled = false
@@ -829,12 +1026,13 @@ public final class AndroidSyncController: @unchecked Sendable {
             scope: scope,
             engineScope: engineScope,
             writeProfile: writeProfile,
+            requestedLoggingPrefs: requestedLoggingPrefs,
             openedEarly: openedEarly,
             stepsOnly: stepsOnly,
             userActive: userActive,
             trigger: trigger,
             timeZone: timeZone,
-            loggingAsked: profile != nil && !stepsOnly
+            loggingAsked: applyLogging && !stepsOnly
         )
     }
 
@@ -857,7 +1055,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                     nightBefore: .unknown,
                     rereadNight: false,
                     isPretend: launch.isPretend,
-                    loggingAsked: launch.loggingAsked
+                    loggingAsked: launch.loggingAsked,
+                    writeProfile: launch.writeProfile,
+                    requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
             }
@@ -889,7 +1089,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                     nightBefore: nightBefore,
                     rereadNight: rereadNight,
                     isPretend: launch.isPretend,
-                    loggingAsked: launch.loggingAsked
+                    loggingAsked: launch.loggingAsked,
+                    writeProfile: launch.writeProfile,
+                    requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
             }
@@ -906,7 +1108,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 timeouts: self.timeouts,
                 now: self.nowProvider
             ) { [weak self] progress in
-                self?.handleProgress(progress, store: launch.store)
+                self?.handleProgress(gen: launch.gen, progress, store: launch.store)
             }
 
             await self.finishSync(
@@ -920,7 +1122,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                 nightBefore: nightBefore,
                 rereadNight: rereadNight,
                 isPretend: launch.isPretend,
-                loggingAsked: launch.loggingAsked
+                loggingAsked: launch.loggingAsked,
+                writeProfile: launch.writeProfile,
+                requestedLoggingPrefs: launch.requestedLoggingPrefs
             )
         }
     }
@@ -930,7 +1134,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         stepsOnly: Bool,
         userActive: Bool,
         onOpening: Bool,
-        profile: SettingsProfile?,
+        applyLogging: Bool,
         trigger: SyncTrigger,
         timeZone: TimeZone
     ) -> (started: Bool, snapshot: SyncStatusSnapshot) {
@@ -940,7 +1144,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 stepsOnly: stepsOnly,
                 userActive: userActive,
                 onOpening: onOpening,
-                profile: profile,
+                applyLogging: applyLogging,
                 trigger: trigger,
                 timeZone: timeZone,
                 radioState: nil
@@ -955,9 +1159,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         return (started, initialSnap)
     }
 
-    private func handleProgress(_ progress: SyncProgress, store: AndroidRingStore) {
+    private func handleProgress(gen: Int64, _ progress: SyncProgress, store: AndroidRingStore) {
         let snap = lock.withLock { () -> SyncStatusSnapshot? in
-            guard isSyncing else { return nil }
+            guard isSyncing, opGeneration == gen else { return nil }
             syncFraction = progress.fractionComplete
             syncStageLabel = SyncStageKind.progressLabel(
                 Self.stageKind(for: progress.stage),
@@ -971,25 +1175,45 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
         if progress.showsTodayEarly {
             Task { [weak self] in
-                let advanced = await store.showStoredSoFar()
-                let hasReadingsNow = advanced ? await store.hasReadings() : false
-                if advanced, let self {
-                    let earlySnap = self.lock.withLock { () -> SyncStatusSnapshot? in
-                        guard self.isSyncing else { return nil }
-                        if hasReadingsNow {
-                            self.dbHasReadings = true
-                        }
-                        // Publish the in-memory steps read time atomically with the early WAL snapshot
-                        // (mirrors RingSyncModel.swift:1088-1093); disk syncLog is written in finishSync.
-                        if let startedAt = self.activeSyncStartedAt {
-                            self.inFlightStepsReadAt = startedAt
-                        }
-                        self.dataGeneration += 1
-                        return self.buildSnapshotLocked()
-                    }
-                    if let earlySnap {
-                        self.notify(earlySnap)
-                    }
+                await self?.applyEarlyTodayDisplay(gen: gen, store: store)
+            }
+        }
+    }
+
+    internal func applyEarlyTodayDisplay(gen: Int64, store: AndroidRingStore) async {
+        // Publish in-memory stepsReadAt BEFORE advancing the WAL snapshot so no concurrent
+        // reader can observe newly stored today rows paired with the older steps read time,
+        // and restore the previous value if `showStoredSoFar()` returns false.
+        let capture = lock.withLock { () -> Date?? in
+            guard isSyncing, opGeneration == gen else { return nil }
+            let prev = inFlightStepsReadAt
+            if let startedAt = activeSyncStartedAt {
+                inFlightStepsReadAt = startedAt
+            }
+            return .some(prev)
+        }
+        guard let previous = capture else { return }
+        let advanced = await store.showStoredSoFar()
+        let hasReadingsNow = advanced ? await store.hasReadings() : false
+        if advanced {
+            let earlySnap = lock.withLock { () -> SyncStatusSnapshot? in
+                guard isSyncing, opGeneration == gen else { return nil }
+                if hasReadingsNow {
+                    dbHasReadings = true
+                }
+                if let startedAt = activeSyncStartedAt {
+                    inFlightStepsReadAt = startedAt
+                }
+                dataGeneration += 1
+                return buildSnapshotLocked()
+            }
+            if let earlySnap {
+                notify(earlySnap)
+            }
+        } else {
+            lock.withLock {
+                if isSyncing && opGeneration == gen {
+                    inFlightStepsReadAt = previous
                 }
             }
         }
@@ -1006,7 +1230,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         nightBefore: NightOnPhone,
         rereadNight: Bool,
         isPretend: Bool,
-        loggingAsked: Bool
+        loggingAsked: Bool,
+        writeProfile: SettingsProfile?,
+        requestedLoggingPrefs: RingLoggingPreferences
     ) async {
         let hasDataNow = await store.hasReadings()
         let finalSnap = lock.withLock { () -> SyncStatusSnapshot in
@@ -1015,11 +1241,15 @@ public final class AndroidSyncController: @unchecked Sendable {
                 activeOpCancelled = false
             }
             isSyncing = false
+            firstSyncInProgress = false
             activeSyncStartedAt = nil
             inFlightStepsReadAt = nil
             syncFraction = nil
             syncStageLabel = nil
             dbHasReadings = hasDataNow
+            if message == Self.waitForSyncBeforeForgetMessage {
+                message = nil
+            }
 
             guard let result else {
                 return buildSnapshotLocked()
@@ -1070,15 +1300,48 @@ public final class AndroidSyncController: @unchecked Sendable {
                     )
                 }
                 if !result.settings.isEmpty {
-                    let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
-                    var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                    known.take(result.settings, for: desired)
-                    let isOn = known.confirmed == true
-                    if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                        s.loggingSummary = Self.loggingWords(result.settings)
+                    let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
+                    let summaryForResult: () -> String = {
+                        if let writeProfile {
+                            return Self.loggingWords(
+                                for: writeProfile,
+                                reported: result.settings,
+                                drift: result.settingsDrift
+                            )
+                        }
+                        return Self.loggingWords(result.settings)
                     }
-                    s.loggingIsOn = isOn
-                    s.loggingUnread = known.unread
+                    if prefsChangedDuringSync {
+                        // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
+                        // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
+                        // when a lost write read-back falls back to the pre-write value in
+                        // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
+                        // `loggingIsOn = false` so Apply stays offered and the next whole sync
+                        // sends `s.loggingPrefs`.
+                        // Round 4: When this sync was given a `writeProfile`, always build the
+                        // summary per setting of `writeProfile` (confirmed values + "<Setting> not
+                        // confirmed" for drift/missing) instead of keeping an outdated summary.
+                        if writeProfile != nil {
+                            s.loggingSummary = summaryForResult()
+                        } else {
+                            let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                            if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                                s.loggingSummary = Self.loggingWords(result.settings)
+                            }
+                        }
+                        s.loggingIsOn = false
+                        s.loggingUnread = false
+                    } else {
+                        let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
+                        var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                        known.take(result.settings, for: desired)
+                        let isOn = known.confirmed == true
+                        if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
+                            s.loggingSummary = summaryForResult()
+                        }
+                        s.loggingIsOn = isOn
+                        s.loggingUnread = known.unread
+                    }
                 }
                 if hasDataNow {
                     s.phoneHasData = true
@@ -1089,12 +1352,17 @@ public final class AndroidSyncController: @unchecked Sendable {
             customProblemText = customText
 
             if loggingAsked {
-                let prefs = stateStore.state.loggingPrefs
-                let desired = AndroidRingStore.loggingProfile(for: prefs)
+                // Judge & word the Apply confirmation against the preferences THIS sync started
+                // with (`requestedLoggingPrefs`), while `loggingIsOn` above keeps comparing against
+                // the current saved preferences so any mid-sync edit stays pending.
+                let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                let hasNewerPendingEdit = stateStore.state.loggingPrefs != requestedLoggingPrefs
                 if result.settings.isEmpty {
                     message = RingWording.settingsNotRead(after: problem)
-                } else if desired.unconfirmed(by: result.settings).isEmpty {
-                    message = prefs.appliedMessage
+                } else if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                    message = hasNewerPendingEdit
+                        ? AndroidWording.loggingAppliedWithPendingChangesMessage(for: requestedLoggingPrefs)
+                        : AndroidWording.loggingAppliedMessage(for: requestedLoggingPrefs)
                 } else {
                     message = "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
                 }
@@ -1261,6 +1529,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             let chosen = currentPin.map { !RingPin.needsConfirmation(c, current: $0) }
             let needsConfirm = RingPin.needsConfirmation(c, current: currentPin)
             let subtitle = AndroidWording.candidateNote(paired: c.pairedToThisPhone, chosen: chosen)
+            let alone = mustBeAloneLocked(c)
             return SyncCandidateSnapshot(
                 peripheralID: c.peripheralID.uuidString,
                 displayName: RingWording.candidateName(c.name),
@@ -1269,10 +1538,30 @@ public final class AndroidSyncController: @unchecked Sendable {
                 subtitle: subtitle,
                 isChosenRing: chosen,
                 needsConfirmation: needsConfirm,
-                mustBeAlone: mustBeAloneLocked(c)
+                mustBeAlone: alone,
+                looksTheSameNote: alone ? FirstSetup.looksTheSame : nil,
+                modelNote: FirstSetup.modelNote(c.name)
             )
         }
         let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
+        let lastSyncedText = TodayPageBuilder.formatLock.withLock {
+            AndroidWording.lastSyncedHeaderText(
+                s.lastSync?.atUnixSeconds,
+                now: nowProvider(),
+                timeZone: lastTimeZone
+            )
+        }
+        let hasAnyMustBeAlone = rows.contains(where: { $0.mustBeAlone })
+        let canSyncNow = (s.pinnedRing != nil) && !isSyncing && !isFinding && StoreAvailability.canSync(syncProblem)
+        let showsProblem = RingWording.showsSyncProblem(syncProblem, finding: isFinding, searched: searched)
+        let prefs = s.loggingPrefs
+        let choices = RingLoggingPreferences.hrIntervalChoices.map {
+            LoggingIntervalOption(
+                minutes: $0,
+                label: RingLoggingPreferences.intervalShortLabel($0),
+                description: AndroidWording.intervalDescription($0)
+            )
+        }
         #if DEBUG
         let pretendOn = pretendRingEnabled
         #else
@@ -1293,7 +1582,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             syncProblemText: problemText,
             searched: searched,
             nothingFoundText: (searched && rows.isEmpty && choiceMessage == nil) ? RingWording.nothingFound : nil,
-            tapYourRingText: AndroidWording.tapYourRing(s.loggingPrefs),
+            tapYourRingText: AndroidWording.tapYourRing(prefs),
             candidates: rows,
             confirmingPeripheralID: confirming?.peripheralID.uuidString,
             confirmTitle: confirming != nil ? RingWording.confirmOtherRingTitle : nil,
@@ -1304,10 +1593,25 @@ public final class AndroidSyncController: @unchecked Sendable {
             lastSync: s.lastSync,
             loggingSummary: s.loggingSummary,
             loggingIsOn: s.loggingIsOn,
-            loggingPrefs: s.loggingPrefs,
+            loggingPrefs: prefs,
             hasData: s.phoneHasData || dbHasReadings,
             dataGeneration: dataGeneration,
-            pretendRingEnabled: pretendOn
+            pretendRingEnabled: pretendOn,
+            canSync: canSyncNow,
+            showsSyncProblem: showsProblem,
+            pairedToThisPhoneText: AndroidWording.pairedToThisPhone,
+            sameNamesNote: hasAnyMustBeAlone ? FirstSetup.sameNamesNote : nil,
+            lastSyncedText: lastSyncedText,
+            readingsReceivedText: AndroidWording.readingsReceivedText(s.lastSync?.rows),
+            loggingButtonLabel: AndroidWording.loggingButtonLabel(prefs: prefs),
+            loggingNotReadText: AndroidWording.loggingNotReadText(newerVersion: syncProblem == .dataFromNewerVersion),
+            loggingConfirmTitle: AndroidWording.loggingConfirmTitle,
+            loggingConfirmMessage: prefs.confirmationMessage,
+            loggingIntervalLabel: RingLoggingPreferences.intervalShortLabel(prefs.hrIntervalMinutes),
+            loggingIntervalDescription: AndroidWording.intervalDescription(prefs.hrIntervalMinutes),
+            loggingIntervalChoices: choices,
+            loggingSettingsNote: AndroidWording.loggingSettingsNote,
+            footerText: AndroidWording.ringFooter
         )
     }
 
@@ -1347,15 +1651,52 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     public static func loggingWords(_ settings: [RingSetting]) -> String {
-        settings.map { setting -> String in
-            switch setting {
-            case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
-            case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
-            case .stress(let on): return "Stress " + (on ? "on" : "off")
-            case .hrv(let on): return "HRV " + (on ? "on" : "off")
-            case .temperature(let on): return "Temperature " + (on ? "on" : "off")
+        settings.map(Self.loggingWord(for:)).joined(separator: " · ")
+    }
+
+    /// Formats the "Overnight logging" summary for a sync that was given `writeProfile`: each
+    /// setting of `writeProfile` confirmed by `reported` (and absent from `drift`) shows its
+    /// confirmed wording; any setting in `drift`, missing from `reported`, or unconfirmed shows
+    /// "<Feature> not confirmed" so neither a refusal nor a lost read-back hides confirmed edits
+    /// or surfaces stale pre-write values.
+    public static func loggingWords(
+        for writeProfile: SettingsProfile,
+        reported: [RingSetting],
+        drift: [RingSetting]
+    ) -> String {
+        let driftKinds = Set(drift.map(\.kind))
+        var reportedByKind: [SettingKind: RingSetting] = [:]
+        for setting in reported {
+            reportedByKind[setting.kind] = setting
+        }
+        return writeProfile.settings.map { wanted in
+            if !driftKinds.contains(wanted.kind),
+               let actual = reportedByKind[wanted.kind],
+               actual == wanted {
+                return loggingWord(for: actual)
             }
+            return notConfirmedWord(for: wanted.kind)
         }.joined(separator: " · ")
+    }
+
+    private static func loggingWord(for setting: RingSetting) -> String {
+        switch setting {
+        case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
+        case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
+        case .stress(let on): return "Stress " + (on ? "on" : "off")
+        case .hrv(let on): return "HRV " + (on ? "on" : "off")
+        case .temperature(let on): return "Temperature " + (on ? "on" : "off")
+        }
+    }
+
+    private static func notConfirmedWord(for kind: SettingKind) -> String {
+        switch kind {
+        case .heartRate: return "Heart rate not confirmed"
+        case .spo2: return "SpO2 not confirmed"
+        case .stress: return "Stress not confirmed"
+        case .hrv: return "HRV not confirmed"
+        case .temperature: return "Temperature not confirmed"
+        }
     }
 
     public static func problemAndCustomText(for result: SyncResult) -> (SyncProblem?, String?) {

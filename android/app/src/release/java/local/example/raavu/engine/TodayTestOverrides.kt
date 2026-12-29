@@ -1,5 +1,6 @@
 package local.example.raavu.engine
 
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -15,12 +16,17 @@ object TodayTestOverrides {
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
+    val onStartupBeforeUiCallback: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
+
+    fun consumeFailTodayPageOnce(): Boolean = false
 
     fun overrideUnixSecondsOrNull(): Long? = null
 
     fun currentUnixSeconds(): Long = System.currentTimeMillis() / 1000L
 
     fun currentTimeZoneId(): String = TimeZone.getDefault().id
+
+    fun currentLocaleId(): String = EnglishRegionLocale.tagFor(Locale.getDefault())
 }

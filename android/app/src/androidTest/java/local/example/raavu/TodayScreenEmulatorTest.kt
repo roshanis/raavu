@@ -12,20 +12,26 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,6 +52,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -97,10 +104,10 @@ class TodayScreenEmulatorTest {
     /**
      * Avoids starting a test when fewer than [minSecondsLeft] seconds remain before Android's
      * wall-clock :00 minute boundary (or in the first 2 seconds while the :00 tick is settling).
-     * Android broadcasts `Intent.ACTION_TIME_TICK` at :00 of every minute, which triggers
-     * `MainActivity.onClockOrZoneChanged(false)` -> `enqueueTodayReload()`. Guarding an
-     * unsolicited tick that arrives before initial load finishes or after a failed start belongs
-     * to Part 3b, so tests wait for a clean minute window here instead of loosening any check;
+     * While startup ticks are now guarded in `MainActivity.onClockOrZoneChanged`, a real wall-clock
+     * `:00` `Intent.ACTION_TIME_TICK` after initial load intentionally triggers `enqueueTodayReload()`
+     * to refresh "Synced …" times, which can add an expected extra reload during post-startup
+     * generation-counting assertions (e.g. `liveSyncStageAdvancesInTodayHeaderWithoutExtraDatabaseReads`).
      * `ordinaryMinuteTickHoldsMomentWhileReturningFromRingRefreshesMoment` still tests the tick
      * directly via `onClockOrZoneChanged(false)`.
      */
@@ -939,6 +946,8 @@ class TodayScreenEmulatorTest {
         }
 
         // 3. first_sync_running: pretend ring syncing on empty DB preserves "Keep it close to the phone." + footer.
+        // Launch MainActivity while ring-debug.db is still empty so Activity launch overhead does not
+        // consume the ~1.4s window before PretendRingLink's first sync writes early steps on a slow CI emulator.
         cleanupDefaultSyncFiles(context)
         val pretendFast = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
         assertTrue("Expected pretend ring mode on: $pretendFast", pretendFast is EngineResult.Success)
@@ -951,33 +960,36 @@ class TodayScreenEmulatorTest {
             Thread.sleep(30L)
         }
         val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
-        // Switch to normal slow pace before choosing so first_sync_running stays visible during launch.
+        // Switch to normal slow pace before choosing so first_sync_running stays visible while syncing.
         val pretendSlow = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
         assertTrue("Expected slow pretend pace: $pretendSlow", pretendSlow is EngineResult.Success)
-        RaavuSyncHost.chooseRing(worksId, confirmed = false)
         try {
-            val syncingDeadline = System.currentTimeMillis() + 10_000L
-            while (System.currentTimeMillis() < syncingDeadline && RaavuSyncHost.latestStatus?.isSyncing != true) {
-                Thread.sleep(30L)
-            }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 awaitInitialLoad(scenario)
-                composeRule.waitUntil(5_000L) {
-                    composeRule.onAllNodesWithTag("today_empty_state").fetchSemanticsNodes().isNotEmpty() ||
-                        composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+                composeRule.waitUntil(10_000L) {
+                    var state: String? = null
+                    scenario.onActivity { state = it.lastTodaySnapshot?.emptyState }
+                    state == "no_ring"
                 }
-                scenario.onActivity {
-                    val snap = it.lastTodaySnapshot
-                    assertNotNull("Expected snapshot during first sync", snap)
-                    if (snap!!.emptyState != null) {
-                        assertEquals("first_sync_running", snap.emptyState)
-                        assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
-                        assertTrue(
-                            "Expected 'Keep it close to the phone.' during first sync",
-                            snap.emptyMessage?.contains("Keep it close to the phone.") == true
-                        )
+
+                RaavuSyncHost.chooseRing(worksId, confirmed = false)
+                var firstSyncSnap: local.example.raavu.engine.TodayPageSnapshot? = null
+                composeRule.waitUntil(15_000L) {
+                    scenario.onActivity {
+                        val s = it.lastTodaySnapshot
+                        if (s != null && s.emptyState == "first_sync_running") {
+                            firstSyncSnap = s
+                        }
                     }
+                    firstSyncSnap != null
                 }
+                val snap = firstSyncSnap!!
+                assertEquals("first_sync_running", snap.emptyState)
+                assertTrue("Expected spinning indicator during first sync", snap.emptySpinning)
+                assertTrue(
+                    "Expected 'Keep it close to the phone.' during first sync",
+                    snap.emptyMessage?.contains("Keep it close to the phone.") == true
+                )
             }
         } finally {
             RaavuSyncHost.cancelSync()
@@ -1136,8 +1148,8 @@ class TodayScreenEmulatorTest {
                 composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertIsDisplayed()
                 composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().assertIsDisplayed()
 
-                // Verify bottom bar labels "Today" and "Ring" are NOT cut off or overflowing at 200%!
-                for (tabTag in listOf("tab_today", "tab_ring")) {
+                // Verify bottom bar labels "Today", "Trends", and "Ring" are NOT cut off or overflowing at 200%!
+                for (tabTag in listOf("tab_today", "tab_trends", "tab_ring")) {
                     val labelTag = "${tabTag}_label"
                     val labelNode = composeRule.onNodeWithTag(labelTag, useUnmergedTree = true).fetchSemanticsNode()
                     val tabNode = composeRule.onNodeWithTag(tabTag).fetchSemanticsNode()
@@ -1432,35 +1444,78 @@ class TodayScreenEmulatorTest {
                 composeRule.onAllNodesWithTag("day_picker_button").fetchSemanticsNodes().isNotEmpty()
             }
             try {
+                val genBeforeSync = run {
+                    var g = -1L
+                    scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                    g
+                }
                 RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = false)
                 RaavuSyncHost.chooseRing(worksId, confirmed = false)
 
-                val observedStages = LinkedHashSet<String>()
-                var genAtFirstStage = -1L
-                var genAtDistinctStage = -1L
-                val deadline = System.currentTimeMillis() + 20_000L
-                while (System.currentTimeMillis() < deadline && observedStages.size < 2) {
+                // Wait until the sync-start read (`isSyncing == true`) is actually applied on the
+                // page, then group strictly by `dataGeneration` (sampling only once that
+                // `dataGeneration`'s entry read is on the page) and assert ZERO extra DB reads
+                // across EVERY sample in every observed `dataGeneration` bucket, with >= 3 distinct
+                // live stages in one constant `dataGeneration` bucket.
+                composeRule.waitUntil(15_000L) {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        val st = activity.lastSyncStatus
+                        val g = activity.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                        ready = st != null &&
+                            st.isSyncing &&
+                            activity.lastAppliedIsSyncing &&
+                            activity.lastAppliedDataGeneration == st.dataGeneration &&
+                            g > genBeforeSync
+                    }
                     val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
                     val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
                         ?.joinToString("") ?: ""
-                    if (text.contains("Checking") || text.contains("Reading") || text.contains("Connecting")) {
-                        if (observedStages.add(text)) {
-                            var gen = -1L
-                            scenario.onActivity { gen = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
-                            if (observedStages.size == 1) genAtFirstStage = gen
-                            if (observedStages.size == 2) genAtDistinctStage = gen
+                    ready && (text.contains("Checking") || text.contains("Reading"))
+                }
+                val observedByDataGen = LinkedHashMap<Int, MutableList<Pair<String, Long>>>()
+                val deadline = System.currentTimeMillis() + 25_000L
+                var matchedBucket: List<Pair<String, Long>>? = null
+                while (System.currentTimeMillis() < deadline && matchedBucket == null) {
+                    val nodes = composeRule.onAllNodesWithTag("day_header_subtitle").fetchSemanticsNodes()
+                    val text = nodes.firstOrNull()?.config?.getOrElse(SemanticsProperties.Text) { emptyList() }
+                        ?.joinToString("") ?: ""
+                    if (text.contains("Checking") || text.contains("Reading")) {
+                        var snapGen = -1L
+                        var dataGen = -1
+                        var entryReadOnPage = false
+                        scenario.onActivity { activity ->
+                            val st = activity.lastSyncStatus
+                            if (st != null && st.isSyncing && activity.lastAppliedIsSyncing) {
+                                dataGen = st.dataGeneration
+                                snapGen = activity.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                                entryReadOnPage = (activity.lastAppliedDataGeneration == dataGen) && snapGen > genBeforeSync
+                            }
+                        }
+                        if (entryReadOnPage && dataGen >= 0) {
+                            val list = observedByDataGen.getOrPut(dataGen) { mutableListOf() }
+                            if (list.none { it.first == text }) {
+                                list.add(text to snapGen)
+                            }
+                            if (list.size >= 3) {
+                                matchedBucket = list
+                            }
                         }
                     }
-                    Thread.sleep(80L)
+                    Thread.sleep(60L)
                 }
-                assertTrue(
-                    "Point 3: Expected Today header to advance across at least 2 live sync stages, observed: $observedStages",
-                    observedStages.size >= 2
+                assertNotNull(
+                    "Expected Today header to advance across at least 3 distinct live sync stages at constant dataGeneration once the start-of-sync read is on the page, observed: $observedByDataGen",
+                    matchedBucket
                 )
-                assertTrue(
-                    "Point 3: Stage ticks must update header without forcing a DB reload on every stage (gen1=$genAtFirstStage, gen2=$genAtDistinctStage)",
-                    genAtDistinctStage - genAtFirstStage <= 1L
-                )
+                for ((dataGen, samples) in observedByDataGen) {
+                    val uniqueSnapGens = samples.map { it.second }.distinct()
+                    assertEquals(
+                        "Live sync stage ticks at constant dataGeneration=$dataGen must trigger ZERO extra DB reads (observed=$samples)",
+                        1,
+                        uniqueSnapGens.size
+                    )
+                }
             } finally {
                 RaavuSyncHost.cancelSync()
                 val stopDeadline = System.currentTimeMillis() + 10_000L
@@ -1744,6 +1799,521 @@ class TodayScreenEmulatorTest {
                 RaavuSyncHost.removeListener(secondSyncListener)
             }
             assertTrue("Tapping Sync must start a new sync after recovery", sawSecondSyncStart.get())
+        }
+    }
+
+    @Test
+    fun minuteTickBeforeInitialStartupCompletesLeavesScoresAndDayConsistent() {
+        // Part 3b first commit (Order 1): A minute tick arriving between runInitialStartup's
+        // todayPage read and its UI callback must NOT supersede startup, clear lastScores at
+        // loadLatch, or replace the sample day with the real wall clock date.
+        val beforeUiLatch = CountDownLatch(1)
+        val releaseUiLatch = CountDownLatch(1)
+        TodayTestOverrides.autoSampleEnabled = true
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            beforeUiLatch.countDown()
+            releaseUiLatch.await(10, TimeUnit.SECONDS)
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                assertTrue(
+                    "Expected startup worker to reach pre-UI-callback hook",
+                    beforeUiLatch.await(15, TimeUnit.SECONDS)
+                )
+                // Inject an ordinary minute tick right in the gap before startup's UI callback runs.
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            } finally {
+                releaseUiLatch.countDown()
+            }
+
+            awaitInitialLoad(scenario)
+
+            // Immediately at loadLatch, scores, snapshot, and startup flags MUST already be present!
+            scenario.onActivity { activity ->
+                val scores = activity.lastScores
+                assertNotNull("Scores must not be absent at loadLatch after mid-startup tick", scores)
+                assertEquals(97, scores?.sleep)
+                assertEquals(99, scores?.readiness)
+                assertEquals(92, scores?.activity)
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.todayIso)
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.selectedIso)
+                assertTrue("isInitialPageLoaded must be true", activity.isInitialPageLoaded)
+                assertTrue("isSyncInitialized must be true", activity.isSyncInitialized)
+            }
+
+            // Give any stray queued reload time to land and verify the sample day was NOT clobbered.
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            scenario.onActivity { activity ->
+                assertEquals(
+                    "Mid-startup tick must not replace sample day with real wall-clock date",
+                    SAMPLE_DAY,
+                    activity.lastTodaySnapshot?.selectedIso
+                )
+                assertEquals(SAMPLE_DAY, activity.lastTodaySnapshot?.todayIso)
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().assertTextContains("99", substring = true)
+        }
+    }
+
+    @Test
+    fun midnightBroadcastBeforeFirstStartupCallbackResetsRestoredEarlierDayToNewToday() {
+        // Part 3b first commit (Order 1b — Codex Round 3) + Round 2 Small #9:
+        // With an earlier day restored at 23:59:59 and the first startup result still queued,
+        // a midnight date broadcast before the UI callback lands must reset selection to the
+        // new Today AND hold the new day's sleep need minutes (never the pre-midnight day's).
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, "2026-11-17")
+        // Keep nights from 2026-11-04 onward: SleepBalance looks at earlier nights (7..<35 days back),
+        // so 2026-11-15 has only 5 earlier nights (Nov 04..08 -> default 480 min need) while
+        // 2026-11-17 has 7 earlier nights (Nov 04..10 -> personal median need != 480 min).
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM sleep_sessions WHERE wake_day < '2026-11-04'")
+            db.execSQL("DELETE FROM sleep_stages WHERE session < '2026-11-03T18:00:00'")
+        }
+        val preMidnightSec = unixSeconds(2026, 11, 16, 23, 59, TIME_ZONE_CHICAGO) + 59L
+        val postMidnightSec = unixSeconds(2026, 11, 17, 0, 0, TIME_ZONE_CHICAGO) + 5L
+        val preSnap = (
+            RaavuSyncHost.engineClient.todayPage(
+                storageDir = context.filesDir.absolutePath,
+                dbPath = dbFile.absolutePath,
+                dayIso = "2026-11-15",
+                timeZoneId = TIME_ZONE_CHICAGO,
+                nowUnixSeconds = preMidnightSec,
+                momentNowUnixSeconds = preMidnightSec
+            ) as EngineResult.Success
+        ).data
+        val postSnap = (
+            RaavuSyncHost.engineClient.todayPage(
+                storageDir = context.filesDir.absolutePath,
+                dbPath = dbFile.absolutePath,
+                dayIso = "2026-11-17",
+                timeZoneId = TIME_ZONE_CHICAGO,
+                nowUnixSeconds = postMidnightSec,
+                momentNowUnixSeconds = postMidnightSec
+            ) as EngineResult.Success
+        ).data
+        val expectedNeed15 = preSnap.momentSleepNeedMinutes
+        val expectedNeed17 = postSnap.momentSleepNeedMinutes
+        assertNotNull("Expected non-null sleep need on 2026-11-17", expectedNeed17)
+        assertTrue(
+            "Expected distinct sleep need minutes between 2026-11-15 ($expectedNeed15) and 2026-11-17 ($expectedNeed17)",
+            expectedNeed15 != expectedNeed17
+        )
+
+        val controlledNow = AtomicLong(preMidnightSec)
+        val beforeUiLatch = CountDownLatch(1)
+        val releaseUiLatch = CountDownLatch(1)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.initialDayOverride = "2026-11-15"
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { controlledNow.get() }
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            beforeUiLatch.countDown()
+            releaseUiLatch.await(10, TimeUnit.SECONDS)
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                assertTrue(
+                    "Expected startup worker to reach pre-UI-callback hook",
+                    beforeUiLatch.await(15, TimeUnit.SECONDS)
+                )
+                controlledNow.set(postMidnightSec)
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
+            } finally {
+                releaseUiLatch.countDown()
+            }
+
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                var today = ""
+                var selected = ""
+                var isToday = false
+                var heldDay: String? = null
+                var heldMinutes: Int? = null
+                scenario.onActivity {
+                    today = it.lastTodaySnapshot?.todayIso ?: ""
+                    selected = it.lastTodaySnapshot?.selectedIso ?: ""
+                    isToday = it.lastTodaySnapshot?.isToday == true
+                    heldDay = it.currentHeldNeedDayIso
+                    heldMinutes = it.currentHeldNeedMinutes
+                }
+                today == "2026-11-17" &&
+                    selected == "2026-11-17" &&
+                    isToday &&
+                    heldDay == "2026-11-17" &&
+                    heldMinutes == expectedNeed17
+            }
+        }
+    }
+
+    @Test
+    fun minuteTickAfterFailedStartDoesNotBypassStartupOrSuppressLaterSyncUpdates() {
+        // Part 3b first commit (Order 2): After a failed start (either TMPDIR failure or initial
+        // todayPage failure), an ordinary minute tick must NOT silently read/show a page bypassing
+        // startup or leave todaySnapshotState out of step with initialPageLoaded.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // Part A: Failed TMPDIR startup (both syncInitialized and initialPageLoaded are false).
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTempDirOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("today_load_error").assertIsDisplayed()
+            scenario.onActivity { activity ->
+                assertNull("Minute tick after failed TMPDIR start must not populate Today snapshot", activity.lastTodaySnapshot)
+                assertFalse("initialPageLoaded must remain false before retry", activity.isInitialPageLoaded)
+                assertFalse("isInitialLoadDone must remain false before retry", activity.isInitialLoadDone)
+            }
+
+            // Pull to refresh properly retries full startup and brings both flags into step.
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { activity ->
+                assertTrue("Pull retry must set initialPageLoaded = true", activity.isInitialPageLoaded)
+                assertTrue("Pull retry must set syncInitialized = true", activity.isSyncInitialized)
+            }
+        }
+
+        // Part B: Failed initial todayPage while sync host succeeded (syncInitialized=true,
+        // initialPageLoaded=false). A minute tick must not install an out-of-step page, and after
+        // pull recovery a live pretend sync MUST advance Today's snapshotGeneration.
+        TodayTestOverrides.reset()
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "raavu-sync-state.json")
+        ).forEach { it.delete() }
+        dbFile.copyTo(syncDb, overwrite = true)
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        RaavuSyncHost.startSearch()
+        val searchDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < searchDeadline &&
+            (RaavuSyncHost.latestStatus?.isFinding != false || (RaavuSyncHost.latestStatus?.candidates?.size ?: 0) < 3)
+        ) {
+            Thread.sleep(30L)
+        }
+        val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+        RaavuSyncHost.chooseRing(worksId, confirmed = false)
+        val firstSyncDeadline = System.currentTimeMillis() + 20_000L
+        while (System.currentTimeMillis() < firstSyncDeadline &&
+            (RaavuSyncHost.latestStatus?.hasRing != true || RaavuSyncHost.latestStatus?.isSyncing == true || RaavuSyncHost.latestStatus?.isFinding == true)
+        ) {
+            Thread.sleep(30L)
+        }
+
+        TodayTestOverrides.autoSampleEnabled = false
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+        TodayTestOverrides.failTodayPageOnce = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { activity ->
+                assertTrue("Sync host succeeded, so isSyncInitialized must be true", activity.isSyncInitialized)
+                assertFalse("First todayPage failed, so isInitialPageLoaded must be false", activity.isInitialPageLoaded)
+                activity.onClockOrZoneChanged(forceRefreshMoment = false)
+            }
+            Thread.sleep(600L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("today_load_error").assertIsDisplayed()
+            scenario.onActivity { activity ->
+                assertNull("Minute tick after failed todayPage must not silently populate snapshot", activity.lastTodaySnapshot)
+                assertFalse("initialPageLoaded must stay false before retry", activity.isInitialPageLoaded)
+            }
+
+            // Pull recovers full startup; subsequent sync MUST advance Today's snapshotGeneration!
+            scenario.onActivity { it.triggerPullToRefreshForTest() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val genAfterRecover = run {
+                var g = -1L
+                scenario.onActivity {
+                    assertTrue(it.isInitialPageLoaded)
+                    assertTrue(it.isSyncInitialized)
+                    g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L
+                }
+                g
+            }
+            assertTrue("Expected positive snapshotGeneration after recovery", genAfterRecover > 0L)
+
+            val revBefore = RaavuSyncHost.latestStatus!!.revision
+            RaavuSyncHost.startSync()
+            composeRule.waitUntil(20_000L) {
+                val st = RaavuSyncHost.latestStatus
+                var g = -1L
+                scenario.onActivity { g = it.lastTodaySnapshot?.snapshotGeneration ?: -1L }
+                st != null && st.revision > revBefore && !st.isSyncing && g > genAfterRecover
+            }
+        }
+    }
+
+    @Test
+    fun calibratingBannerLongPressSleepAndActivityAnd200PercentScoreRingAndSheetBounds() {
+        // Round 2 follow-ups:
+        // 1) Calibration banner displays on a short (<3 nights) history.
+        // 2) Long-press on Sleep and Activity opens their comparison dialogs.
+        // 3) At 200% fontScale on a narrow 320x640 screen, score text fits inside score_ring_box
+        //    and points_sheet_title fits without overlapping Done.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // 1. Calibrating DB (keep only last 2 days of sample history so Readiness is calibrating).
+        val calDb = seedTempSampleDb(context, SAMPLE_DAY)
+        SQLiteDatabase.openDatabase(calDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM sleep_sessions WHERE wake_day < '2026-11-15'")
+            db.execSQL("DELETE FROM sleep_stages WHERE session < '2026-11-14T18:00:00'")
+            db.execSQL("DELETE FROM samples WHERE ts < '2026-11-14T18:00:00'")
+        }
+        TodayTestOverrides.dbPathOverride = calDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("hero_calibrating_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_calibrating_banner").performScrollTo().assertIsDisplayed()
+        }
+
+        // 2 & 3. Full sample DB at 200% fontScale: long-press Sleep & Activity, measure ring & sheet title bounds.
+        val fullDb = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.reset()
+        TodayTestOverrides.dbPathOverride = fullDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        val originalScale = readCurrentFontScale()
+        runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+        assertTrue(
+            "Expected emulator font_scale >= 1.85 before launch, got ${context.resources.configuration.fontScale}",
+            context.resources.configuration.fontScale >= 1.85f
+        )
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitInitialLoad(scenario)
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("hero_score_Readiness").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+
+                // Verify score ring text bounds fit cleanly inside the ring box at 200% fontScale.
+                val ringBoxes = composeRule.onAllNodesWithTag("score_ring_box", useUnmergedTree = true).fetchSemanticsNodes()
+                val ringTexts = composeRule.onAllNodesWithTag("score_ring_text", useUnmergedTree = true).fetchSemanticsNodes()
+                assertTrue("Expected score ring boxes at 200%", ringBoxes.isNotEmpty())
+                assertTrue("Expected score ring texts at 200%", ringTexts.isNotEmpty())
+                val boxRect = ringBoxes.first().boundsInRoot
+                val txtRect = ringTexts.first().boundsInRoot
+                assertTrue(
+                    "Score ring text ($txtRect) must fit horizontally inside ring box ($boxRect) at 200%",
+                    txtRect.left >= boxRect.left && txtRect.right <= boxRect.right
+                )
+                assertTrue(
+                    "Score ring text ($txtRect) must fit vertically inside ring box ($boxRect) at 200%",
+                    txtRect.top >= boxRect.top && txtRect.bottom <= boxRect.bottom
+                )
+
+                // Open points sheet at 200% and verify title bounds do not overlap Done button.
+                composeRule.onNodeWithTag("why_this_score_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("points_sheet_title").fetchSemanticsNodes().isNotEmpty()
+                }
+                val titleBounds = composeRule.onNodeWithTag("points_sheet_title").getUnclippedBoundsInRoot()
+                val doneBounds = composeRule.onNodeWithText("Done").getUnclippedBoundsInRoot()
+                assertTrue(
+                    "Points sheet title ($titleBounds) must stay to the left of Done ($doneBounds) at 200%",
+                    titleBounds.right <= doneBounds.left + 1.dp
+                )
+                composeRule.onNodeWithText("Done").performClick()
+                composeRule.waitForIdle()
+
+                // Long-press Sleep and Activity to open their comparison dialogs.
+                composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
+                composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo().performTouchInput { longClick() }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithText("About Sleep").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Close").performClick()
+                composeRule.waitForIdle()
+
+                composeRule.onNodeWithTag("hero_score_Activity").performScrollTo().performTouchInput { longClick() }
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithText("About Activity").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Close").performClick()
+                composeRule.waitForIdle()
+            }
+        } finally {
+            restoreFontScale(originalScale)
+        }
+    }
+
+    @Test
+    fun everyTodayInfoButtonOpensExpectedExplainerAndSleepStagesShowsNoYoursLine() {
+        // Blocking 3: Every info button on Today opens its matching explainer with the right
+        // "Yours" line — and "About Sleep stages" in Last night MUST show NO "Yours" line.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.alwaysOpenCards = true
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitInitialLoad(scenario)
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val snap = run {
+                var s: local.example.raavu.engine.TodayPageSnapshot? = null
+                scenario.onActivity { s = it.lastTodaySnapshot }
+                s!!
+            }
+
+            fun verifyOpenSheet(expectedTitle: String, expectedYoursLine: String?) {
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("explainer_sheet_title")
+                    .assertTextContains(expectedTitle, substring = false)
+                if (expectedYoursLine != null) {
+                    composeRule.onNodeWithText("Yours").assertIsDisplayed()
+                    composeRule.onNode(
+                        hasText(expectedYoursLine, substring = false) and
+                            hasAnyAncestor(hasTestTag("metric_explainer_sheet"))
+                    ).assertIsDisplayed()
+                } else {
+                    assertTrue(
+                        "Explainer '$expectedTitle' must NOT display a 'Yours' line",
+                        composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().isEmpty()
+                    )
+                }
+                composeRule.onNodeWithText("Done").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty()
+                }
+            }
+
+            fun clickInTodayList(slotKey: String, matcher: androidx.compose.ui.test.SemanticsMatcher) {
+                composeRule.onNodeWithTag("today_list").performScrollToKey(slotKey)
+                composeRule.waitForIdle()
+                var lastListBounds: androidx.compose.ui.geometry.Rect? = null
+                var lastUnclipped: String = "none"
+                repeat(20) {
+                    val listBounds = composeRule.onNodeWithTag("today_list").fetchSemanticsNode().boundsInRoot
+                    lastListBounds = listBounds
+                    val nodes = composeRule.onAllNodes(matcher).fetchSemanticsNodes()
+                    val node = nodes.firstOrNull()
+                    if (node == null) {
+                        composeRule.onNodeWithTag("today_list").performScrollToKey(slotKey)
+                        composeRule.waitForIdle()
+                    } else {
+                        val pos = node.positionInRoot
+                        val sz = node.size
+                        val top = pos.y
+                        val bottom = pos.y + sz.height
+                        lastUnclipped = "pos=$pos size=$sz bounds=${node.boundsInRoot}"
+                        if (sz.width > 0 && sz.height > 0 && top >= listBounds.top + 4f && bottom <= listBounds.bottom - 4f) {
+                            composeRule.onNode(matcher).performClick()
+                            return
+                        }
+                        val moveUp = bottom > listBounds.bottom - 4f
+                        composeRule.onNodeWithTag("today_list").performTouchInput {
+                            val step = (height * 0.35f).coerceAtLeast(80f)
+                            val startY = if (moveUp) centerY + step / 2f else centerY - step / 2f
+                            val endY = if (moveUp) centerY - step / 2f else centerY + step / 2f
+                            down(androidx.compose.ui.geometry.Offset(centerX, startY))
+                            val chunks = 10
+                            for (k in 1..chunks) {
+                                val y = startY + (endY - startY) * (k.toFloat() / chunks.toFloat())
+                                moveTo(androidx.compose.ui.geometry.Offset(centerX, y), delayMillis = 16L)
+                            }
+                            advanceEventTime(200L)
+                            up()
+                        }
+                        composeRule.waitForIdle()
+                    }
+                }
+                throw AssertionError(
+                    "Could not scroll matcher into visible today_list viewport ($slotKey): listBounds=$lastListBounds, node=$lastUnclipped"
+                )
+            }
+
+            // 1. Last night: "About Sleep stages" -> NO "Yours" line!
+            clickInTodayList("slot_${SAMPLE_DAY}_night", androidx.compose.ui.test.hasContentDescription("About Sleep stages"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.lastNight!!.hypnogram!!.explainerId]!!.title,
+                expectedYoursLine = null
+            )
+
+            // 2. Last night: "About Resting heart rate" -> shows overnightHR.valueText as "Yours".
+            clickInTodayList("slot_${SAMPLE_DAY}_night", androidx.compose.ui.test.hasContentDescription("About Resting heart rate"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.lastNight!!.overnightHR.explainerId]!!.title,
+                expectedYoursLine = snap.lastNight!!.overnightHR.valueText
+            )
+
+            // 3. Activity: "About Steps, distance and calories" -> NO "Yours" line.
+            clickInTodayList("slot_${SAMPLE_DAY}_activity", androidx.compose.ui.test.hasContentDescription("About Steps, distance and calories"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[snap.activity!!.hourlyChart!!.explainerId]!!.title,
+                expectedYoursLine = null
+            )
+
+            // 4. Through the day: every series info button -> NO "Yours" line.
+            for (series in snap.throughTheDay!!.series) {
+                clickInTodayList("slot_${SAMPLE_DAY}_day", androidx.compose.ui.test.hasContentDescription("About ${series.title}"))
+                verifyOpenSheet(
+                    expectedTitle = snap.explainers[series.explainerId]!!.title,
+                    expectedYoursLine = null
+                )
+            }
+
+            // 5. Vitals: first vital row -> shows its spoken line as "Yours".
+            val firstVital = snap.vitals!!.rows.first()
+            clickInTodayList(
+                "slot_${SAMPLE_DAY}_vitals",
+                androidx.compose.ui.test.hasContentDescription("${firstVital.spoken} ${firstVital.why} Opens a card that explains it.")
+            )
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[firstVital.explainerId]!!.title,
+                expectedYoursLine = firstVital.spoken
+            )
+
+            // 6. Hero Readiness score -> shows explainerCurrent as "Yours".
+            val readinessHero = snap.hero!!.scores.first { it.title == "Readiness" }
+            clickInTodayList("slot_${SAMPLE_DAY}_hero", hasTestTag("hero_score_Readiness"))
+            verifyOpenSheet(
+                expectedTitle = snap.explainers[readinessHero.explainerId]!!.title,
+                expectedYoursLine = readinessHero.explainerCurrent
+            )
         }
     }
 }

@@ -1,16 +1,21 @@
 package local.example.raavu.ui
 
 import local.example.raavu.MainActivity
+import local.example.raavu.engine.EnglishRegionLocale
 import local.example.raavu.engine.LoggingPrefsInfo
+import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodaySlot
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.TrendsPageSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class TodayPageCoordinatorTest {
     private fun stubSnapshot(
@@ -340,5 +345,674 @@ class TodayPageCoordinatorTest {
         val bothReady = TodayStateLogic.planPullToRefresh(syncInitialized = true, initialPageLoaded = true)
         assertFalse("Normal pull when both parts succeeded does not re-run startup", bothReady.retryStartup)
         assertTrue(bothReady.preserveHeldMoment)
+    }
+
+    @Test
+    fun clockOrZoneChangePlanGuardsStartupInFlightAndFailedStart() {
+        // Order 1: Ordinary tick during startup is ignored so startup is never superseded.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 1 (retry while loaded): Ordinary tick while retry startup is in flight is still ignored.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 1b: Midnight / date / timezone / forced refresh during startup defers reload until startup settles.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = true
+            )
+        )
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                forceRefreshMoment = true,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 2: Ordinary tick after a failed start is ignored (never bypasses startup).
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.IGNORE,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        // Order 2b: Significant clock/date change after a failed start updates clock state without direct reload.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.UPDATE_CLOCK_STATE_ONLY,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                forceRefreshMoment = false,
+                tzChanged = true,
+                dayChanged = false
+            )
+        )
+        // Loaded normal state: ordinary tick reloads keeping moment; significant change holds new moment and reloads.
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = false
+            )
+        )
+        assertEquals(
+            TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD,
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = false,
+                initialPageLoaded = true,
+                forceRefreshMoment = false,
+                tzChanged = false,
+                dayChanged = true
+            )
+        )
+    }
+
+    @Test
+    fun syncEndingIdleStatusClearsStaleConnectingSubtitleWithoutSpinner() {
+        // Round 3 follow-up: When live status turns idle before the post-sync read lands, do not
+        // display the old snapshot's "Connecting…" subtitle without a spinner.
+        val inSyncSnap = stubSnapshot(
+            generation = 5L,
+            todayIso = "2026-11-16",
+            selectedIso = "2026-11-16",
+            barTitle = "Today",
+            selectedLongDay = "Mon, Nov 16",
+            headerSubtitle = "Mon, Nov 16 · Connecting…",
+            showUpdating = true
+        )
+        val idleStatus = stubSyncStatus(isSyncing = false, syncStageLabel = null, hasData = true)
+        val resolved = TodayStateLogic.resolveLiveHeaderStatus(inSyncSnap, idleStatus)
+        assertFalse(resolved.showUpdating)
+        assertEquals("Mon, Nov 16", resolved.subtitle)
+        assertFalse(resolved.subtitle?.contains("Connecting") == true)
+    }
+
+    @Test
+    fun foldReconciliationDetectsOppositeDiskStateAfterEarlierFailedWrite() {
+        // Round 3 follow-up: Tap 1 (open) failed on disk, Tap 2 (close) flipped disk to open ->
+        // reconciliation detects diskOpen (true) != desiredOpen (false)!
+        val overlay = PendingFoldOverlay()
+        overlay.recordToggle("Sleep", desiredOpen = true)
+        overlay.recordToggle("Sleep", desiredOpen = false)
+        assertEquals(false, overlay.latestDesiredOpen("Sleep"))
+        assertTrue(TodayStateLogic.needsFoldReconciliation(diskOpen = true, desiredOpen = false))
+        assertFalse(TodayStateLogic.needsFoldReconciliation(diskOpen = false, desiredOpen = false))
+    }
+
+    @Test
+    fun cannotOpenDataRetainsExistingReadablePageWithWarning() {
+        // Round 4 follow-up: A subsequent cannot_open_data snapshot retains a readable page.
+        val readable = stubSnapshot(generation = 10L)
+        val cannotOpen = stubSnapshot(generation = 11L).copy(emptyState = "cannot_open_data")
+        val newerVersion = stubSnapshot(generation = 12L).copy(emptyState = "newer_version")
+
+        assertTrue(TodayStateLogic.shouldRetainReadablePageOnReadError(readable, cannotOpen))
+        assertFalse(TodayStateLogic.shouldRetainReadablePageOnReadError(null, cannotOpen))
+        assertFalse(TodayStateLogic.shouldRetainReadablePageOnReadError(readable, newerVersion))
+    }
+
+    @Test
+    fun explainerResolutionRespectsSourceAndNeverCrossesSleepHrWithVitalsHr() {
+        // Round 2 follow-up: Sleep's overnight HR explainer resolves strictly from lastNight, never
+        // falling back to Vitals' resting HR summary or stale text when lastNight is absent.
+        val vitalHr = local.example.raavu.engine.TodayVital(
+            kind = "restingHR",
+            label = "Resting heart rate",
+            shortLabel = "RHR",
+            valueText = "54",
+            unitText = "bpm",
+            missingText = "–",
+            comparisonText = "1 bpm below average",
+            tone = "good",
+            arrowDirection = "down",
+            shortDelta = "↓1",
+            why = "Lower at rest suggests good recovery.",
+            isCalibrating = false,
+            spoken = "Resting heart rate 54 bpm from Vitals",
+            explainerId = "resting_hr"
+        )
+        val snapWithVitalsOnly = stubSnapshot(generation = 20L).copy(
+            vitals = local.example.raavu.engine.TodayVitals(
+                title = "Vitals",
+                allMissing = false,
+                allCalibrating = false,
+                calibratingBanner = null,
+                emptyMessage = "",
+                rows = listOf(vitalHr),
+                caption = ""
+            ),
+            lastNight = null
+        )
+        assertEquals(
+            "Resting heart rate 54 bpm from Vitals",
+            TodayStateLogic.resolveExplainerCurrent(snapWithVitalsOnly, "vitals", "resting_hr")
+        )
+        assertNull(
+            "Sleep overnight HR explainer must NOT leak Vitals resting HR summary when lastNight is null",
+            TodayStateLogic.resolveExplainerCurrent(snapWithVitalsOnly, "last_night_hr", "resting_hr")
+        )
+    }
+
+    @Test
+    fun trendsCoordinatorAndLiveHeaderRejectStaleSnapshotsAndUpdateSyncStage() {
+        val coord = TrendsPageCoordinator()
+        val req1 = coord.beginRequest()
+        val req2 = coord.beginRequest()
+        val snap1 = local.example.raavu.engine.TrendsPageSnapshot(
+            snapshotGeneration = 1L,
+            emptyState = null,
+            emptyTitle = null,
+            emptyMessage = null,
+            emptyDetail = null,
+            emptySpinning = false,
+            todayIso = "2026-11-16",
+            rangeDays = 7,
+            hasData = true,
+            headerTitle = "Trends",
+            headerSubtitle = "Connecting…",
+            showUpdating = true,
+            syncProblemText = null,
+            weekReview = null,
+            dayLabels = listOf("16 Nov"),
+            scores = null,
+            recovery = emptyList(),
+            stress = null,
+            steps = null,
+            weekendSleep = null,
+            dataCoverage = null,
+            ringBattery = null,
+            explainers = emptyMap(),
+            footerLines = emptyList()
+        )
+        assertFalse(coord.shouldApply(req1, snap1))
+        assertTrue(coord.shouldApply(req2, snap1.copy(snapshotGeneration = 2L)))
+
+        val syncing = stubSyncStatus(isSyncing = true, syncStageLabel = "Reading HRV… 35 of 43", hasData = true)
+        val live = TodayStateLogic.resolveTrendsLiveHeaderStatus(snap1, rangeDays = 7, liveSyncStatus = syncing)
+        assertTrue(live.showUpdating)
+        assertEquals("Reading HRV… 35 of 43", live.subtitle)
+
+        val idle = stubSyncStatus(isSyncing = false, syncStageLabel = null, hasData = true)
+        val afterSync = TodayStateLogic.resolveTrendsLiveHeaderStatus(snap1, rangeDays = 30, liveSyncStatus = idle)
+        assertFalse(afterSync.showUpdating)
+        assertEquals("The last 30 days with data", afterSync.subtitle)
+    }
+
+    @Test
+    fun explainerResolutionCoversEveryTodaySourceAndSleepStagesHasNoYoursLine() {
+        // Blocking 3: Sleep stages in Last night must pass source "last_night_stages" and show NO
+        // "Yours" line, while overnight HR shows its own valueText and never leaks into stages.
+        val heroScore = local.example.raavu.engine.TodayHeroScore(
+            title = "Readiness",
+            score = 88,
+            displayValue = "88",
+            colorKey = "readiness",
+            band = "Good",
+            bandKind = "good",
+            inProgress = false,
+            stepsSoFarText = null,
+            stepsSoFarCaption = null,
+            leadLine = null,
+            shortUsualLine = null,
+            explainerId = "readiness",
+            explainerCurrent = "88 · Good",
+            comparisonLines = emptyList(),
+            spokenLabel = "Readiness 88"
+        )
+        val heroVital = local.example.raavu.engine.TodayVital(
+            kind = "restingHR",
+            label = "Resting heart rate",
+            shortLabel = "RHR",
+            valueText = "54",
+            unitText = "bpm",
+            missingText = "–",
+            comparisonText = "1 bpm below average",
+            tone = "good",
+            arrowDirection = "down",
+            shortDelta = "↓1",
+            why = "",
+            isCalibrating = false,
+            spoken = "Resting heart rate 54 bpm",
+            explainerId = "resting-heart-rate"
+        )
+        val snap = stubSnapshot(generation = 25L).copy(
+            hero = local.example.raavu.engine.TodayHero(
+                heading = "Good morning",
+                scores = listOf(heroScore),
+                ambientMood = "warm",
+                isPersonalBest = false,
+                personalBestLine = null,
+                dayLine = null,
+                leadPoints = null,
+                vitalsStrip = listOf(heroVital),
+                noteFirstSentence = null,
+                noteFullText = null,
+                noteAuthor = null,
+                calibratingShort = null,
+                calibratingFull = null,
+                spokenLabel = ""
+            ),
+            lastNight = local.example.raavu.engine.TodayLastNight(
+                title = "Last night",
+                hasNight = true,
+                emptyNightMessage = "",
+                inBedLine = "23:00–06:30",
+                asleepText = "7 h 00 m",
+                stages = emptyList(),
+                hypnogram = local.example.raavu.engine.TodayHypnogram(
+                    domainMinutes = 450.0,
+                    spans = emptyList(),
+                    connectors = emptyList(),
+                    xTicks = emptyList(),
+                    caption = "",
+                    spokenSummary = "",
+                    explainerId = "sleep-stages"
+                ),
+                stagesUnreadableLine = null,
+                partialUnreadableLine = null,
+                correctedLine = null,
+                sleepBalance = null,
+                tonightBedtime = null,
+                overnightHR = local.example.raavu.engine.TodayOvernightHR(
+                    title = "Resting heart rate",
+                    valueText = "Lowest 54 bpm at 03:30",
+                    curveSentence = null,
+                    emptyMessage = "",
+                    domainMinutes = 450.0,
+                    yMin = 45.0,
+                    yMax = 75.0,
+                    yTicks = emptyList(),
+                    xTicks = emptyList(),
+                    points = emptyList(),
+                    lowestPoint = null,
+                    lowestLabel = null,
+                    usualMean = null,
+                    usualKeyText = null,
+                    usualKeySpoken = null,
+                    caption = "",
+                    spokenSummary = "",
+                    explainerId = "resting-heart-rate"
+                )
+            ),
+            vitals = local.example.raavu.engine.TodayVitals(
+                title = "Vitals",
+                allMissing = false,
+                allCalibrating = false,
+                calibratingBanner = null,
+                emptyMessage = "",
+                rows = listOf(heroVital),
+                caption = ""
+            )
+        )
+
+        assertEquals("88 · Good", TodayStateLogic.resolveExplainerCurrent(snap, "hero_score", "readiness"))
+        assertEquals("Resting heart rate 54 bpm", TodayStateLogic.resolveExplainerCurrent(snap, "hero_vital", "resting-heart-rate"))
+        assertNull(
+            "About Sleep stages must NOT display a Yours line",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_stages", "sleep-stages")
+        )
+        assertNull(
+            "last_night_hr must NOT leak overnight HR text when explainerId is sleep-stages",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_hr", "sleep-stages")
+        )
+        assertEquals(
+            "Lowest 54 bpm at 03:30",
+            TodayStateLogic.resolveExplainerCurrent(snap, "last_night_hr", "resting-heart-rate")
+        )
+        assertEquals("Resting heart rate 54 bpm", TodayStateLogic.resolveExplainerCurrent(snap, "vitals", "resting-heart-rate"))
+        assertNull(TodayStateLogic.resolveExplainerCurrent(snap, "activity", "steps-calories"))
+        assertNull(TodayStateLogic.resolveExplainerCurrent(snap, "through_the_day", "resting-heart-rate"))
+    }
+
+    @Test
+    fun staleStartupResultNeverCapturesHeldSleepNeedWhenClockChangedDuringStartup() {
+        // Small S5: When preserveClockSelection is true (midnight/clock change landed while startup
+        // was in flight), the old startup snapshot must NOT repopulate heldNeedDayIso/heldNeedMinutes.
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = true,
+                emptyState = null,
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertTrue(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = null,
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = null,
+                heldNeedDayIso = "2026-11-16",
+                snapTodayIso = "2026-11-16"
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldCaptureHeldNeed(
+                preserveClockSelection = false,
+                emptyState = "no_data_yet",
+                heldNeedDayIso = null,
+                snapTodayIso = "2026-11-16"
+            )
+        )
+    }
+
+    @Test
+    fun englishRegionLocaleSendsOnlyEnglishAndRegionForForeignAndExtendedTags() {
+        // Round 2 Blocking 3: German, Egyptian Arabic (with and without -u-nu-arab), language-only,
+        // script-qualified, and private-extension tags must collapse strictly to `en-<REGION>` or `en`.
+        assertEquals("en-US", EnglishRegionLocale.tagFor(Locale.US))
+        assertEquals("en-GB", EnglishRegionLocale.tagFor(Locale.UK))
+        assertEquals("en-DE", EnglishRegionLocale.tagFor(Locale.GERMANY))
+        assertEquals("en", EnglishRegionLocale.tagFor(Locale.GERMAN))
+        assertEquals("en-EG", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-EG")))
+        assertEquals("en-EG", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-EG-u-nu-arab")))
+        assertEquals("en", EnglishRegionLocale.tagFor(Locale.forLanguageTag("ar-u-nu-arab")))
+
+        assertEquals("en-US", EnglishRegionLocale.tagForLanguageTag("en-US"))
+        assertEquals("en-GB", EnglishRegionLocale.tagForLanguageTag("en-GB"))
+        assertEquals("en-DE", EnglishRegionLocale.tagForLanguageTag("de-DE"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar-EG"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar-EG-u-nu-arab"))
+        assertEquals("en-EG", EnglishRegionLocale.tagForLanguageTag("ar_EG@numbers=arab"))
+        assertEquals("en-CN", EnglishRegionLocale.tagForLanguageTag("zh-Hans-CN"))
+        assertEquals("en-419", EnglishRegionLocale.tagForLanguageTag("es-419"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("de"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("ar-u-nu-arab"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag("de-x-DE"))
+        assertEquals("en", EnglishRegionLocale.tagForLanguageTag(""))
+
+        // Verify TodayTestOverrides.currentLocaleId() normalizes both override and live Locale.getDefault().
+        val savedDefault = Locale.getDefault()
+        try {
+            TodayTestOverrides.reset()
+            TodayTestOverrides.localeIdOverride = "de-DE"
+            assertEquals("en-DE", TodayTestOverrides.currentLocaleId())
+            TodayTestOverrides.localeIdOverride = "ar-EG-u-nu-arab"
+            assertEquals("en-EG", TodayTestOverrides.currentLocaleId())
+            TodayTestOverrides.localeIdOverride = "de"
+            assertEquals("en", TodayTestOverrides.currentLocaleId())
+
+            TodayTestOverrides.localeIdOverride = null
+            Locale.setDefault(Locale.forLanguageTag("de-DE"))
+            assertEquals("en-DE", TodayTestOverrides.currentLocaleId())
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            assertEquals("en-EG", TodayTestOverrides.currentLocaleId())
+            Locale.setDefault(Locale.GERMAN)
+            assertEquals("en", TodayTestOverrides.currentLocaleId())
+        } finally {
+            TodayTestOverrides.reset()
+            Locale.setDefault(savedDefault)
+        }
+    }
+
+    @Test
+    fun ringBatteryKeepsLastGoodReadingsAcrossBusyOrFailedTodayRead() {
+        // Round 2 Small #2: An empty battery from a busy or failed Today read must not hide good
+        // readings from Trends or `lastGoodRingBattery`, while still taking the freshest `lastSyncedText`.
+        val goodBattery = RingBatteryInfo(
+            hasReadings = true,
+            emptyMessage = "No battery readings yet. The ring's level is read at every sync.",
+            levelLabel = "Level",
+            levelValue = "78",
+            levelUnit = "%",
+            batterySymbol = "battery.75percent",
+            drainLabel = "Drain",
+            drainValue = "12%",
+            drainUnit = "/day",
+            timeLeftLabel = "Time left",
+            timeLeftValue = "6",
+            timeLeftUnit = "days",
+            projectionLine = "At this pace, charge around Sunday.",
+            warn = false,
+            chargeSoonLabel = "Charge soon",
+            lastSyncedText = "Synced 08:00"
+        )
+        val emptyFromBusyToday = RingBatteryInfo(
+            hasReadings = false,
+            emptyMessage = "No battery readings yet. The ring's level is read at every sync.",
+            levelLabel = "Level",
+            levelValue = "–",
+            levelUnit = "",
+            batterySymbol = null,
+            drainLabel = "Drain",
+            drainValue = "–",
+            drainUnit = "",
+            timeLeftLabel = "Time left",
+            timeLeftValue = "–",
+            timeLeftUnit = "",
+            projectionLine = null,
+            warn = false,
+            chargeSoonLabel = "Charge soon",
+            lastSyncedText = "Synced 08:15"
+        )
+
+        val olderToday52 = goodBattery.copy(levelValue = "52", lastSyncedText = "Synced 07:30")
+        val newerTrends19 = goodBattery.copy(levelValue = "19", lastSyncedText = "Synced 09:00")
+
+        // Round 3 Small #2: Newer Trends (19%) in lastGoodBattery beats older Today (52%).
+        val resolvedNewerTrends = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = newerTrends19,
+            latestBattery = newerTrends19,
+            todayBattery = olderToday52,
+            trendsBattery = newerTrends19
+        )
+        assertTrue(resolvedNewerTrends?.hasReadings == true)
+        assertEquals("19", resolvedNewerTrends?.levelValue)
+        assertEquals("Synced 09:00", resolvedNewerTrends?.lastSyncedText)
+
+        // Round 3 Small #2: Genuine empty Today after switching/forgetting clears lastGoodBattery
+        // and must NOT let an older Trends page resurrect stale 52% readings!
+        val cleared = TodayStateLogic.updateLastGoodRingBattery(olderToday52, "no_data_yet", emptyFromBusyToday)
+        assertNull(cleared)
+        val resolvedEmptyAfterClear = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = cleared,
+            latestBattery = emptyFromBusyToday,
+            todayBattery = emptyFromBusyToday,
+            trendsBattery = olderToday52
+        )
+        assertFalse(resolvedEmptyAfterClear?.hasReadings == true)
+        assertEquals("Synced 08:15", resolvedEmptyAfterClear?.lastSyncedText)
+
+        // Busy Today keeps lastGoodBattery (78%) while taking Today's fresher lastSyncedText.
+        val keptOnBusy = TodayStateLogic.updateLastGoodRingBattery(goodBattery, "first_sync_running", emptyFromBusyToday)
+        val resolvedFromLastGood = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = keptOnBusy,
+            latestBattery = emptyFromBusyToday,
+            todayBattery = emptyFromBusyToday,
+            trendsBattery = goodBattery
+        )
+        assertTrue(resolvedFromLastGood?.hasReadings == true)
+        assertEquals("78", resolvedFromLastGood?.levelValue)
+        assertEquals("Synced 08:15", resolvedFromLastGood?.lastSyncedText)
+
+        // updateLastGoodRingBattery preserves prior good battery on busy/error, clears on genuine empty.
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "first_sync_running", emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "cannot_open_data", emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "newer_version", emptyFromBusyToday)
+        )
+        assertNull(
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, "no_data_yet", emptyFromBusyToday)
+        )
+        assertNull(
+            TodayStateLogic.updateLastGoodRingBattery(goodBattery, null, emptyFromBusyToday)
+        )
+        assertEquals(
+            goodBattery,
+            TodayStateLogic.updateLastGoodRingBattery(null, null, goodBattery)
+        )
+    }
+
+    @Test
+    fun storeErrorBusyRetainsReadableTrendsPageWithoutReplacingIt() {
+        // Round 2 Small #3 & Round 3 Small #3: `StoreError.busy` (`emptyState == "first_sync_running"`)
+        // keeps an existing readable Trends page ONLY when its range and calendar day match the request.
+        val readable = TrendsPageSnapshot(
+            snapshotGeneration = 10L,
+            emptyState = null,
+            emptyTitle = null,
+            emptyMessage = null,
+            emptyDetail = null,
+            emptySpinning = false,
+            todayIso = "2026-11-16",
+            rangeDays = 7,
+            hasData = true,
+            headerTitle = "Trends",
+            headerSubtitle = "The last 7 days with data",
+            showUpdating = false,
+            syncProblemText = null,
+            weekReview = null,
+            dayLabels = listOf("16 Nov"),
+            scores = null,
+            recovery = emptyList(),
+            stress = null,
+            steps = null,
+            weekendSleep = null,
+            dataCoverage = null,
+            ringBattery = null,
+            explainers = emptyMap(),
+            footerLines = emptyList()
+        )
+        val busySameRangeAndDay = readable.copy(
+            snapshotGeneration = 11L,
+            emptyState = "first_sync_running",
+            hasData = false,
+            emptyMessage = "Your ring is syncing…",
+            emptySpinning = true
+        )
+        val busyDifferentRange = busySameRangeAndDay.copy(snapshotGeneration = 12L, rangeDays = 30)
+        val busyDifferentDay = busySameRangeAndDay.copy(snapshotGeneration = 13L, todayIso = "2026-11-17")
+        val busyDifferentRangeAndDay = busySameRangeAndDay.copy(
+            snapshotGeneration = 14L,
+            rangeDays = 30,
+            todayIso = "2026-11-17"
+        )
+        val noData = readable.copy(
+            snapshotGeneration = 15L,
+            emptyState = "no_data_yet",
+            hasData = false
+        )
+
+        assertTrue(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busySameRangeAndDay))
+        assertFalse(
+            "Busy 30-day read must not retain stale 7-day Trends page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentRange)
+        )
+        assertFalse(
+            "Busy read after midnight must not retain yesterday's Trends page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentDay)
+        )
+        assertFalse(
+            "Busy 30-day read after midnight must not retain yesterday's 7-day page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentRangeAndDay)
+        )
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(null, busySameRangeAndDay))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(noData, busySameRangeAndDay))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, noData))
+    }
+
+    @Test
+    fun wallDayIsoUsesGregorianCalendarEvenUnderThaiLocale() {
+        // Round 3 Small #4: `wallDayIso` must always return a Gregorian ISO year (2026), never
+        // a Buddhist Era year (2569) when the phone locale uses a non-Gregorian calendar.
+        val saved = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("th-TH"))
+            // 2026-11-16T14:30:00Z == 2026-11-16 08:30 America/Chicago
+            assertEquals("2026-11-16", MainActivity.wallDayIso("America/Chicago", 1_794_839_400L))
+            Locale.setDefault(Locale.forLanguageTag("ja-JP-u-ca-japanese"))
+            assertEquals("2026-11-16", MainActivity.wallDayIso("America/Chicago", 1_794_839_400L))
+        } finally {
+            Locale.setDefault(saved)
+        }
+    }
+
+    @Test
+    fun trendsStillReloadsOnSyncStatusWhenFirstTodayReadFailed() {
+        // Round 2 Small #4: Even when `initialPageLoaded == false` (first Today read failed),
+        // a sync ending must reload Trends whenever Trends is visible or already loaded.
+        assertTrue(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = true,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = false,
+                trendsSyncChanged = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = true,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = false
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                reloadOnGenerationChange = false,
+                startupInFlight = false,
+                onTrendsOrHasSnapshot = true,
+                trendsSyncChanged = true
+            )
+        )
     }
 }

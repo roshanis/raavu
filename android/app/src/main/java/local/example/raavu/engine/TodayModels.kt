@@ -18,6 +18,7 @@ data class TodayPageSnapshot(
     val emptyActionLabel: String?,
     val sqliteVersion: String,
     val calibrating: Boolean,
+    val readinessNights: Int = 0,
     val use24HourClock: Boolean,
     val momentSleepNeedMinutes: Int?,
     val todayIso: String,
@@ -54,6 +55,7 @@ data class TodayPageSnapshot(
     val vitals: TodayVitals?,
     val activity: TodayActivity?,
     val throughTheDay: TodayThroughTheDay?,
+    val ringBattery: RingBatteryInfo? = null,
     val explainers: Map<String, TodayExplainer>,
     val footerLines: List<String>
 ) {
@@ -71,7 +73,7 @@ data class TodayPageSnapshot(
         readinessInsight = scoreCards["Readiness"]?.insight ?: "",
         activityInsight = scoreCards["Activity"]?.insight ?: "",
         calibrating = calibrating,
-        nights = availableDays.size,
+        nights = readinessNights,
         sqliteVersion = sqliteVersion
     )
 }
@@ -511,6 +513,7 @@ object TodayJsonParser {
             emptyActionLabel = optStr(d, "emptyActionLabel"),
             sqliteVersion = d.optString("sqliteVersion", ""),
             calibrating = d.optBoolean("calibrating", false),
+            readinessNights = d.optInt("readinessNights", 0),
             use24HourClock = d.optBoolean("use24HourClock", true),
             momentSleepNeedMinutes = optInt(d, "momentSleepNeedMinutes"),
             todayIso = d.getString("todayIso"),
@@ -602,6 +605,7 @@ object TodayJsonParser {
             vitals = optObj(d, "vitals")?.let(::parseVitals),
             activity = optObj(d, "activity")?.let(::parseActivity),
             throughTheDay = optObj(d, "throughTheDay")?.let(::parseThroughTheDay),
+            ringBattery = optObj(d, "ringBattery")?.let(EngineJsonParser::parseRingBattery),
             explainers = explainersMap,
             footerLines = stringList(d.optJSONArray("footerLines"))
         )

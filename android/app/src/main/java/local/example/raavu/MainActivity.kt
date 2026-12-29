@@ -21,17 +21,21 @@ import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
+import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.TrendsPageSnapshot
 import local.example.raavu.ui.AppTab
 import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.PendingFoldOverlay
 import local.example.raavu.ui.RaavuApp
 import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
+import local.example.raavu.ui.TrendsPageCoordinator
 import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
@@ -44,10 +48,11 @@ import java.util.concurrent.Executors
  * thread; Kotlin lays out values and drives Android lifecycle, permissions, and broadcasts.
  */
 class MainActivity : ComponentActivity() {
-    private enum class PendingAction {
+    internal enum class PendingAction {
         NONE,
         SEARCH,
-        SYNC
+        SYNC,
+        TURN_ON_LOGGING
     }
 
     private data class TodayLoadParams(
@@ -61,7 +66,21 @@ class MainActivity : ComponentActivity() {
         val holdEmptyNeed: Boolean,
         val use24HourClock: Boolean,
         val useImperialUnits: Boolean,
-        val alwaysOpen: Boolean
+        val alwaysOpen: Boolean,
+        val localeId: String,
+        val syncingAtEnqueue: Boolean = false,
+        val dataGenerationAtEnqueue: Int = -1
+    )
+
+    private data class TrendsLoadParams(
+        val requestId: Long,
+        val dbPath: String,
+        val rangeDays: Int,
+        val timeZoneId: String,
+        val nowUnixSeconds: Long,
+        val use24HourClock: Boolean,
+        val useImperialUnits: Boolean,
+        val localeId: String
     )
 
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
@@ -69,10 +88,13 @@ class MainActivity : ComponentActivity() {
         Thread(r, "raavu-today-worker").apply { isDaemon = true }
     }
     private val coordinator = TodayPageCoordinator()
+    private val trendsCoordinator = TrendsPageCoordinator()
     private val foldOverlay = PendingFoldOverlay()
     private val reloadLock = Any()
     private var reloadRunning: Boolean = false
     private var pendingReload: TodayLoadParams? = null
+    private var trendsReloadRunning: Boolean = false
+    private var pendingTrendsReload: TrendsLoadParams? = null
     private var startupInFlight: Boolean = false
 
     val loadLatch = CountDownLatch(1)
@@ -83,6 +105,10 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     var lastTodaySnapshot: TodayPageSnapshot? = null
+        private set
+
+    @Volatile
+    var lastTrendsSnapshot: TrendsPageSnapshot? = null
         private set
 
     @Volatile
@@ -104,25 +130,58 @@ class MainActivity : ComponentActivity() {
     private var selectedTab by mutableStateOf(AppTab.TODAY)
     private var todaySnapshotState by mutableStateOf<TodayPageSnapshot?>(null)
     private var todayLoadErrorState by mutableStateOf<EngineError?>(null)
+    private var staleReadWarningState by mutableStateOf<String?>(null)
     private var isRefreshingToday by mutableStateOf(false)
+    private var trendsRangeDays by mutableStateOf(7)
+    private var trendsSnapshotState by mutableStateOf<TrendsPageSnapshot?>(null)
+    private var trendsLoadErrorState by mutableStateOf<EngineError?>(null)
+    private var trendsStaleWarningState by mutableStateOf<String?>(null)
+    private var isRefreshingTrends by mutableStateOf(false)
+    private var isRefreshingRing by mutableStateOf(false)
     private var pendingDaySwitch by mutableStateOf(false)
     private var nightNumbersDay by mutableStateOf<String?>(null)
     private var morningOpen by mutableStateOf(false)
     private var syncStatusState by mutableStateOf<SyncStatus?>(null)
     private var syncInitErrorState by mutableStateOf<EngineError?>(null)
+    private var lastGoodRingBattery by mutableStateOf<RingBatteryInfo?>(null)
+    private var latestRingBattery by mutableStateOf<RingBatteryInfo?>(null)
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
+    internal val currentHeldNeedDayIso: String? get() = heldNeedDayIso
+    internal val currentHeldNeedMinutes: Int? get() = heldNeedMinutes
     internal val isSyncInitialized: Boolean get() = syncInitialized
     internal val isInitialPageLoaded: Boolean get() = initialPageLoaded
     internal val isInitialLoadDone: Boolean get() = syncInitialized && initialPageLoaded
+    internal var lastAppliedIsSyncing: Boolean = false
+        private set
+    internal var lastAppliedDataGeneration: Int = -1
+        private set
     internal fun triggerPullToRefreshForTest() = onPullToRefreshToday()
+    internal fun setPendingPermissionActionForTest(actionName: String) {
+        pendingPermissionAction = parsePendingPermissionAction(actionName)
+    }
+    internal fun pendingPermissionActionNameForTest(): String = pendingPermissionAction.name
+    internal fun dispatchBluetoothPermissionResultForTest(granted: Boolean = true) {
+        val result = if (granted) {
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            android.content.pm.PackageManager.PERMISSION_DENIED
+        }
+        @Suppress("DEPRECATION")
+        onRequestPermissionsResult(
+            REQ_BLUETOOTH_PERMISSIONS,
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+            intArrayOf(result, result)
+        )
+    }
 
     /**
      * Explicit day asked for by the user, or `null` when following "Today" (Point 2 & 3).
      * Never saved as a date when on Today, so an overnight restart opens on the new day.
      */
     private var requestedDayIso: String? by mutableStateOf(null)
+    @Volatile
     private var activeDbPath: String = ""
     private var sampleClockUnixSeconds: Long? = null
     private var momentNowUnixSeconds: Long = 0L
@@ -131,8 +190,12 @@ class MainActivity : ComponentActivity() {
     private var lastRenderedRevision: Long = -1L
     private var lastLoadedDataGeneration: Int = -1
     private var lastTodaySyncFingerprint: String = ""
+    private var lastTrendsLoadedDataGeneration: Int = -1
+    private var lastTrendsSyncFingerprint: String = ""
     private var syncInitialized: Boolean = false
     private var initialPageLoaded: Boolean = false
+    private var clockChangedDuringStartup: Boolean = false
+    private var pendingClockRefreshAfterStartup: Boolean = false
     private var lastObservedTimeZoneId: String = ""
     private var lastObservedDayIso: String = ""
     private var lastObservedMoment: String? = null
@@ -174,7 +237,11 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState != null) {
             val savedTab = savedInstanceState.getString(STATE_TAB)
-            selectedTab = AppTab.visibleInPart3a.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
+            selectedTab = AppTab.allTabs.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
+            trendsRangeDays = if (savedInstanceState.getInt(STATE_TRENDS_RANGE_DAYS, 7) == 30) 30 else 7
+            pendingPermissionAction = parsePendingPermissionAction(
+                savedInstanceState.getString(STATE_PENDING_PERMISSION_ACTION)
+            )
             val savedToday = savedInstanceState.getString(STATE_SAVED_TODAY)
             if (savedToday != null && savedToday != wallTodayOnCreate) {
                 // App was restored on a new calendar day (overnight): open on the new Today with
@@ -182,20 +249,33 @@ class MainActivity : ComponentActivity() {
                 requestedDayIso = null
                 nightNumbersDay = null
                 morningOpen = false
+                momentNowUnixSeconds = nowOnCreate
+                heldNeedDayIso = null
+                heldNeedMinutes = null
             } else {
-                // Same day (e.g., rotation / configuration change): preserve day and open states.
+                // Same day (e.g., rotation / configuration change): preserve day, open states,
+                // held moment clock, and held sleep need (Round 2 follow-up).
                 requestedDayIso = savedInstanceState.getString(STATE_REQUESTED_DAY)?.takeIf { it.isNotBlank() }
                 nightNumbersDay = savedInstanceState.getString(STATE_NIGHT_NUMBERS_DAY)
                 morningOpen = savedInstanceState.getBoolean(STATE_MORNING_OPEN, false)
+                val savedMoment = savedInstanceState.getLong(STATE_MOMENT_NOW_SEC, 0L)
+                momentNowUnixSeconds = if (savedMoment > 0L) savedMoment else nowOnCreate
+                heldNeedDayIso = savedInstanceState.getString(STATE_HELD_NEED_DAY)
+                heldNeedMinutes = if (savedInstanceState.getBoolean(STATE_HELD_NEED_HAS_VALUE, false)) {
+                    savedInstanceState.getInt(STATE_HELD_NEED_MINUTES)
+                } else {
+                    null
+                }
             }
         } else {
             requestedDayIso = TodayTestOverrides.initialDayOverride?.takeIf { it.isNotBlank() }
+            momentNowUnixSeconds = nowOnCreate
+            heldNeedDayIso = null
+            heldNeedMinutes = null
         }
 
-        momentNowUnixSeconds = nowOnCreate
-        heldNeedDayIso = null
-        heldNeedMinutes = null
         lastObservedTimeZoneId = tzIdOnCreate
+        lastObservedDayIso = wallTodayOnCreate
 
         setContent {
             val isLoadingDifferentDay = pendingDaySwitch && todaySnapshotState != null
@@ -203,14 +283,28 @@ class MainActivity : ComponentActivity() {
                 selectedTab = selectedTab,
                 onSelectTab = { tab ->
                     val returningToToday = (tab == AppTab.TODAY && selectedTab != AppTab.TODAY)
+                    val enteringTrends = (tab == AppTab.TRENDS && selectedTab != AppTab.TRENDS)
+                    val enteringRing = (tab == AppTab.RING && selectedTab != AppTab.RING)
                     selectedTab = tab
                     if (returningToToday) {
-                        // Returning from Ring to Today re-reads the moment & sleep need (Point 4 / C3).
-                        holdMoment(reload = true)
+                        if (initialPageLoaded && !synchronized(reloadLock) { startupInFlight }) {
+                            // Returning from Ring/Trends to Today re-reads the moment & sleep need (Point 4 / C3).
+                            holdMoment(reload = true)
+                        }
+                    } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
+                        enqueueTrendsReload()
+                    } else if (enteringRing && !synchronized(reloadLock) { startupInFlight }) {
+                        // Blocking 5: Refresh ringBattery.lastSyncedText for current clock/zone/12-24h/locale.
+                        if (initialPageLoaded) {
+                            enqueueTodayReload()
+                        } else if (trendsSnapshotState != null) {
+                            enqueueTrendsReload()
+                        }
                     }
                 },
                 todaySnapshot = todaySnapshotState,
                 todayLoadError = todayLoadErrorState,
+                staleReadWarning = staleReadWarningState,
                 isRefreshingToday = isRefreshingToday,
                 isLoadingDifferentDay = isLoadingDifferentDay,
                 nightNumbersDay = nightNumbersDay,
@@ -221,8 +315,30 @@ class MainActivity : ComponentActivity() {
                 onSelectDay = { dayIso -> selectDay(dayIso) },
                 onMoveDay = { delta -> moveDay(delta) },
                 onToggleCardFold = { key -> toggleCardFold(key) },
+                trendsSnapshot = trendsSnapshotState,
+                trendsLoadError = trendsLoadErrorState,
+                trendsStaleReadWarning = trendsStaleWarningState,
+                trendsRangeDays = trendsRangeDays,
+                onSelectTrendsRange = { days ->
+                    val clamped = if (days == 30) 30 else 7
+                    if (trendsRangeDays != clamped) {
+                        trendsRangeDays = clamped
+                        enqueueTrendsReload()
+                    }
+                },
+                isRefreshingTrends = isRefreshingTrends,
+                onRefreshTrends = { onPullToRefreshTrends() },
+                onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
+                ringBattery = TodayStateLogic.resolveRingBattery(
+                    lastGoodBattery = lastGoodRingBattery,
+                    latestBattery = latestRingBattery,
+                    todayBattery = todaySnapshotState?.ringBattery,
+                    trendsBattery = trendsSnapshotState?.ringBattery
+                ),
+                isRefreshingRing = isRefreshingRing,
+                onRefreshRing = { onPullToRefreshRing() },
                 onSetTestMode = { enabled -> RaavuSyncHost.setTestMode(enabled) },
                 onSearch = { onSearchClicked() },
                 onSync = { onSyncClicked() },
@@ -230,11 +346,16 @@ class MainActivity : ComponentActivity() {
                 onForget = { RaavuSyncHost.forgetRing() },
                 onChooseCandidate = { id, confirmed -> RaavuSyncHost.chooseRing(id, confirmed) },
                 onCancelChoosing = { RaavuSyncHost.cancelChoosing() },
+                onSetLoggingPreferences = { hr, spo2, stress ->
+                    RaavuSyncHost.setLoggingPreferences(hr, spo2, stress)
+                },
+                onTurnOnLogging = { onTurnOnLoggingClicked() },
                 forceDarkOverride = TodayTestOverrides.forceDarkTheme
             )
         }
 
-        runInitialStartup(isRetry = false, preserveHeldMoment = false)
+        val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
+        runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
     }
 
     /**
@@ -250,12 +371,15 @@ class MainActivity : ComponentActivity() {
             if (startupInFlight) return
             startupInFlight = true
         }
+        clockChangedDuringStartup = false
+        pendingClockRefreshAfterStartup = false
         val startMs = SystemClock.elapsedRealtime()
         val appCacheDir = cacheDir
         val initialRequestedDay = requestedDayIso ?: ""
         val use24h = resolveUse24HourClock()
         val useImperial = resolveUseImperialUnits()
         val alwaysOpen = TodayTestOverrides.alwaysOpenCards
+        val localeId = TodayTestOverrides.currentLocaleId()
         val priorHeldDayIso = if (preserveHeldMoment) heldNeedDayIso else null
         val priorHeldMinutes = if (preserveHeldMoment) heldNeedMinutes else null
         val priorMomentSec = momentNowUnixSeconds
@@ -264,6 +388,7 @@ class MainActivity : ComponentActivity() {
             var initialSyncStatus: SyncStatus? = null
             var initSyncError: EngineError? = null
             var resolvedSampleClock: Long? = null
+            var resolvedDbPath = ""
 
             // Ensure any fold tapped right before recreation/close finishes saving before we read (Addition A).
             FoldPersistence.awaitPending()
@@ -283,6 +408,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val resolved = resolveDatabaseAndDay(initialSyncStatus, initSyncError)
+                    resolvedDbPath = resolved.dbPath
                     activeDbPath = resolved.dbPath
                     resolvedSampleClock = resolved.sampleClockUnixSeconds
                     val tzId = TodayTestOverrides.currentTimeZoneId()
@@ -307,94 +433,143 @@ class MainActivity : ComponentActivity() {
                     }
                     val reqId = coordinator.beginRequest()
                     val readStartFoldSeq = foldOverlay.captureReadFoldSeq()
-                    val res = engineClient.todayPage(
-                        storageDir = filesDir.absolutePath,
-                        dbPath = resolved.dbPath,
-                        dayIso = initialRequestedDay,
+                    val res = if (TodayTestOverrides.consumeFailTodayPageOnce()) {
+                        EngineResult.Failure(EngineError("read_failed", "Simulated Today read failure"))
+                    } else {
+                        engineClient.todayPage(
+                            storageDir = filesDir.absolutePath,
+                            dbPath = resolved.dbPath,
+                            dayIso = initialRequestedDay,
+                            timeZoneId = tzId,
+                            nowUnixSeconds = nowSec,
+                            momentNowUnixSeconds = initialMomentSec,
+                            heldNeedMinutes = heldNeed.minutes,
+                            holdEmptyNeed = heldNeed.holdEmptyNeed,
+                            use24HourClock = use24h,
+                            useImperialUnits = useImperial,
+                            alwaysOpen = alwaysOpen,
+                            localeId = localeId
+                        )
+                    }
+                    InitialLoadPayload(
+                        requestId = reqId,
+                        readStartFoldSeq = readStartFoldSeq,
+                        momentUnixSeconds = initialMomentSec,
                         timeZoneId = tzId,
-                        nowUnixSeconds = nowSec,
-                        momentNowUnixSeconds = initialMomentSec,
-                        heldNeedMinutes = heldNeed.minutes,
-                        holdEmptyNeed = heldNeed.holdEmptyNeed,
-                        use24HourClock = use24h,
-                        useImperialUnits = useImperial,
-                        alwaysOpen = alwaysOpen
+                        switchedToSampleClock = switchedToSampleClock,
+                        result = res
                     )
-                    InitialLoadPayload(reqId, readStartFoldSeq, initialMomentSec, res)
                 }
             )
 
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
-            synchronized(reloadLock) {
-                startupInFlight = false
-            }
-            when (initialResult) {
-                is EngineResult.Success -> {
-                    val payload = initialResult.data
-                    runOnUiThread {
-                        loadDurationMs = elapsedMs
-                        if (!isFinishing && !isDestroyed) {
-                            sampleClockUnixSeconds = resolvedSampleClock
-                            momentNowUnixSeconds = payload.momentUnixSeconds
-                            if (initialSyncStatus != null) {
-                                syncInitialized = true
-                                syncInitErrorState = null
-                                lastSyncInitError = null
-                                if (shouldApplyStatus(lastRenderedRevision, initialSyncStatus!!.revision)) {
-                                    lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
-                                    lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus!!)
-                                    applySyncStatus(initialSyncStatus!!, reloadTodayOnGenerationChange = false)
-                                } else {
-                                    lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
-                                    lastTodaySyncFingerprint = syncUiFingerprint(initialSyncStatus!!)
+            // Keep `startupInFlight == true` until the UI callback finishes applying startup state,
+            // so a tick arriving in this window can never supersede startup's read or read stale paths.
+            TodayTestOverrides.onStartupBeforeUiCallback?.invoke()
+            runOnUiThread {
+                var runDeferredClockReload = false
+                try {
+                    loadDurationMs = elapsedMs
+                    if (!isFinishing && !isDestroyed) {
+                        when (initialResult) {
+                            is EngineResult.Success -> {
+                                val payload = initialResult.data
+                                if (resolvedDbPath.isNotEmpty()) {
+                                    activeDbPath = resolvedDbPath
                                 }
-                            } else if (initSyncError != null) {
-                                syncInitialized = false
-                                lastSyncInitError = initSyncError
-                                syncInitErrorState = initSyncError
-                            }
-                            applyTodayResult(payload.requestId, payload.readStartFoldSeq, payload.result)
-                            if (payload.result is EngineResult.Success) {
-                                initialPageLoaded = true
-                            }
-                            if (syncStatusState?.isSyncing != true) {
-                                isRefreshingToday = false
-                            }
-                            if (initialPageLoaded && syncInitialized) {
-                                // If RaavuSyncHost advanced while startup ran, reconcile once now.
-                                val latest = RaavuSyncHost.latestStatus
-                                if (latest != null && latest.revision > lastRenderedRevision) {
-                                    applySyncStatus(latest, reloadTodayOnGenerationChange = true)
-                                } else if (latest != null && syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
-                                    val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-                                    if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
-                                        activeDbPath = syncDbPath
-                                        sampleClockUnixSeconds = null
-                                        requestedDayIso = null
+                                sampleClockUnixSeconds = resolvedSampleClock
+                                if (!clockChangedDuringStartup) {
+                                    momentNowUnixSeconds = payload.momentUnixSeconds
+                                    if (payload.switchedToSampleClock && resolvedSampleClock != null) {
+                                        lastObservedDayIso = wallDayIso(payload.timeZoneId, resolvedSampleClock!!)
                                     }
-                                    lastLoadedDataGeneration = latest.dataGeneration
-                                    lastTodaySyncFingerprint = syncUiFingerprint(latest)
-                                    enqueueTodayReload()
+                                }
+                                if (initialSyncStatus != null) {
+                                    syncInitialized = true
+                                    syncInitErrorState = null
+                                    lastSyncInitError = null
+                                    val initFingerprint = syncUiFingerprint(initialSyncStatus!!)
+                                    if (shouldApplyStatus(lastRenderedRevision, initialSyncStatus!!.revision)) {
+                                        lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTodaySyncFingerprint = initFingerprint
+                                        lastTrendsLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTrendsSyncFingerprint = initFingerprint
+                                        applySyncStatus(initialSyncStatus!!, reloadTodayOnGenerationChange = false)
+                                    } else {
+                                        lastLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTodaySyncFingerprint = initFingerprint
+                                        lastTrendsLoadedDataGeneration = initialSyncStatus!!.dataGeneration
+                                        lastTrendsSyncFingerprint = initFingerprint
+                                    }
+                                } else if (initSyncError != null) {
+                                    syncInitialized = false
+                                    lastSyncInitError = initSyncError
+                                    syncInitErrorState = initSyncError
+                                }
+                                applyTodayResult(
+                                    requestId = payload.requestId,
+                                    readStartFoldSeq = payload.readStartFoldSeq,
+                                    result = payload.result,
+                                    reconcileSync = false,
+                                    preserveClockSelection = clockChangedDuringStartup,
+                                    syncingAtEnqueue = initialSyncStatus?.isSyncing == true,
+                                    dataGenerationAtEnqueue = initialSyncStatus?.dataGeneration ?: -1
+                                )
+                                if (syncStatusState?.isSyncing != true) {
+                                    isRefreshingToday = false
+                                    isRefreshingRing = false
                                 }
                             }
-                        }
-                        if (!isRetry) loadLatch.countDown()
-                    }
-                }
-                is EngineResult.Failure -> {
-                    runOnUiThread {
-                        loadDurationMs = elapsedMs
-                        if (!isFinishing && !isDestroyed) {
-                            lastError = initialResult.error
-                            if (todaySnapshotState == null) {
-                                todayLoadErrorState = initialResult.error
+                            is EngineResult.Failure -> {
+                                lastError = initialResult.error
+                                if (todaySnapshotState == null) {
+                                    todayLoadErrorState = initialResult.error
+                                }
+                                isRefreshingToday = false
+                                isRefreshingRing = false
                             }
-                            isRefreshingToday = false
                         }
-                        if (!isRetry) loadLatch.countDown()
                     }
+                    runDeferredClockReload = pendingClockRefreshAfterStartup &&
+                        initialPageLoaded &&
+                        !isFinishing &&
+                        !isDestroyed
+                    pendingClockRefreshAfterStartup = false
+                    clockChangedDuringStartup = false
+                } finally {
+                    synchronized(reloadLock) {
+                        startupInFlight = false
+                    }
+                    if (!isRetry) loadLatch.countDown()
+                }
+                if (runDeferredClockReload) {
+                    enqueueTodayReload()
+                } else if (initialPageLoaded && syncInitialized && !isFinishing && !isDestroyed) {
+                    reconcileSyncStatusAfterInitialLoad()
+                }
+                if (selectedTab == AppTab.TRENDS && initialPageLoaded && !isFinishing && !isDestroyed) {
+                    enqueueTrendsReload()
                 }
             }
+        }
+    }
+
+    private fun reconcileSyncStatusAfterInitialLoad() {
+        val latest = RaavuSyncHost.latestStatus ?: return
+        if (latest.revision > lastRenderedRevision) {
+            applySyncStatus(latest, reloadTodayOnGenerationChange = true)
+        } else if (syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
+            val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+            if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
+                activeDbPath = syncDbPath
+                sampleClockUnixSeconds = null
+                requestedDayIso = null
+                lastGoodRingBattery = null
+                latestRingBattery = null
+            }
+            lastLoadedDataGeneration = latest.dataGeneration
+            lastTodaySyncFingerprint = syncUiFingerprint(latest)
+            enqueueTodayReload()
         }
     }
 
@@ -402,6 +577,8 @@ class MainActivity : ComponentActivity() {
         val requestId: Long,
         val readStartFoldSeq: Long,
         val momentUnixSeconds: Long,
+        val timeZoneId: String,
+        val switchedToSampleClock: Boolean,
         val result: EngineResult<TodayPageSnapshot>
     )
 
@@ -416,6 +593,12 @@ class MainActivity : ComponentActivity() {
         )
         outState.putString(STATE_NIGHT_NUMBERS_DAY, nightNumbersDay)
         outState.putBoolean(STATE_MORNING_OPEN, morningOpen)
+        outState.putLong(STATE_MOMENT_NOW_SEC, momentNowUnixSeconds)
+        outState.putString(STATE_HELD_NEED_DAY, heldNeedDayIso)
+        outState.putBoolean(STATE_HELD_NEED_HAS_VALUE, heldNeedMinutes != null)
+        heldNeedMinutes?.let { outState.putInt(STATE_HELD_NEED_MINUTES, it) }
+        outState.putInt(STATE_TRENDS_RANGE_DAYS, trendsRangeDays)
+        outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
     }
 
     override fun onStart() {
@@ -457,9 +640,14 @@ class MainActivity : ComponentActivity() {
         if (requestCode != REQ_BLUETOOTH_PERMISSIONS) return
         val action = pendingPermissionAction
         pendingPermissionAction = PendingAction.NONE
+        if (grantResults.isEmpty()) {
+            RaavuSyncHost.refreshStatus()
+            return
+        }
         when (action) {
             PendingAction.SEARCH -> RaavuSyncHost.startSearch()
             PendingAction.SYNC -> RaavuSyncHost.startSync()
+            PendingAction.TURN_ON_LOGGING -> RaavuSyncHost.turnOnLogging()
             PendingAction.NONE -> RaavuSyncHost.refreshStatus()
         }
     }
@@ -474,23 +662,75 @@ class MainActivity : ComponentActivity() {
         val tzChanged = tzId != lastObservedTimeZoneId
         val wallToday = wallDayIso(tzId, nowSec)
         val dayChanged = TodayStateLogic.shouldResetSelectionForNewDay(lastObservedDayIso, wallToday)
+        val inFlight = synchronized(reloadLock) { startupInFlight }
 
-        if (forceRefreshMoment || tzChanged || dayChanged) {
-            if (dayChanged) {
-                // Point 9 & Addition F: a new calendar date (midnight or time-zone crossing) returns
-                // to the new Today, matching DashboardModel.swift:54-57.
-                requestedDayIso = null
-                pendingDaySwitch = false
+        when (
+            TodayStateLogic.planClockOrZoneChange(
+                startupInFlight = inFlight,
+                initialPageLoaded = initialPageLoaded,
+                forceRefreshMoment = forceRefreshMoment,
+                tzChanged = tzChanged,
+                dayChanged = dayChanged
+            )
+        ) {
+            TodayStateLogic.ClockChangeAction.IGNORE -> return
+            TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES -> {
+                if (dayChanged) {
+                    requestedDayIso = null
+                    pendingDaySwitch = false
+                }
+                if (dayChanged || tzChanged) {
+                    nightNumbersDay = null
+                    morningOpen = false
+                }
+                momentNowUnixSeconds = nowSec
+                heldNeedDayIso = null
+                heldNeedMinutes = null
+                lastObservedTimeZoneId = tzId
+                lastObservedDayIso = wallToday
+                clockChangedDuringStartup = true
+                pendingClockRefreshAfterStartup = true
             }
-            if (dayChanged || tzChanged) {
-                nightNumbersDay = null
-                morningOpen = false
+            TodayStateLogic.ClockChangeAction.UPDATE_CLOCK_STATE_ONLY -> {
+                if (dayChanged) {
+                    requestedDayIso = null
+                    pendingDaySwitch = false
+                }
+                if (dayChanged || tzChanged) {
+                    nightNumbersDay = null
+                    morningOpen = false
+                }
+                momentNowUnixSeconds = nowSec
+                heldNeedDayIso = null
+                heldNeedMinutes = null
+                lastObservedTimeZoneId = tzId
+                lastObservedDayIso = wallToday
             }
-            holdMoment(reload = true)
-        } else {
-            // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
-            // while refreshing timestamps and any new readings (Point 4 / C3).
-            enqueueTodayReload()
+            TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD -> {
+                if (dayChanged) {
+                    // Point 9 & Addition F: a new calendar date (midnight or time-zone crossing) returns
+                    // to the new Today, matching DashboardModel.swift:54-57.
+                    requestedDayIso = null
+                    pendingDaySwitch = false
+                }
+                if (dayChanged || tzChanged) {
+                    nightNumbersDay = null
+                    morningOpen = false
+                }
+                lastObservedDayIso = wallToday
+                holdMoment(reload = true)
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                    enqueueTrendsReload()
+                }
+            }
+            TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
+                // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
+                // while refreshing timestamps and any new readings (Point 4 / C3).
+                enqueueTodayReload()
+                if (selectedTab == AppTab.TRENDS) {
+                    enqueueTrendsReload()
+                }
+            }
         }
     }
 
@@ -511,6 +751,15 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SAVED_TODAY = "raavu.savedToday"
         private const val STATE_NIGHT_NUMBERS_DAY = "raavu.nightNumbersDay"
         private const val STATE_MORNING_OPEN = "raavu.morningOpen"
+        private const val STATE_MOMENT_NOW_SEC = "raavu.momentNowSec"
+        private const val STATE_HELD_NEED_DAY = "raavu.heldNeedDay"
+        private const val STATE_HELD_NEED_HAS_VALUE = "raavu.heldNeedHasValue"
+        private const val STATE_HELD_NEED_MINUTES = "raavu.heldNeedMinutes"
+        private const val STATE_TRENDS_RANGE_DAYS = "raavu.trendsRangeDays"
+        private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
+
+        internal fun parsePendingPermissionAction(savedName: String?): PendingAction =
+            PendingAction.entries.firstOrNull { it.name == savedName } ?: PendingAction.NONE
 
         fun <T> runAfterConfiguringTempDir(
             configureTempDir: () -> EngineError?,
@@ -546,7 +795,14 @@ class MainActivity : ComponentActivity() {
                 !isDialogShowing
 
         fun formatSyncInitError(error: EngineError): String =
-            "${error.code}: ${error.message}"
+            when (error.code) {
+                "newer_format", "dataFromNewerVersion" ->
+                    "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
+                "storage_unwritable", "temp_dir_failed" ->
+                    "Raavu couldn't reach its storage folder on this phone. Pull down to try again."
+                else ->
+                    "Raavu couldn't start your ring settings just now. Pull down to try again."
+            }
 
         /**
          * Tracks the sync fields that require a Today page read (Point 3, Point 7, Addition C).
@@ -568,7 +824,7 @@ class MainActivity : ComponentActivity() {
             ).joinToString("|")
 
         fun wallDayIso(timeZoneId: String, unixSeconds: Long): String {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone(timeZoneId))
+            val cal = GregorianCalendar(TimeZone.getTimeZone(timeZoneId), Locale.US)
             cal.timeInMillis = unixSeconds * 1000L
             return String.format(
                 Locale.US,
@@ -633,25 +889,66 @@ class MainActivity : ComponentActivity() {
         if (!status.isSyncing && isRefreshingToday) {
             isRefreshingToday = false
         }
+        if (!status.isSyncing && isRefreshingTrends) {
+            isRefreshingTrends = false
+        }
+        if (!status.isSyncing && isRefreshingRing) {
+            isRefreshingRing = false
+        }
 
-        if (!initialPageLoaded || !reloadTodayOnGenerationChange) {
+        if (!reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
             return
         }
 
         val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-        val generationChanged = status.dataGeneration != lastLoadedDataGeneration
         val switchedToRealDb = status.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null
         val fingerprint = syncUiFingerprint(status)
-        val fingerprintChanged = fingerprint != lastTodaySyncFingerprint
-        if (generationChanged || switchedToRealDb || fingerprintChanged) {
-            if (switchedToRealDb) {
-                activeDbPath = syncDbPath
-                sampleClockUnixSeconds = null
-                requestedDayIso = null
+
+        if (initialPageLoaded) {
+            val generationChanged = status.dataGeneration != lastLoadedDataGeneration
+            val fingerprintChanged = fingerprint != lastTodaySyncFingerprint
+            if (generationChanged || switchedToRealDb || fingerprintChanged) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    sampleClockUnixSeconds = null
+                    requestedDayIso = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                }
+                lastLoadedDataGeneration = status.dataGeneration
+                lastTodaySyncFingerprint = fingerprint
+                enqueueTodayReload()
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                    lastTrendsLoadedDataGeneration = status.dataGeneration
+                    lastTrendsSyncFingerprint = fingerprint
+                    enqueueTrendsReload()
+                }
             }
-            lastLoadedDataGeneration = status.dataGeneration
-            lastTodaySyncFingerprint = fingerprint
-            enqueueTodayReload()
+        } else {
+            // Round 2 Small #4: Even when Today's first read failed (`initialPageLoaded == false`),
+            // a sync that updates or finishes must still reload Trends without touching Today's
+            // failed-start state or Today's reconciliation markers.
+            val trendsSyncChanged =
+                status.dataGeneration != lastTrendsLoadedDataGeneration ||
+                    switchedToRealDb ||
+                    fingerprint != lastTrendsSyncFingerprint
+            if (TodayStateLogic.shouldReloadTrendsOnSyncStatus(
+                    reloadOnGenerationChange = reloadTodayOnGenerationChange,
+                    startupInFlight = false,
+                    onTrendsOrHasSnapshot = selectedTab == AppTab.TRENDS || trendsSnapshotState != null,
+                    trendsSyncChanged = trendsSyncChanged
+                )
+            ) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    sampleClockUnixSeconds = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                }
+                lastTrendsLoadedDataGeneration = status.dataGeneration
+                lastTrendsSyncFingerprint = fingerprint
+                enqueueTrendsReload()
+            }
         }
     }
 
@@ -684,7 +981,10 @@ class MainActivity : ComponentActivity() {
             holdEmptyNeed = heldNeed.holdEmptyNeed,
             use24HourClock = resolveUse24HourClock(),
             useImperialUnits = resolveUseImperialUnits(),
-            alwaysOpen = TodayTestOverrides.alwaysOpenCards
+            alwaysOpen = TodayTestOverrides.alwaysOpenCards,
+            localeId = TodayTestOverrides.currentLocaleId(),
+            syncingAtEnqueue = syncStatusState?.isSyncing == true,
+            dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
 
         val shouldStartWorker: Boolean
@@ -732,13 +1032,21 @@ class MainActivity : ComponentActivity() {
                 holdEmptyNeed = next.holdEmptyNeed,
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
-                alwaysOpen = next.alwaysOpen
+                alwaysOpen = next.alwaysOpen,
+                localeId = next.localeId
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    applyTodayResult(next.requestId, readStartFoldSeq, result)
+                    applyTodayResult(
+                        requestId = next.requestId,
+                        readStartFoldSeq = readStartFoldSeq,
+                        result = result,
+                        syncingAtEnqueue = next.syncingAtEnqueue,
+                        dataGenerationAtEnqueue = next.dataGenerationAtEnqueue
+                    )
                     if (syncStatusState?.isSyncing != true) {
                         isRefreshingToday = false
+                        isRefreshingRing = false
                     }
                 }
             }
@@ -748,55 +1056,91 @@ class MainActivity : ComponentActivity() {
     private fun applyTodayResult(
         requestId: Long,
         readStartFoldSeq: Long,
-        result: EngineResult<TodayPageSnapshot>
-    ) {
+        result: EngineResult<TodayPageSnapshot>,
+        reconcileSync: Boolean = true,
+        preserveClockSelection: Boolean = false,
+        syncingAtEnqueue: Boolean = syncStatusState?.isSyncing == true,
+        dataGenerationAtEnqueue: Int = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
+    ): Boolean {
         when (result) {
             is EngineResult.Success -> {
                 val rawSnap = result.data
-                if (!coordinator.shouldApply(requestId, rawSnap)) return
+                if (!coordinator.shouldApply(requestId, rawSnap)) return false
+                if (TodayStateLogic.shouldRetainReadablePageOnReadError(todaySnapshotState, rawSnap)) {
+                    pendingDaySwitch = false
+                    staleReadWarningState = rawSnap.syncProblemText
+                        ?: rawSnap.emptyMessage
+                        ?: "Couldn't read your ring data just now. Showing your last loaded page."
+                    return false
+                }
                 // Point 2: Overlay any pending fold tap not yet seen by this read, respecting forced-open cards.
                 val snap = foldOverlay.applyToSnapshot(rawSnap, readStartFoldSeq)
+                val wasInitialPageLoaded = initialPageLoaded
+                initialPageLoaded = true
+                lastAppliedIsSyncing = syncingAtEnqueue
+                lastAppliedDataGeneration = dataGenerationAtEnqueue
                 pendingDaySwitch = false
                 todayLoadErrorState = null
+                staleReadWarningState = null
                 todaySnapshotState = snap
                 lastTodaySnapshot = snap
+                lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                    currentLastGood = lastGoodRingBattery,
+                    incomingEmptyState = snap.emptyState,
+                    incomingBattery = snap.ringBattery
+                )
+                snap.ringBattery?.let { latestRingBattery = it }
                 lastError = null
                 if (snap.emptyState == null) {
                     lastScores = snap.toDayScores()
                 }
-                // Capture the held sleep need (including "none" = null!) once per appearance/day (Point 4).
-                if (snap.emptyState == null && heldNeedDayIso != snap.todayIso) {
+                // Capture the held sleep need (including "none" = null!) once per appearance/day (Point 4),
+                // but NEVER from a stale pre-midnight startup result when clock/day already changed (Small S5).
+                if (TodayStateLogic.shouldCaptureHeldNeed(
+                        preserveClockSelection = preserveClockSelection,
+                        emptyState = snap.emptyState,
+                        heldNeedDayIso = heldNeedDayIso,
+                        snapTodayIso = snap.todayIso
+                    )
+                ) {
                     heldNeedDayIso = snap.todayIso
                     heldNeedMinutes = snap.momentSleepNeedMinutes
                 }
-                // Normalize requestedDayIso so viewing Today is ALWAYS stored as null (Point 3 & Addition F).
-                requestedDayIso = TodayStateLogic.normalizeRequestedDayAfterLoad(
-                    requestedDayIso = requestedDayIso,
-                    snapTodayIso = snap.todayIso,
-                    snapSelectedIso = snap.selectedIso
-                )
-                val prevDay = lastObservedDayIso
-                val prevMoment = lastObservedMoment
-                lastObservedDayIso = snap.todayIso
-                lastObservedMoment = snap.moment
-                if (prevDay.isNotEmpty() && prevDay != snap.todayIso) {
-                    nightNumbersDay = null
-                    morningOpen = false
-                    if (!snap.isToday) {
-                        requestedDayIso = null
-                        enqueueTodayReload()
+                if (!preserveClockSelection) {
+                    // Normalize requestedDayIso so viewing Today is ALWAYS stored as null (Point 3 & Addition F).
+                    requestedDayIso = TodayStateLogic.normalizeRequestedDayAfterLoad(
+                        requestedDayIso = requestedDayIso,
+                        snapTodayIso = snap.todayIso,
+                        snapSelectedIso = snap.selectedIso
+                    )
+                    val prevDay = lastObservedDayIso
+                    val prevMoment = lastObservedMoment
+                    lastObservedDayIso = snap.todayIso
+                    lastObservedMoment = snap.moment
+                    if (prevDay.isNotEmpty() && prevDay != snap.todayIso) {
+                        nightNumbersDay = null
+                        morningOpen = false
+                        if (!snap.isToday) {
+                            requestedDayIso = null
+                            enqueueTodayReload()
+                        }
+                    } else if (prevMoment != null && prevMoment != snap.moment) {
+                        morningOpen = false
                     }
-                } else if (prevMoment != null && prevMoment != snap.moment) {
-                    morningOpen = false
                 }
+                if (reconcileSync && !wasInitialPageLoaded && syncInitialized) {
+                    reconcileSyncStatusAfterInitialLoad()
+                }
+                return true
             }
             is EngineResult.Failure -> {
-                if (!coordinator.shouldApplyError(requestId)) return
+                if (!coordinator.shouldApplyError(requestId)) return false
                 pendingDaySwitch = false
                 lastError = result.error
                 if (todaySnapshotState == null) {
                     todayLoadErrorState = result.error
                 }
+                return false
             }
         }
     }
@@ -851,7 +1195,24 @@ class MainActivity : ComponentActivity() {
         FoldPersistence.submit {
             val toggled = client.toggleCardFold(storageDir, cardKey)
             if (toggled is EngineResult.Success) {
-                foldOverlay.markPersisted(cardKey, toggleId)
+                val targetOpen = foldOverlay.latestDesiredOpen(cardKey) ?: desiredOpen
+                if (TodayStateLogic.needsFoldReconciliation(toggled.data.isOpen, targetOpen)) {
+                    // An earlier write failed on disk so flipping landed on the opposite boolean;
+                    // toggle once more to reconcile disk truth with the user's latest intent.
+                    val reconciled = client.toggleCardFold(storageDir, cardKey)
+                    if (reconciled is EngineResult.Success && reconciled.data.isOpen == targetOpen) {
+                        foldOverlay.markPersisted(cardKey, toggleId)
+                    } else {
+                        foldOverlay.markFailed(cardKey, toggleId)
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                enqueueTodayReload()
+                            }
+                        }
+                    }
+                } else {
+                    foldOverlay.markPersisted(cardKey, toggleId)
+                }
             } else {
                 foldOverlay.markFailed(cardKey, toggleId)
                 runOnUiThread {
@@ -883,6 +1244,149 @@ class MainActivity : ComponentActivity() {
         enqueueTodayReload()
     }
 
+    private fun onPullToRefreshTrends() {
+        isRefreshingTrends = true
+        val plan = TodayStateLogic.planPullToRefresh(
+            syncInitialized = syncInitialized,
+            initialPageLoaded = initialPageLoaded
+        )
+        if (plan.retryStartup) {
+            runInitialStartup(isRetry = true, preserveHeldMoment = plan.preserveHeldMoment)
+            return
+        }
+        val status = syncStatusState
+        if (status?.hasRing == true && !status.isSyncing && !status.isFinding) {
+            onSyncClicked()
+        }
+        enqueueTrendsReload()
+    }
+
+    private fun onPullToRefreshRing() {
+        isRefreshingRing = true
+        val plan = TodayStateLogic.planPullToRefresh(
+            syncInitialized = syncInitialized,
+            initialPageLoaded = initialPageLoaded
+        )
+        if (plan.retryStartup) {
+            runInitialStartup(isRetry = true, preserveHeldMoment = plan.preserveHeldMoment)
+            return
+        }
+        val status = syncStatusState
+        if (status?.canSync == true) {
+            onSyncClicked()
+        }
+        enqueueTodayReload()
+        if (trendsSnapshotState != null) {
+            enqueueTrendsReload()
+        }
+    }
+
+    private fun enqueueTrendsReload() {
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val nowSec = effectiveNowUnixSeconds()
+        val params = TrendsLoadParams(
+            requestId = trendsCoordinator.beginRequest(),
+            dbPath = dbPath,
+            rangeDays = trendsRangeDays,
+            timeZoneId = tzId,
+            nowUnixSeconds = nowSec,
+            use24HourClock = resolveUse24HourClock(),
+            useImperialUnits = resolveUseImperialUnits(),
+            localeId = TodayTestOverrides.currentLocaleId()
+        )
+        val shouldStartWorker: Boolean
+        synchronized(reloadLock) {
+            pendingTrendsReload = params
+            if (trendsReloadRunning) {
+                shouldStartWorker = false
+            } else {
+                trendsReloadRunning = true
+                shouldStartWorker = true
+            }
+        }
+        if (shouldStartWorker) {
+            worker.execute { drainTrendsReloadQueue() }
+        }
+    }
+
+    private fun drainTrendsReloadQueue() {
+        while (true) {
+            val next: TrendsLoadParams = synchronized(reloadLock) {
+                val p = pendingTrendsReload
+                pendingTrendsReload = null
+                if (p == null) {
+                    trendsReloadRunning = false
+                    return
+                }
+                p
+            }
+            val result = engineClient.trendsPage(
+                storageDir = filesDir.absolutePath,
+                dbPath = next.dbPath,
+                rangeDays = next.rangeDays,
+                timeZoneId = next.timeZoneId,
+                nowUnixSeconds = next.nowUnixSeconds,
+                use24HourClock = next.use24HourClock,
+                useImperialUnits = next.useImperialUnits,
+                localeId = next.localeId
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    applyTrendsResult(next.requestId, result)
+                    if (syncStatusState?.isSyncing != true) {
+                        isRefreshingTrends = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyTrendsResult(requestId: Long, result: EngineResult<TrendsPageSnapshot>) {
+        when (result) {
+            is EngineResult.Success -> {
+                val snap = result.data
+                if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                if (TodayStateLogic.shouldRetainReadableTrendsOnBusy(trendsSnapshotState, snap)) {
+                    // Round 2 Small #3: StoreError.busy must not replace a readable Trends page.
+                    return
+                }
+                if (TodayStateLogic.shouldRetainReadableTrendsOnReadError(trendsSnapshotState, snap)) {
+                    trendsStaleWarningState = snap.syncProblemText
+                        ?: snap.emptyMessage
+                        ?: "Couldn't read your ring data just now. Showing your last loaded trends."
+                    return
+                }
+                trendsLoadErrorState = null
+                trendsStaleWarningState = null
+                trendsSnapshotState = snap
+                lastTrendsSnapshot = snap
+                lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                    currentLastGood = lastGoodRingBattery,
+                    incomingEmptyState = snap.emptyState,
+                    incomingBattery = snap.ringBattery
+                )
+                snap.ringBattery?.let { latestRingBattery = it }
+            }
+            is EngineResult.Failure -> {
+                if (!trendsCoordinator.shouldApplyError(requestId)) return
+                if (trendsSnapshotState == null) {
+                    trendsLoadErrorState = result.error
+                } else {
+                    trendsStaleWarningState = "Couldn't read your ring data just now. Pull down to try again."
+                }
+            }
+        }
+    }
+
+    private fun markWeekSeen(weekEnd: String) {
+        val storageDir = filesDir.absolutePath
+        val client = engineClient
+        worker.execute {
+            client.markWeekSeen(storageDir, weekEnd)
+        }
+    }
+
     private fun onSearchClicked() {
         val status = syncStatusState
         if (status != null && (status.isFinding || status.isSyncing)) return
@@ -904,6 +1408,20 @@ class MainActivity : ComponentActivity() {
             RaavuSyncHost.startSync()
         } else {
             pendingPermissionAction = PendingAction.SYNC
+            requestPermissions(
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
+                REQ_BLUETOOTH_PERMISSIONS
+            )
+        }
+    }
+
+    private fun onTurnOnLoggingClicked() {
+        val status = syncStatusState
+        if (status != null && (status.isSyncing || status.isFinding)) return
+        if (status?.pretendRingEnabled == true || RaavuSyncHost.hasBluetoothPermissions(this)) {
+            RaavuSyncHost.turnOnLogging()
+        } else {
+            pendingPermissionAction = PendingAction.TURN_ON_LOGGING
             requestPermissions(
                 arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT),
                 REQ_BLUETOOTH_PERMISSIONS
