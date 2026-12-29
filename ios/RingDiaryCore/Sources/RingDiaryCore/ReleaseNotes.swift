@@ -15,7 +15,7 @@ public struct ReleaseNotes: Equatable, Sendable {
         day: "2026-12-29",
         changes: [
             "See the starlings again: hold your finger on the number on Today and choose Fly again.",
-            "The butterflies, the water and the fireflies come again the same way.",
+            "The butterflies and the water come again the same way. At night, hold the moon to see the fireflies.",
             "They do so in Low Power Mode too, where nothing flies by itself.",
         ])
 

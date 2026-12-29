@@ -449,6 +449,8 @@ struct NightPageCard: View {
             Text(TodayMoment.nightTitle)
                 .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                 .foregroundStyle(Self.amber)
+                // VoiceOver doesn't stop at the moon.
+                .accessibilityActions { FlyAgainButton(moment: arrival, arriving: arriving) }
             Text(TodayMoment.nightLine)
                 .font(DashFont.body)
                 .foregroundStyle(Self.amberDim)

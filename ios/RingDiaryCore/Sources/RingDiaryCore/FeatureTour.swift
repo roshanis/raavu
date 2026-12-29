@@ -68,7 +68,7 @@ public enum FeatureTour {
                     line: "The last 7 or 30 days with readings, and a short summary of last week.",
                     place: "Trends", symbol: "chart.line.uptrend.xyaxis"),
             Feature(id: "fly-again", title: "Starlings and butterflies",
-                    line: "They fly into Today's first number. Tap it to skip them, hold it to see them again.",
+                    line: "Tap Today's first number, at night the moon, to skip them. Hold it to see them again.",
                     place: "Today", symbol: "bird", since: "0.7.4"),
         ]),
         Page(title: "Turn on what you like", features: [

@@ -332,24 +332,33 @@ final class ArrivalTests: XCTestCase {
         var random = Seeded(state: 274)
         let numbers = ["1,240", "5,789", "–"], days = ["2026-12-28", "2026-12-29"]
         var page = Page(), flights = 0, again = 0, stood = "", still = 0
+        var before = (now: moment(), number: "–", seen: false, words: false)
         for i in 0..<20_000 {
-            let known = random.next() < 0.7, seen = random.next() < 0.7, words = random.next() < 0.6
+            let known = random.next() < 0.7
+            var seen = random.next() < 0.7, words = random.next() < 0.6, number = numbers[Int(random.next() * 3) % 3]
             let part = TodayMoment.Moment.allCases[Int(random.next() * 4) % 4]
-            let now = Arrival.Moment(day: days[Int(random.next() * 2) % 2], part: part, known: known, reading: random.next() < 0.5,
+            var now = Arrival.Moment(day: days[Int(random.next() * 2) % 2], part: part, known: known, reading: random.next() < 0.5,
                                      moves: random.next() < 0.9, movesWhenAsked: random.next() < 0.95, inSight: random.next() < 0.8)
             if random.next() < 0.05 { (page, stood) = (Page(), "") }
             // Somebody asks to see it again, now and then also where the menu wouldn't let them.
-            if random.next() < 0.1 { page.landing.again() }
+            // Most often nothing else changes before they fly.
+            if random.next() < 0.1 {
+                page.landing.again()
+                if random.next() < 0.8 { (now, number, seen, words) = before }
+            }
             if random.next() < 0.3, page.landing.flies { page.landing.land() }
             let settled = random.next() < 0.7
-            page.shows(now, numbers[Int(random.next() * 3) % 3], seen: seen, words: words, settled: settled)
+            page.shows(now, number, seen: seen, words: words, settled: settled)
+            before = (now, number, seen, words)
             if page.landing.flies { flights += 1 }
             if page.landing.flies, page.landing.asked { again += 1 }
-            if !page.landing.flies, page.landing.asked { XCTAssertFalse(settled, "\(i): what couldn't fly is forgotten") }
+            if !page.landing.flies, page.landing.asked {
+                XCTAssertTrue(!settled && now.known && seen && now.inSight, "\(i): what couldn't fly is forgotten")
+            }
             if page.hidden, settled, seen, now.inSight { XCTAssertTrue(page.landing.flies, "\(i)") }
-            if page.hidden, settled, !seen, words, now.inSight { XCTAssertFalse(known, "\(i): words without a flight in sight") }
+            if page.hidden, settled, !seen, words, now.inSight { XCTAssertFalse(now.known, "\(i): words without a flight in sight") }
             if page.hidden, now.stamp == stood, !page.landing.asked { XCTFail("\(i): it stood there and went away") }
-            stood = known && now.inSight && (seen || words) && !page.hidden ? now.stamp : ""
+            stood = now.known && now.inSight && (seen || words) && !page.hidden ? now.stamp : ""
             still += stood.isEmpty || now.moves ? 0 : 1
         }
         XCTAssertGreaterThan(flights, 1_000)
@@ -437,16 +446,54 @@ final class ArrivalTests: XCTestCase {
         }
     }
 
-    /// Out of the app, to another tab or into Privacy mode while the menu closes: nothing takes off when nobody expects it.
+    /// Out of the app, to another tab or into Privacy mode while the menu closes, also for less time than the page takes to
+    /// settle: nothing takes off when nobody expects it.
     func testWhatCantFlyNowDoesNotTakeOffLater() {
         for away in [nil, moment(inSight: false), moment(known: false), moment(moves: false, asked: false)] as [Arrival.Moment?] {
+            for settled in [true, false] {
+                var page = Page()
+                page.shows(moment(moves: false), "1,240")
+                page.landing.again()
+                page.shows(moment(moves: false), "1,240", settled: false)
+                XCTAssertTrue(page.landing.asked)
+                page.shows(away, "1,240", settled: settled)
+                XCTAssertFalse(page.hidden || page.landing.asked, "\(String(describing: away))")
+                page.shows(moment(), "1,240")
+                XCTAssertFalse(page.hidden || page.landing.flies, "\(String(describing: away))")
+            }
+        }
+        // The view was gone before it could look again.
+        var page = Page()
+        page.shows(moment(moves: false), "1,240")
+        page.landing.again()
+        page.landing.leaves()
+        page.shows(moment(moves: false), "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        // One in the air is over by its own rules.
+        page.landing.again()
+        page.shows(moment(moves: false), "1,240")
+        page.landing.leaves()
+        XCTAssertTrue(page.landing.flies && page.landing.asked)
+    }
+
+    /// Who asks means the number that stands there. When a sync brings another one while the menu closes, or the next part of the
+    /// day comes, that one doesn't go away for it.
+    func testAskedForWithOneNumberTheyDoNotFlyIntoAnother() {
+        for settled in [true, false] {
             var page = Page()
             page.shows(moment(moves: false), "1,240")
             page.landing.again()
-            page.shows(away, "1,240")
-            XCTAssertFalse(page.hidden || page.landing.asked, "\(String(describing: away))")
-            page.shows(moment(), "1,240")
-            XCTAssertFalse(page.hidden || page.landing.flies, "\(String(describing: away))")
+            page.shows(moment(moves: false), "1,240", settled: false)
+            page.shows(moment(moves: false), "1,310", settled: settled)
+            XCTAssertFalse(page.hidden || page.landing.flies || page.landing.asked)
+            page.shows(moment(moves: false), "1,310")
+            XCTAssertFalse(page.hidden || page.landing.flies)
+            XCTAssertEqual(page.into, [])
+            XCTAssertTrue(page.landing.offers(moment(moves: false), played: page.played), "it can be asked for anew")
+
+            page.landing.again()
+            page.shows(moment("2026-12-29", .evening, moves: false), "1,310", settled: settled)
+            XCTAssertFalse(page.hidden || page.landing.flies || page.landing.asked)
         }
     }
 

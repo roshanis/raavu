@@ -103,6 +103,13 @@ def test_a_finger_held_on_the_number_lets_them_fly_again():
     line = _body(VIEW, "struct FlyAgainButton")
     assert "if arriving.offers(moment) { Button(Arrival.again) { arriving.again() } }" in line
     assert "{ landing.offers(moment, played: played) }" in VIEW and "landing.again()" in _body(VIEW, "func again()")
+    # VoiceOver has the line among its actions: it reads the three scores as one, and doesn't stop at the moon.
+    hero, night = _body(CARDS, "struct ScoreHero"), _body(MOMENTS, "struct NightPageCard")
+    spoken = hero[hero.index(".accessibilityActions {"):]
+    assert "FlyAgainButton(moment: landing, arriving: arriving)" in spoken[:spoken.index("if let line = dayLine")]
+    assert ".accessibilityActions { FlyAgainButton(moment: arrival, arriving: arriving) }" in night
+    # Gone from the screen, the view forgets what was asked for and hasn't begun, also where its task is cancelled first.
+    assert ".onDisappear { arriving.leaves() }" in _body(VIEW, "private struct ArrivesModifier")
     # With each, the view looks at the moment anew. It is told to the one who draws it, for Low Power Mode.
     assert "asks += 1" in _body(VIEW, "func again()") and "let asks: Int" in _body(VIEW, "private struct ArrivesModifier")
     assert "flight = .arriving(Arrival(moment.part), asked: next.asked)" in _body(VIEW, "fileprivate func sees(")

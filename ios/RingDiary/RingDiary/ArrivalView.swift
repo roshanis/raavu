@@ -380,6 +380,8 @@ extension View {
 
     fileprivate var asks = 0
 
+    fileprivate func leaves() { if landing.asked { landing.leaves() } }
+
     fileprivate func sees(_ moment: Arrival.Moment?, number: String?, wordsOnly: Bool, ready: Bool) -> Landing.Orders {
         // Where nothing flies by itself, the number is there without fading in.
         withAnimation(moment?.moves == true || landing.asked ? .easeOut(duration: 0.3) : nil) {
@@ -462,6 +464,7 @@ private struct ArrivesModifier: ViewModifier {
             // Behind the words above and below it.
             .zIndex(-1)
             .task(id: step) { await play(step) }
+            .onDisappear { arriving.leaves() }
     }
 
     /// Again with every change of the moment, the number or its place, and when somebody asks: what flies goes on from where it

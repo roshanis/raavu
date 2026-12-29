@@ -311,6 +311,7 @@ struct ScoreHero: View {
                 ForEach(scores) { s in
                     Button("About \(s.title)") { explain(s) }
                 }
+                FlyAgainButton(moment: landing, arriving: arriving)
             }
             if let line = dayLine {
                 Text(line)
