@@ -359,21 +359,15 @@ public enum AndroidDeleteAllRuntime {
     }
 
     /// Synchronous JNI bridge helper for `nativeDeleteAllStatus`.
-    /// - On Darwin main thread: uses `MainActor.assumeIsolated`.
     /// - On Android main thread (`gettid() == getpid()`): attaches `libdispatch`'s main-queue
     ///   eventfd to Android's main `ALooper` (once per process), enqueues onto `DispatchQueue.main`,
     ///   and pumps `_dispatch_main_queue_callback_4CF` synchronously on the main thread so
     ///   `MainActor` isolation holds without blocking Android's UI loop.
+    /// - On Darwin/Linux main thread: uses `MainActor.assumeIsolated` so synchronous callers never
+    ///   deadlock blocking the main thread on `MainActor.run`.
     /// - Off the main thread: hops cleanly to `MainActor` (drained by the attached main `ALooper`).
     public static func statusJSON(storageDir: String, dbPath: String = "") -> String {
-        #if canImport(Darwin)
-        if Thread.isMainThread {
-            let env = MainActor.assumeIsolated {
-                statusAsync(storageDir: storageDir, dbPath: dbPath)
-            }
-            return EngineBridge.encodeEnvelope(env)
-        }
-        #elseif os(Android)
+        #if os(Android)
         if gettid() == getpid() {
             ensureAndroidMainQueueAttached()
             final class MainBox: @unchecked Sendable {
@@ -394,6 +388,13 @@ public enum AndroidDeleteAllRuntime {
             if let json = box.json {
                 return json
             }
+        }
+        #else
+        if Thread.isMainThread {
+            let env = MainActor.assumeIsolated {
+                statusAsync(storageDir: storageDir, dbPath: dbPath)
+            }
+            return EngineBridge.encodeEnvelope(env)
         }
         #endif
         final class Box: @unchecked Sendable { var json = "" }

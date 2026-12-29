@@ -18,27 +18,11 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         AndroidSyncRuntime.resetForTests()
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         AndroidSyncRuntime.resetForTests()
-        #if canImport(Darwin)
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { AndroidDeleteAllRuntime.resetForTests() }
-        } else {
-            let sem = DispatchSemaphore(value: 0)
-            Task.detached {
-                await MainActor.run { AndroidDeleteAllRuntime.resetForTests() }
-                sem.signal()
-            }
-            sem.wait()
+        await MainActor.run {
+            AndroidDeleteAllRuntime.resetForTests()
         }
-        #else
-        let sem = DispatchSemaphore(value: 0)
-        Task.detached {
-            await MainActor.run { AndroidDeleteAllRuntime.resetForTests() }
-            sem.signal()
-        }
-        sem.wait()
-        #endif
         if let tempDir {
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -588,8 +572,14 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("score-revisions.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: leftoverTemp.path))
 
-        // 4. Simulate fresh process restart: `statusAsync` sees mark -> `finishing`, blocks data!
+        // 4. Simulate fresh process restart: `statusAsync` and synchronous `statusJSON` see mark -> `finishing`, block data!
         AndroidDeleteAllRuntime.resetForTests()
+        let onRestartJSON = AndroidDeleteAllRuntime.statusJSON(storageDir: storage.path, dbPath: dbPath)
+        let onRestartDecoded = try JSONDecoder().decode(
+            EngineEnvelope<DeleteAllStatusPayload>.self,
+            from: Data(onRestartJSON.utf8)
+        )
+        XCTAssertEqual(onRestartDecoded.data?.state, "finishing")
         let onRestart = AndroidDeleteAllRuntime.statusAsync(storageDir: storage.path, dbPath: dbPath)
         XCTAssertEqual(onRestart.data?.state, "finishing")
         XCTAssertEqual(onRestart.data?.hidesApp, true)
