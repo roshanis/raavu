@@ -18,6 +18,7 @@ final class SwarmFlight {
     /// Since they were first seen, and since they know where they are flying to. In seconds.
     private var flown = 0.0
     private var elapsed = 0.0
+    /// The last picture. The first one can come late, too: from when they know their way, the time counts.
     private var last: Date?
     /// When they learned where they are flying to.
     private(set) var aimedAt: Date?
@@ -33,6 +34,7 @@ final class SwarmFlight {
         self.kind = kind
         self.gap = gap
         aimedAt = aimed ? .now : nil
+        last = aimedAt
     }
 
     // MARK: what flies
@@ -65,6 +67,7 @@ final class SwarmFlight {
         }
         elapsed = 0
         aimedAt = .now
+        last = aimedAt
     }
 
     /// Up from a full step bar and down on it again. `canvas`: with the bar in its middle.
@@ -282,7 +285,7 @@ final class SwarmFlight {
     }
 }
 
-/// Draws a flight, 30 pictures a second at most, and 60 of butterflies: the others are streaks along their way, but a
+/// Draws a flight, about 30 pictures a second, and 60 of butterflies: the others are streaks along their way, but a
 /// wing is a shape, and a shape shows every jump. Nothing is drawn while nobody sees it, with Reduce Motion or in Low Power
 /// Mode. It takes no tap, and VoiceOver has what it flies into.
 struct SwarmView: View {
@@ -318,9 +321,15 @@ struct SwarmView: View {
     fileprivate(set) var flight: SwarmFlight?
     /// When the number shows, and what comes next.
     fileprivate var landing = Landing()
-    /// Whether the number is in sight on its page, nil until it has its place there: one that is out of sight doesn't use up
-    /// its turn.
-    fileprivate var seen: Bool?
+    /// They come as soon as this much of what waits can be seen: less than the air above and under the digits, so nobody sees a
+    /// part of a number that isn't there.
+    fileprivate static let sliver = 0.05
+    /// Whether the number is in sight on its page, nil until it has its place there.
+    fileprivate var numberSeen: Bool?
+    /// The same for the words that wait with it, where there are any (`waits(with:)`).
+    fileprivate var wordsSeen = false
+    /// Out of sight they keep their turn.
+    fileprivate var seen: Bool? { numberSeen.map { $0 || wordsSeen } }
 
     /// Nothing is noted for a held picture.
     fileprivate var played: String {
@@ -329,7 +338,7 @@ struct SwarmView: View {
     }
 
     /// The number (at night the moon) isn't there yet. `moment` is what `Arrival` decides on; nil when nothing flies here.
-    func hides(_ moment: Arrival.Moment?) -> Bool { landing.hides(moment, seen: seen, played: played) }
+    func hides(_ moment: Arrival.Moment?) -> Bool { landing.hides(moment, played: played) }
 
     /// A tap: the number is there right away.
     func finish(_ moment: Arrival.Moment?) {
@@ -339,7 +348,8 @@ struct SwarmView: View {
     }
 
     fileprivate func sees(_ moment: Arrival.Moment?, number: String?, ready: Bool) -> Landing.Orders {
-        withAnimation(.easeOut(duration: 0.3)) {
+        // With Reduce Motion or in Low Power Mode the number is there without fading in.
+        withAnimation(moment?.moves == true ? .easeOut(duration: 0.3) : nil) {
             var next = landing
             let orders = next.sees(moment, number: number, ready: ready, played: played)
             if next != landing { landing = next }
@@ -360,6 +370,11 @@ extension View {
     /// `DashFont.leadNumber`; nil for the night page's moon.
     func arrives(_ moment: Arrival.Moment?, _ arriving: Arriving, number: String?) -> some View {
         modifier(ArrivesModifier(moment: moment, arriving: arriving, number: number))
+    }
+
+    /// Words under the number that show with it.
+    func waits(_ moment: Arrival.Moment?, with arriving: Arriving) -> some View {
+        opacity(arriving.hides(moment) ? 0 : 1).onSight(ofShare: Arriving.sliver) { arriving.wordsSeen = $0 }
     }
 }
 
@@ -388,8 +403,7 @@ private struct ArrivesModifier: ViewModifier {
             .opacity(arriving.hides(moment) ? 0 : 1)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-            // A quarter of its line is air above the digits: as soon as any of the number can be seen, they come.
-            .onSight(ofShare: 0.25) { arriving.seen = $0 }
+            .onSight(ofShare: Arriving.sliver) { arriving.numberSeen = $0 }
             .overlay {
                 if let flight = arriving.flight {
                     SwarmView(flight: flight)
@@ -405,7 +419,11 @@ private struct ArrivesModifier: ViewModifier {
 
     /// Again with every change of the moment, the number or its place: what flies goes on from where it is, or is over.
     private func play(_ now: Step) async {
-        let orders = arriving.sees(now.moment, number: now.number, ready: now.ready)
+        // What is over is over at once. What begins waits until the page has settled: this same step may have moved the number
+        // out of sight, and then there is a new one.
+        _ = arriving.sees(now.moment, number: now.number, ready: false)
+        guard now.ready, (try? await Task.sleep(for: .seconds(Arrival.settles))) != nil else { return }
+        let orders = arriving.sees(now.moment, number: now.number, ready: true)
         guard let moment = now.moment, let flight = arriving.flight else { return }
         let arrival = Arrival(moment.part)
         if orders.aim {

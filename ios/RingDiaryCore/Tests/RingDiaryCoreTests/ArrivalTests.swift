@@ -73,11 +73,9 @@ final class ArrivalTests: XCTestCase {
         /// What each flight was sent into.
         var into: [String?] = []
         private(set) var hidden = false
-        private var seen: Bool?
 
-        /// `seen`: whether the number is in sight on the page, nil until it has its place there.
+        /// `seen`: whether the number or a word that waits with it is in sight, nil until it has its place on the page.
         mutating func shows(_ moment: Arrival.Moment?, _ number: String?, seen: Bool? = true) {
-            self.seen = seen
             var now = moment
             now?.inSight = seen == true && moment?.inSight == true
             let orders = landing.sees(now, number: number, ready: seen != nil, played: played)
@@ -85,12 +83,12 @@ final class ArrivalTests: XCTestCase {
                 into.append(number)
                 played = moment.stamp
             }
-            hidden = landing.hides(moment, seen: seen, played: played)
+            hidden = landing.hides(moment, played: played)
         }
 
         mutating func lands(_ moment: Arrival.Moment) {
             landing.land()
-            hidden = landing.hides(moment, seen: seen, played: played)
+            hidden = landing.hides(moment, played: played)
         }
     }
 
@@ -148,32 +146,59 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(morning.played, "", "so the birds have their turn once there is one")
     }
 
-    /// Below the fold, or before the number has its place on the screen, the day's one turn isn't used up. And nothing is
-    /// blank with nothing in the air: under a number that is out of sight its words can be in sight.
-    func testOutOfSightItKeepsItsTurnAndHoldsNothingBack() {
+    /// Below the fold, or before the number has its place on the screen, the day's one turn isn't used up. And whatever waits
+    /// there comes into sight waiting: a number that somebody has seen never goes away for something that flies into it.
+    func testOutOfSightItKeepsItsTurnAndIsNotThereBeforeTheyCome() {
         var page = Page()
-        page.shows(moment(), "1,240", seen: nil)
-        XCTAssertTrue(page.hidden, "not for one picture before they come")
-        XCTAssertFalse(page.landing.flies)
-        page.shows(moment(), "1,240", seen: false)
-        XCTAssertFalse(page.hidden || page.landing.flies)
+        for seen in [nil, false] as [Bool?] {
+            page.shows(moment(), "1,240", seen: seen)
+            XCTAssertTrue(page.hidden)
+            XCTAssertFalse(page.landing.flies)
+        }
         page.shows(moment(inSight: false), "1,240", seen: true)
-        XCTAssertFalse(page.landing.flies, "behind a sheet or App lock's cover")
+        XCTAssertTrue(page.hidden, "behind App lock's cover, another tab or a sheet")
         XCTAssertEqual(page.played, "")
         page.shows(moment(), "1,240")
         XCTAssertTrue(page.hidden && page.landing.flies)
         XCTAssertEqual(page.into, ["1,240"])
         page.shows(moment(), "1,240", seen: false)
         XCTAssertFalse(page.hidden || page.landing.flies, "scrolled away, it is over")
+        page.shows(moment(), "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies, "and the number is there on the way back")
 
-        // Scrolled past while last night is read: the score's words are there with the score.
-        var morning = Page()
-        let reading = moment("2026-12-29", .morning, known: false, reading: true)
-        morning.shows(reading, "–")
-        morning.shows(reading, "–", seen: false)
-        morning.shows(moment("2026-12-29", .morning), "71", seen: false)
-        XCTAssertFalse(morning.hidden || morning.landing.flies)
-        XCTAssertEqual(morning.played, "")
+        // Scrolled past, or a sheet opened, while last night is read: the score comes meanwhile, and waits for the birds.
+        for away in [(moment("2026-12-29", .morning), false), (moment("2026-12-29", .morning, inSight: false), true)] {
+            var morning = Page()
+            let reading = moment("2026-12-29", .morning, known: false, reading: true)
+            morning.shows(reading, "–")
+            morning.shows(away.0, "71", seen: away.1)
+            XCTAssertTrue(morning.hidden && !morning.landing.flies)
+            XCTAssertEqual(morning.played, "")
+            morning.shows(moment("2026-12-29", .morning), "71")
+            XCTAssertTrue(morning.hidden && morning.landing.flies)
+            XCTAssertEqual(morning.into, ["71"])
+        }
+    }
+
+    /// What is on the screen and waits always has something on its way, whatever comes in whatever order.
+    func testNothingInSightWaitsForNothing() {
+        var random = Seeded(state: 274)
+        let numbers = ["1,240", "5,789", "–"], days = ["2026-12-28", "2026-12-29"]
+        var page = Page(), flights = 0, stood = ""
+        for i in 0..<20_000 {
+            let known = random.next() < 0.7, seen = random.next() < 0.7
+            let part = TodayMoment.Moment.allCases[Int(random.next() * 4) % 4]
+            let now = Arrival.Moment(day: days[Int(random.next() * 2) % 2], part: part, known: known, reading: random.next() < 0.5,
+                                     moves: random.next() < 0.9, inSight: random.next() < 0.8)
+            if random.next() < 0.05 { (page.played, stood) = ("", "") }
+            if random.next() < 0.3, page.landing.flies { page.landing.land() }
+            page.shows(now, numbers[Int(random.next() * 3) % 3], seen: seen)
+            if page.landing.flies { flights += 1 }
+            if page.hidden, seen, now.inSight { XCTAssertTrue(page.landing.flies, "\(i)") }
+            if page.hidden, now.stamp == stood { XCTFail("\(i): it stood there and went away") }
+            stood = known && now.moves && !page.hidden ? now.stamp : ""
+        }
+        XCTAssertGreaterThan(flights, 1_000)
     }
 
     /// The same card goes on to the next day or the next part: the old flight ends and the new one starts in one go.
@@ -183,7 +208,7 @@ final class ArrivalTests: XCTestCase {
             page.shows(moment(), "1,240")
             let orders = page.landing.sees(next, number: "87", ready: true, played: page.played)
             XCTAssertEqual(orders, Landing.Orders(end: true, begin: true, aim: true))
-            XCTAssertTrue(page.landing.hides(next, seen: true, played: next.stamp))
+            XCTAssertTrue(page.landing.hides(next, played: next.stamp))
         }
     }
 

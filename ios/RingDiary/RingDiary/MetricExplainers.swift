@@ -519,5 +519,6 @@ struct ExplainerButton: View {
         .sheet(isPresented: $shown) {
             ExplainerCard(explainer: explainer, current: current)
         }
+        .opensSheet(shown)
     }
 }

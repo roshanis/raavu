@@ -15,7 +15,11 @@ public enum Arrival: String, CaseIterable, Sendable {
         }
     }
 
-    /// How long the number (at night the moon) waits from when it is known, in seconds.
+    /// A page may still be moving when its number comes, so they wait this long first: by then the view knows whether the
+    /// number is in sight. In seconds.
+    public static let settles = 0.1
+
+    /// How long the number (at night the moon) waits from when they know it, in seconds.
     public var lands: Double {
         switch self {
         case .starlings: Flock.Flight.number.lands

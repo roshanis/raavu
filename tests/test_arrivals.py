@@ -1,6 +1,8 @@
 """What flies into the first thing on Today at each time of day (issue 274): the app does with `Arrival` what its rules say.
 When each plays, and where every bird, butterfly, stroke of water and firefly is: ArrivalTests and FlockTests (Swift).
 """
+import re
+
 from test_folded_cards import APP, CORE, HERE, _body, _code
 
 TODAY = _code(APP / "TodayView.swift")
@@ -44,13 +46,16 @@ def test_the_number_is_hidden_only_while_something_flies_and_a_tap_shows_it():
     assert ".accessibilityElement(children: .ignore)" in number
     assert '.accessibilityLabel("\\(label), \\(value)")' in number
     lead = _body(CARDS, "private func leadColumn(")
-    assert ".arrives(landing, arriving, number:" in lead and lead.count(".opacity(shown)") == 3
+    assert ".arrives(landing, arriving, number:" in lead
+    # All the words that say how good the score is wait with it.
+    words = lead[lead.index("bandLine(s)"):lead.index(".waits(landing, with: arriving)")]
+    assert "Text(line)" in words and "Text(AmbientLook.bestLine)" in words
     tap = _body(CARDS, "private func tapped(")
     assert "arriving.hides(landing) { arriving.finish(landing) } else { explain(s) }" in tap
     # At accessibility text sizes the first score is a row without birds, so it never waits.
     assert "typeSize.isAccessibilitySize ? nil : arrival" in CARDS
     # When the number shows is `Landing`'s to say (ArrivalTests).
-    assert "{ landing.hides(moment, seen: seen, played: played) }" in VIEW
+    assert "{ landing.hides(moment, played: played) }" in VIEW
     night = _body(MOMENTS, "struct NightPageCard")
     assert ".arrives(arrival, arriving, number: nil)" in night and ".onTapGesture { arriving.finish(arrival) }" in night
 
@@ -60,10 +65,15 @@ def test_the_view_does_what_the_rules_say():
     # With every change of the moment, the number (a sync can bring another one) or its place on the screen.
     assert "return Step(moment: now, number: number, ready: arriving.seen != nil && room > 0)" in play
     assert ".task(id: step) { await play(step) }" in play
-    # Not in sight before it is known to be: a number below the fold keeps its turn. The digits stand below the first quarter
-    # of their line, so none of them is ever seen before something flies.
-    assert "fileprivate var seen: Bool?" in VIEW and ".onSight(ofShare: 0.25) { arriving.seen = $0 }" in play
+    # Not in sight before it is known to be: a number below the fold keeps its turn. As soon as a little of the number or of its
+    # words is in sight they come, so nothing is there first and then goes away.
+    assert "fileprivate var seen: Bool? { numberSeen.map { $0 || wordsSeen } }" in VIEW and "static let sliver = 0.05" in VIEW
+    assert ".onSight(ofShare: Arriving.sliver) { arriving.numberSeen = $0 }" in play
+    assert ".onSight(ofShare: Arriving.sliver) { arriving.wordsSeen = $0 }" in VIEW
     assert "now?.inSight = arriving.seen == true && moment?.inSight == true" in play
+    # A page that is still moving settles first: the same step can take the number out of sight, and then there is a new one.
+    ended, settled = play.index("ready: false)"), play.index("Task.sleep(for: .seconds(Arrival.settles))")
+    assert ended < settled < play.index("ready: true)") < play.index("flight.aim(at: places,")
     # Noted when they know where to go, so an app that ends in the middle doesn't play it again.
     assert play.index("flight.aim(at: places,") < play.index("arriving.played = moment.stamp") < play.index("arriving.landing.land()")
     assert "if now.number != nil, places.isEmpty { return arriving.finish(moment) }" in play
@@ -87,10 +97,43 @@ def test_nothing_is_drawn_that_nobody_sees():
     # Nor behind another tab, a page or a sheet.
     assert ".environment(\\.pageInFront, nothingInFront)" in TODAY
     assert "TrendsScreen(dash: dash, inFront: tab == .trends && !showingNews)" in TODAY
-    assert ".environment(\\.pageInFront, inFront && !showDreams && !showExperiments)" in _code(APP / "TrendsScreen.swift")
+    trends = _code(APP / "TrendsScreen.swift")
+    assert ".environment(\\.pageInFront, inFront && !showDreams && !showExperiments && !sheetOpen)" in trends
     nights = _body(VIEW, "struct NightBirds")
     assert "let seen = inSight && pageInFront && scenePhase == .active && !appCovered && !reduceMotion" in nights
     assert nights.count("return flying = false") == 2, "nowhere to land, or nobody looking"
+
+
+def test_a_page_hears_of_every_sheet_that_a_card_opens():
+    for page in (TODAY, _code(APP / "TrendsScreen.swift")):
+        assert ".onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }" in page
+    assert "newDream == nil && !sheetOpen" in _body(TODAY, "private var nothingInFront")
+    app = _code(APP / "RingDiaryApp.swift")
+    # One closed sheet doesn't hide another card's open one.
+    assert "value = nextValue() || value" in app and "transformPreference(SheetOpenKey.self) { $0 = $0 || isOpen }" in app
+    # Pages of their own, or on the Ring tab or before there is a ring: nothing flies on those.
+    elsewhere = {"AllDaysPage.swift", "DoctorReportPage.swift", "DreamDiaryPage.swift", "HealthSection.swift", "TodayView.swift"}
+    for path in sorted(APP.glob("*.swift")):
+        code = _code(path)
+        sheets = re.findall(r"\.sheet\((?:item|isPresented): \$(\w+)", code)
+        if path.name in elsewhere or not re.search(r"\.sheet\(", code):
+            continue
+        told = " ".join(re.findall(r"\.opensSheet\((.*)\)", code))
+        for state in sheets:
+            assert re.search(rf"\b{state}\b", told), f"{path.name}: {state}"
+    # Today's own sheets are in `nothingInFront` by name.
+    assert "!asking && shownRevision == nil && newDream == nil" in TODAY
+
+
+def test_a_score_is_never_there_before_its_starlings():
+    phone = _body(TODAY, "func phoneContent(")
+    # While the dashboard is read, a moment, the page says so and shows no score from the summary.
+    reading = phone.index("} else if ring.phoneSummary != nil, ring.dashboardStore != nil, !dash.busy, !dash.failed {")
+    summary = phone.index("} else if let s = ring.phoneSummary {")
+    assert reading < summary and "LoadingCards(" in phone[reading:summary] and "summaryCards(" not in phone[reading:summary]
+    # Where the summary has to stand in for longer, its score stays: nothing flies into it that morning.
+    assert "if shows { summaryDay = day }" in phone[summary:]
+    assert "guard part != .morning || summaryDay != page.iso else { return nil }" in _body(TODAY, "private func arrival(")
 
 
 def test_the_held_pictures_are_for_the_simulator_only():

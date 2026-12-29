@@ -371,6 +371,7 @@ struct ScoreHero: View {
         .sheet(item: $pointsRequest) { r in
             ScorePointsSheet(request: r)
         }
+        .opensSheet(explainer != nil || pointsRequest != nil)
         // Privacy mode turned on while the sheet is open: the sheet goes too.
         .onChange(of: redactionReasons.contains(.placeholder)) { _, hidden in
             if hidden { pointsRequest = nil }
@@ -465,7 +466,6 @@ struct ScoreHero: View {
     /// The line's place is always kept (the learning line, or an empty line), so the layout never shifts.
     private func leadColumn(_ s: HeroScore) -> some View {
         let line = leadLine(s)
-        let shown = arriving.hides(landing) ? 0.0 : 1
         return VStack(spacing: Space.xs) {
             Text(s.title.uppercased())
                 .font(.footnote.weight(.medium))
@@ -478,25 +478,26 @@ struct ScoreHero: View {
                 .minimumScaleFactor(0.6)
                 .contentTransition(.numericText())
                 .arrives(landing, arriving, number: s.score.map(String.init) ?? "–")
-            bandLine(s).opacity(shown)
-            Text(line)
-                .font(DashFont.body)
-                .foregroundStyle(Ink.primary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Space.m)
-                .padding(.vertical, 6)
-                .background(Surface.hairline.opacity(line == " " ? 0 : 0.6), in: Capsule())
-                .padding(.top, Space.xs)
-                .opacity(shown)
-            if isBest {
-                Text(AmbientLook.bestLine)
-                    .font(DashFont.caption)
-                    .foregroundStyle(Ink.secondary)
+            VStack(spacing: Space.xs) {
+                bandLine(s)
+                Text(line)
+                    .font(DashFont.body)
+                    .foregroundStyle(Ink.primary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .opacity(shown)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, 6)
+                    .background(Surface.hairline.opacity(line == " " ? 0 : 0.6), in: Capsule())
+                    .padding(.top, Space.xs)
+                if isBest {
+                    Text(AmbientLook.bestLine)
+                        .font(DashFont.caption)
+                        .foregroundStyle(Ink.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .waits(landing, with: arriving)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -1303,6 +1304,7 @@ struct VitalsCard: View {
         .sheet(item: $explainer) { r in
             ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
+        .opensSheet(explainer != nil)
     }
 }
 

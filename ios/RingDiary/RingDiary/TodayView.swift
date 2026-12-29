@@ -141,6 +141,10 @@ struct TodayView: View {
     @ObservedObject private var dreams = DreamDiaryModel.shared
     /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
     @State private var newDream: NewDream?
+    /// A card's own sheet is in front of the page.
+    @State private var sheetOpen = false
+    /// The day whose scores stood here before the dashboard was read: nothing flies into a score that was there already.
+    @State private var summaryDay = ""
     /// The day `checkInAnswer` was reported for: it counts for that day only.
     @State private var checkInAnswerDay: String? = nil
     /// "Same order all day" (TodayMoment): on keeps one order; off lets the moment of the day choose.
@@ -258,6 +262,7 @@ struct TodayView: View {
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl)
+                    .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
                 }
                 .background(alignment: .top) {
                     if shown.nightPage {
@@ -396,8 +401,15 @@ struct TodayView: View {
             } else {
                 LoadingCards(text: "Reading your ring data…")
             }
+        } else if ring.phoneSummary != nil, ring.dashboardStore != nil, !dash.busy, !dash.failed {
+            // The dashboard is being read, a moment only. The scores come with it, so that none is there first and waits for
+            // the starlings then.
+            PageHeader(title: "Today", subtitle: "Reading your ring data…", updating: true)
+            banners
+            dreamQuestion
+            LoadingCards(text: "Reading your ring data…")
         } else if let s = ring.phoneSummary {
-            // No dashboard yet (still being read, or a sync runs on a phone without WAL): the scores as before.
+            // No dashboard yet (a sync runs on a phone without WAL, or it couldn't be read): the scores as before.
             PageHeader(title: "Today", subtitle: ring.lastSync.map { RingWording.fromRing(syncedAt: $0.at) },
                        updating: ring.isSyncing)
             banners
@@ -414,6 +426,7 @@ struct TodayView: View {
                 if waiting { CoveredCards() } else { summaryCards(s, proxy: proxy) }
             }
             .privacyCover(privacyMode)
+            .onChange(of: !waiting && !privacyMode, initial: true) { _, shows in if shows { summaryDay = day } }
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
@@ -535,7 +548,7 @@ struct TodayView: View {
 
     /// Nothing is in front of this page: no other tab, page or sheet.
     private var nothingInFront: Bool {
-        inFront && !showExperiments && !asking && shownRevision == nil && newDream == nil
+        inFront && !showExperiments && !asking && shownRevision == nil && newDream == nil && !sheetOpen
     }
 
     /// Whether today's starlings may rise from the step bar: this page is in front, and it was read after the last sync's
@@ -550,6 +563,7 @@ struct TodayView: View {
     private func arrival(_ moment: TodayMoment.Moment?, at part: TodayMoment.Moment, known: Bool, reading: Bool = false,
                          page: DayPage) -> Arrival.Moment? {
         guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
+        guard part != .morning || summaryDay != page.iso else { return nil }   // the score is on the screen already
         let held = DashboardDates.fixedNow ?? momentClock
         guard let clockDay = DashboardDates.wallDay(held),
               let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),

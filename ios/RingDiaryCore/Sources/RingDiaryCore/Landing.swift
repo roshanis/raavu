@@ -29,16 +29,16 @@ public struct Landing: Equatable, Sendable {
 
     public var flies: Bool { start != nil }
 
-    /// Whether the number (at night the moon) isn't there yet. `moment`: nil when nothing flies here at all. `seen`: whether
-    /// the number is in sight on its page, nil until it has its place there. Out of sight nothing is on its way yet, so nothing
-    /// is held back either: what stands under the number may be in sight.
-    public func hides(_ moment: Arrival.Moment?, seen: Bool?, played: String) -> Bool {
+    /// Whether the number (at night the moon) isn't there yet, and with it the words that wait for it. `moment`: nil when
+    /// nothing flies here at all. Out of sight they wait too: they must not be there first and then go away.
+    public func hides(_ moment: Arrival.Moment?, played: String) -> Bool {
         guard let moment else { return false }
-        return flies ? !landed : seen != false && moment.waits(played: played)
+        return flies ? !landed : moment.waits(played: played)
     }
 
-    /// With every change of the moment, the number or the room for it. `moment` is in sight only while the number is, too.
-    /// `ready`: the view has its place on the screen.
+    /// With every change of the moment, the number or the room for it. `moment` is in sight as soon as anything that waits is,
+    /// the number or its words, so that nothing on the screen waits without something on its way. `ready`: the view has its
+    /// place on the screen, and the page has settled.
     public mutating func sees(_ moment: Arrival.Moment?, number: String?, ready: Bool, played: String) -> Orders {
         var orders = Orders()
         // A sync that brings another number ends the flight into the old one: the new one is there at once.
