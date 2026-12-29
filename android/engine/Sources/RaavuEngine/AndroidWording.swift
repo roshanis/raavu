@@ -400,7 +400,8 @@ public enum AndroidWording {
         "Android couldn't say whether a deletion is still unfinished, so Raavu opens nothing and deletes nothing. Try again. If it keeps failing, restart your phone."
     public static let deleteAllDoneTitle = DeleteAllWording.doneTitle
     public static let deleteAllDoneBody =
-        "Close Raavu to finish. Open your recent apps list and swipe Raavu away. The next time you open it, it starts like new."
+        "Close Raavu to finish. Tap Close Raavu below, or open your recent apps list and swipe Raavu away. The next time you open it, it starts like new."
+    public static let deleteAllCloseButton = "Close Raavu"
     public static let deleteAllFinishingTitle = DeleteAllWording.finishingTitle
     public static let deleteAllFinishingBody =
         "Finishing deleting your data from this phone. Nothing will open until it's done."

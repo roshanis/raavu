@@ -29,6 +29,7 @@ object TodayTestOverrides {
     const val allowLocalBackupFileUris: Boolean = false
     val pickedBackupFolderUriOverride: (() -> android.net.Uri?)? = null
     val pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null
+    val closeAppOverride: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
 

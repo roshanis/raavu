@@ -2080,6 +2080,14 @@ public func raavu_nativeDeleteAllAction(
 // MARK: - Debug-only JNI exports on DebugNativeEngine (excluded from Release builds)
 
 #if DEBUG
+@_cdecl("Java_local_example_raavu_engine_DebugNativeEngine_nativeResetDeleteAllForTests")
+public func raavu_nativeResetDeleteAllForTests(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?
+) {
+    AndroidDeleteAllRuntime.resetForTestsSync()
+}
+
 @_cdecl("Java_local_example_raavu_engine_DebugNativeEngine_nativeSetDeleteAllStepHook")
 public func raavu_nativeSetDeleteAllStepHook(
     env: UnsafeMutablePointer<JNIEnv?>?,

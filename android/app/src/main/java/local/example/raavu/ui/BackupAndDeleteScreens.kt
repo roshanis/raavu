@@ -767,6 +767,7 @@ fun DeleteAllBlockingScreen(
     status: DeleteAllStatusInfo,
     isResumed: Boolean,
     onRetry: () -> Unit,
+    onCloseApp: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Intercept back press so the person cannot back out into uninitialized/erased app screens.
@@ -820,6 +821,22 @@ fun DeleteAllBlockingScreen(
                     strokeWidth = 2.5.dp,
                     color = colors.inkSecondary
                 )
+            }
+            if (status.state == "close_raavu") {
+                OutlinedButton(
+                    onClick = onCloseApp,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                    border = BorderStroke(1.dp, colors.inkSecondary.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = RaavuSpace.xl, vertical = 12.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("delete_all_close_button")
+                ) {
+                    Text(
+                        text = status.closeLabel,
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
             }
             if (status.state == "failed" || status.state == "unknown") {
                 OutlinedButton(

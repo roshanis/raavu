@@ -86,6 +86,9 @@ object TodayTestOverrides {
     @Volatile
     var pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null
 
+    @Volatile
+    var closeAppOverride: (() -> Unit)? = null
+
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
         failTempDirOnce = false
@@ -137,5 +140,6 @@ object TodayTestOverrides {
         allowLocalBackupFileUris = false
         pickedBackupFolderUriOverride = null
         pickedRestoreFileUriOverride = null
+        closeAppOverride = null
     }
 }

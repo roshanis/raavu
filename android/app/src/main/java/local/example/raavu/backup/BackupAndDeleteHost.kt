@@ -86,6 +86,10 @@ object DeleteAllHost {
         listeners.remove(listener)
     }
 
+    internal fun clearCachedStatusForTest() {
+        latestStatus = null
+    }
+
     private fun publish(status: DeleteAllStatusInfo) {
         latestStatus = status
         for (l in listeners) {

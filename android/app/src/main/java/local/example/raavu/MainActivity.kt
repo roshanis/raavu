@@ -826,6 +826,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onStartDeleteAll = { startDeleteAllAction("start") },
                 onRetryDeleteAll = { startDeleteAllAction("retry") },
+                onCloseApp = { closeAppAfterDeleteAll() },
                 backupBusy = backupRestoreState.backupBusy,
                 backupProblem = backupRestoreState.backupProblem,
                 backupLastTextOverride = backupRestoreState.backupLastTextOverride,
@@ -2909,6 +2910,15 @@ class MainActivity : ComponentActivity() {
             unlockTitle = unlockTitle,
             unlockSubtitle = unlockSubtitle
         )
+    }
+
+    private fun closeAppAfterDeleteAll() {
+        TodayTestOverrides.closeAppOverride?.let { override ->
+            override.invoke()
+            return
+        }
+        finishAndRemoveTask()
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun applyBackupRestoreState(state: BackupRestoreUiState) {

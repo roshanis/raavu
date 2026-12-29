@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -37,6 +38,7 @@ import local.example.raavu.backup.BackupAndRestoreHost
 import local.example.raavu.backup.BackupCrypto
 import local.example.raavu.backup.BackupFolderCallbacks
 import local.example.raavu.backup.BackupKeyStore
+import local.example.raavu.backup.DeleteAllHost
 import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.JcaBackupSealerCallbacks
 import local.example.raavu.backup.LocalDirBackupFolderBridge
@@ -44,6 +46,7 @@ import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.backup.SafBackupFolderBridge
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.DebugNativeEngine
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.ProcessRestartProbeService
@@ -189,6 +192,13 @@ class BackupRestoreDeleteEmulatorTest {
             AndroidKeyStoreIdentity().deleteForErase()
         } catch (_: Throwable) {
         }
+        // Ensure native library is loaded, then reset process-level DeleteAllFlow / DataGate state in DEBUG tests.
+        NativeEngine.configureTempDirectory(context.cacheDir, overwrite = true)
+        RaavuSyncHost.engineClient.engineInfo()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            DebugNativeEngine.nativeResetDeleteAllForTests()
+        }
+        DeleteAllHost.clearCachedStatusForTest()
         RaavuSyncHost.resetAndReconfigure(context)
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
@@ -1187,10 +1197,21 @@ class BackupRestoreDeleteEmulatorTest {
                 }
                 composeRule.onNodeWithTag("delete_all_blocking_title")
                     .assertTextContains("Your data is deleted", substring = true)
+                composeRule.onNodeWithTag("delete_all_blocking_body")
+                    .assertTextContains("swipe Raavu away", substring = true)
+                var closeClicked = false
+                TodayTestOverrides.closeAppOverride = { closeClicked = true }
+                composeRule.onNodeWithTag("delete_all_close_button")
+                    .assertIsDisplayed()
+                    .assertIsEnabled()
+                    .assertTextContains("Close Raavu", substring = true)
+                    .performClick()
+                assertTrue("Expected Close Raavu button to invoke close handler", closeClicked)
                 assertFalse("Confirmed real PIN Delete all must remove ring DB", syncDb.isFile)
             }
         } finally {
             TodayTestOverrides.deviceLockOutcomeOverride = null
+            TodayTestOverrides.closeAppOverride = null
             runShellCommand("locksettings clear --old $syntheticEmulatorPin")
         }
     }
@@ -1773,6 +1794,95 @@ class BackupRestoreDeleteEmulatorTest {
                 composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("trends_scores_card").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun damagedAndNewerBackupConfigShownInSettingsWithoutOverwritingAndOversizedLockedBackupRefused() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        markSetupCompleteAndFeaturesSeen(context)
+        val cfgFile = File(context.filesDir, "raavu-backups.json")
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.deviceSecureOverride = false
+
+        // 1. Point 5 (newer version): Settings explains newer version, disables choosing a folder,
+        //    leaves Restore enabled, and NEVER overwrites raavu-backups.json.
+        val newerText = """{"kind":"raavu-android-backups","schema":99,"owner":"future-owner-1","folderUri":"content://future"}"""
+        cfgFile.writeText(newerText)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("backup_config_problem_row").performScrollTo()
+                .assertIsDisplayed()
+                .assertTextContains("newer version of Raavu", substring = true)
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
+                .assertIsNotEnabled()
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo()
+                .assertIsEnabled()
+        }
+        assertEquals("Newer raavu-backups.json must remain byte-for-byte unchanged", newerText, cfgFile.readText())
+
+        // 2. Point 5 (damaged file): Settings explains backup settings couldn't be read, disables
+        //    choosing a folder, and leaves file untouched rather than inventing a new owner.
+        val damagedText = "{corrupt-backup-config"
+        cfgFile.writeText(damagedText)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("backup_config_problem_row").performScrollTo()
+                .assertIsDisplayed()
+                .assertTextContains("Your backup settings couldn't be read", substring = true)
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
+                .assertIsNotEnabled()
+        }
+        assertEquals("Damaged raavu-backups.json must not be silently replaced", damagedText, cfgFile.readText())
+        cfgFile.delete()
+
+        // 3. Point 9 (emulator heap limit): 32 MiB locked round-trip works cleanly with 2x-heap
+        //    direct AES-GCM sealing, and a >32 MiB locked file is refused cleanly in Restore UI!
+        val sealer = JcaBackupSealerCallbacks()
+        val testKey = ByteArray(BackupCrypto.KEY_BYTES) { (it + 9).toByte() }
+        val testAad = "RRBK-32mb-emulator-check".toByteArray()
+        val exact32MiB = ByteArray(32 * 1024 * 1024) { (it and 0x7F).toByte() }
+        val sealed32MiB = sealer.seal(exact32MiB, testKey, testAad)
+        assertNotNull("Expected 32 MiB locked backup seal to succeed on emulator heap", sealed32MiB)
+        val opened32MiB = sealer.open(sealed32MiB!!, testKey, testAad)
+        assertNotNull("Expected 32 MiB locked backup open to succeed on emulator heap", opened32MiB)
+        assertEquals(exact32MiB.size, opened32MiB!!.size)
+
+        // Create a sparse >32 MiB file with a valid RRBK key-kind-2 header and pick it in Restore UI.
+        val externalDir = newExternalTempDir(context, "ext-oversized-locked")
+        val oversizedFile = File(externalDir, "ring-phone-2026-11-16-oversized.db.gz")
+        val header = ByteBuffer.allocate(34).order(ByteOrder.BIG_ENDIAN).apply {
+            put("RRBK".toByteArray(Charsets.US_ASCII))
+            put(1.toByte())
+            put(2.toByte())
+            put(ByteArray(8) { 0x11 })
+            put(ByteArray(16) { 0x22 })
+            putInt(600_000)
+        }.array()
+        java.io.RandomAccessFile(oversizedFile, "rw").use { raf ->
+            raf.write(header)
+            raf.setLength(32L * 1024L * 1024L + 4096L)
+        }
+        TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(oversizedFile) }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("32 MB limit", substring = true)
+            assertTrue(
+                "Oversized locked backup must be refused before asking for password",
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty()
+            )
         }
     }
 }

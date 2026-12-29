@@ -219,6 +219,7 @@ fun RaavuApp(
     onSetShowDeleteAllPage: (Boolean) -> Unit = {},
     onStartDeleteAll: () -> Unit = {},
     onRetryDeleteAll: () -> Unit = {},
+    onCloseApp: () -> Unit = {},
     backupBusy: Boolean = false,
     backupProblem: String? = null,
     backupLastTextOverride: String? = null,
@@ -281,7 +282,8 @@ fun RaavuApp(
             DeleteAllBlockingScreen(
                 status = deleteAllStatus,
                 isResumed = isActivityResumed,
-                onRetry = onRetryDeleteAll
+                onRetry = onRetryDeleteAll,
+                onCloseApp = onCloseApp
             )
             return@RaavuTheme
         }

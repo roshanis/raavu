@@ -30,6 +30,7 @@ object DebugNativeEngine {
     external fun nativeSetPretendRingMode(enabled: Boolean, fastPace: Boolean): String?
     external fun nativeResetPretendRing(): String?
     external fun nativeSetDeleteAllStepHook(hook: DebugDeleteStepHook?)
+    external fun nativeResetDeleteAllForTests()
 }
 
 fun NativeEngineClient.probeRuntime(storageDir: String): EngineResult<RuntimeProbe> = callNative(

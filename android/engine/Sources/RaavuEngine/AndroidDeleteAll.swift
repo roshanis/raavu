@@ -91,6 +91,7 @@ public struct DeleteAllStatusPayload: Codable, Equatable, Sendable {
     public let body: String
     public let message: String?
     public let tryAgainLabel: String
+    public let closeLabel: String
     public let leftParts: [String]
 }
 
@@ -293,6 +294,38 @@ public enum AndroidDeleteAllRuntime {
         debugOnEraseStep = nil
         #endif
     }
+
+    #if DEBUG
+    /// Synchronous debug-only wrapper around `resetForTests()` for instrumentation tests that
+    /// exercise a full Delete All into `close_raavu` within the same OS process before another test.
+    public static func resetForTestsSync() {
+        #if os(Android)
+        if gettid() == getpid() {
+            ensureAndroidMainQueueAttached()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { resetForTests() }
+            }
+            let fd = raavu_dispatch_get_main_queue_handle()
+            if fd >= 0 {
+                raavuDrainDispatchMainEventFd(fd)
+            }
+            raavu_dispatch_main_queue_callback(nil)
+            return
+        }
+        #else
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { resetForTests() }
+            return
+        }
+        #endif
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await MainActor.run { resetForTests() }
+            sem.signal()
+        }
+        sem.wait()
+    }
+    #endif
 
     /// Ensures the process-wide `DeleteAllFlow` is initialized for `storageDir` and returns its
     /// current `DeleteAllStatusPayload`. Safe to call before opening any database, sync, or settings.
@@ -621,6 +654,7 @@ public enum AndroidDeleteAllRuntime {
                 body: "",
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .unknown:
@@ -632,6 +666,7 @@ public enum AndroidDeleteAllRuntime {
                 body: AndroidWording.deleteAllUnknownBody,
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .working:
@@ -643,6 +678,7 @@ public enum AndroidDeleteAllRuntime {
                 body: "",
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .finishing:
@@ -654,6 +690,7 @@ public enum AndroidDeleteAllRuntime {
                 body: AndroidWording.deleteAllFinishingBody,
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .erasing, .removingFromHealth, .healthLeft:
@@ -665,6 +702,7 @@ public enum AndroidDeleteAllRuntime {
                 body: "",
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .closeRaavu:
@@ -676,6 +714,7 @@ public enum AndroidDeleteAllRuntime {
                 body: AndroidWording.deleteAllDoneBody,
                 message: nil,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: []
             )
         case .failed(let left):
@@ -687,6 +726,7 @@ public enum AndroidDeleteAllRuntime {
                 body: AndroidWording.deleteAllFailedBody(left),
                 message: androidMessage,
                 tryAgainLabel: AndroidWording.deleteAllTryAgain,
+                closeLabel: AndroidWording.deleteAllCloseButton,
                 leftParts: left.map(\.rawValue)
             )
         }

@@ -184,6 +184,7 @@ data class DeleteAllStatusInfo(
     val body: String,
     val message: String?,
     val tryAgainLabel: String,
+    val closeLabel: String = "Close Raavu",
     val leftParts: List<String>
 )
 
@@ -1102,6 +1103,7 @@ object SettingsJsonParser {
                 body = d.getString("body"),
                 message = optStr(d, "message"),
                 tryAgainLabel = d.getString("tryAgainLabel"),
+                closeLabel = optStr(d, "closeLabel") ?: "Close Raavu",
                 leftParts = stringList(d.optJSONArray("leftParts"))
             )
         }
