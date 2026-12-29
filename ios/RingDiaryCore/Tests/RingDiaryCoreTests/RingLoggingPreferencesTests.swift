@@ -42,4 +42,12 @@ final class RingLoggingPreferencesTests: XCTestCase {
         let saver = RingLoggingPreferences(hrIntervalMinutes: 30, spo2Enabled: false, stressEnabled: true)
         XCTAssertTrue(saver.confirmationMessage.contains("extend ring battery life"))
     }
+
+    /// Only the intervals that can give the minutes of raised heart rate name them.
+    func testOnlyCloseReadingsPromiseTheMinutes() {
+        for minutes in [5, 10, 15, 30] {
+            XCTAssertEqual(RingLoggingPreferences.intervalDescription(minutes).contains("estimate your minutes with a raised heart rate"),
+                           minutes <= RaisedHeartRate.widestGap, "\(minutes)")
+        }
+    }
 }

@@ -6,12 +6,17 @@ All notable changes to this project are recorded in this file. The layout follow
 
 For 0.7.3, the fitness release.
 
+### Added
+
+- **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Raised begins at 40% of your estimated heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
+
 ### Changed
 
 - Repository: GitHub runs the Python tests for macOS and the iPhone build on one Mac, one after the other. It often had no free Mac and cancelled a job, so `main` showed red without a failing test.
 
 ### Removed
 
+- **Cardio load.** The Activity card's load from 0 to 21 was hard to read, and a brisk walk added almost nothing to it. With logging every 10 minutes it also counted only half of each reading's time. The minutes of raised heart rate take its place. The load range beside the step target is gone too.
 - **The Mac's old scores on Today.** Without ring data on the phone, Today could show a summary your Mac once saved in iCloud Drive. Your Mac no longer makes one, so Today now shows only this phone's own data. The app's copy of the last summary goes too; the file in your folder stays. Import history from your Mac works as before.
 
 ### Fixed

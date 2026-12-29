@@ -429,7 +429,7 @@ public struct TodayActivityPayload: Codable, Equatable, Sendable {
     public let wellPastLine: String?
     public let detailsLine: String?
     public let stepPaceLine: String?
-    public let cardioOrTargetLine: String?
+    public let targetLine: String?
     public let asOfLine: String?
     public let emptyMessage: String
     public let hourlyChart: TodayHourlyStepsPayload?

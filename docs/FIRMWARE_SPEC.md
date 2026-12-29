@@ -40,7 +40,7 @@ Nothing in this document changes the commands sent to existing retail rings.
 
 ## 3. Accelerometer-Gated Adaptive PPG Sampling
 
-- **Problem on stock rings**: Fixed 30-minute HR logging leaves cardio load under-sampled and blurs overnight resting HR timing; fixed 5-minute 24/7 polling cuts battery life sharply.
+- **Problem on stock rings**: Fixed 30-minute HR logging is too sparse to count minutes with a raised heart rate and blurs overnight resting HR timing; fixed 5-minute 24/7 polling cuts battery life sharply.
 - **Requirement**:
   - Run the ultra-low-power 3-axis accelerometer continuously (25-50 Hz) to gate optical PPG sampling across three states:
     - **Active / workout** (sustained elevated motion or elevated HR >= 60% reserve): sample PPG every **1 to 5 minutes** (or continuous burst mode on user request).

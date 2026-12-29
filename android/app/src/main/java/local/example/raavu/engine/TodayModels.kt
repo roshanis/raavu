@@ -420,7 +420,7 @@ data class TodayActivity(
     val wellPastLine: String?,
     val detailsLine: String?,
     val stepPaceLine: String?,
-    val cardioOrTargetLine: String?,
+    val targetLine: String?,
     val asOfLine: String?,
     val emptyMessage: String,
     val hourlyChart: TodayHourlySteps?
@@ -929,7 +929,7 @@ object TodayJsonParser {
         wellPastLine = optStr(o, "wellPastLine"),
         detailsLine = optStr(o, "detailsLine"),
         stepPaceLine = optStr(o, "stepPaceLine"),
-        cardioOrTargetLine = optStr(o, "cardioOrTargetLine"),
+        targetLine = optStr(o, "targetLine"),
         asOfLine = optStr(o, "asOfLine"),
         emptyMessage = o.getString("emptyMessage"),
         hourlyChart = optObj(o, "hourlyChart")?.let { h ->

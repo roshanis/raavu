@@ -50,8 +50,8 @@ public struct RingLoggingPreferences: Codable, Equatable, Sendable {
 
     public static func intervalDescription(_ minutes: Int) -> String {
         switch minutes {
-        case 5: return "Every 5 min unlocks Cardio load and finer overnight heart rate curves, with shorter battery life."
-        case 10: return "Every 10 min gives sharper overnight heart rate curves with moderate extra battery use."
+        case 5: return "Every 5 min lets Raavu estimate your minutes with a raised heart rate and gives finer overnight heart rate curves, with shorter battery life."
+        case 10: return "Every 10 min lets Raavu estimate your minutes with a raised heart rate and gives sharper overnight heart rate curves, with moderate extra battery use."
         case 15: return "Every 15 min balances detail and battery life."
         default: return "Every 30 min is the standard profile with the longest battery life."
         }

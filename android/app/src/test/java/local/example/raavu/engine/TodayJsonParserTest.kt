@@ -180,7 +180,13 @@ class TodayJsonParserTest {
                 "scoreCards": {},
                 "lastNight": null,
                 "vitals": null,
-                "activity": null,
+                "activity": {
+                  "title": "Activity",
+                  "hasSteps": true,
+                  "isWellPast": false,
+                  "targetLine": "Heart rate raised for 40 m. Steady day target: 9,000 steps.",
+                  "emptyMessage": "No step data for this day."
+                },
                 "throughTheDay": null,
                 "explainers": {
                   "readiness": {
@@ -230,9 +236,15 @@ class TodayJsonParserTest {
         assertEquals("Activity, in progress", snap.yourDay?.activityLabel)
         assertEquals("Your last few nights", snap.drift?.title)
         assertEquals("What changed", snap.drift?.whatChangedTitle)
+        assertEquals("Heart rate raised for 40 m. Steady day target: 9,000 steps.", snap.activity?.targetLine)
         assertEquals(1, snap.explainers.size)
         assertEquals("Readiness", snap.explainers["readiness"]?.title)
         assertFalse(snap.nightPageDefault)
+
+        // A page without an Activity card, as on a day with nothing to show.
+        val without = TodayJsonParser.parseTodayPage(json.replace(Regex("\"activity\": \\{[^}]*\\}"), "\"activity\": null"))
+        assertTrue("Expected success: $without", without is EngineResult.Success)
+        assertNull((without as EngineResult.Success).data.activity)
     }
 
     @Test

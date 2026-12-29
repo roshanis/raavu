@@ -101,6 +101,9 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
     # An evening walk yesterday: the Activity card's picture shows a day well past its step target (issue 168).
     walk = datetime.combine(day - timedelta(days=1), time(18, 0))
     store.upsert_steps(db, [(walk + timedelta(minutes=15 * q), 900, 18000, 640) for q in range(6)])
+    # Its heart rate every 10 minutes, from 17:50 on, for the same card's line about a raised heart rate.
+    store.upsert_series(db, "hr", [(walk + timedelta(minutes=10 * k), bpm) for k, bpm in
+                                   enumerate((78, 88, 116, 121, 124, 138, 141, 137, 122, 118, 114, 84), start=-1)])
     # Today so far: demo_data writes the whole day, but the sample sync was at 07:42.
     if sync is not None:
         # demo_data ends today's steps at 15:00: carry them on to a later sample sync, a quarter hour at

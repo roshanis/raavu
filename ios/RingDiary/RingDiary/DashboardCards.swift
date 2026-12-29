@@ -1621,7 +1621,7 @@ struct ActivityCard: View {
                             .font(.footnote).foregroundStyle(Ink.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(cardioOrTargetLine(target: target))
+                    Text(targetLine(target))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let asOf { asOfLine(asOf) }
@@ -1684,7 +1684,7 @@ struct ActivityCard: View {
     private var wellPastLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: "sparkles").accessibilityHidden(true)
-            Text(CardioStrainWording.wellPastLine).fixedSize(horizontal: false, vertical: true)
+            Text(DailyTargetWording.wellPastLine).fixedSize(horizontal: false, vertical: true)
         }
         .font(.footnote).foregroundStyle(Metric.activityInk)
         .transition(.identity)
@@ -1703,7 +1703,7 @@ struct ActivityCard: View {
                                           history: history)
     }
 
-    /// Daily step and load target aligned with Readiness, normal-range flags, and body signals (D9); nil on a
+    /// Daily step target aligned with Readiness, normal-range flags, and body signals (D9); nil on a
     /// day with no Readiness score (issue 23).
     private var dailyTarget: DynamicDailyTarget? {
         DynamicDailyTarget.forDayIfReady(
@@ -1713,21 +1713,15 @@ struct ActivityCard: View {
         )
     }
 
-    /// Cardio load (when 5-minute logging is present) or observed cadence notice plus the daily target.
-    private func cardioOrTargetLine(target: DynamicDailyTarget?) -> String {
-        guard !page.dayHR.isEmpty else {
-            guard let target else { return CardioStrainWording.noTargetLine }
-            return CardioStrainWording.targetOnlyLine(target: target)
-        }
-        let rhr = page.vitals.first { $0.kind == .restingHR }?.mean
-            ?? page.vitals.first { $0.kind == .restingHR }?.value
-            ?? 60.0
-        let samples = page.dayHR.map { p -> CardioHRSample in
+    /// The day's step target, after the minutes of raised heart rate when readings are close enough together.
+    private func targetLine(_ target: DynamicDailyTarget?) -> String {
+        let resting = page.vitals.first { $0.kind == .restingHR }
+        let readings = page.dayHR.map { p -> RaisedHeartRate.Reading in
             let c = DashboardDates.calendar.dateComponents([.hour, .minute], from: p.time)
-            return CardioHRSample(minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0), bpm: p.value)
+            return RaisedHeartRate.Reading(minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0), bpm: p.value)
         }
-        let strain = CardioStrain.compute(samples: samples, restingHR: rhr)
-        return CardioStrainWording.summaryLine(strain: strain, target: target)
+        let raised = RaisedHeartRate.compute(readings, restingHR: resting?.mean ?? resting?.value ?? 60)
+        return DailyTargetWording.line(raised: raised, target: target)
     }
 
     /// The hour of the day now on the ring's wall clock, for the "now" line on today's chart.

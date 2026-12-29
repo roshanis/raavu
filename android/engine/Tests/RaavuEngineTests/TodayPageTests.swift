@@ -1244,6 +1244,33 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(pAfter.todayIso, "2026-11-17")
     }
 
+    func testActivityLineNamesTheMinutesOfRaisedHeartRate() throws {
+        // Made-up readings from 08:00, four of them high: 40 minutes when read every 10, none when read every 30.
+        for (gap, minutes) in [(10, "Heart rate raised for 40\u{00A0}m, high for 40\u{00A0}m of it. "), (30, nil)] {
+            let dbPath = tempDir.appendingPathComponent("raised-\(gap).db").path
+            let history = try RingHistory(path: dbPath)
+            let start = try XCTUnwrap(RingDay(iso: "2026-11-16")?.midnight.adding(minutes: 480))
+            try history.database.connection.transaction {
+                _ = try history.database.upsertSteps([
+                    RingStore.StepRow(start: start, steps: 3000, calories: 9000, distance: 2100)
+                ])
+                _ = try history.database.upsertSeries(kind: "hr", rows: [72, 72, 150, 150, 150, 150, 72].enumerated().map {
+                    SeriesPoint(ts: try XCTUnwrap(start.adding(minutes: $0 * gap)), value: $1)
+                })
+            }
+            let now = try unixSeconds(year: 2026, month: 11, day: 16, hour: 12, minute: 0, timeZoneID: "America/Chicago")
+            let page = try XCTUnwrap(TodayPageBuilder.build(
+                storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+                nowUnixSeconds: now, momentNowUnixSeconds: now,
+                use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+            ).data)
+            // No night, so no Readiness and no step target: the line says so after the minutes.
+            let line = try XCTUnwrap(page.activity?.targetLine)
+            XCTAssertTrue(line.hasPrefix((minutes ?? "") + DailyTargetWording.noTargetLine), line)
+            XCTAssertEqual(line.contains("Heart rate raised"), minutes != nil, line)
+        }
+    }
+
     func test12HourClockAndImperialUnitsFormatThroughSwiftOnly() throws {
         let dbPath = tempDir.appendingPathComponent("sample-units.db").path
         XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)

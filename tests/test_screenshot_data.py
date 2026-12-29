@@ -43,6 +43,17 @@ def test_the_phone_sample_fills_every_card(tmp_path):
     assert yesterday["intraday"]["steps_hourly"] and yesterday["intraday"]["kcal"]
     # Well past even a Push day's target (120% of 11,000), so its picture shows the sparkle (issue 168).
     assert yesterday["metrics"]["steps"] >= 13_200 and yesterday["readiness"]["score"] >= 70
+    # Its walk has a heart rate every 10 minutes, so the same picture shows "Heart rate raised for 1 h 30 m, high for 30 m
+    # of it." (RaisedHeartRate: from 40% and 60% of the way from the resting heart rate to 185 bpm).
+    own = [(datetime.fromisoformat(t), v) for t, v in db.execute(
+        "SELECT ts, value FROM samples WHERE kind = 'hr' AND ts LIKE ? ORDER BY ts", (f"{DAY - timedelta(days=1)}%",))]
+    gaps = sorted((b - a).total_seconds() // 60 for (a, _), (b, _) in zip(own, own[1:]))
+    assert gaps[(len(gaps) - 1) // 2] <= 10
+    rest = yesterday["baseline"]["resting_hr"]["m"]
+    walk = [(t, v) for t, v in own if time(17, 30) < t.time() < time(20)]
+    assert [t for t, _ in walk] == [datetime.combine(DAY - timedelta(days=1), time(17, 50)) + timedelta(minutes=10 * k) for k in range(12)]
+    share = [(v - rest) / (185 - rest) for _, v in walk]
+    assert (sum(s >= 0.4 for s in share), sum(s >= 0.6 for s in share)) == (9, 3)
     for k in ("stress", "hrv", "temp", "spo2"):
         assert [p for p in yesterday["intraday"][k] if p[0].startswith(str(yesterday["date"]))], k
     # Today ends at the sample sync (07:42): the screenshots are taken at 08:15.
