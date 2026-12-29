@@ -147,7 +147,8 @@ public enum TodayPageBuilder {
         let momentNow = momentNowUnixSeconds > 0
             ? Date(timeIntervalSince1970: TimeInterval(momentNowUnixSeconds))
             : now
-        let appSettings = AndroidSettingsStore.read(storageDir: trimmedStorage).effectiveSettings
+        let settingsFileState = AndroidSettingsStore.read(storageDir: trimmedStorage)
+        let appSettings = settingsFileState.effectiveSettings
         let units: UnitSystem = appSettings.effectiveUnits(phoneUseImperial: useImperialUnits)
         let look: AmbientLook.Look = appSettings.resolvedLook
         let effectiveAlwaysOpen = alwaysOpen || !appSettings.foldCards
@@ -171,7 +172,8 @@ public enum TodayPageBuilder {
         syncContext = readContext()
 
         // Privacy mode (Promise P2): omit all scores, readings, moments, tints, and explainers.
-        if let cover = DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) {
+        if DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) != nil {
+            let cover = settingsFileState.privacyCoverPayload()
             let privacyBattery = RingBatteryBuilder.fetch(
                 storageDir: trimmedStorage,
                 dbPath: trimmedDB,
@@ -189,7 +191,7 @@ public enum TodayPageBuilder {
                 emptySpinning: false,
                 emptyActionLabel: nil,
                 emptySecondaryActionLabel: nil,
-                privacyCover: PrivacyCoverPayload(title: cover.title, detail: cover.detail, symbol: cover.symbol),
+                privacyCover: cover,
                 compactDashboard: appSettings.compactDashboard,
                 now: now,
                 timeZone: timeZone,

@@ -83,6 +83,7 @@ fun TodayScreen(
     onNavigateToRing: () -> Unit,
     privacyModeActive: Boolean = false,
     privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
+    onOpenPrivacySettings: (() -> Unit)? = null,
     onOpenSleepTimes: (String) -> Unit = {},
     onOpenExampleMorning: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -290,7 +291,10 @@ fun TodayScreen(
                                         color = colors.inkPrimary,
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     )
-                                    PrivacyCoverCard(cover = snapshot?.privacyCover ?: privacyCover)
+                                    PrivacyCoverCard(
+                                        cover = snapshot?.privacyCover ?: privacyCover,
+                                        onOpenSettings = onOpenPrivacySettings
+                                    )
                                 }
                             }
                         }

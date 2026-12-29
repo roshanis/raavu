@@ -483,13 +483,48 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         let works = try XCTUnwrap(controller.statusSnapshot().candidates.first { $0.displayName.contains("(works)") })
         let worksUUID = try XCTUnwrap(UUID(uuidString: works.peripheralID))
 
-        // 1. Choose ring on a gated radio whose first sync pauses mid-sync until cancelled:
-        //    calling `cancelChoosing()` (#269, point 6; Leftover #10) MUST actively interrupt the
-        //    first sync (leaving `lastSync == nil` and `lastFullSync == nil` — passes ONLY if cancel runs).
+        var fixedCal = Calendar(identifier: .gregorian)
+        fixedCal.timeZone = tz
+        let fixedNow = try XCTUnwrap(fixedCal.date(from: DateComponents(
+            year: 2026, month: 11, day: 16, hour: 8, minute: 30
+        )))
+
+        // 1a. Control run WITHOUT cancelChoosing(): once the 250ms first-write gate opens, FakeRing
+        //     completes the entire first sync cleanly (`lastSync != nil`, `lastFullSync != nil`).
+        //     This proves the radio actually finishes on its own (so omitting cancelChoosing below fails).
+        let controlDir = tempDir.appendingPathComponent("cancel-first-sync-control", isDirectory: true)
+        try FileManager.default.createDirectory(at: controlDir, withIntermediateDirectories: true)
+        let controlDB = controlDir.appendingPathComponent("ring-control.db").path
+        let controlRadio = GatedFirstSyncRadio(firstWriteDelayMs: 250)
+        let controlController = try AndroidSyncController(
+            storageDir: controlDir.path,
+            dbPath: controlDB,
+            timeZone: tz,
+            radio: controlRadio,
+            searchDuration: .milliseconds(30),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(20),
+            now: { fixedNow }
+        )
+        controlRadio.controller = controlController
+        _ = controlController.startSearch(timeZone: tz)
+        await controlController.waitForIdle()
+        let controlCandidate = try XCTUnwrap(controlController.statusSnapshot().candidates.first)
+        let controlUUID = try XCTUnwrap(UUID(uuidString: controlCandidate.peripheralID))
+        _ = controlController.chooseRing(peripheralID: controlUUID, confirmed: false, timeZone: tz)
+        await controlController.waitForIdle()
+        let afterControl = controlController.statusSnapshot()
+        XCTAssertNotNil(afterControl.lastSync, "Control run without cancel must finish the first sync cleanly")
+        XCTAssertNotNil(controlController.stateStore.state.syncLog.lastFullSync, "Control run must record a full sync")
+        XCTAssertNil(afterControl.syncProblemCode, "Control run must finish without sync errors")
+
+        // 1b. Choose ring on the same gated FakeRing radio and call `cancelChoosing()` as soon as
+        //     the first sync reaches its first write (BEFORE the 250ms gate opens). Removing the
+        //     `cancelChoosing()` line lets FakeRing complete the sync cleanly and fails these assertions!
         let gatedDir = tempDir.appendingPathComponent("cancel-first-sync-gated", isDirectory: true)
         try FileManager.default.createDirectory(at: gatedDir, withIntermediateDirectories: true)
         let gatedDB = gatedDir.appendingPathComponent("ring-gated.db").path
-        let gatedRadio = GatedFirstSyncRadio()
+        let gatedRadio = GatedFirstSyncRadio(firstWriteDelayMs: 250)
         let gatedController = try AndroidSyncController(
             storageDir: gatedDir.path,
             dbPath: gatedDB,
@@ -497,7 +532,8 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             radio: gatedRadio,
             searchDuration: .milliseconds(30),
             systemHoldDelay: .zero,
-            bondedScanWindow: .milliseconds(20)
+            bondedScanWindow: .milliseconds(20),
+            now: { fixedNow }
         )
         gatedRadio.controller = gatedController
         _ = gatedController.startSearch(timeZone: tz)
@@ -508,7 +544,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         _ = gatedController.chooseRing(peripheralID: gatedUUID, confirmed: false, timeZone: tz)
         let writeStartedDeadline = Date().addingTimeInterval(5)
         while Date() < writeStartedDeadline && !gatedRadio.didStartFirstSyncWrite {
-            try await Task.sleep(nanoseconds: 10_000_000)
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertTrue(gatedRadio.didStartFirstSyncWrite, "Expected first sync to reach its first write before cancel")
         XCTAssertTrue(gatedController.statusSnapshot().isSyncing, "Expected first sync to be actively running")
@@ -1392,12 +1428,23 @@ final class TrendsAndRingBridgeTests: XCTestCase {
     }
 }
 
+/// Test radio backed by a real `FakeRing` that briefly delays the first write of the first sync
+/// (`firstWriteDelayMs`), then answers all packets normally so an uncancelled sync finishes cleanly
+/// while calling `cancelChoosing()` during the gate aborts the first sync immediately.
 private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Sendable {
     private let lock = NSLock()
+    private let serial = DispatchQueue(label: "raavu.test.gated.radio")
     weak var controller: AndroidSyncController?
     private let candidateID = UUID()
+    private let firstWriteDelayMs: Int
+    private let fake = FakeRing(today: RingDay(iso: "2026-11-16")!)
     private var _didStartFirstSyncWrite = false
     private var _disconnectCount = 0
+    private var _activeConnGen: Int64?
+
+    init(firstWriteDelayMs: Int = 250) {
+        self.firstWriteDelayMs = firstWriteDelayMs
+    }
 
     var didStartFirstSyncWrite: Bool { lock.withLock { _didStartFirstSyncWrite } }
     var disconnectCount: Int { lock.withLock { _disconnectCount } }
@@ -1417,7 +1464,7 @@ private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Senda
     func startScan(scanID: Int64) -> String? {
         let id = candidateID
         let mfg: [UInt8] = [0x34, 0x12, 0xFE, 0xE7, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF]
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+        serial.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
             self?.controller?.handleRadioEvent(.scanResult(
                 scanID: scanID,
                 peripheralID: id,
@@ -1432,15 +1479,30 @@ private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Senda
     func stopScan(scanID: Int64) {}
 
     func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? {
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
-            self?.controller?.handleRadioEvent(.connected(connGen: connGen))
+        lock.withLock { _activeConnGen = connGen }
+        serial.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
+            guard let self else { return }
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                try? await self.fake.connect(timeout: .seconds(5))
+                sem.signal()
+            }
+            sem.wait()
+            self.controller?.handleRadioEvent(.connected(connGen: connGen))
         }
         return nil
     }
 
     func discover(connGen: Int64, timeoutMs: Int64) -> String? {
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
-            self?.controller?.handleRadioEvent(.discovered(connGen: connGen))
+        serial.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
+            guard let self else { return }
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                try? await self.fake.discover(timeout: .seconds(5))
+                sem.signal()
+            }
+            sem.wait()
+            self.controller?.handleRadioEvent(.discovered(connGen: connGen))
         }
         return nil
     }
@@ -1453,18 +1515,60 @@ private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Senda
         bytes: [UInt8],
         timeoutMs: Int64
     ) -> String? {
-        lock.withLock { _didStartFirstSyncWrite = true }
-        // Never send a reply: the first sync stays paused here until cancelChoosing() aborts it.
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
-            self?.controller?.handleRadioEvent(.writeCompleted(connGen: connGen, opID: opID, error: nil))
+        let shouldDelay: Bool = lock.withLock {
+            let isFirstSyncWrite = !_didStartFirstSyncWrite && (controller?.statusSnapshot().isSyncing == true)
+            if isFirstSyncWrite {
+                _didStartFirstSyncWrite = true
+            }
+            return isFirstSyncWrite
+        }
+        let delayMs = shouldDelay ? firstWriteDelayMs : 1
+        serial.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+            guard let self else { return }
+            guard self.lock.withLock({ self._activeConnGen == connGen }) else { return }
+            self.controller?.handleRadioEvent(.writeCompleted(connGen: connGen, opID: opID, error: nil))
+            let hostWall = WallSecond(minute: WallMinute(day: self.fake.today, hour: 8, minute: 30)!, second: 0)!
+            let targetChar: RingCharacteristic = (characteristicUUID.uppercased() == RingBLE.uartWrite)
+                ? .uartWrite : .v2Write
+            let cmd = AndroidSyncTests.decodeCommandForFake(bytes: bytes, char: targetChar, writeKind: writeKind)
+            let ctx = GuardContext(buildMode: .owner, markerMode: .owner, hostNow: hostWall, historyPulled: true)
+            if let cmd, let guarded = try? PacketGuard.prepare(cmd, context: ctx) {
+                let sem = DispatchSemaphore(value: 0)
+                Task {
+                    try? await self.fake.write(guarded)
+                    while let ev = try? await self.fake.nextEvent(timeout: .seconds(1)) {
+                        guard self.lock.withLock({ self._activeConnGen == connGen }) else { break }
+                        switch ev {
+                        case .uart(let b):
+                            self.controller?.handleRadioPacket(connGen: connGen, channel: .uart, bytes: b)
+                        case .bigData(let b):
+                            self.controller?.handleRadioPacket(connGen: connGen, channel: .v2, bytes: b)
+                        case .disconnected(let why):
+                            self.controller?.handleRadioEvent(.disconnected(connGen: connGen, reason: why))
+                        }
+                    }
+                    sem.signal()
+                }
+                sem.wait()
+            }
         }
         return nil
     }
 
     func disconnect(connGen: Int64) {
-        lock.withLock { _disconnectCount += 1 }
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
-            self?.controller?.handleRadioEvent(.disconnected(connGen: connGen, reason: nil))
+        lock.withLock {
+            _disconnectCount += 1
+            if _activeConnGen == connGen { _activeConnGen = nil }
+        }
+        serial.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
+            guard let self else { return }
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                await self.fake.disconnect()
+                sem.signal()
+            }
+            sem.wait()
+            self.controller?.handleRadioEvent(.disconnected(connGen: connGen, reason: nil))
         }
     }
 }

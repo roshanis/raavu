@@ -307,7 +307,8 @@ public enum TrendsPageBuilder {
 
         let clampedRange = (rangeDays == 30) ? 30 : 7
         let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
-        let appSettings = AndroidSettingsStore.read(storageDir: trimmedStorage).effectiveSettings
+        let settingsFileState = AndroidSettingsStore.read(storageDir: trimmedStorage)
+        let appSettings = settingsFileState.effectiveSettings
         let units: UnitSystem = appSettings.effectiveUnits(phoneUseImperial: useImperialUnits)
         let locale = AndroidWording.resolveLocale(localeID)
         let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
@@ -322,7 +323,8 @@ public enum TrendsPageBuilder {
         var syncContext = readContext()
 
         // Privacy mode (Promise P2): omit all scores, readings, Last week, charts, and explainers.
-        if let cover = DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) {
+        if DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) != nil {
+            let cover = settingsFileState.privacyCoverPayload()
             let privacyBattery = RingBatteryBuilder.fetch(
                 storageDir: trimmedStorage,
                 dbPath: trimmedDB,
@@ -345,7 +347,7 @@ public enum TrendsPageBuilder {
                 lastSync: syncContext.lastSync,
                 syncProblemText: nil,
                 ringBattery: privacyBattery,
-                privacyCover: PrivacyCoverPayload(title: cover.title, detail: cover.detail, symbol: cover.symbol),
+                privacyCover: cover,
                 includeExplainers: false,
                 includeFooter: false
             ))

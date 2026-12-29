@@ -7,6 +7,12 @@ public enum AndroidSyncRuntime {
     private static let lock = NSLock()
     private static var activeController: AndroidSyncController?
     private static var runtimeGeneration: Int64 = 0
+    private static var lastConfiguredDBPaths: [String: String] = [:]
+
+    private static func normalizedStorageKey(_ storageDir: String) -> String {
+        URL(fileURLWithPath: storageDir.trimmingCharacters(in: .whitespacesAndNewlines), isDirectory: true)
+            .standardizedFileURL.path
+    }
 
     /// Configures (or re-configures) the process-level `AndroidSyncController`.
     public static func configure(
@@ -60,6 +66,7 @@ public enum AndroidSyncRuntime {
 
         let (previous, myGen) = lock.withLock { () -> (AndroidSyncController?, Int64) in
             runtimeGeneration += 1
+            lastConfiguredDBPaths[normalizedStorageKey(trimmedStorage)] = trimmedDB
             let current = activeController
             activeController = nil
             return (current, runtimeGeneration)
@@ -293,7 +300,9 @@ public enum AndroidSyncRuntime {
         phoneUseImperial: Bool,
         localeID: String = ""
     ) -> String {
-        let live = lock.withLock { activeController }
+        let (live, fallbackDB) = lock.withLock {
+            (activeController, lastConfiguredDBPaths[normalizedStorageKey(storageDir)])
+        }
         let env = AndroidSettingsBuilder.buildSnapshot(
             storageDir: storageDir,
             appVersion: appVersion,
@@ -301,7 +310,8 @@ public enum AndroidSyncRuntime {
             use24HourClock: use24HourClock,
             phoneUseImperial: phoneUseImperial,
             localeID: localeID,
-            liveController: live
+            liveController: live,
+            fallbackDBPath: fallbackDB
         )
         return EngineBridge.encodeEnvelope(env)
     }
@@ -310,11 +320,14 @@ public enum AndroidSyncRuntime {
         storageDir: String,
         patchJSON: String
     ) -> String {
-        let live = lock.withLock { activeController }
+        let (live, fallbackDB) = lock.withLock {
+            (activeController, lastConfiguredDBPaths[normalizedStorageKey(storageDir)])
+        }
         let env = AndroidSettingsBuilder.applyUpdate(
             storageDir: storageDir,
             patchJSON: patchJSON,
-            liveController: live
+            liveController: live,
+            fallbackDBPath: fallbackDB
         )
         return EngineBridge.encodeEnvelope(env)
     }

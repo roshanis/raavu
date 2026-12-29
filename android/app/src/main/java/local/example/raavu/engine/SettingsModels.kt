@@ -3,7 +3,14 @@ package local.example.raavu.engine
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Immutable Kotlin models and JSON parser for Settings, Setup, Example Morning, Android Feature
@@ -249,6 +256,15 @@ data class SleepTimeCorrectionResult(
  * Synchronous Frame-1 reader for `privacyMode` from `<filesDir>/raavu-settings.json` used in
  * `MainActivity.onCreate` BEFORE `setContent` so `FLAG_SECURE` and `setRecentsScreenshotEnabled`
  * are armed before the first frame ever draws (Promise P2). Never writes to disk.
+ *
+ * Parity rule with Swift `AndroidSettingsStore.read` (Round 1 Point 1):
+ * - File absent (`NoSuchFileException`) -> `false`.
+ * - Non-regular entry (directory/symlink), unreadable file, invalid UTF-8, or malformed/trailing
+ *   JSON -> `true` (fail closed so readings stay covered).
+ * - JSON object containing key `"privacyMode"`: if boolean, return that exact boolean (`true` or
+ *   `false`); if any non-boolean type (`null`, number, string, object, array), return `true`.
+ * - JSON object omitting `"privacyMode"`: return `false` ONLY when `"kind"` is
+ *   `"raavu-android-settings"` AND `"schema"` is integer `1`; otherwise return `true`.
  */
 object EarlyPrivacyModeReader {
     const val SETTINGS_FILE_NAME = "raavu-settings.json"
@@ -256,17 +272,43 @@ object EarlyPrivacyModeReader {
     private const val MAX_SCHEMA = 1
 
     fun readPrivacyModeSync(storageDir: File): Boolean {
-        val file = File(storageDir, SETTINGS_FILE_NAME)
-        if (!file.isFile) return false
-        return try {
-            val raw = file.readText(Charsets.UTF_8)
-            val root = JSONObject(raw)
-            if (root.optString("kind") != EXPECTED_KIND) return false
-            val schema = root.optInt("schema", -1)
-            if (schema < 1 || schema > MAX_SCHEMA) return false
-            root.optBoolean("privacyMode", false)
+        val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
+        val attrs = try {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: NoSuchFileException) {
+            return false
         } catch (_: Exception) {
-            false
+            return true
+        }
+        if (!attrs.isRegularFile) return true
+
+        return try {
+            val bytes = Files.readAllBytes(path)
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            val raw = decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            val tokener = JSONTokener(raw)
+            val parsed = tokener.nextValue()
+            val root = parsed as? JSONObject ?: return true
+            if (tokener.nextClean() != '\u0000') return true
+
+            if (root.has("privacyMode")) {
+                val rawPrivacy = root.opt("privacyMode")
+                return if (rawPrivacy is Boolean) rawPrivacy else true
+            }
+
+            val kindVal = root.opt("kind")
+            val schemaVal = root.opt("schema")
+            val schemaInt = when (schemaVal) {
+                is Int -> schemaVal
+                is Long -> if (schemaVal in Int.MIN_VALUE..Int.MAX_VALUE) schemaVal.toInt() else null
+                else -> null
+            }
+            val trustedSchemaOne = (kindVal is String && kindVal == EXPECTED_KIND && schemaInt == MAX_SCHEMA)
+            !trustedSchemaOne
+        } catch (_: Exception) {
+            true
         }
     }
 }

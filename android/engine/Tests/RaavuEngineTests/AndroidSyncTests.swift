@@ -282,7 +282,7 @@ final class AndroidSyncTests: XCTestCase {
         }
     }
 
-    private static func decodeCommandForFake(bytes: [UInt8], char: RingCharacteristic, writeKind: WriteKind) -> RingCommand? {
+    internal static func decodeCommandForFake(bytes: [UInt8], char: RingCharacteristic, writeKind: WriteKind) -> RingCommand? {
         if char == .v2Write {
             guard bytes.count >= 4, bytes[0] == 0xBC else { return nil }
             switch bytes[1] {

@@ -89,7 +89,8 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         let reloaded = AndroidSettingsStore.read(storageDir: tempDir.path)
         XCTAssertEqual(reloaded, .loaded(saved))
 
-        // Damaged file: untouched on read, visible problem notice, and copied to .damaged ONLY on explicit save.
+        // Unparseable damaged file: untouched on read, fails closed to privacyMode=true, refuses
+        // silent overwrite on normal update, and recovers via explicit resetPreservingOld.
         let settingsURL = try AndroidSettingsStore.fileURL(in: tempDir.path)
         let corruptBytes = Data("{not valid json".utf8)
         try corruptBytes.write(to: settingsURL)
@@ -97,14 +98,26 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         let damagedState = AndroidSettingsStore.read(storageDir: tempDir.path)
         XCTAssertEqual(damagedState.problemCode, "damaged")
         XCTAssertNotNil(damagedState.problemMessage)
-        XCTAssertTrue(damagedState.canSave)
+        XCTAssertFalse(damagedState.canSave)
+        XCTAssertTrue(damagedState.effectiveSettings.privacyMode)
         XCTAssertEqual(try Data(contentsOf: settingsURL), corruptBytes, "Read must never overwrite a damaged file")
         XCTAssertFalse(FileManager.default.fileExists(atPath: AndroidSettingsStore.damagedCopyURL(for: settingsURL, number: 1).path))
+        XCTAssertThrowsError(try AndroidSettingsStore.update(storageDir: tempDir.path) { $0.compactDashboard = true })
+        XCTAssertEqual(try Data(contentsOf: settingsURL), corruptBytes, "Normal update must refuse unparseable damaged file")
 
+        // Partially damaged schema-1 file ("look":"oops"): keeps other valid fields and copies to .damaged on save.
+        let partialBytes = Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"hideStress":true,"look":"oops"}"#.utf8)
+        try partialBytes.write(to: settingsURL)
+        let partialState = AndroidSettingsStore.read(storageDir: tempDir.path)
+        XCTAssertEqual(partialState.problemCode, "damaged")
+        XCTAssertTrue(partialState.canSave)
+        XCTAssertTrue(partialState.effectiveSettings.hideStress)
         _ = try AndroidSettingsStore.update(storageDir: tempDir.path) { $0.compactDashboard = true }
         let damagedCopy = AndroidSettingsStore.damagedCopyURL(for: settingsURL, number: 1)
-        XCTAssertEqual(try Data(contentsOf: damagedCopy), corruptBytes, "Explicit save must preserve damaged copy first")
-        XCTAssertEqual(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.compactDashboard, true)
+        XCTAssertEqual(try Data(contentsOf: damagedCopy), partialBytes, "Explicit save must preserve partially damaged copy first")
+        let afterPartialSave = AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings
+        XCTAssertTrue(afterPartialSave.compactDashboard)
+        XCTAssertTrue(afterPartialSave.hideStress, "Valid fields from partially damaged file must survive save")
 
         // Newer schema version: never overwritten and refuses saves.
         let newerBytes = Data(#"{"kind":"raavu-android-settings","schema":99,"privacyMode":true}"#.utf8)
@@ -589,5 +602,398 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             dispatch: { _, _, _, _, _, _, _ in dispatchCalled = true; return "{}" }
         ))
         XCTAssertFalse(dispatchCalled)
+    }
+
+    // MARK: - 9. Round 1 Point 1: Privacy fail-closed & single bad field preservation
+
+    func testPrivacyModeNeverTurnsOffOnUntrustedSettingsAndSingleBadFieldPreservesOtherSettings() throws {
+        let settingsURL = try AndroidSettingsStore.fileURL(in: tempDir.path)
+        let dbURL = tempDir.appendingPathComponent("sample-privacy-r1.db")
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbURL.path, throughDay: "2026-11-16").ok)
+        let tz = "America/Chicago"
+        let morningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: tz)
+
+        // 1. One bad field ("look":"oops") preserves privacyMode=true AND compactDashboard/hideStress/startedWithRing!
+        let oneBadFieldJSON = """
+        {"kind":"raavu-android-settings","schema":1,"privacyMode":true,"compactDashboard":true,"hideStress":true,"startedWithRing":true,"look":"oops"}
+        """
+        try Data(oneBadFieldJSON.utf8).write(to: settingsURL)
+        let oneBadState = AndroidSettingsStore.read(storageDir: tempDir.path)
+        XCTAssertEqual(oneBadState.problemCode, "damaged")
+        XCTAssertTrue(oneBadState.effectiveSettings.privacyMode, "One bad field must NOT turn Privacy mode off")
+        XCTAssertTrue(oneBadState.effectiveSettings.compactDashboard, "One bad field must preserve compactDashboard")
+        XCTAssertTrue(oneBadState.effectiveSettings.hideStress, "One bad field must preserve hideStress")
+        XCTAssertTrue(oneBadState.effectiveSettings.startedWithRing, "One bad field must preserve startedWithRing")
+        XCTAssertEqual(oneBadState.effectiveSettings.resolvedLook, .ambient, "Only the invalid look falls back to default")
+
+        let todayOneBad = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbURL.path, dayISO: "2026-11-16",
+            timeZoneID: tz, nowUnixSeconds: morningUnix, momentNowUnixSeconds: morningUnix,
+            heldNeedMinutes: nil, use24HourClock: false, useImperialUnits: false,
+            alwaysOpen: false, localeID: "en-US", isSampleData: true
+        ).data)
+        XCTAssertEqual(todayOneBad.emptyState, "privacy_mode")
+        XCTAssertNil(todayOneBad.hero)
+        XCTAssertTrue(todayOneBad.privacyCover?.detail.contains("Settings") == true)
+
+        let trendsOneBad = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbURL.path, rangeDays: 7,
+            timeZoneID: tz, nowUnixSeconds: morningUnix,
+            use24HourClock: false, useImperialUnits: false, localeID: "en-US", isSampleData: true
+        ).data)
+        XCTAssertEqual(trendsOneBad.emptyState, "privacy_mode")
+        XCTAssertNil(trendsOneBad.scores)
+
+        // 2. One bad field with privacyMode=false respects explicit false while keeping other valid fields!
+        let oneBadFalseJSON = """
+        {"kind":"raavu-android-settings","schema":1,"privacyMode":false,"compactDashboard":true,"look":"oops"}
+        """
+        try Data(oneBadFalseJSON.utf8).write(to: settingsURL)
+        let oneBadFalseState = AndroidSettingsStore.read(storageDir: tempDir.path)
+        XCTAssertFalse(oneBadFalseState.effectiveSettings.privacyMode)
+        XCTAssertTrue(oneBadFalseState.effectiveSettings.compactDashboard)
+
+        // 3. Malformed JSON -> privacyMode cannot be read -> MUST keep readings covered (true) and explain why!
+        try Data("{corrupt json".utf8).write(to: settingsURL)
+        let corruptState = AndroidSettingsStore.read(storageDir: tempDir.path)
+        XCTAssertTrue(corruptState.effectiveSettings.privacyMode, "Corrupt settings must fail closed to privacyMode=true")
+        XCTAssertTrue(corruptState.privacyCoverPayload().detail.contains("couldn't be read"))
+
+        // 4. Schema 99 with privacyMode:true -> stays true; schema 99 with privacyMode:false -> stays false;
+        //    schema 99 omitting privacyMode -> fails closed to true!
+        try Data(#"{"kind":"raavu-android-settings","schema":99,"privacyMode":true}"#.utf8).write(to: settingsURL)
+        XCTAssertTrue(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+
+        try Data(#"{"kind":"raavu-android-settings","schema":99,"privacyMode":false}"#.utf8).write(to: settingsURL)
+        XCTAssertFalse(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+
+        try Data(#"{"kind":"raavu-android-settings","schema":99,"compactDashboard":true}"#.utf8).write(to: settingsURL)
+        XCTAssertTrue(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+
+        // 4b. Wrong kind: readable boolean privacyMode is honored; absent fails closed to true!
+        try Data(#"{"kind":"wrong-kind","schema":1,"privacyMode":true}"#.utf8).write(to: settingsURL)
+        XCTAssertTrue(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+        try Data(#"{"kind":"wrong-kind","schema":1,"privacyMode":false}"#.utf8).write(to: settingsURL)
+        XCTAssertFalse(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+        try Data(#"{"kind":"wrong-kind","schema":1}"#.utf8).write(to: settingsURL)
+        XCTAssertTrue(AndroidSettingsStore.read(storageDir: tempDir.path).effectiveSettings.privacyMode)
+
+        // 5. Unreadable (directory in place of file) -> fails closed to privacyMode=true!
+        try FileManager.default.removeItem(at: settingsURL)
+        try FileManager.default.createDirectory(at: settingsURL, withIntermediateDirectories: true)
+        let unreadableState = AndroidSettingsStore.read(storageDir: tempDir.path)
+        XCTAssertEqual(unreadableState.problemCode, "unreadable")
+        XCTAssertTrue(unreadableState.effectiveSettings.privacyMode)
+        XCTAssertTrue(unreadableState.privacyCoverPayload().detail.contains("couldn't open"))
+    }
+
+    // MARK: - 10. Round 1 Point 3: Confirmed reset_settings works for damaged, unreadable, and newer files
+
+    func testResetSettingsRecoversDamagedUnreadableAndNewerFilesKeepingOldBesideNew() throws {
+        // 1. Damaged file: "Not yet" (show_example) must NOT silently replace it; only confirmed reset_settings does.
+        let damagedDir = tempDir.appendingPathComponent("reset-damaged", isDirectory: true)
+        try FileManager.default.createDirectory(at: damagedDir, withIntermediateDirectories: true)
+        let damagedURL = try AndroidSettingsStore.fileURL(in: damagedDir.path)
+        try Data("{broken".utf8).write(to: damagedURL)
+
+        let refusedShowExample = AndroidSettingsBuilder.applyUpdate(
+            storageDir: damagedDir.path,
+            patchJSON: #"{"action":"show_example"}"#
+        )
+        XCTAssertFalse(refusedShowExample.ok, "'Not yet' must refuse while settings file is damaged")
+        XCTAssertEqual(try Data(contentsOf: damagedURL), Data("{broken".utf8), "Damaged file must stay untouched until confirmed reset")
+
+        let resDamaged = AndroidSettingsBuilder.applyUpdate(
+            storageDir: damagedDir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":false}"#
+        )
+        XCTAssertTrue(resDamaged.ok)
+        XCTAssertNil(resDamaged.data?.settingsProblemCode)
+        XCTAssertEqual(resDamaged.data?.privacyMode, false)
+        XCTAssertEqual(try Data(contentsOf: AndroidSettingsStore.damagedCopyURL(for: damagedURL)), Data("{broken".utf8))
+
+        // 2. Newer-version file
+        let newerDir = tempDir.appendingPathComponent("reset-newer", isDirectory: true)
+        try FileManager.default.createDirectory(at: newerDir, withIntermediateDirectories: true)
+        let newerURL = try AndroidSettingsStore.fileURL(in: newerDir.path)
+        let newerBytes = Data(#"{"kind":"raavu-android-settings","schema":99,"privacyMode":true}"#.utf8)
+        try newerBytes.write(to: newerURL)
+
+        let resNewer = AndroidSettingsBuilder.applyUpdate(
+            storageDir: newerDir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":true}"#
+        )
+        XCTAssertTrue(resNewer.ok)
+        XCTAssertNil(resNewer.data?.settingsProblemCode)
+        XCTAssertEqual(resNewer.data?.privacyMode, false)
+        XCTAssertEqual(resNewer.data?.setup.isShown, false)
+        XCTAssertEqual(try Data(contentsOf: AndroidSettingsStore.previousCopyURL(for: newerURL)), newerBytes)
+
+        // 3. Unreadable entry (directory in place of file)
+        let unreadableDir = tempDir.appendingPathComponent("reset-unreadable", isDirectory: true)
+        try FileManager.default.createDirectory(at: unreadableDir, withIntermediateDirectories: true)
+        let unreadableURL = try AndroidSettingsStore.fileURL(in: unreadableDir.path)
+        try FileManager.default.createDirectory(at: unreadableURL, withIntermediateDirectories: true)
+
+        let resUnreadable = AndroidSettingsBuilder.applyUpdate(
+            storageDir: unreadableDir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":false}"#
+        )
+        XCTAssertTrue(resUnreadable.ok)
+        XCTAssertNil(resUnreadable.data?.settingsProblemCode)
+        XCTAssertEqual(resUnreadable.data?.privacyMode, false)
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: AndroidSettingsStore.previousCopyURL(for: unreadableURL).path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+
+        // 3b. Unreadable chmod 000 regular file: fails closed on read, moves aside cleanly via rename!
+        let chmodDir = tempDir.appendingPathComponent("reset-chmod000", isDirectory: true)
+        try FileManager.default.createDirectory(at: chmodDir, withIntermediateDirectories: true)
+        let chmodURL = try AndroidSettingsStore.fileURL(in: chmodDir.path)
+        try Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false}"#.utf8).write(to: chmodURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: chmodURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: chmodURL.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: AndroidSettingsStore.previousCopyURL(for: chmodURL).path)
+        }
+        let chmodRead = AndroidSettingsStore.read(storageDir: chmodDir.path)
+        XCTAssertEqual(chmodRead.problemCode, "unreadable")
+        XCTAssertTrue(chmodRead.effectiveSettings.privacyMode, "chmod 000 file must fail closed to privacyMode=true")
+        let resChmod = AndroidSettingsBuilder.applyUpdate(
+            storageDir: chmodDir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":false}"#
+        )
+        XCTAssertTrue(resChmod.ok)
+        XCTAssertNil(resChmod.data?.settingsProblemCode)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: AndroidSettingsStore.previousCopyURL(for: chmodURL).path))
+
+        // 4. Unmovable old file (all 99 backup slots occupied) fails cleanly with plain error message!
+        let fullDir = tempDir.appendingPathComponent("reset-full", isDirectory: true)
+        try FileManager.default.createDirectory(at: fullDir, withIntermediateDirectories: true)
+        let fullURL = try AndroidSettingsStore.fileURL(in: fullDir.path)
+        try newerBytes.write(to: fullURL)
+        for n in 1...AndroidSettingsStore.maxBackupCopies {
+            try Data("x".utf8).write(to: AndroidSettingsStore.previousCopyURL(for: fullURL, number: n))
+        }
+        let resFull = AndroidSettingsBuilder.applyUpdate(
+            storageDir: fullDir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":false}"#
+        )
+        XCTAssertFalse(resFull.ok)
+        XCTAssertEqual(resFull.error?.code, "settings_cannot_move_old")
+        XCTAssertEqual(try Data(contentsOf: fullURL), newerBytes, "Original file must remain untouched when move fails")
+    }
+
+    // MARK: - 11. Round 1 Point 4: Populated DB or unreadable state/DB never routes user to first setup
+
+    func testPopulatedDatabaseOrDamagedSyncStateNeverShowsFirstSetup() throws {
+        // Seed ring.db inside tempDir, leave raavu-settings.json absent, and damage raavu-sync-state.json.
+        let sampleDB = tempDir.appendingPathComponent("sample-p4.db")
+        XCTAssertTrue(SampleDatabase.seed(atPath: sampleDB.path, throughDay: "2026-11-16").ok)
+        let ringDB = tempDir.appendingPathComponent("ring.db")
+        try FileManager.default.copyItem(at: sampleDB, to: ringDB)
+        try FileManager.default.removeItem(at: sampleDB)
+
+        // Even with NO liveController and a damaged sync-state file, buildSnapshot inspects ring.db
+        // and refuses to show first setup!
+        let syncStateURL = tempDir.appendingPathComponent("raavu-sync-state.json")
+        try Data("{damaged sync state".utf8).write(to: syncStateURL)
+
+        let snapWithReadings = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, liveController: nil
+        ).data)
+        XCTAssertFalse(snapWithReadings.setup.isShown, "User with existing ring.db readings must NEVER be sent to first setup")
+
+        // Even without a damaged sync-state file, populated ring.db alone suppresses first setup!
+        try FileManager.default.removeItem(at: syncStateURL)
+        let snapDBOnly = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, liveController: nil
+        ).data)
+        XCTAssertFalse(snapDBOnly.setup.isShown, "Existing readings in ring.db must suppress first setup even with no liveController")
+
+        // Corrupt ring.db (cannot tell whether readings exist) must also suppress first setup!
+        let corruptDBDir = tempDir.appendingPathComponent("corrupt-db-p4", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptDBDir, withIntermediateDirectories: true)
+        try Data("not a sqlite file".utf8).write(to: corruptDBDir.appendingPathComponent("ring.db"))
+        let snapCorruptDB = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: corruptDBDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, liveController: nil
+        ).data)
+        XCTAssertFalse(snapCorruptDB.setup.isShown, "Unreadable ring.db must not send user to first setup")
+    }
+
+    // MARK: - 12. Round 1 Point 6: New ring never inherits old ring's clockSent credit
+
+    func testNewRingDoesNotInheritOldRingsClockSentCreditInSetup() throws {
+        let store = try AndroidStateStore(storageDir: tempDir.path)
+        let ringA = RingPin(address: RingAddress(text: "00:FF:00:FF:00:FF")!, peripheralID: UUID())
+        let ringB = RingPin(address: RingAddress(text: "FF:00:FF:00:FF:00")!, peripheralID: UUID())
+        let now = WallSecond(minute: WallMinute(day: RingDay(iso: "2026-11-16")!, hour: 8, minute: 30)!, second: 0)!
+
+        // Ring A sets its clock cleanly.
+        try store.savePinnedRing(ringA, phoneBindingTag: "test-4a-binding-tag", ringName: "Ring A")
+        let beforeMem = store.clockMemory(for: ringA, currentPhoneBindingTag: "test-4a-binding-tag")
+        let sentWrite = ClockWrite(wall: now, offsetSeconds: -21_600, outcome: .sent)
+        try store.recordClockWrite(sentWrite, before: beforeMem, pin: ringA, currentPhoneBindingTag: "test-4a-binding-tag")
+        XCTAssertNotNil(store.clockPolicy().lastSetDay)
+
+        // Switch to Ring B with a full sync and logging on, BEFORE Ring B ever receives its own clock write.
+        try store.commitReachedRing(
+            ringB,
+            phoneBindingTag: "test-4a-binding-tag",
+            ringName: "Ring B",
+            switchedRing: true,
+            wallNow: now
+        )
+        try store.update { s in
+            s.syncLog.lastFullSync = Date()
+            s.loggingIsOn = true
+        }
+        // Policy marks clockOtherRing = true so clockPolicy().lastSetDay MUST be nil!
+        XCTAssertNil(store.clockPolicy().lastSetDay)
+
+        // Disk context (liveController == nil) must NOT credit Ring B with Ring A's clock!
+        let diskSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, liveController: nil
+        ).data)
+        XCTAssertFalse(diskSnap.setup.firstSyncDone, "Ring B must NOT be reported ready before its own clock write")
+        XCTAssertFalse(
+            diskSnap.setup.firstSyncResultLines.contains { $0.contains("sent the time") },
+            "Ring B must NOT claim 'Raavu sent the time' from Ring A's clock log"
+        )
+
+        // Live controller todaySyncContext() must also report clockSent == false!
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: tempDir.appendingPathComponent("ring-p6.db").path,
+            timeZone: TimeZone(identifier: "America/Chicago")!,
+            radio: DummyIdleRadio()
+        )
+        XCTAssertFalse(controller.todaySyncContext().clockSent, "Live controller must use clockPolicy().lastSetDay != nil")
+    }
+
+    // MARK: - 13. Round 1 Point 7: Granting Bluetooth permission clears "Allow Bluetooth first" without adapter broadcast
+
+    private final class TogglePermissionMockRadio: AndroidRadioTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _granted: Bool = false
+        var granted: Bool {
+            get { lock.withLock { _granted } }
+            set { lock.withLock { _granted = newValue } }
+        }
+        func queryState() -> RadioStateSnapshot {
+            let g = granted
+            return RadioStateSnapshot(
+                bluetoothSupported: true, bluetoothOn: true,
+                scanPermissionGranted: g, connectPermissionGranted: g,
+                phoneBindingTag: "test-4a-binding-tag", heldDevices: []
+            )
+        }
+        func startScan(scanID: Int64) -> String? { granted ? nil : "bluetooth_not_allowed" }
+        func stopScan(scanID: Int64) {}
+        func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? { nil }
+        func discover(connGen: Int64, timeoutMs: Int64) -> String? { nil }
+        func write(connGen: Int64, opID: Int64, characteristicUUID: String, writeKind: RingProtocol.WriteKind, bytes: [UInt8], timeoutMs: Int64) -> String? { nil }
+        func disconnect(connGen: Int64) {}
+    }
+
+    func testGrantingBluetoothPermissionClearsRefusedWarningOnStatusRefreshWithoutAdapterEvent() async throws {
+        let radio = TogglePermissionMockRadio()
+        radio.granted = false
+        let tz = TimeZone(identifier: "America/Chicago")!
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: tempDir.appendingPathComponent("ring-p7.db").path,
+            timeZone: tz,
+            radio: radio
+        )
+        // Enter Ring setup step & attempt search while Nearby devices permission is denied.
+        _ = AndroidSettingsBuilder.applyUpdate(
+            storageDir: tempDir.path,
+            patchJSON: #"{"action":"start_with_ring"}"#,
+            liveController: controller
+        )
+        _ = controller.startSearch(timeZone: tz)
+        await controller.waitForIdle()
+        let refusedSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, localeID: "en-US",
+            liveController: controller
+        ).data)
+        XCTAssertTrue(refusedSnap.setup.bluetoothRefused)
+        XCTAssertEqual(refusedSnap.setup.title, FirstSetup.allowBluetooth)
+
+        // User grants Nearby devices in Android Settings (Bluetooth stayed on — NO adapter event fires!).
+        radio.granted = true
+        let refreshedStatus = controller.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNil(refusedSnap.setup.firstSyncProblemText)
+        XCTAssertNil(refreshedStatus.choiceMessage, "Granting permission must clear choiceMessage on statusSnapshot")
+
+        let recoveredSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, localeID: "en-US",
+            liveController: controller
+        ).data)
+        XCTAssertFalse(recoveredSnap.setup.bluetoothRefused, "Returning from Android Settings must clear bluetoothRefused")
+        XCTAssertEqual(recoveredSnap.setup.title, FirstSetup.RingPhase.ready.title)
+    }
+
+    // MARK: - 14. Round 1 Point 8, Point 14 & Point 16: Wake note accuracy, wakeMinute sync-state error, and localeID forwarding
+
+    func testWakeNoteAccuracyWakeMinuteSyncStateErrorPropagationAndLocaleIDUse() throws {
+        // Point 8: Wake note distinguishes uncapped early window (from 4:00 AM before wake-up)
+        // from post-wake 3-read cap (after 7:30 AM at most 3 times before 10:00 PM).
+        let note = TodayPageBuilder.formatLock.withLock { () -> String in
+            let prev = ClockText.style
+            ClockText.style = .hours12
+            defer { ClockText.style = prev }
+            return AndroidWording.wakeNote(wakeMinute: 7 * 60 + 30)
+        }
+        XCTAssertTrue(note.contains("from 4:00"), "Expected early window start in wakeNote: \(note)")
+        XCTAssertTrue(note.contains("before wake-up"), "Expected early window separated from cap: \(note)")
+        XCTAssertTrue(note.contains("and after 7:30"), "Expected post-wake clause: \(note)")
+        XCTAssertTrue(note.contains("at most 3 times before 10:00"), "Expected post-wake cap clause: \(note)")
+
+        // Point 14: Updating wakeMinute when raavu-sync-state.json is corrupt MUST fail loudly instead of hiding try?.
+        let badSyncDir = tempDir.appendingPathComponent("bad-sync-wake", isDirectory: true)
+        try FileManager.default.createDirectory(at: badSyncDir, withIntermediateDirectories: true)
+        try Data("{corrupt sync state".utf8).write(to: badSyncDir.appendingPathComponent("raavu-sync-state.json"))
+        let wakeFail = AndroidSettingsBuilder.applyUpdate(
+            storageDir: badSyncDir.path,
+            patchJSON: #"{"wakeMinute":480}"#
+        )
+        XCTAssertFalse(wakeFail.ok, "wakeMinute update must NOT hide a failed AndroidStateStore write")
+        XCTAssertEqual(wakeFail.error?.code, "wake_sync_save_failed")
+
+        // Point 16: buildSnapshot forwards localeID & use24HourClock to liveController.
+        let tz = TimeZone(identifier: "America/Chicago")!
+        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
+        let lastSyncTime = Double(try unixSeconds(year: 2026, month: 11, day: 10, hour: 10, minute: 15, timeZoneID: "America/Chicago"))
+        let nowSec = Double(try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: "America/Chicago"))
+        try stateStore.update { s in
+            s.lastSync = StoredLastSync(atUnixSeconds: lastSyncTime, battery: 80, batteryAtUnixSeconds: lastSyncTime, rows: 100)
+        }
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: tempDir.appendingPathComponent("ring-p16.db").path,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            use24HourClock: true,
+            locale: Locale(identifier: "en-US"),
+            now: { Date(timeIntervalSince1970: nowSec) }
+        )
+        _ = AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, localeID: "en-GB",
+            liveController: controller
+        )
+        let afterUK = controller.statusSnapshot()
+        XCTAssertTrue(
+            afterUK.lastSyncedText.contains("10 Nov") || afterUK.lastSyncedText.contains("10:15"),
+            "Expected en-GB locale formatting propagated via buildSnapshot: \(afterUK.lastSyncedText)"
+        )
     }
 }

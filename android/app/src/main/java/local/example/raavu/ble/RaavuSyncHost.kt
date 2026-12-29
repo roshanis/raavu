@@ -68,6 +68,9 @@ object RaavuSyncHost {
     private var currentDbPath: String? = null
 
     @Volatile
+    private var lastConfiguredFormatKey: String = ""
+
+    @Volatile
     var latestStatus: SyncStatus? = null
         private set
 
@@ -197,15 +200,31 @@ object RaavuSyncHost {
             return EngineResult.Failure(tempErr)
         }
 
+        val use24h = TodayTestOverrides.use24HourClockOverride ?: DateFormat.is24HourFormat(ctx)
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val formatKey = "$use24h|$localeId|$tzId"
+
+        if (!forceReconfigure) {
+            val fastPath = resolveCachedOrRefresh(
+                dbPath = dbFile.absolutePath,
+                formatKey = formatKey,
+                refresh = {
+                    engineClient.syncStatus(
+                        timeZoneId = tzId,
+                        use24HourClock = use24h,
+                        localeId = localeId
+                    )
+                }
+            )
+            if (fastPath != null) {
+                return fastPath
+            }
+        }
+
         val host: RadioBridgeHost
         val myConfigGen: Long
         synchronized(initLock) {
-            if (initialized && !forceReconfigure && currentDbPath == dbFile.absolutePath) {
-                val cached = latestStatus
-                if (cached != null) {
-                    return EngineResult.Success(cached)
-                }
-            }
             activeConfigGeneration += 1L
             myConfigGen = activeConfigGeneration
             appContext = ctx
@@ -239,59 +258,109 @@ object RaavuSyncHost {
             currentDbPath = dbFile.absolutePath
         }
 
-        val use24h = TodayTestOverrides.use24HourClockOverride ?: DateFormat.is24HourFormat(ctx)
-        val localeId = TodayTestOverrides.currentLocaleId()
         val configured = engineClient.configureSync(
             storageDir = storageDir.absolutePath,
             dbPath = dbFile.absolutePath,
             radioHost = host,
-            timeZoneId = TodayTestOverrides.currentTimeZoneId(),
+            timeZoneId = tzId,
             use24HourClock = use24h,
             localeId = localeId
         )
-        return applyConfigureResult(myConfigGen, configured)
+        return applyConfigureResult(myConfigGen, configured, formatKey)
     }
 
     /**
-     * Commits a `configureSync` response ONLY if no newer configuration has superseded
-     * [configGen] while it was in flight (Leftover #1: a slow configuration A that finishes after
-     * configuration B must never publish A's status over B).
+     * Fast path for already-initialized hosts: returns the cached status only when the active
+     * 12h/24h clock, locale, and time zone still match `lastConfiguredFormatKey` (Point 11).
+     * When the phone's time format changed while the app was closed, refreshes from Swift first so
+     * a recreated Activity never displays a stale 24-hour or 12-hour timestamp.
+     */
+    internal fun resolveCachedOrRefresh(
+        dbPath: String,
+        formatKey: String,
+        refresh: () -> EngineResult<SyncStatus>
+    ): EngineResult<SyncStatus>? {
+        val myGen: Long
+        synchronized(initLock) {
+            if (!initialized || currentDbPath != dbPath) {
+                return null
+            }
+            val cached = latestStatus
+            if (cached != null && lastConfiguredFormatKey == formatKey) {
+                return EngineResult.Success(cached)
+            }
+            myGen = activeConfigGeneration
+        }
+        val refreshed = try {
+            refresh()
+        } catch (t: Throwable) {
+            EngineResult.Failure(EngineError("sync_status_error", t.message ?: "Could not refresh sync status."))
+        }
+        if (refreshed is EngineResult.Success) {
+            return applyConfigureResult(myGen, refreshed, formatKey)
+        }
+        val fallback = synchronized(initLock) { synchronized(statusLock) { latestStatus } }
+        return if (fallback != null) EngineResult.Success(fallback) else refreshed
+    }
+
+    /**
+     * Commits a `configureSync` (or format-refresh) response atomically under BOTH `initLock` and
+     * `statusLock` (Point 10 / Leftover #1), so a stale configuration A can never interleave with
+     * or clear/replace a newer configuration B between checking its generation and updating status.
      */
     internal fun applyConfigureResult(
         configGen: Long,
-        configured: EngineResult<SyncStatus>
+        configured: EngineResult<SyncStatus>,
+        formatKey: String? = null
     ): EngineResult<SyncStatus> {
-        val isCurrent = synchronized(initLock) {
-            if (configGen != activeConfigGeneration) {
-                false
-            } else {
-                if (configured is EngineResult.Success) {
-                    initialized = true
-                }
-                true
-            }
-        }
-        if (!isCurrent) {
-            val current = latestStatus
-            return if (current != null) {
-                EngineResult.Success(current)
-            } else {
-                EngineResult.Failure(EngineError("superseded", "Configuration was superseded by a newer request."))
-            }
-        }
-        if (configured is EngineResult.Success) {
-            publish(configured.data)
-        } else {
+        var toNotify: SyncStatus? = null
+        val outcome: EngineResult<SyncStatus> = synchronized(initLock) {
             synchronized(statusLock) {
-                latestStatus = null
+                if (configGen != activeConfigGeneration) {
+                    val current = latestStatus
+                    if (current != null) {
+                        EngineResult.Success(current)
+                    } else {
+                        EngineResult.Failure(EngineError("superseded", "Configuration was superseded by a newer request."))
+                    }
+                } else {
+                    if (configured is EngineResult.Success) {
+                        initialized = true
+                        if (formatKey != null) {
+                            lastConfiguredFormatKey = formatKey
+                        }
+                        if (publishLocked(configured.data)) {
+                            toNotify = configured.data
+                        }
+                    } else {
+                        latestStatus = null
+                    }
+                    configured
+                }
             }
         }
-        return configured
+        toNotify?.let(::notifyListeners)
+        return outcome
     }
 
-    internal fun nextConfigGenerationForTest(): Long = synchronized(initLock) {
+    internal fun nextConfigGenerationForTest(dbPath: String? = null): Long = synchronized(initLock) {
         activeConfigGeneration += 1L
+        if (dbPath != null) {
+            currentDbPath = dbPath
+        }
         activeConfigGeneration
+    }
+
+    internal fun resetHostForTest() {
+        synchronized(initLock) {
+            synchronized(statusLock) {
+                initialized = false
+                currentDbPath = null
+                lastConfiguredFormatKey = ""
+                latestStatus = null
+                highWaterRevision = -1L
+            }
+        }
     }
 
     fun syncDatabasePath(context: Context): String =
@@ -309,13 +378,18 @@ object RaavuSyncHost {
             ?: (ctx?.let { DateFormat.is24HourFormat(it) } ?: false)
         val resolvedLocale = localeId ?: TodayTestOverrides.currentLocaleId()
         val resolvedTz = timeZoneId ?: TodayTestOverrides.currentTimeZoneId()
+        val formatKey = "$resolved24h|$resolvedLocale|$resolvedTz"
         runAction(
             {
-                engineClient.syncStatus(
+                val res = engineClient.syncStatus(
                     timeZoneId = resolvedTz,
                     use24HourClock = resolved24h,
                     localeId = resolvedLocale
                 )
+                if (res is EngineResult.Success) {
+                    lastConfiguredFormatKey = formatKey
+                }
+                res
             },
             onResult
         )
@@ -396,6 +470,7 @@ object RaavuSyncHost {
     ): EngineResult<SyncStatus> {
         synchronized(initLock) {
             initialized = false
+            lastConfiguredFormatKey = ""
         }
         return ensureInitialized(
             context = context,
@@ -434,13 +509,23 @@ object RaavuSyncHost {
      * published snapshot (Point 9), so an older busy snapshot can never overwrite a newer result.
      */
     internal fun publish(status: SyncStatus): Boolean {
-        synchronized(statusLock) {
-            if (status.revision <= highWaterRevision) {
-                return false
-            }
-            highWaterRevision = status.revision
-            latestStatus = status
+        val published = synchronized(statusLock) { publishLocked(status) }
+        if (published) {
+            notifyListeners(status)
         }
+        return published
+    }
+
+    private fun publishLocked(status: SyncStatus): Boolean {
+        if (status.revision <= highWaterRevision) {
+            return false
+        }
+        highWaterRevision = status.revision
+        latestStatus = status
+        return true
+    }
+
+    private fun notifyListeners(status: SyncStatus) {
         for (listener in listeners) {
             try {
                 listener(status)
@@ -448,6 +533,5 @@ object RaavuSyncHost {
                 // Keep broadcasting to remaining listeners.
             }
         }
-        return true
     }
 }

@@ -657,6 +657,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             if let timeZone { lastTimeZone = timeZone }
             if let use24HourClock { lastUse24HourClock = use24HourClock }
             if let locale { lastLocale = locale }
+            recheckBluetoothLocked()
             return buildSnapshotLocked()
         }
     }
@@ -723,7 +724,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 lastSync: s.lastSync,
                 syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
-                clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
+                clockSent: stateStore.clockPolicy().lastSetDay != nil,
                 wakeMinute: s.wakeMinute,
                 openCards: s.openCards,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
@@ -847,11 +848,11 @@ public final class AndroidSyncController: @unchecked Sendable {
         if let snap { notify(snap) }
     }
 
-    public func setWakeMinuteFromSettings(_ wakeMinute: Int) {
+    public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
         let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
-        let snap: SyncStatusSnapshot? = lock.withLock {
+        let snap: SyncStatusSnapshot? = try lock.withLock {
             guard stateStore.state.wakeMinute != clamped else { return nil }
-            _ = try? stateStore.update { $0.wakeMinute = clamped }
+            _ = try stateStore.update { $0.wakeMinute = clamped }
             return buildSnapshotLocked()
         }
         if let snap { notify(snap) }
@@ -1594,17 +1595,21 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     private func recheckBluetooth() {
         lock.withLock {
-            let allowed = !realLink.bluetoothNotAllowed
-            let on = realLink.bluetoothIsPoweredOn
-            for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-                if choiceMessage == AndroidWording.syncProblemText(for: problem)
-                    || choiceMessage == RingWording.text(for: problem) {
-                    choiceMessage = nil
-                }
-                if syncProblem == problem {
-                    syncProblem = nil
-                    customProblemText = nil
-                }
+            recheckBluetoothLocked()
+        }
+    }
+
+    private func recheckBluetoothLocked() {
+        let allowed = !realLink.bluetoothNotAllowed
+        let on = realLink.bluetoothIsPoweredOn
+        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
+            if choiceMessage == AndroidWording.syncProblemText(for: problem)
+                || choiceMessage == RingWording.text(for: problem) {
+                choiceMessage = nil
+            }
+            if syncProblem == problem {
+                syncProblem = nil
+                customProblemText = nil
             }
         }
     }

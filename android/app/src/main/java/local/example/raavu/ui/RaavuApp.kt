@@ -93,6 +93,8 @@ fun RaavuApp(
     onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onTurnOnLogging: () -> Unit = {},
     settingsSnapshot: SettingsSnapshot? = null,
+    settingsSaveError: String? = null,
+    onResetSettings: (keepSetupCompleted: Boolean) -> Unit = {},
     privacyModeActive: Boolean = false,
     showSettingsScreen: Boolean = false,
     showFeatureListScreen: Boolean = false,
@@ -130,6 +132,9 @@ fun RaavuApp(
     sleepTimesLoading: Boolean = false,
     sleepTimesSaving: Boolean = false,
     sleepTimesError: String? = null,
+    sleepTimesPickedStartIso: String? = null,
+    sleepTimesPickedEndIso: String? = null,
+    onSleepTimesSelectionChanged: (String?, String?) -> Unit = { _, _ -> },
     onOpenSleepTimes: (String) -> Unit = {},
     onSaveSleepTimes: (String, String) -> Unit = { _, _ -> },
     onUseRingsSleepTimes: () -> Unit = {},
@@ -168,6 +173,8 @@ fun RaavuApp(
             SetupScreen(
                 settings = settingsSnapshot!!,
                 syncStatus = syncStatus,
+                settingsSaveError = settingsSaveError,
+                onResetSettings = { onResetSettings(false) },
                 onStartWithRing = onSetupStartWithRing,
                 onShowExample = onSetupShowExample,
                 onBackToQuestion = onSetupBackToQuestion,
@@ -187,6 +194,8 @@ fun RaavuApp(
         if (showSettingsScreen && settingsSnapshot != null) {
             SettingsScreen(
                 settings = settingsSnapshot,
+                settingsSaveError = settingsSaveError,
+                onResetSettings = { onResetSettings(true) },
                 onBack = onCloseSettings,
                 onSetWakeMinute = onSetWakeMinute,
                 onSetOwnSleepNeed = onSetOwnSleepNeed,
@@ -291,6 +300,15 @@ fun RaavuApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                val openPrivacySettingsAction: (() -> Unit)? =
+                    if (settingsSnapshot?.settingsProblemCode != null) {
+                        {
+                            onSelectTab(AppTab.RING)
+                            onOpenSettings()
+                        }
+                    } else {
+                        null
+                    }
                 when (selectedTab) {
                     AppTab.TODAY -> {
                         TodayScreen(
@@ -311,6 +329,7 @@ fun RaavuApp(
                             onNavigateToRing = { onSelectTab(AppTab.RING) },
                             privacyModeActive = effectivePrivacy,
                             privacyCover = privacyCover,
+                            onOpenPrivacySettings = openPrivacySettingsAction,
                             onOpenSleepTimes = onOpenSleepTimes,
                             onOpenExampleMorning = onOpenExampleMorningSheet
                         )
@@ -327,7 +346,8 @@ fun RaavuApp(
                             onRefresh = onRefreshTrends,
                             onMarkWeekSeen = onMarkWeekSeen,
                             privacyModeActive = effectivePrivacy,
-                            privacyCover = privacyCover
+                            privacyCover = privacyCover,
+                            onOpenPrivacySettings = openPrivacySettingsAction
                         )
                     }
                     AppTab.RING -> {
@@ -382,6 +402,9 @@ fun RaavuApp(
                 isLoading = sleepTimesLoading,
                 isSaving = sleepTimesSaving,
                 errorMessage = sleepTimesError,
+                pickedStartIso = sleepTimesPickedStartIso,
+                pickedEndIso = sleepTimesPickedEndIso,
+                onSelectionChanged = onSleepTimesSelectionChanged,
                 onSave = onSaveSleepTimes,
                 onUseRingsTimes = onUseRingsSleepTimes,
                 onDismiss = onDismissSleepTimes

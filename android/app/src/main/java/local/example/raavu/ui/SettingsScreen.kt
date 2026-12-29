@@ -1,11 +1,13 @@
 package local.example.raavu.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,6 +24,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -57,6 +61,8 @@ import local.example.raavu.engine.SettingsSnapshot
 @Composable
 fun SettingsScreen(
     settings: SettingsSnapshot,
+    settingsSaveError: String? = null,
+    onResetSettings: () -> Unit = {},
     onBack: () -> Unit,
     onSetWakeMinute: (Int) -> Unit,
     onSetOwnSleepNeed: (Int) -> Unit,
@@ -88,6 +94,7 @@ fun SettingsScreen(
     val editable = settings.canSaveSettings
 
     var activePicker by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmingReset by rememberSaveable { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -146,11 +153,36 @@ fun SettingsScreen(
                     .testTag("settings_list"),
                 verticalArrangement = Arrangement.spacedBy(RaavuSpace.xl)
             ) {
-                // Visible warning when raavu-settings.json was damaged, unreadable, or newer version.
+                // Visible warning when raavu-settings.json was damaged, unreadable, or newer version,
+                // plus confirmed "Start with fresh settings" recovery keeping the old file beside the new one.
                 if (!settings.settingsProblemMessage.isNullOrBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
+                        RaavuBanner(
+                            text = settings.settingsProblemMessage,
+                            modifier = Modifier.testTag("settings_problem_banner")
+                        )
+                        OutlinedButton(
+                            onClick = { confirmingReset = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                            border = BorderStroke(1.dp, colors.inkSecondary.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = RaavuSpace.xl, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("reset_settings_button")
+                        ) {
+                            Text(
+                                text = "Start with fresh settings",
+                                style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                if (!settingsSaveError.isNullOrBlank()) {
                     RaavuBanner(
-                        text = settings.settingsProblemMessage,
-                        modifier = Modifier.testTag("settings_problem_banner")
+                        text = settingsSaveError,
+                        modifier = Modifier.testTag("settings_save_error_banner")
                     )
                 }
 
@@ -308,6 +340,16 @@ fun SettingsScreen(
         }
     }
 
+    if (confirmingReset) {
+        ResetSettingsConfirmDialog(
+            onConfirm = {
+                confirmingReset = false
+                onResetSettings()
+            },
+            onDismiss = { confirmingReset = false }
+        )
+    }
+
     // Picker dialogs
     when (activePicker) {
         "wake" -> SettingsOptionDialog(
@@ -435,20 +477,67 @@ fun FeatureListScreen(
 }
 
 /**
+ * Confirmation dialog shared by Setup Question and Settings before replacing an unreadable,
+ * damaged, or newer-version settings file with defaults while keeping the old file beside it.
+ */
+@Composable
+fun ResetSettingsConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalRaavuColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("reset_settings_confirm_dialog"),
+        title = {
+            Text(
+                text = "Start with fresh settings?",
+                style = RaavuType.cardTitle,
+                color = colors.inkPrimary
+            )
+        },
+        text = {
+            Text(
+                text = "Raavu will keep your earlier settings file beside the new one and start with default settings. Your ring history and readings are not changed.",
+                style = RaavuType.body,
+                color = colors.inkSecondary
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_reset_settings_button")
+            ) {
+                Text(
+                    text = "Start fresh",
+                    style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkPrimary
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_reset_settings_button")
+            ) {
+                Text(text = "Cancel", style = RaavuType.body, color = colors.inkSecondary)
+            }
+        }
+    )
+}
+
+/**
  * Full-page cover shown in place of Today and Trends readings when Privacy mode is on (Promise P2).
  * Draws zero scores, numbers, charts, rings, tints, or explainers.
  */
 @Composable
 fun PrivacyCoverCard(
     cover: PrivacyCoverInfo,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
-    DashCard(
-        modifier = modifier
-            .semantics(mergeDescendants = true) {}
-            .testTag("privacy_cover_card")
-    ) {
+    DashCard(modifier = modifier.testTag("privacy_cover_card")) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -456,20 +545,45 @@ fun PrivacyCoverCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
         ) {
-            RaavuSymbol(name = cover.symbol, tint = colors.inkSecondary, size = 32.dp)
-            Text(
-                text = cover.title,
-                style = RaavuType.cardTitle,
-                color = colors.inkPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.semantics { heading() }
-            )
-            Text(
-                text = cover.detail,
-                style = RaavuType.body,
-                color = colors.inkSecondary,
-                textAlign = TextAlign.Center
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
+            ) {
+                RaavuSymbol(name = cover.symbol, tint = colors.inkSecondary, size = 32.dp)
+                Text(
+                    text = cover.title,
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { heading() }
+                )
+                Text(
+                    text = cover.detail,
+                    style = RaavuType.body,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (onOpenSettings != null) {
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                    border = BorderStroke(1.dp, colors.inkSecondary.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = RaavuSpace.xl, vertical = 12.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("privacy_cover_open_settings_button")
+                ) {
+                    Text(
+                        text = "Open Settings",
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
     }
 }

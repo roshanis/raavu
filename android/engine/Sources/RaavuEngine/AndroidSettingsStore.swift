@@ -92,17 +92,38 @@ public struct AndroidAppSettings: Codable, Equatable, Sendable {
 
 /// Result of reading `<storageDir>/raavu-settings.json` without ever overwriting an unreadable,
 /// damaged, or newer-version file.
+///
+/// Privacy fail-closed guarantee (Promise P2):
+/// - When the file does not exist (`.none`), `privacyMode` is `false`.
+/// - When the file exists, if `privacyMode` can be read as a JSON boolean (`true` or `false`),
+///   that exact value is used. If it cannot be read (malformed JSON, unreadable file, non-regular
+///   entry, wrong type, or absent in a wrong-kind/newer-version file), `privacyMode` stays `true`
+///   so readings never silently uncover themselves.
+/// - One bad field in a schema-1 file (e.g. `"look":"oops"`) keeps all other valid fields intact
+///   in `recovered` rather than resetting them to defaults.
 public enum AndroidSettingsFileState: Equatable, Sendable {
     case none
     case loaded(AndroidAppSettings)
-    case damaged(Data)
+    case damaged(Data, recovered: AndroidAppSettings, privacyKnown: Bool, canRecoverFields: Bool)
     case unreadable
-    case newerVersion(Int)
+    case newerVersion(Int, privacyMode: Bool, privacyKnown: Bool)
 
     public var effectiveSettings: AndroidAppSettings {
         switch self {
-        case .loaded(let s): return s
-        case .none, .damaged, .unreadable, .newerVersion: return .defaults
+        case .none:
+            return .defaults
+        case .loaded(let s):
+            return s
+        case .damaged(_, let recovered, _, _):
+            return recovered
+        case .unreadable:
+            var safe = AndroidAppSettings.defaults
+            safe.privacyMode = true
+            return safe
+        case .newerVersion(_, let privacy, _):
+            var safe = AndroidAppSettings.defaults
+            safe.privacyMode = privacy
+            return safe
         }
     }
 
@@ -119,19 +140,55 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
         switch self {
         case .none, .loaded:
             return nil
-        case .damaged:
-            return "Earlier settings couldn't be read, so Raavu is using the defaults. The earlier file is kept on this phone; saving a change keeps a damaged copy beside it."
+        case .damaged(_, _, let privacyKnown, let canRecoverFields):
+            if canRecoverFields && privacyKnown {
+                return "Some earlier settings couldn't be read, so Raavu kept the rest and used defaults for what was damaged. Your earlier file is still on this phone; saving a change or starting with fresh settings keeps a copy beside the new one."
+            }
+            if canRecoverFields {
+                return "Some earlier settings couldn't be read, so Raavu is keeping your readings hidden to be safe. Your earlier file is still on this phone; saving a change or starting with fresh settings keeps a copy beside the new one."
+            }
+            return "Earlier settings couldn't be read, so changes can't be saved until you reset them. Your earlier file is still on this phone. Start with fresh settings to keep a copy of the earlier file beside the new one."
         case .unreadable:
-            return "Raavu couldn't open its settings file on this phone, so defaults are shown and changes can't be saved right now. Your settings file was not changed."
+            return "Raavu couldn't open its settings file on this phone, so changes can't be saved right now and your readings stay hidden to be safe. Your settings file was not changed. You can start with fresh settings while keeping the old file beside the new one."
         case .newerVersion:
-            return "Your settings were saved by a newer version of Raavu. Defaults are shown and changes can't be saved here. Update Raavu to use your saved settings."
+            return "Your settings were saved by a newer version of Raavu, so changes can't be saved here. Update Raavu to use your saved settings, or start with fresh settings while keeping the old file beside the new one."
         }
     }
 
     public var canSave: Bool {
         switch self {
-        case .none, .loaded, .damaged: return true
+        case .none, .loaded: return true
+        case .damaged(_, _, _, let canRecoverFields): return canRecoverFields
         case .unreadable, .newerVersion: return false
+        }
+    }
+
+    /// Cover shown on Today and Trends when Privacy mode is active, explaining why the cover is up
+    /// when it was triggered or accompanied by an untrusted settings file.
+    public func privacyCoverPayload() -> PrivacyCoverPayload {
+        let base = PrivacyCover()
+        switch self {
+        case .none, .loaded:
+            return PrivacyCoverPayload(title: base.title, detail: base.detail, symbol: base.symbol)
+        case .damaged(_, _, let privacyKnown, let canRecoverFields):
+            let detail: String
+            if privacyKnown && canRecoverFields {
+                detail = "Privacy mode is on, and part of your settings file couldn't be read. Open Ring tab > Settings to turn it off or start with fresh settings."
+            } else {
+                detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings."
+            }
+            return PrivacyCoverPayload(title: base.title, detail: detail, symbol: base.symbol)
+        case .unreadable:
+            return PrivacyCoverPayload(
+                title: base.title,
+                detail: "Raavu couldn't open its settings file on this phone, so your readings stay hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
+                symbol: base.symbol
+            )
+        case .newerVersion(_, _, let privacyKnown):
+            let detail = privacyKnown
+                ? "Privacy mode is on in settings saved by a newer version of Raavu. Update Raavu, or open Ring tab > Settings to start with fresh settings."
+                : "Your settings were saved by a newer version of Raavu, so Raavu is keeping your readings hidden to be safe. Update Raavu, or open Ring tab > Settings to start with fresh settings."
+            return PrivacyCoverPayload(title: base.title, detail: detail, symbol: base.symbol)
         }
     }
 }
@@ -140,15 +197,19 @@ public enum AndroidSettingsStoreError: Error, Equatable, Sendable, CustomStringC
     case invalidPath(String)
     case unreadableAtLoad
     case newerVersion(Int)
+    case damagedRequiresReset
     case noRoomForDamagedCopy
+    case cannotMoveOldFile(String)
     case ioFailed(String)
 
     public var description: String {
         switch self {
         case .invalidPath(let msg): return msg
-        case .unreadableAtLoad: return "Settings file could not be read; refusing to overwrite."
-        case .newerVersion(let v): return "Settings file uses newer schema version \(v); refusing to overwrite."
-        case .noRoomForDamagedCopy: return "Could not preserve a copy of the damaged settings file."
+        case .unreadableAtLoad: return "Raavu couldn't open its settings file, so that change wasn't saved."
+        case .newerVersion(let v): return "Your settings were saved by a newer version of Raavu (version \(v)), so that change wasn't saved."
+        case .damagedRequiresReset: return "Earlier settings couldn't be read, so that change wasn't saved. Start with fresh settings first."
+        case .noRoomForDamagedCopy: return "Raavu couldn't keep a copy of the earlier settings file, so nothing was changed."
+        case .cannotMoveOldFile(let msg): return msg
         case .ioFailed(let msg): return msg
         }
     }
@@ -157,15 +218,18 @@ public enum AndroidSettingsStoreError: Error, Equatable, Sendable, CustomStringC
 /// Atomic file store for `<storageDir>/raavu-settings.json`.
 ///
 /// Safety guarantees:
-/// - Never overwrites an `.unreadable` or `.newerVersion` file.
-/// - Leaves a `.damaged` file untouched on read; only when the user explicitly saves a change
-///   copies the damaged bytes to `raavu-settings.json.damaged` (`-2`..`-99`) before atomic write.
+/// - Never overwrites an `.unreadable` or `.newerVersion` file on normal `update`.
+/// - Leaves a `.damaged` file untouched on read; on explicit `update`, preserves valid fields from
+///   `recovered` and copies the damaged bytes to `raavu-settings.json.damaged` (`-2`..`-99`) before
+///   atomic write.
+/// - `resetPreservingOld` works for all three trouble states (`.damaged`, `.unreadable`,
+///   `.newerVersion`) by moving the old entry aside via POSIX `rename` before writing fresh defaults.
 /// - Writes via POSIX `O_CREAT | O_EXCL` temp file + `fsync` + `rename` + directory `fsync`.
 public enum AndroidSettingsStore {
     public static let fileName = "raavu-settings.json"
     public static let kind = "raavu-android-settings"
     public static let schemaVersion = 1
-    public static let maxDamagedCopies = 99
+    public static let maxBackupCopies = 99
 
     private static let ioLock = NSLock()
 
@@ -188,9 +252,28 @@ public enum AndroidSettingsStore {
         var seenFeatures: [String]?
     }
 
-    private struct SchemaHeader: Decodable {
-        let kind: String?
-        let schema: Int?
+    /// Strict portable JSON AST decoded via `JSONDecoder` so booleans and integers are never
+    /// conflated across Darwin, Linux, and Android.
+    private enum JSONValue: Decodable {
+        case bool(Bool)
+        case int(Int)
+        case double(Double)
+        case string(String)
+        case array([JSONValue])
+        case object([String: JSONValue])
+        case null
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .null; return }
+            if let b = try? c.decode(Bool.self) { self = .bool(b); return }
+            if let i = try? c.decode(Int.self) { self = .int(i); return }
+            if let d = try? c.decode(Double.self) { self = .double(d); return }
+            if let s = try? c.decode(String.self) { self = .string(s); return }
+            if let a = try? c.decode([JSONValue].self) { self = .array(a); return }
+            if let o = try? c.decode([String: JSONValue].self) { self = .object(o); return }
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "Unsupported JSON value")
+        }
     }
 
     public static func fileURL(in storageDir: String) throws -> URL {
@@ -206,7 +289,15 @@ public enum AndroidSettingsStore {
     }
 
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
-        let suffix = number <= 1 ? ".damaged" : ".damaged-\(number)"
+        backupCopyURL(for: url, suffixBase: ".damaged", number: number)
+    }
+
+    public static func previousCopyURL(for url: URL, number: Int = 1) -> URL {
+        backupCopyURL(for: url, suffixBase: ".previous", number: number)
+    }
+
+    private static func backupCopyURL(for url: URL, suffixBase: String, number: Int) -> URL {
+        let suffix = number <= 1 ? suffixBase : "\(suffixBase)-\(number)"
         return url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + suffix)
     }
 
@@ -238,58 +329,211 @@ public enum AndroidSettingsStore {
             }
             return .unreadable
         }
-        // Refuse non-regular files (directories, symlinks, etc.) as unreadable.
+        // Refuse non-regular files (directories, symlinks, FIFOs, etc.) as unreadable -> fail-closed privacyMode=true.
         if (st.st_mode & S_IFMT) != S_IFREG {
             return .unreadable
         }
         guard let data = try? Data(contentsOf: url) else {
             return .unreadable
         }
-        guard let header = try? JSONDecoder().decode(SchemaHeader.self, from: data),
-              header.kind == kind,
-              let schema = header.schema else {
-            return .damaged(data)
+
+        // Parse top-level JSON permissively so one bad field never drops valid fields or privacyMode.
+        guard let rootValue = try? JSONDecoder().decode(JSONValue.self, from: data),
+              case .object(let dict) = rootValue else {
+            var safe = AndroidAppSettings.defaults
+            safe.privacyMode = true
+            return .damaged(data, recovered: safe, privacyKnown: false, canRecoverFields: false)
         }
-        if schema > schemaVersion {
-            return .newerVersion(schema)
+
+        // Read explicit boolean `privacyMode` if present (same rule as Kotlin EarlyPrivacyModeReader).
+        let explicitPrivacy: Bool?
+        let privacyBadType: Bool
+        if let rawPrivacy = dict["privacyMode"] {
+            if case .bool(let b) = rawPrivacy {
+                explicitPrivacy = b
+                privacyBadType = false
+            } else {
+                explicitPrivacy = nil
+                privacyBadType = true
+            }
+        } else {
+            explicitPrivacy = nil
+            privacyBadType = false
         }
-        if schema < 1 {
-            return .damaged(data)
+
+        let validKind: Bool
+        if case .string(let k)? = dict["kind"], k == kind {
+            validKind = true
+        } else {
+            validKind = false
         }
-        guard let env = try? JSONDecoder().decode(FileEnvelope.self, from: data) else {
-            return .damaged(data)
+        let parsedSchema: Int?
+        if case .int(let s)? = dict["schema"] {
+            parsedSchema = s
+        } else {
+            parsedSchema = nil
         }
-        if let rawUnits = env.pickedUnits, UnitSystem(rawValue: rawUnits) == nil {
-            return .damaged(data)
+
+        if validKind, let schema = parsedSchema, schema > schemaVersion {
+            let privacyVal = explicitPrivacy ?? true
+            return .newerVersion(schema, privacyMode: privacyVal, privacyKnown: explicitPrivacy != nil)
         }
-        if let rawLook = env.look, AmbientLook.Look(rawValue: rawLook) == nil {
-            return .damaged(data)
+
+        guard validKind, let schema = parsedSchema, schema == schemaVersion else {
+            var safe = AndroidAppSettings.defaults
+            safe.privacyMode = explicitPrivacy ?? true
+            return .damaged(data, recovered: safe, privacyKnown: explicitPrivacy != nil, canRecoverFields: false)
         }
-        if let rawStep = env.setupStep, FirstSetup.Step(stored: rawStep) == nil {
-            return .damaged(data)
+
+        // Schema 1 object with matching kind: parse every field individually so one bad field
+        // falls back only for that field while preserving every other setting (including privacyMode).
+        var hadBadField = privacyBadType
+        var settings = AndroidAppSettings.defaults
+        let privacyKnown: Bool
+        if let explicitPrivacy {
+            settings.privacyMode = explicitPrivacy
+            privacyKnown = true
+        } else if privacyBadType {
+            settings.privacyMode = true
+            privacyKnown = false
+        } else {
+            // Absent `privacyMode` in a trusted schema-1 object means false.
+            settings.privacyMode = false
+            privacyKnown = true
         }
-        let loaded = AndroidAppSettings(
-            wakeMinute: env.wakeMinute ?? AutoSyncPolicy.defaultWakeMinute,
-            ownSleepNeedMinutes: env.ownSleepNeedMinutes,
-            pickedUnits: env.pickedUnits,
-            look: env.look ?? AmbientLook.defaultLook.rawValue,
-            compactDashboard: env.compactDashboard ?? false,
-            foldCards: env.foldCards ?? true,
-            sameOrderAllDay: env.sameOrderAllDay ?? false,
-            hideStress: env.hideStress ?? false,
-            hideCalories: env.hideCalories ?? false,
-            privacyMode: env.privacyMode ?? false,
-            setupStep: env.setupStep,
-            startedWithRing: env.startedWithRing ?? false,
-            tourPage: env.tourPage ?? 0,
-            seenFeatures: env.seenFeatures
-        )
-        return .loaded(loaded)
+
+        if let v = dict["wakeMinute"] {
+            switch v {
+            case .int(let m): settings.wakeMinute = AutoSyncPolicy.forWake(m).wakeMinute
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["ownSleepNeedMinutes"] {
+            switch v {
+            case .int(let m): settings.ownSleepNeedMinutes = SleepBalance.ownNeed(m)
+            case .null: settings.ownSleepNeedMinutes = nil
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["pickedUnits"] {
+            switch v {
+            case .string(let s):
+                if let valid = UnitSystem(rawValue: s) {
+                    settings.pickedUnits = valid.rawValue
+                } else {
+                    hadBadField = true
+                }
+            case .null: settings.pickedUnits = nil
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["look"] {
+            switch v {
+            case .string(let s):
+                if let valid = AmbientLook.Look(rawValue: s) {
+                    settings.look = valid.rawValue
+                } else {
+                    hadBadField = true
+                }
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["compactDashboard"] {
+            switch v {
+            case .bool(let b): settings.compactDashboard = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["foldCards"] {
+            switch v {
+            case .bool(let b): settings.foldCards = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["sameOrderAllDay"] {
+            switch v {
+            case .bool(let b): settings.sameOrderAllDay = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["hideStress"] {
+            switch v {
+            case .bool(let b): settings.hideStress = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["hideCalories"] {
+            switch v {
+            case .bool(let b): settings.hideCalories = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["setupStep"] {
+            switch v {
+            case .string(let s):
+                if let valid = FirstSetup.Step(stored: s) {
+                    settings.setupStep = valid.rawValue
+                } else {
+                    hadBadField = true
+                }
+            case .null: settings.setupStep = nil
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["startedWithRing"] {
+            switch v {
+            case .bool(let b): settings.startedWithRing = b
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["tourPage"] {
+            switch v {
+            case .int(let p): settings.tourPage = AndroidFeatureTour.page(stored: p)
+            case .null: break
+            default: hadBadField = true
+            }
+        }
+        if let v = dict["seenFeatures"] {
+            switch v {
+            case .array(let arr):
+                var ids: [String] = []
+                var ok = true
+                for item in arr {
+                    if case .string(let id) = item {
+                        ids.append(id)
+                    } else {
+                        ok = false
+                        break
+                    }
+                }
+                if ok {
+                    settings.seenFeatures = ids
+                } else {
+                    hadBadField = true
+                }
+            case .null: settings.seenFeatures = nil
+            default: hadBadField = true
+            }
+        }
+
+        if hadBadField {
+            return .damaged(data, recovered: settings, privacyKnown: privacyKnown, canRecoverFields: true)
+        }
+        return .loaded(settings)
     }
 
     /// Reads, mutates, and atomically saves `raavu-settings.json`.
-    /// Refuses `.unreadable` and `.newerVersion` without touching disk.
-    /// For `.damaged`, preserves a `.damaged` copy beside the file before writing.
+    /// Refuses `.unreadable`, `.newerVersion`, and unparseable `.damaged` without touching disk.
+    /// For partially damaged schema-1 files (`canRecoverFields == true`), preserves a `.damaged`
+    /// copy beside the file before writing and starts from `recovered` so valid fields survive.
     @discardableResult
     public static func update(
         storageDir: String,
@@ -301,10 +545,12 @@ public enum AndroidSettingsStore {
             switch existing {
             case .unreadable:
                 throw AndroidSettingsStoreError.unreadableAtLoad
-            case .newerVersion(let v):
+            case .newerVersion(let v, _, _):
                 throw AndroidSettingsStoreError.newerVersion(v)
-            case .damaged(let oldBytes):
-                var next = AndroidAppSettings.defaults
+            case .damaged(_, _, _, let canRecoverFields) where !canRecoverFields:
+                throw AndroidSettingsStoreError.damagedRequiresReset
+            case .damaged(let oldBytes, let recovered, _, _):
+                var next = recovered
                 mutate(&next)
                 let normalized = normalize(next)
                 try keepDamagedCopy(oldBytes, of: url)
@@ -318,6 +564,70 @@ public enum AndroidSettingsStore {
                 return normalized
             }
         }
+    }
+
+    /// User-confirmed recovery for all three trouble states (`.damaged`, `.unreadable`,
+    /// `.newerVersion`): moves the existing entry at `raavu-settings.json` aside beside the new
+    /// file using POSIX `rename` (which works even for `chmod 000` files, directories, and
+    /// symlinks) and writes fresh defaults atomically. If the old file cannot be moved, throws
+    /// `cannotMoveOldFile` and leaves disk untouched.
+    @discardableResult
+    public static func resetPreservingOld(
+        storageDir: String,
+        keepSetupCompleted: Bool
+    ) throws -> AndroidAppSettings {
+        try ioLock.withLock {
+            let url = try fileURL(in: storageDir)
+            let existingState = readLocked(storageDir: storageDir, migrateWakeMinute: false)
+            var st = stat()
+            if lstat(url.path, &st) == 0 {
+                let suffixBase: String
+                switch existingState {
+                case .damaged: suffixBase = ".damaged"
+                default: suffixBase = ".previous"
+                }
+                guard let backupURL = nextFreeBackupURL(for: url, suffixBase: suffixBase) else {
+                    throw AndroidSettingsStoreError.cannotMoveOldFile(
+                        "Raavu couldn't move the old settings file aside because too many saved copies already exist. Nothing was changed."
+                    )
+                }
+                if rename(url.path, backupURL.path) != 0 {
+                    let err = errno
+                    throw AndroidSettingsStoreError.cannotMoveOldFile(
+                        "Raavu couldn't move the old settings file aside (error \(err)), so your settings were not reset."
+                    )
+                }
+                let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
+                if dirFD >= 0 {
+                    _ = fsync(dirFD)
+                    close(dirFD)
+                }
+            } else if errno != ENOENT && errno != ENOTDIR {
+                let err = errno
+                throw AndroidSettingsStoreError.cannotMoveOldFile(
+                    "Raavu couldn't reach its settings folder (error \(err)), so your settings were not reset."
+                )
+            }
+
+            var fresh = AndroidAppSettings.defaults
+            if keepSetupCompleted {
+                fresh.startedWithRing = true
+                fresh.seenFeatures = AndroidFeatureTour.noted(seen: nil)
+            }
+            try writeAtomic(fresh, to: url)
+            return fresh
+        }
+    }
+
+    private static func nextFreeBackupURL(for url: URL, suffixBase: String) -> URL? {
+        for number in 1...maxBackupCopies {
+            let candidate = backupCopyURL(for: url, suffixBase: suffixBase, number: number)
+            var st = stat()
+            if lstat(candidate.path, &st) != 0 && errno == ENOENT {
+                return candidate
+            }
+        }
+        return nil
     }
 
     private static func normalize(_ s: AndroidAppSettings) -> AndroidAppSettings {
@@ -340,13 +650,17 @@ public enum AndroidSettingsStore {
     }
 
     private static func keepDamagedCopy(_ bytes: Data, of url: URL) throws {
-        for number in 1...maxDamagedCopies {
+        for number in 1...maxBackupCopies {
             let copy = damagedCopyURL(for: url, number: number)
-            if let existing = try? Data(contentsOf: copy) {
-                if existing == bytes { return }
+            var st = stat()
+            if lstat(copy.path, &st) == 0 {
+                if (st.st_mode & S_IFMT) == S_IFREG,
+                   let existing = try? Data(contentsOf: copy),
+                   existing == bytes {
+                    return
+                }
                 continue
             }
-            if FileManager.default.fileExists(atPath: copy.path) { continue }
             try writeRawAtomic(bytes, to: copy)
             return
         }

@@ -38,6 +38,7 @@ import local.example.raavu.ui.AppTab
 import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.PendingFoldOverlay
 import local.example.raavu.ui.RaavuApp
+import local.example.raavu.ui.SettingsPersistence
 import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
 import local.example.raavu.ui.TrendsPageCoordinator
@@ -165,6 +166,7 @@ class MainActivity : ComponentActivity() {
 
     // Part 4a: Setup, Settings, Privacy mode, Feature news, and Sleep times state.
     private var settingsSnapshotState by mutableStateOf<SettingsSnapshot?>(null)
+    private var settingsSaveErrorState by mutableStateOf<String?>(null)
     private var privacyModeActive by mutableStateOf(false)
     private var showSettingsScreen by mutableStateOf(false)
     private var showFeatureListScreen by mutableStateOf(false)
@@ -174,12 +176,16 @@ class MainActivity : ComponentActivity() {
     private var isActivityResumed by mutableStateOf(false)
     private var showSleepTimesSheet by mutableStateOf(false)
     private var sleepTimesDayIso by mutableStateOf<String?>(null)
+    private var sleepTimesPickedStartIso by mutableStateOf<String?>(null)
+    private var sleepTimesPickedEndIso by mutableStateOf<String?>(null)
     private var sleepTimeChoicesState by mutableStateOf<SleepTimeChoicesInfo?>(null)
     private var sleepTimesLoading by mutableStateOf(false)
     private var sleepTimesSaving by mutableStateOf(false)
     private var sleepTimesError by mutableStateOf<String?>(null)
     private var settingsRequestSeq: Long = 0L
     private var sleepTimesRequestSeq: Long = 0L
+    private var lastSettingsSyncRevision: Long = -1L
+    private var syncChangedDuringStartup: Boolean = false
     private var featureNewsCheckedOnLaunch: Boolean = false
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
@@ -250,6 +256,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val settingsPersistenceListener: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                val applied = applySettingsResult(
+                    seq = -1L,
+                    result = outcome.result,
+                    fromInitialLaunch = false,
+                    fromPersistence = true
+                )
+                if (applied && outcome.reloadPages) {
+                    if (outcome.resetHeldMoment) {
+                        holdMoment(reload = true)
+                    } else {
+                        enqueueTodayReload()
+                    }
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                }
+            }
+        }
+    }
+
     private val clockAndZoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
@@ -270,11 +299,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Promise P2 (Frame 1): Synchronously read privacyMode BEFORE setContent so FLAG_SECURE,
-        // recents protection, and PrivacyCover are active before the very first frame renders.
-        val initialPrivacy = EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
+        // Promise P2 (Frame 1): Synchronously check in-flight fail-closed Privacy writes plus
+        // `<filesDir>/raavu-settings.json` BEFORE setContent so FLAG_SECURE, recents protection,
+        // and PrivacyCover are active before the very first frame renders (Round 1 Points 1 & 2).
+        val initialPrivacy = SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
         privacyModeActive = initialPrivacy
         applyPrivacyWindowProtection(initialPrivacy)
+        SettingsPersistence.addListener(settingsPersistenceListener)
 
         val tzIdOnCreate = TodayTestOverrides.currentTimeZoneId()
         val nowOnCreate = TodayTestOverrides.currentUnixSeconds()
@@ -300,9 +331,13 @@ class MainActivity : ComponentActivity() {
                 momentNowUnixSeconds = nowOnCreate
                 heldNeedDayIso = null
                 heldNeedMinutes = null
+                showSleepTimesSheet = false
+                sleepTimesDayIso = null
+                sleepTimesPickedStartIso = null
+                sleepTimesPickedEndIso = null
             } else {
                 // Same day (e.g., rotation / configuration change): preserve day, open states,
-                // held moment clock, and held sleep need (Round 2 follow-up).
+                // held moment clock, held sleep need, and open sleep times sheet + picked times (Point 15).
                 requestedDayIso = savedInstanceState.getString(STATE_REQUESTED_DAY)?.takeIf { it.isNotBlank() }
                 nightNumbersDay = savedInstanceState.getString(STATE_NIGHT_NUMBERS_DAY)
                 morningOpen = savedInstanceState.getBoolean(STATE_MORNING_OPEN, false)
@@ -313,6 +348,14 @@ class MainActivity : ComponentActivity() {
                     savedInstanceState.getInt(STATE_HELD_NEED_MINUTES)
                 } else {
                     null
+                }
+                val savedSleepDay = savedInstanceState.getString(STATE_SLEEP_TIMES_DAY)?.takeIf { it.isNotBlank() }
+                if (!initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_SLEEP_TIMES, false) && savedSleepDay != null) {
+                    showSleepTimesSheet = true
+                    sleepTimesDayIso = savedSleepDay
+                    sleepTimesPickedStartIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_START)
+                    sleepTimesPickedEndIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_END)
+                    sleepTimesLoading = true
                 }
             }
         } else {
@@ -399,17 +442,21 @@ class MainActivity : ComponentActivity() {
                 },
                 onTurnOnLogging = { onTurnOnLoggingClicked() },
                 settingsSnapshot = settingsSnapshotState,
+                settingsSaveError = settingsSaveErrorState,
+                onResetSettings = { keepSetupCompleted -> resetSettings(keepSetupCompleted) },
                 privacyModeActive = privacyModeActive,
                 showSettingsScreen = showSettingsScreen,
                 showFeatureListScreen = showFeatureListScreen,
                 onSetShowFeatureListScreen = { showFeatureListScreen = it },
                 onOpenSettings = {
                     showFeatureListScreen = false
+                    settingsSaveErrorState = null
                     showSettingsScreen = true
                     enqueueSettingsReload()
                 },
                 onCloseSettings = {
                     showFeatureListScreen = false
+                    settingsSaveErrorState = null
                     showSettingsScreen = false
                 },
                 onSetWakeMinute = { minute ->
@@ -477,7 +524,8 @@ class MainActivity : ComponentActivity() {
                         }
                         updateSettings(
                             patch = JSONObject().put("privacyMode", enabled),
-                            reloadPages = true
+                            reloadPages = true,
+                            activatingPrivacy = enabled
                         )
                     }
                 },
@@ -551,6 +599,12 @@ class MainActivity : ComponentActivity() {
                 sleepTimesLoading = sleepTimesLoading,
                 sleepTimesSaving = sleepTimesSaving,
                 sleepTimesError = sleepTimesError,
+                sleepTimesPickedStartIso = sleepTimesPickedStartIso,
+                sleepTimesPickedEndIso = sleepTimesPickedEndIso,
+                onSleepTimesSelectionChanged = { startIso, endIso ->
+                    sleepTimesPickedStartIso = startIso
+                    sleepTimesPickedEndIso = endIso
+                },
                 onOpenSleepTimes = { dayIso -> openSleepTimes(dayIso) },
                 onSaveSleepTimes = { startIso, endIso -> saveSleepTimes(startIso, endIso) },
                 onUseRingsSleepTimes = { useRingsSleepTimes() },
@@ -578,6 +632,7 @@ class MainActivity : ComponentActivity() {
         }
         clockChangedDuringStartup = false
         pendingClockRefreshAfterStartup = false
+        syncChangedDuringStartup = false
         val startMs = SystemClock.elapsedRealtime()
         val appCacheDir = cacheDir
         val initialRequestedDay = requestedDayIso ?: ""
@@ -597,8 +652,10 @@ class MainActivity : ComponentActivity() {
             var resolvedDbPath = ""
             var resolvedIsSample = false
 
-            // Ensure any fold tapped right before recreation/close finishes saving before we read (Addition A).
+            // Ensure any fold or settings change queued right before recreation/close finishes
+            // saving on disk before reading settings or Today (Addition A & Round 1 Point 2).
             FoldPersistence.awaitPending()
+            SettingsPersistence.awaitPending()
 
             val initialResult: EngineResult<InitialLoadPayload> = runAfterConfiguringTempDir(
                 configureTempDir = {
@@ -618,6 +675,9 @@ class MainActivity : ComponentActivity() {
                         settingsRequestSeq += 1L
                         settingsRequestSeq
                     }
+                    val settingsBuiltAtSyncRev = initialSyncStatus?.revision
+                        ?: RaavuSyncHost.latestStatus?.revision
+                        ?: -1L
                     val settingsRes = engineClient.settingsSnapshot(
                         storageDir = filesDir.absolutePath,
                         appVersion = appVersionName,
@@ -683,6 +743,7 @@ class MainActivity : ComponentActivity() {
                         switchedToSampleClock = switchedToSampleClock,
                         result = res,
                         settingsSeq = settingsSeq,
+                        settingsBuiltAtSyncRevision = settingsBuiltAtSyncRev,
                         settingsResult = settingsRes
                     )
                 }
@@ -736,7 +797,8 @@ class MainActivity : ComponentActivity() {
                                 applySettingsResult(
                                     seq = payload.settingsSeq,
                                     result = payload.settingsResult,
-                                    fromInitialLaunch = true
+                                    fromInitialLaunch = true,
+                                    builtAtSyncRevision = payload.settingsBuiltAtSyncRevision
                                 )
                                 applyTodayResult(
                                     requestId = payload.requestId,
@@ -774,6 +836,15 @@ class MainActivity : ComponentActivity() {
                     }
                     if (!isRetry) loadLatch.countDown()
                 }
+                // Point 12: If a search or sync status update arrived while startup was in flight,
+                // reload the setup snapshot so returned candidates are never hidden behind "Looking".
+                val latestHostRev = RaavuSyncHost.latestStatus?.revision ?: -1L
+                val setupNeedsReload = settingsSnapshotState?.setup?.isShown == true &&
+                    (syncChangedDuringStartup || latestHostRev > lastSettingsSyncRevision || lastRenderedRevision > lastSettingsSyncRevision)
+                syncChangedDuringStartup = false
+                if (setupNeedsReload && !isFinishing && !isDestroyed) {
+                    enqueueSettingsReload()
+                }
                 if (runDeferredClockReload) {
                     enqueueTodayReload()
                 } else if (initialPageLoaded && syncInitialized && !isFinishing && !isDestroyed) {
@@ -784,6 +855,17 @@ class MainActivity : ComponentActivity() {
                 } else if (selectedTab == AppTab.RING && !isFinishing && !isDestroyed) {
                     enqueueRingBatteryReload()
                 }
+                // Point 15: Reload restored SleepTimesSheet choices once activeDbPath is resolved.
+                val restoredSleepDay = sleepTimesDayIso
+                if (showSleepTimesSheet &&
+                    restoredSleepDay != null &&
+                    sleepTimeChoicesState == null &&
+                    !privacyModeActive &&
+                    !isFinishing &&
+                    !isDestroyed
+                ) {
+                    openSleepTimes(restoredSleepDay, preservePicked = true)
+                }
             }
         }
     }
@@ -792,20 +874,25 @@ class MainActivity : ComponentActivity() {
         val latest = RaavuSyncHost.latestStatus ?: return
         if (latest.revision > lastRenderedRevision) {
             applySyncStatus(latest, reloadTodayOnGenerationChange = true)
-        } else if (syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
-            val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-            if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
-                activeDbPath = syncDbPath
-                isSampleDatabase = false
-                sampleClockUnixSeconds = null
-                requestedDayIso = null
-                lastGoodRingBattery = null
-                latestRingBattery = null
-                latestLastSyncedText = null
+        } else {
+            if (settingsSnapshotState?.setup?.isShown == true && latest.revision > lastSettingsSyncRevision) {
+                enqueueSettingsReload()
             }
-            lastLoadedDataGeneration = latest.dataGeneration
-            lastTodaySyncFingerprint = syncUiFingerprint(latest)
-            enqueueTodayReload()
+            if (syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
+                val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+                if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
+                    activeDbPath = syncDbPath
+                    isSampleDatabase = false
+                    sampleClockUnixSeconds = null
+                    requestedDayIso = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                    latestLastSyncedText = null
+                }
+                lastLoadedDataGeneration = latest.dataGeneration
+                lastTodaySyncFingerprint = syncUiFingerprint(latest)
+                enqueueTodayReload()
+            }
         }
     }
 
@@ -817,6 +904,7 @@ class MainActivity : ComponentActivity() {
         val switchedToSampleClock: Boolean,
         val result: EngineResult<TodayPageSnapshot>,
         val settingsSeq: Long,
+        val settingsBuiltAtSyncRevision: Long,
         val settingsResult: EngineResult<SettingsSnapshot>
     )
 
@@ -839,6 +927,10 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
         outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
+        outState.putBoolean(STATE_SHOW_SLEEP_TIMES, showSleepTimesSheet)
+        outState.putString(STATE_SLEEP_TIMES_DAY, sleepTimesDayIso)
+        outState.putString(STATE_SLEEP_TIMES_PICKED_START, sleepTimesPickedStartIso)
+        outState.putString(STATE_SLEEP_TIMES_PICKED_END, sleepTimesPickedEndIso)
         outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
     }
 
@@ -862,13 +954,26 @@ class MainActivity : ComponentActivity() {
             nightNumbersDay = null
             morningOpen = false
             onClockOrZoneChanged(forceRefreshMoment = true)
-            enqueueSettingsReload()
-            if (settingsSnapshotState?.setup?.isShown == true) {
+            // Point 7: Returning from Android Settings after granting Nearby devices must recheck
+            // permissions in Swift (not wait for a Bluetooth adapter event) before refreshing Setup.
+            val shouldRecheckSync = settingsSnapshotState?.setup?.isShown == true ||
+                syncStatusState?.syncProblemCode == "bluetoothNotAllowed" ||
+                syncStatusState?.syncProblemCode == "bluetoothOff" ||
+                syncStatusState?.choiceMessage != null
+            if (shouldRecheckSync) {
                 RaavuSyncHost.refreshStatus(
                     use24HourClock = resolveUse24HourClock(),
                     localeId = TodayTestOverrides.currentLocaleId(),
                     timeZoneId = TodayTestOverrides.currentTimeZoneId()
-                )
+                ) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            enqueueSettingsReload()
+                        }
+                    }
+                }
+            } else {
+                enqueueSettingsReload()
             }
         }
     }
@@ -883,7 +988,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterClockReceiver()
-        // Graceful shutdown for read workers; fold writes run on process-scoped FoldPersistence (Addition A).
+        SettingsPersistence.removeListener(settingsPersistenceListener)
+        // Graceful shutdown for read workers; fold & settings writes run on process-scoped executors.
         worker.shutdown()
         super.onDestroy()
     }
@@ -1075,6 +1181,10 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
         private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
+        private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
+        private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
+        private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
+        private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
         private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
 
         internal fun parsePendingPermissionAction(savedName: String?): PendingAction =
@@ -1217,6 +1327,9 @@ class MainActivity : ComponentActivity() {
         }
 
         if (!reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
+            if (synchronized(reloadLock) { startupInFlight }) {
+                syncChangedDuringStartup = true
+            }
             return
         }
 
@@ -1817,6 +1930,8 @@ class MainActivity : ComponentActivity() {
     private fun dismissSensitiveSheetsForPrivacy() {
         showSleepTimesSheet = false
         sleepTimesDayIso = null
+        sleepTimesPickedStartIso = null
+        sleepTimesPickedEndIso = null
         sleepTimeChoicesState = null
         sleepTimesLoading = false
         sleepTimesSaving = false
@@ -1838,6 +1953,8 @@ class MainActivity : ComponentActivity() {
         }
         val client = engineClient
         worker.execute {
+            SettingsPersistence.awaitPending()
+            val builtAtRev = RaavuSyncHost.latestStatus?.revision ?: -1L
             val res = client.settingsSnapshot(
                 storageDir = storageDir,
                 appVersion = versionName,
@@ -1848,17 +1965,34 @@ class MainActivity : ComponentActivity() {
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    applySettingsResult(seq = seq, result = res, fromInitialLaunch = false)
+                    applySettingsResult(
+                        seq = seq,
+                        result = res,
+                        fromInitialLaunch = false,
+                        builtAtSyncRevision = builtAtRev
+                    )
                 }
             }
         }
     }
 
+    private fun resetSettings(keepSetupCompleted: Boolean) {
+        updateSettings(
+            patch = JSONObject()
+                .put("action", "reset_settings")
+                .put("keepSetupCompleted", keepSetupCompleted),
+            reloadPages = true,
+            resetHeldMoment = true
+        )
+    }
+
     private fun updateSettings(
         patch: JSONObject,
         reloadPages: Boolean,
-        resetHeldMoment: Boolean = false
+        resetHeldMoment: Boolean = false,
+        activatingPrivacy: Boolean = false
     ) {
+        settingsSaveErrorState = null
         val storageDir = filesDir.absolutePath
         val (versionName, buildNumber, _) = resolveAppVersionInfo()
         val use24h = resolveUse24HourClock()
@@ -1870,53 +2004,59 @@ class MainActivity : ComponentActivity() {
         patch.put("phoneUseImperial", useImperial)
         patch.put("localeId", localeId)
         val patchJson = patch.toString()
-        val seq = synchronized(reloadLock) {
+        synchronized(reloadLock) {
             settingsRequestSeq += 1L
-            settingsRequestSeq
         }
         val client = engineClient
-        worker.execute {
-            val res = client.updateSettings(storageDir = storageDir, patchJson = patchJson)
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    val applied = applySettingsResult(seq = seq, result = res, fromInitialLaunch = false)
-                    if (applied && reloadPages) {
-                        if (resetHeldMoment) {
-                            holdMoment(reload = true)
-                        } else {
-                            enqueueTodayReload()
-                        }
-                        if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
-                            enqueueTrendsReload()
-                        }
-                    }
-                }
-            }
+        // Points 2 & 14: Persist off the Activity's read worker on process-scoped SettingsPersistence
+        // so slow reads never block privacy writes, rotation never drops a queued change, and rapid
+        // back-to-back edits never drop a pending held-moment reset.
+        SettingsPersistence.submitUpdate(
+            activatingPrivacy = activatingPrivacy,
+            reloadPages = reloadPages,
+            resetHeldMoment = resetHeldMoment
+        ) {
+            client.updateSettings(storageDir = storageDir, patchJson = patchJson)
         }
     }
 
     private fun applySettingsResult(
         seq: Long,
         result: EngineResult<SettingsSnapshot>,
-        fromInitialLaunch: Boolean
+        fromInitialLaunch: Boolean,
+        fromPersistence: Boolean = false,
+        builtAtSyncRevision: Long? = null
     ): Boolean {
-        val isLatest = synchronized(reloadLock) { seq == settingsRequestSeq }
-        if (!isLatest) return false
+        if (fromPersistence) {
+            synchronized(reloadLock) {
+                settingsRequestSeq += 1L
+            }
+        } else {
+            val isLatest = synchronized(reloadLock) { seq == settingsRequestSeq }
+            if (!isLatest) return false
+        }
         when (result) {
             is EngineResult.Success -> {
                 val snap = result.data
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
+                settingsSaveErrorState = null
                 settingsSnapshotState = snap
                 lastSettingsSnapshot = snap
-                privacyModeActive = snap.privacyMode
-                applyPrivacyWindowProtection(snap.privacyMode)
-                if (snap.privacyMode) {
+                if (builtAtSyncRevision != null) {
+                    lastSettingsSyncRevision = builtAtSyncRevision
+                } else if (fromPersistence) {
+                    lastSettingsSyncRevision = RaavuSyncHost.latestStatus?.revision ?: lastSettingsSyncRevision
+                }
+                val effectivePrivacy = snap.privacyMode || SettingsPersistence.isPrivacyActivationPending()
+                privacyModeActive = effectivePrivacy
+                applyPrivacyWindowProtection(effectivePrivacy)
+                if (effectivePrivacy) {
                     dismissSensitiveSheetsForPrivacy()
                 }
                 if (fromInitialLaunch && !featureNewsCheckedOnLaunch) {
                     featureNewsCheckedOnLaunch = true
                     if (!snap.setup.isShown &&
-                        !snap.privacyMode &&
+                        !effectivePrivacy &&
                         snap.settingsProblemCode == null &&
                         snap.tour.unseenFeatures.isNotEmpty()
                     ) {
@@ -1944,9 +2084,12 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             is EngineResult.Failure -> {
-                // Keep previous snapshot; restore window flag to the persisted setting on failed write.
+                // Point 3: Surface save/reset errors plainly instead of silently reverting.
+                settingsSaveErrorState = result.error.message.ifBlank {
+                    "That change couldn't be saved. Try again."
+                }
                 val persistedPrivacy = settingsSnapshotState?.privacyMode
-                    ?: EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
+                    ?: SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
                 privacyModeActive = persistedPrivacy
                 applyPrivacyWindowProtection(persistedPrivacy)
                 return false
@@ -1966,12 +2109,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openSleepTimes(dayIso: String) {
+    private fun openSleepTimes(dayIso: String, preservePicked: Boolean = false) {
         if (privacyModeActive) return
         val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
         val storageDir = filesDir.absolutePath
         val use24h = resolveUse24HourClock()
         sleepTimesDayIso = dayIso
+        if (!preservePicked) {
+            sleepTimesPickedStartIso = null
+            sleepTimesPickedEndIso = null
+        }
         sleepTimeChoicesState = null
         sleepTimesError = null
         sleepTimesSaving = false
@@ -2119,6 +2266,8 @@ class MainActivity : ComponentActivity() {
     private fun closeSleepTimesSheet() {
         showSleepTimesSheet = false
         sleepTimesDayIso = null
+        sleepTimesPickedStartIso = null
+        sleepTimesPickedEndIso = null
         sleepTimeChoicesState = null
         sleepTimesLoading = false
         sleepTimesSaving = false

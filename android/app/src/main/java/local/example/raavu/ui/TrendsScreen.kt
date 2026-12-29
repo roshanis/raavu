@@ -84,6 +84,7 @@ fun TrendsScreen(
     onMarkWeekSeen: (String) -> Unit,
     privacyModeActive: Boolean = false,
     privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
+    onOpenPrivacySettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
@@ -170,7 +171,10 @@ fun TrendsScreen(
                                             .semantics { heading() }
                                             .testTag("trends_header_title")
                                     )
-                                    PrivacyCoverCard(cover = snapshot?.privacyCover ?: privacyCover)
+                                    PrivacyCoverCard(
+                                        cover = snapshot?.privacyCover ?: privacyCover,
+                                        onOpenSettings = onOpenPrivacySettings
+                                    )
                                 }
                             }
                         }

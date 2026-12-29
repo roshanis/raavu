@@ -1,9 +1,15 @@
 package local.example.raavu.ui
 
+import local.example.raavu.engine.EarlyPrivacyModeReader
+import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.RingBatteryInfo
+import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
+import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.engine.TrendsPageSnapshot
+import java.io.File
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -176,6 +182,147 @@ object FoldPersistence {
         try {
             executor.submit {}.get()
         } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * Process-scoped serial executor and pending-state coordinator for settings updates (Round 1
+ * Points 2 & 14):
+ * - Runs settings writes off the Activity's read worker so a slow Today read never delays a
+ *   Privacy mode write, and destroying/rotating the old Activity never drops the write or loses
+ *   its result.
+ * - Tracks any in-flight fail-closed Privacy mode activation (`pendingPrivacyOverride`) so a
+ *   recreated Activity arms `FLAG_SECURE` and `PrivacyCoverCard` on Frame 1 BEFORE `setContent`.
+ * - Tracks sticky `pendingResetHeldMoment` across back-to-back edits so a wake-up time or sleep
+ *   need change quickly followed by another toggle never drops the held-moment reset (Point 14).
+ */
+object SettingsPersistence {
+    data class Outcome(
+        val seq: Long,
+        val result: EngineResult<SettingsSnapshot>,
+        val reloadPages: Boolean,
+        val resetHeldMoment: Boolean
+    )
+
+    private val lock = Any()
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-settings-persist").apply { isDaemon = true }
+    }
+    private val listeners = CopyOnWriteArraySet<(Outcome) -> Unit>()
+
+    private var latestSeq: Long = 0L
+    private var inFlightCount: Int = 0
+    private var pendingPrivacyOn: Boolean = false
+    private var pendingReloadPages: Boolean = false
+    private var pendingResetHeldMoment: Boolean = false
+
+    fun addListener(listener: (Outcome) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: (Outcome) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    /**
+     * Frame-1 synchronous Privacy mode check combining any in-flight fail-closed Privacy
+     * activation with `EarlyPrivacyModeReader.readPrivacyModeSync`.
+     */
+    fun effectiveInitialPrivacyMode(storageDir: File): Boolean {
+        val pendingOn = synchronized(lock) { inFlightCount > 0 && pendingPrivacyOn }
+        if (pendingOn) return true
+        return EarlyPrivacyModeReader.readPrivacyModeSync(storageDir)
+    }
+
+    fun isPrivacyActivationPending(): Boolean = synchronized(lock) { inFlightCount > 0 && pendingPrivacyOn }
+
+    fun hasPendingWrites(): Boolean = synchronized(lock) { inFlightCount > 0 }
+
+    fun submitUpdate(
+        activatingPrivacy: Boolean,
+        reloadPages: Boolean,
+        resetHeldMoment: Boolean,
+        performWrite: () -> EngineResult<SettingsSnapshot>
+    ): Long {
+        val mySeq = synchronized(lock) {
+            latestSeq += 1L
+            inFlightCount += 1
+            if (activatingPrivacy) {
+                pendingPrivacyOn = true
+            }
+            if (reloadPages) {
+                pendingReloadPages = true
+            }
+            latestSeq
+        }
+        executor.execute {
+            val delayMs = TodayTestOverrides.settingsWriteDelayMs
+            if (delayMs > 0L) {
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                }
+            }
+            val result = try {
+                performWrite()
+            } catch (t: Throwable) {
+                EngineResult.Failure(
+                    local.example.raavu.engine.EngineError(
+                        "settings_save_failed",
+                        t.message ?: "That change couldn't be saved. Try again."
+                    )
+                )
+            }
+            val outcome: Outcome? = synchronized(lock) {
+                inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
+                if (resetHeldMoment && result is EngineResult.Success) {
+                    pendingResetHeldMoment = true
+                }
+                if (mySeq == latestSeq) {
+                    val finalReload = pendingReloadPages
+                    val finalResetHeld = pendingResetHeldMoment
+                    pendingPrivacyOn = false
+                    pendingReloadPages = false
+                    pendingResetHeldMoment = false
+                    Outcome(
+                        seq = mySeq,
+                        result = result,
+                        reloadPages = finalReload,
+                        resetHeldMoment = finalResetHeld
+                    )
+                } else {
+                    null
+                }
+            }
+            if (outcome != null) {
+                for (listener in listeners) {
+                    try {
+                        listener(outcome)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return mySeq
+    }
+
+    /** Waits on a background thread for any already-queued settings writes to finish on disk. */
+    fun awaitPending() {
+        try {
+            executor.submit {}.get()
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun resetForTest() {
+        awaitPending()
+        synchronized(lock) {
+            latestSeq = 0L
+            inFlightCount = 0
+            pendingPrivacyOn = false
+            pendingReloadPages = false
+            pendingResetHeldMoment = false
         }
     }
 }

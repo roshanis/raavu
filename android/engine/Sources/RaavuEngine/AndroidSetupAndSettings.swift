@@ -1,3 +1,10 @@
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Android)
+import Android
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import RingDiaryCore
 import RingKit
@@ -198,8 +205,10 @@ public struct SettingsSnapshotPayload: Codable, Equatable, Sendable {
 public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
     /// Optional setup/tour transition action:
     /// `"start_with_ring"`, `"show_example"`, `"back_to_question"`, `"keep_saved_ring"`,
-    /// `"leave_setup"`, `"finish_setup"`, `"turn_tour"`, `"note_features_seen"`.
+    /// `"leave_setup"`, `"finish_setup"`, `"turn_tour"`, `"note_features_seen"`, `"reset_settings"`.
     public var action: String?
+    /// Used with `"reset_settings"`: keeps setup marked complete when resetting from Settings.
+    public var keepSetupCompleted: Bool?
     public var wakeMinute: Int?
     /// `0` resets Your sleep need to Automatic (`nil`); positive minutes select a custom need; `nil` leaves unchanged.
     public var ownSleepNeedMinutes: Int?
@@ -221,6 +230,7 @@ public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
 
     public init(
         action: String? = nil,
+        keepSetupCompleted: Bool? = nil,
         wakeMinute: Int? = nil,
         ownSleepNeedMinutes: Int? = nil,
         pickedUnits: String? = nil,
@@ -239,6 +249,7 @@ public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
         localeId: String? = nil
     ) {
         self.action = action
+        self.keepSetupCompleted = keepSetupCompleted
         self.wakeMinute = wakeMinute
         self.ownSleepNeedMinutes = ownSleepNeedMinutes
         self.pickedUnits = pickedUnits
@@ -307,7 +318,8 @@ public enum AndroidSettingsBuilder {
         use24HourClock: Bool,
         phoneUseImperial: Bool,
         localeID: String = "",
-        liveController: AndroidSyncController? = nil
+        liveController: AndroidSyncController? = nil,
+        fallbackDBPath: String? = nil
     ) -> EngineEnvelope<SettingsSnapshotPayload> {
         guard !storageDir.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
@@ -319,24 +331,39 @@ public enum AndroidSettingsBuilder {
 
         let fileState = AndroidSettingsStore.read(storageDir: trimmedStorage)
         let settings = fileState.effectiveSettings
+        let resolvedLocale = AndroidWording.resolveLocale(localeID)
 
         let syncStatus: SyncStatusSnapshot?
         let syncCtx: TodayPageBuilder.SyncContext
         if let liveController,
            liveController.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: trimmedStorage).path {
-            syncStatus = liveController.statusSnapshot()
+            syncStatus = liveController.statusSnapshot(use24HourClock: use24HourClock, locale: resolvedLocale)
             syncCtx = liveController.todaySyncContext()
         } else {
             syncStatus = nil
             syncCtx = readDiskSyncContext(storageDir: trimmedStorage)
         }
 
+        let dbProbe: DatabaseProbe = {
+            if let syncStatus {
+                if syncStatus.hasData { return .hasReadings }
+                if syncStatus.syncProblemCode == "cannotOpenData" || syncStatus.syncProblemCode == "dataFromNewerVersion" {
+                    return .unreadableOrNewer
+                }
+                return .empty
+            }
+            return probeDatabasePresence(storageDir: trimmedStorage, fallbackDBPath: fallbackDBPath)
+        }()
+
         let hasRing = syncStatus?.hasRing ?? syncCtx.hasRing
-        let hasData = syncStatus?.hasData ?? false
+        let hasData = (syncStatus?.hasData ?? false) || (dbProbe == .hasReadings)
         let newerDatabase = (syncCtx.stateErrorCode == "newer_format")
             || (syncStatus?.syncProblemCode == "dataFromNewerVersion")
             || (syncCtx.syncProblemCode == "dataFromNewerVersion")
-        let inUse = hasRing || hasData || settings.startedWithRing
+        let cannotTellHistory = (dbProbe == .unreadableOrNewer)
+            || (syncCtx.stateErrorCode != nil)
+            || (syncStatus?.syncProblemCode == "cannotOpenData")
+        let inUse = hasRing || hasData || settings.startedWithRing || cannotTellHistory
         let setupStep = settings.resolvedSetupStep
         let isSetupShown = FirstSetup.isShown(step: setupStep, inUse: inUse, newerDatabase: newerDatabase)
 
@@ -584,12 +611,7 @@ public enum AndroidSettingsBuilder {
                 unseenFeatures: unseen
             )
 
-            let cover = PrivacyCover()
-            let privacyCover = PrivacyCoverPayload(
-                title: cover.title,
-                detail: cover.detail,
-                symbol: cover.symbol
-            )
+            let privacyCover = fileState.privacyCoverPayload()
 
             return SettingsSnapshotPayload(
                 settingsTitle: SettingsLayout.title,
@@ -623,7 +645,8 @@ public enum AndroidSettingsBuilder {
     public static func applyUpdate(
         storageDir: String,
         patchJSON: String,
-        liveController: AndroidSyncController? = nil
+        liveController: AndroidSyncController? = nil,
+        fallbackDBPath: String? = nil
     ) -> EngineEnvelope<SettingsSnapshotPayload> {
         guard !storageDir.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
@@ -648,10 +671,63 @@ public enum AndroidSettingsBuilder {
         // Validate explicit action if present.
         let validActions: Set<String> = [
             "start_with_ring", "show_example", "back_to_question", "keep_saved_ring",
-            "leave_setup", "finish_setup", "turn_tour", "note_features_seen",
+            "leave_setup", "finish_setup", "turn_tour", "note_features_seen", "reset_settings",
         ]
         if let action = patch.action, !validActions.contains(action) {
             return .failure(code: "invalid_action", message: "Unknown settings/setup action.")
+        }
+
+        // User-confirmed recovery for damaged, unreadable, or newer-version settings files.
+        if patch.action == "reset_settings" {
+            matchingController?.clearSearchListForSetup()
+            do {
+                let fresh = try AndroidSettingsStore.resetPreservingOld(
+                    storageDir: trimmedStorage,
+                    keepSetupCompleted: patch.keepSetupCompleted ?? false
+                )
+                try? matchingController?.setWakeMinuteFromSettings(fresh.wakeMinute)
+                matchingController?.setOwnSleepNeedFromSettings(fresh.ownSleepNeedMinutes)
+            } catch let err as AndroidSettingsStoreError {
+                let code: String
+                switch err {
+                case .cannotMoveOldFile: code = "settings_cannot_move_old"
+                case .invalidPath: code = "invalid_path"
+                default: code = "settings_reset_failed"
+                }
+                return .failure(code: code, message: err.description)
+            } catch {
+                return .failure(
+                    code: "settings_reset_failed",
+                    message: "Raavu couldn't start with fresh settings: \(error)"
+                )
+            }
+            return buildSnapshot(
+                storageDir: trimmedStorage,
+                appVersion: patch.appVersion ?? "0.7.5",
+                buildNumber: patch.buildNumber ?? "1",
+                use24HourClock: patch.use24HourClock ?? false,
+                phoneUseImperial: patch.phoneUseImperial ?? false,
+                localeID: patch.localeId ?? "",
+                liveController: matchingController,
+                fallbackDBPath: fallbackDBPath
+            )
+        }
+
+        // Refuse setup actions when settings have a problem (damaged, unreadable, or newer version)
+        // so "Yes" / "Not yet" never silently replace or ignore an untrusted file (Point 3).
+        let setupActions: Set<String> = [
+            "start_with_ring", "show_example", "back_to_question", "keep_saved_ring",
+            "leave_setup", "finish_setup", "turn_tour",
+        ]
+        if let action = patch.action, setupActions.contains(action) {
+            let currentState = AndroidSettingsStore.read(storageDir: trimmedStorage, migrateWakeMinute: true)
+            if currentState.problemCode != nil {
+                return .failure(
+                    code: "settings_problem_reset_required",
+                    message: currentState.problemMessage
+                        ?? "Your earlier settings file couldn't be used. Start with fresh settings first."
+                )
+            }
         }
 
         // Handle setup actions that clear the ring search list on the controller.
@@ -663,6 +739,38 @@ public enum AndroidSettingsBuilder {
                 matchingController?.keepSavedRingForSetup()
             default:
                 break
+            }
+        }
+
+        // Point 14: If updating wakeMinute, verify the settings file is writable first and persist
+        // wakeMinute into sync state without hiding errors via `try?`, so both stores stay in step.
+        if let wake = patch.wakeMinute {
+            let currentSettingsState = AndroidSettingsStore.read(storageDir: trimmedStorage, migrateWakeMinute: true)
+            switch currentSettingsState {
+            case .unreadable:
+                return .failure(code: "settings_unreadable", message: AndroidSettingsStoreError.unreadableAtLoad.description)
+            case .newerVersion(let v, _, _):
+                return .failure(code: "settings_newer_version", message: AndroidSettingsStoreError.newerVersion(v).description)
+            case .damaged(_, _, _, let canRecoverFields) where !canRecoverFields:
+                return .failure(code: "settings_damaged_reset_required", message: AndroidSettingsStoreError.damagedRequiresReset.description)
+            case .none, .loaded, .damaged:
+                break
+            }
+            let clamped = AutoSyncPolicy.forWake(wake).wakeMinute
+            do {
+                if let matchingController {
+                    try matchingController.setWakeMinuteFromSettings(clamped)
+                } else {
+                    let stateStore = try AndroidStateStore(storageDir: trimmedStorage)
+                    if stateStore.state.wakeMinute != clamped {
+                        _ = try stateStore.update { $0.wakeMinute = clamped }
+                    }
+                }
+            } catch {
+                return .failure(
+                    code: "wake_sync_save_failed",
+                    message: "Your wake-up time couldn't be saved to your ring settings just now. Try again."
+                )
             }
         }
 
@@ -738,7 +846,9 @@ public enum AndroidSettingsBuilder {
             switch err {
             case .unreadableAtLoad: code = "settings_unreadable"
             case .newerVersion: code = "settings_newer_version"
+            case .damagedRequiresReset: code = "settings_damaged_reset_required"
             case .noRoomForDamagedCopy: code = "settings_no_room"
+            case .cannotMoveOldFile: code = "settings_cannot_move_old"
             case .invalidPath: code = "invalid_path"
             case .ioFailed: code = "settings_save_failed"
             }
@@ -747,15 +857,6 @@ public enum AndroidSettingsBuilder {
             return .failure(code: "settings_save_failed", message: String(describing: error))
         }
 
-        // Sync wakeMinute and ownSleepNeed into AndroidSyncController / AndroidStateStore / AndroidRingStore.
-        if let wake = patch.wakeMinute {
-            let clamped = AutoSyncPolicy.forWake(wake).wakeMinute
-            if let matchingController {
-                matchingController.setWakeMinuteFromSettings(clamped)
-            } else if let stateStore = try? AndroidStateStore(storageDir: trimmedStorage) {
-                _ = try? stateStore.update { $0.wakeMinute = clamped }
-            }
-        }
         if patch.ownSleepNeedMinutes != nil {
             matchingController?.setOwnSleepNeedFromSettings(updated.ownSleepNeedMinutes)
         }
@@ -767,7 +868,8 @@ public enum AndroidSettingsBuilder {
             use24HourClock: patch.use24HourClock ?? false,
             phoneUseImperial: patch.phoneUseImperial ?? false,
             localeID: patch.localeId ?? "",
-            liveController: matchingController
+            liveController: matchingController,
+            fallbackDBPath: fallbackDBPath
         )
     }
 
@@ -998,6 +1100,31 @@ public enum AndroidSettingsBuilder {
         }
     }
 
+    private enum DatabaseProbe {
+        case empty
+        case hasReadings
+        case unreadableOrNewer
+    }
+
+    private static func probeDatabasePresence(storageDir: String, fallbackDBPath: String?) -> DatabaseProbe {
+        let dbPath = fallbackDBPath
+            ?? URL(fileURLWithPath: storageDir, isDirectory: true)
+                .appendingPathComponent("ring.db", isDirectory: false).path
+        var st = stat()
+        if lstat(dbPath, &st) != 0 {
+            return (errno == ENOENT || errno == ENOTDIR) ? .empty : .unreadableOrNewer
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return .unreadableOrNewer
+        }
+        do {
+            let history = try RingHistory(path: dbPath)
+            return (try history.hasReadings()) ? .hasReadings : .empty
+        } catch {
+            return .unreadableOrNewer
+        }
+    }
+
     private static func readDiskSyncContext(storageDir: String) -> TodayPageBuilder.SyncContext {
         do {
             let store = try AndroidStateStore(storageDir: storageDir)
@@ -1011,7 +1138,7 @@ public enum AndroidSettingsBuilder {
                 lastSync: s.lastSync,
                 syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
-                clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
+                clockSent: store.clockPolicy().lastSetDay != nil,
                 wakeMinute: s.wakeMinute,
                 openCards: s.openCards,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:))
@@ -1019,7 +1146,7 @@ public enum AndroidSettingsBuilder {
         } catch AndroidStateStoreError.newerVersion {
             return TodayPageBuilder.SyncContext(stateErrorCode: "newer_format")
         } catch {
-            return TodayPageBuilder.SyncContext()
+            return TodayPageBuilder.SyncContext(stateErrorCode: "state_store_error")
         }
     }
 }

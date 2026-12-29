@@ -56,6 +56,9 @@ fun SleepTimesModalSheet(
     isLoading: Boolean,
     isSaving: Boolean,
     errorMessage: String?,
+    pickedStartIso: String? = null,
+    pickedEndIso: String? = null,
+    onSelectionChanged: (startIso: String?, endIso: String?) -> Unit = { _, _ -> },
     onSave: (startIso: String, endIso: String) -> Unit,
     onUseRingsTimes: () -> Unit,
     onDismiss: () -> Unit
@@ -63,23 +66,45 @@ fun SleepTimesModalSheet(
     val colors = LocalRaavuColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var selectedStartIdx by rememberSaveable(choices?.dayIso, choices?.currentStartIso, choices?.starts?.size) {
+    fun resolveIdx(options: List<SleepTimeOption>, preferredIso: String?, fallbackIso: String?): Int {
+        if (preferredIso != null) {
+            val preferredIdx = options.indexOfFirst { it.iso == preferredIso }
+            if (preferredIdx >= 0) return preferredIdx
+        }
+        if (fallbackIso != null) {
+            val fallbackIdx = options.indexOfFirst { it.iso == fallbackIso }
+            if (fallbackIdx >= 0) return fallbackIdx
+        }
+        return 0
+    }
+
+    var selectedStartIdx by rememberSaveable(
+        choices?.dayIso,
+        choices?.currentStartIso,
+        choices?.starts?.size,
+        pickedStartIso
+    ) {
         mutableIntStateOf(
-            choices?.starts?.indexOfFirst { it.iso == choices.currentStartIso }?.takeIf { it >= 0 } ?: 0
+            if (choices != null) resolveIdx(choices.starts, pickedStartIso, choices.currentStartIso) else 0
         )
     }
-    var selectedEndIdx by rememberSaveable(choices?.dayIso, choices?.currentEndIso, choices?.ends?.size) {
+    var selectedEndIdx by rememberSaveable(
+        choices?.dayIso,
+        choices?.currentEndIso,
+        choices?.ends?.size,
+        pickedEndIso
+    ) {
         mutableIntStateOf(
-            choices?.ends?.indexOfFirst { it.iso == choices.currentEndIso }?.takeIf { it >= 0 } ?: 0
+            if (choices != null) resolveIdx(choices.ends, pickedEndIso, choices.currentEndIso) else 0
         )
     }
     var pickingSide by rememberSaveable { mutableStateOf<String?>(null) }
     var localErrorCleared by rememberSaveable(errorMessage) { mutableStateOf(false) }
 
-    LaunchedEffect(choices) {
+    LaunchedEffect(choices, pickedStartIso, pickedEndIso) {
         if (choices != null && choices.available) {
-            selectedStartIdx = choices.starts.indexOfFirst { it.iso == choices.currentStartIso }.takeIf { it >= 0 } ?: 0
-            selectedEndIdx = choices.ends.indexOfFirst { it.iso == choices.currentEndIso }.takeIf { it >= 0 } ?: 0
+            selectedStartIdx = resolveIdx(choices.starts, pickedStartIso, choices.currentStartIso)
+            selectedEndIdx = resolveIdx(choices.ends, pickedEndIso, choices.currentEndIso)
         }
     }
 
@@ -274,7 +299,13 @@ fun SleepTimesModalSheet(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(RaavuRadius.inner))
                                 .clickable(role = Role.RadioButton) {
-                                    if (isStart) selectedStartIdx = idx else selectedEndIdx = idx
+                                    if (isStart) {
+                                        selectedStartIdx = idx
+                                        onSelectionChanged(opt.iso, choices.ends.getOrNull(selectedEndIdx)?.iso)
+                                    } else {
+                                        selectedEndIdx = idx
+                                        onSelectionChanged(choices.starts.getOrNull(selectedStartIdx)?.iso, opt.iso)
+                                    }
                                     localErrorCleared = true
                                     pickingSide = null
                                 }
