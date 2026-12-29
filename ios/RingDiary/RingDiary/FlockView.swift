@@ -1,0 +1,111 @@
+import Combine
+import RingDiaryCore
+import SwiftUI
+
+/// A flock of starlings that gathers into a shape (`Flock`, RingDiaryCore, says where every bird is and when it moves; this
+/// only draws them). A picture and nothing more: what it stands for is always written beside it.
+struct FlockView: View {
+    let shape: Flock.Shape
+    /// The birds' colours: with `Flock.Shape.arcs` one for each ring, from the outside in.
+    let colors: [Color]
+    /// Towards the shape, or loose for as long as something is still going on.
+    let gathers: Bool
+    /// They show themselves as a flock for this long first, in seconds. At 0, a shape that is there when the screen opens
+    /// shows finished.
+    var fliesFirst: Double = 0
+    var count = 1_500
+    /// The picture's width over its height, about: a wide one gives the loose flock more room.
+    var wide: Double = 1.3
+
+    @State private var drawn = Drawn()
+    @State private var goes = false
+    @State private var done = false
+    @State private var inSight = true
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
+
+    var body: some View {
+        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: lowPower,
+                                  seen: inSight && scenePhase == .active && !appCovered, done: done)
+        // Still pictures show what the birds are on their way to.
+        let gathering = motion == .still ? gathers : goes
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: motion != .flying)) { context in
+            Canvas { canvas, size in
+                let flock = drawn.flock(at: context.date, motion: motion, gathering: gathering) {
+                    let settled = gathers && fliesFirst <= 0
+                    var new = Flock(count: count, shape: shape, tints: colors.count, wide: wide)
+                    if settled { new.settle(gathered: true) }
+                    return new
+                }
+                draw(flock, on: canvas, size: size)
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.05) { inSight = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .task(id: gathers) {
+            done = false
+            guard gathers else { return goes = false }
+            if !goes, fliesFirst > 0 {
+                try? await Task.sleep(for: .seconds(fliesFirst))
+                if Task.isCancelled { return }
+            }
+            goes = true
+            // Nothing is drawn any more once the shape stands.
+            try? await Task.sleep(for: .seconds(Flock.gatherSeconds + Flock.settleSeconds))
+            if Task.isCancelled { return }
+            drawn.finish()
+            done = true
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// All birds of one colour in one stroke, the farther ones thinner and fainter.
+    private func draw(_ flock: Flock, on canvas: GraphicsContext, size: CGSize) {
+        let unit = min(size.width, size.height) / 2, middle = CGPoint(x: size.width / 2, y: size.height / 2)
+        var near = [Path](repeating: Path(), count: colors.count), far = near
+        for bird in flock.birds where bird.tint < colors.count {
+            let speed = max(hypot(bird.vx, bird.vy) * unit, 0.001)
+            // A stroke behind the bird, longer the faster it flies.
+            let back = min(4.5, 1 + speed * 0.028) / speed * unit
+            let at = CGPoint(x: middle.x + bird.x * unit, y: middle.y + bird.y * unit)
+            let end = CGPoint(x: at.x - bird.vx * back, y: at.y - bird.vy * back)
+            if bird.far {
+                far[bird.tint].move(to: at)
+                far[bird.tint].addLine(to: end)
+            } else {
+                near[bird.tint].move(to: at)
+                near[bird.tint].addLine(to: end)
+            }
+        }
+        for (i, color) in colors.enumerated() {
+            canvas.stroke(far[i], with: .color(color.opacity(0.45)), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
+            canvas.stroke(near[i], with: .color(color.opacity(0.9)), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+        }
+    }
+
+    /// The flock between two pictures. Not `@Observable`: the timeline asks for each picture, a changed bird doesn't.
+    private final class Drawn {
+        private var flock: Flock?
+        private var last: Date?
+
+        func flock(at date: Date, motion: Flock.Motion, gathering: Bool, new: () -> Flock) -> Flock {
+            var now = flock ?? new()
+            switch motion {
+            case .flying: now.fly(last.map { date.timeIntervalSince($0) } ?? 0, gathering: gathering)
+            case .held: break
+            case .still: now.settle(gathered: gathering)
+            }
+            last = motion == .flying ? date : nil
+            flock = now
+            return now
+        }
+
+        /// The shape as it stands from now on, also after the app was away on the way there.
+        func finish() { flock?.settle(gathered: true) }
+    }
+}

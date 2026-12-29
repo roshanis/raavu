@@ -9,6 +9,7 @@ For 0.7.3, the fitness release.
 ### Added
 
 - **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Raised begins at 40% of your estimated heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
+- **Starlings on the setup screens.** On the first screen a flock of small birds flies up and gathers into Raavu's three rings. It wanders while Raavu looks for your ring, and while the ring connects and is read for the first time, on a deep green page. It makes a ring only when your ring is ready, never when the sync stopped early. The words say the same, and nothing waits for the birds. They hold still with Reduce Motion or in Low Power Mode, and once they have gathered ([#274](https://github.com/roshanis/raavu/issues/274)). <!-- tour: none, it is part of setup -->
 
 ### Changed
 

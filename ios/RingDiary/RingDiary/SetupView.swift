@@ -80,7 +80,7 @@ private struct SetupQuestion: View {
 
     var body: some View {
         SetupPage(isFirst: true) {
-            BrandMark(size: 96)
+            SetupMark()
             VStack(alignment: .leading, spacing: Space.s) {
                 SetupTitle("Raavu")
                 SetupText(FirstSetup.promise)
@@ -101,6 +101,40 @@ private struct SetupQuestion: View {
     }
 }
 
+/// Raavu's three rings, made by a flock of starlings. As tall as the words and buttons leave room for, so that the question
+/// is on the screen from the start. At accessibility sizes they leave none, and the drawn mark is there.
+private struct SetupMark: View {
+    /// About what the title, the words and the question take in height.
+    @ScaledMetric(relativeTo: .body) private var words: CGFloat = 330
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            BrandMark(size: 96)
+        } else {
+            FlockView(shape: .mark, colors: [Metric.readiness, Metric.sleep, Metric.activity], gathers: true, fliesFirst: 2)
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical) { height, _ in min(max(height - words, 96), 260) }
+        }
+    }
+}
+
+/// The flock under the title of the ring's screen (`FirstSetup.birds`). The same birds go on from the tap on the ring to the
+/// end of its first sync.
+private struct SetupBirds: View {
+    let birds: FirstSetup.Birds
+    let colors: [Color]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if !typeSize.isAccessibilitySize {
+            FlockView(shape: .ring, colors: colors, gathers: birds == .ring, wide: 1.7)
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical) { height, _ in min(max(height * 0.34, 110), 220) }
+        }
+    }
+}
+
 private struct SetupRing: View {
     @EnvironmentObject var ring: RingSyncModel
     @State private var askingAnother = false
@@ -112,10 +146,15 @@ private struct SetupRing: View {
         // Without Bluetooth no search can work, so the way to allow it is there (after a sync: `SetupFirstSync`).
         let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         let refused = phase == .ready && settings != nil
+        // From the tap on the ring to its first sync the page is deep green, also on a phone in light mode.
+        let dark = phase == .connecting || phase == .saved
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
             SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
             if let problem = ring.choiceMessage { SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem) }
             if phase == .saved, let settings { Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
+            if let birds = FirstSetup.birds(phase, sync: ring.firstSync) {
+                SetupBirds(birds: birds, colors: dark ? [Ink.primary, Metric.readiness] : [Ink.primary])
+            }
             switch phase {
             case .ready where refused: EmptyView()   // the line above says it all
             case .ready:
@@ -170,6 +209,7 @@ private struct SetupRing: View {
                 }
             }
         }
+        .preferredColorScheme(dark ? .dark : nil)
     }
 
     /// The rings in reach. What a tap on one does stands in one line above the first, so it is read before one can be tapped,
