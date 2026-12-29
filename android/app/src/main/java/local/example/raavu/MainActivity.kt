@@ -168,6 +168,8 @@ class MainActivity : ComponentActivity() {
     private var settingsSnapshotState by mutableStateOf<SettingsSnapshot?>(null)
     private var settingsSaveErrorState by mutableStateOf<String?>(null)
     private var settingsSaveErrorOffersReset by mutableStateOf(false)
+    private var settingsSaveErrorPrivacyFailed by mutableStateOf(false)
+    private var displayedSettingsFailureSeq: Long? = null
     private var privacyModeActive by mutableStateOf(false)
     private var showSettingsScreen by mutableStateOf(false)
     private var showFeatureListScreen by mutableStateOf(false)
@@ -317,6 +319,9 @@ class MainActivity : ComponentActivity() {
             showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
             settingsSaveErrorState = savedInstanceState.getString(STATE_SETTINGS_SAVE_ERROR)
             settingsSaveErrorOffersReset = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, false)
+            settingsSaveErrorPrivacyFailed = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, false)
+            val savedFailSeq = savedInstanceState.getLong(STATE_SETTINGS_SAVE_ERROR_SEQ, -1L)
+            displayedSettingsFailureSeq = if (savedFailSeq >= 0L) savedFailSeq else null
             val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
             if (!initialPrivacy &&
                 savedInstanceState.getBoolean(STATE_SHOW_FEATURE_NEWS, false) &&
@@ -371,6 +376,10 @@ class MainActivity : ComponentActivity() {
             heldNeedDayIso = null
             heldNeedMinutes = null
         }
+
+        // Round 2 Point 3: Hydrate any persisted failure from SettingsPersistence right on create so
+        // an error that arrived while rotating or on another screen is immediately visible without scrolling.
+        SettingsPersistence.peekUnshownFailure()?.let { applyRetainedFailure(it) }
 
         lastObservedTimeZoneId = tzIdOnCreate
         lastObservedDayIso = wallTodayOnCreate
@@ -451,6 +460,10 @@ class MainActivity : ComponentActivity() {
                 settingsSnapshot = settingsSnapshotState,
                 settingsSaveError = settingsSaveErrorState,
                 settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+                settingsSaveErrorPrivacyFailed = settingsSaveErrorPrivacyFailed,
+                onDismissSettingsError = { dismissSettingsSaveError() },
+                onRetryPrivacyModeOn = { retryPrivacyModeOn() },
+                onLeavePrivacyModeOff = { leavePrivacyModeOff() },
                 onResetSettings = { keepSetupCompleted -> resetSettings(keepSetupCompleted) },
                 privacyModeActive = privacyModeActive,
                 showSettingsScreen = showSettingsScreen,
@@ -458,15 +471,11 @@ class MainActivity : ComponentActivity() {
                 onSetShowFeatureListScreen = { showFeatureListScreen = it },
                 onOpenSettings = {
                     showFeatureListScreen = false
-                    settingsSaveErrorState = null
-                    settingsSaveErrorOffersReset = false
                     showSettingsScreen = true
                     enqueueSettingsReload()
                 },
                 onCloseSettings = {
                     showFeatureListScreen = false
-                    settingsSaveErrorState = null
-                    settingsSaveErrorOffersReset = false
                     showSettingsScreen = false
                 },
                 onSetWakeMinute = { minute ->
@@ -940,6 +949,8 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
         outState.putString(STATE_SETTINGS_SAVE_ERROR, settingsSaveErrorState)
         outState.putBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, settingsSaveErrorOffersReset)
+        outState.putBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, settingsSaveErrorPrivacyFailed)
+        outState.putLong(STATE_SETTINGS_SAVE_ERROR_SEQ, displayedSettingsFailureSeq ?: -1L)
         val activeNewsIds = if (featureNewsItems.isNotEmpty()) {
             featureNewsItems.map { it.id }
         } else {
@@ -967,7 +978,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        RaavuSyncHost.addListener(syncStatusListener)
+        val startFormatKey = "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|${TodayTestOverrides.currentTimeZoneId()}"
+        RaavuSyncHost.addListener(syncStatusListener, expectedFormatKey = startFormatKey)
         registerClockReceiver()
         if (wentToBackground) {
             wentToBackground = false
@@ -1204,15 +1216,11 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
         private const val STATE_SETTINGS_SAVE_ERROR = "raavu.settingsSaveError"
         private const val STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET = "raavu.settingsSaveErrorOffersReset"
+        private const val STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED = "raavu.settingsSaveErrorPrivacyFailed"
+        private const val STATE_SETTINGS_SAVE_ERROR_SEQ = "raavu.settingsSaveErrorSeq"
         private const val STATE_SHOW_FEATURE_NEWS = "raavu.showFeatureNews"
         private const val STATE_FEATURE_NEWS_IDS = "raavu.featureNewsIds"
         private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
-        private val RESET_ELIGIBLE_ERROR_CODES = setOf(
-            "settings_problem_reset_required",
-            "settings_unreadable",
-            "settings_newer_version",
-            "settings_damaged_reset_required"
-        )
         private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
         private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
         private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
@@ -2014,20 +2022,61 @@ class MainActivity : ComponentActivity() {
                 .put("action", "reset_settings")
                 .put("keepSetupCompleted", keepSetupCompleted),
             reloadPages = true,
-            resetHeldMoment = true
+            resetHeldMoment = true,
+            isResetAction = true
         )
+    }
+
+    private fun resolveEffectivePrivacy(persistedPrivacy: Boolean): Boolean =
+        persistedPrivacy ||
+            SettingsPersistence.isPrivacyActivationPending() ||
+            SettingsPersistence.isPrivacyActivationFailed()
+
+    private fun dismissSettingsSaveError() {
+        if (settingsSaveErrorPrivacyFailed) return
+        SettingsPersistence.clearFailure(upToSeq = displayedSettingsFailureSeq, clearPrivacyFailure = false)
+        settingsSaveErrorState = null
+        settingsSaveErrorOffersReset = false
+        displayedSettingsFailureSeq = null
+    }
+
+    private fun retryPrivacyModeOn() {
+        privacyModeActive = true
+        applyPrivacyWindowProtection(true)
+        dismissSensitiveSheetsForPrivacy()
+        updateSettings(
+            patch = JSONObject().put("privacyMode", true),
+            reloadPages = true,
+            activatingPrivacy = true
+        )
+    }
+
+    private fun leavePrivacyModeOff() {
+        SettingsPersistence.clearFailure(upToSeq = displayedSettingsFailureSeq, clearPrivacyFailure = true)
+        EarlyPrivacyModeReader.clearPrivacyMarkerIfSettingsAllowUncovered(filesDir)
+        settingsSaveErrorState = null
+        settingsSaveErrorOffersReset = false
+        settingsSaveErrorPrivacyFailed = false
+        displayedSettingsFailureSeq = null
+        val persistedPrivacy = settingsSnapshotState?.privacyMode
+            ?: EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
+        val effectivePrivacy = resolveEffectivePrivacy(persistedPrivacy)
+        privacyModeActive = effectivePrivacy
+        applyPrivacyWindowProtection(effectivePrivacy)
+        enqueueSettingsReload()
+        enqueueTodayReload()
+        if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+            enqueueTrendsReload()
+        }
     }
 
     private fun updateSettings(
         patch: JSONObject,
         reloadPages: Boolean,
         resetHeldMoment: Boolean = false,
-        activatingPrivacy: Boolean = false
+        activatingPrivacy: Boolean = false,
+        isResetAction: Boolean = false
     ) {
-        if (SettingsPersistence.peekUnshownFailure() == null) {
-            settingsSaveErrorState = null
-            settingsSaveErrorOffersReset = false
-        }
         val storageDir = filesDir.absolutePath
         val (versionName, buildNumber, _) = resolveAppVersionInfo()
         val use24h = resolveUse24HourClock()
@@ -2043,13 +2092,14 @@ class MainActivity : ComponentActivity() {
             settingsRequestSeq += 1L
         }
         val client = engineClient
-        // Points 2 & 14: Persist off the Activity's read worker on process-scoped SettingsPersistence
-        // so slow reads never block privacy writes, rotation never drops a queued change, and rapid
-        // back-to-back edits never drop a pending held-moment reset.
+        // Points 2, 14 & Round 2 Point 3: Persist off the Activity's read worker on process-scoped
+        // SettingsPersistence so slow reads never block privacy writes, rotation never drops a
+        // queued change, and failures stay visible on whichever page is open until resolved.
         SettingsPersistence.submitUpdate(
             activatingPrivacy = activatingPrivacy,
             reloadPages = reloadPages,
-            resetHeldMoment = resetHeldMoment
+            resetHeldMoment = resetHeldMoment,
+            isResetAction = isResetAction
         ) {
             client.updateSettings(storageDir = storageDir, patchJson = patchJson)
         }
@@ -2089,14 +2139,13 @@ class MainActivity : ComponentActivity() {
         return appliedSuccess
     }
 
-    private fun showSettingsError(error: EngineError, failureSeq: Long? = null) {
-        settingsSaveErrorState = error.message.ifBlank {
+    private fun applyRetainedFailure(failure: SettingsPersistence.RetainedFailure) {
+        settingsSaveErrorState = failure.error.message.ifBlank {
             "That change couldn't be saved. Try again."
         }
-        settingsSaveErrorOffersReset = error.code in RESET_ELIGIBLE_ERROR_CODES
-        if (failureSeq != null) {
-            SettingsPersistence.markFailureShown(failureSeq)
-        }
+        settingsSaveErrorOffersReset = failure.offersReset
+        settingsSaveErrorPrivacyFailed = failure.privacyActivationFailed
+        displayedSettingsFailureSeq = failure.failureSeq
     }
 
     private fun applySettingsResult(
@@ -2121,13 +2170,16 @@ class MainActivity : ComponentActivity() {
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
                 val pendingFailure = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
                 if (pendingFailure != null) {
-                    showSettingsError(pendingFailure.error, pendingFailure.failureSeq)
-                } else if (fromPersistence) {
+                    applyRetainedFailure(pendingFailure)
+                } else if (fromPersistence && !settingsSaveErrorPrivacyFailed) {
                     settingsSaveErrorState = null
                     settingsSaveErrorOffersReset = false
-                } else if (snap.settingsProblemCode == null && settingsSaveErrorOffersReset) {
+                    displayedSettingsFailureSeq = null
+                } else if (fromPersistence && snap.privacyMode) {
                     settingsSaveErrorState = null
                     settingsSaveErrorOffersReset = false
+                    settingsSaveErrorPrivacyFailed = false
+                    displayedSettingsFailureSeq = null
                 }
                 settingsSnapshotState = snap
                 lastSettingsSnapshot = snap
@@ -2136,7 +2188,7 @@ class MainActivity : ComponentActivity() {
                 } else if (fromPersistence) {
                     lastSettingsSyncRevision = RaavuSyncHost.latestStatus?.revision ?: lastSettingsSyncRevision
                 }
-                val effectivePrivacy = snap.privacyMode || SettingsPersistence.isPrivacyActivationPending()
+                val effectivePrivacy = resolveEffectivePrivacy(snap.privacyMode)
                 privacyModeActive = effectivePrivacy
                 applyPrivacyWindowProtection(effectivePrivacy)
                 if (effectivePrivacy) {
@@ -2185,18 +2237,33 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             is EngineResult.Failure -> {
-                // Point 3 & Point 27: Surface save/reset errors plainly and mark retained persistence
-                // failure shown only once displayed on a live Activity.
+                // Round 2 Point 3: Surface plain save/reset errors persistently on whichever page
+                // is open, and NEVER lift the privacy cover while a newer Privacy-ON write is
+                // pending or after a Privacy-ON write failed!
                 val failureToShow = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
                 if (failureToShow != null) {
-                    showSettingsError(failureToShow.error, failureToShow.failureSeq)
+                    applyRetainedFailure(failureToShow)
                 } else {
-                    showSettingsError(result.error, null)
+                    settingsSaveErrorState = result.error.message.ifBlank {
+                        "That change couldn't be saved. Try again."
+                    }
+                    settingsSaveErrorOffersReset = SettingsPersistence.isResetEligibleCode(result.error.code)
                 }
                 val persistedPrivacy = settingsSnapshotState?.privacyMode
-                    ?: SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
-                privacyModeActive = persistedPrivacy
-                applyPrivacyWindowProtection(persistedPrivacy)
+                    ?: EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
+                val effectivePrivacy = resolveEffectivePrivacy(persistedPrivacy)
+                privacyModeActive = effectivePrivacy
+                applyPrivacyWindowProtection(effectivePrivacy)
+                if (effectivePrivacy) {
+                    dismissSensitiveSheetsForPrivacy()
+                }
+                // Round 2 Point 4: If settings saved the wake-up time (or fresh reset) before the
+                // sync-state step failed, reload SettingsSnapshot so UI matches the saved settings
+                // file while keeping the error banner visible.
+                if (result.error.code == "wake_sync_save_failed") {
+                    enqueueSettingsReload()
+                    holdMoment(reload = true)
+                }
                 return false
             }
         }

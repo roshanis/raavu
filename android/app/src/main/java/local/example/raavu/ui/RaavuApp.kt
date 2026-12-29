@@ -2,22 +2,27 @@ package local.example.raavu.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -28,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +101,10 @@ fun RaavuApp(
     settingsSnapshot: SettingsSnapshot? = null,
     settingsSaveError: String? = null,
     settingsSaveErrorOffersReset: Boolean = false,
+    settingsSaveErrorPrivacyFailed: Boolean = false,
+    onDismissSettingsError: () -> Unit = {},
+    onRetryPrivacyModeOn: () -> Unit = {},
+    onLeavePrivacyModeOff: () -> Unit = {},
     onResetSettings: (keepSetupCompleted: Boolean) -> Unit = {},
     privacyModeActive: Boolean = false,
     showSettingsScreen: Boolean = false,
@@ -169,248 +179,356 @@ fun RaavuApp(
 
     RaavuTheme(forceDark = if (showingNightPage) true else forceDarkOverride) {
         val colors = LocalRaavuColors.current
+        val pageBg = if (showingNightPage) colors.nightGround else colors.page
 
-        if (showingSetup) {
-            SetupScreen(
-                settings = settingsSnapshot!!,
-                syncStatus = syncStatus,
-                settingsSaveError = settingsSaveError,
-                settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
-                onResetSettings = { onResetSettings(false) },
-                onStartWithRing = onSetupStartWithRing,
-                onShowExample = onSetupShowExample,
-                onBackToQuestion = onSetupBackToQuestion,
-                onKeepSavedRing = onSetupKeepSavedRing,
-                onLeaveSetup = onSetupLeave,
-                onFinishSetup = onSetupFinish,
-                onTurnTourPage = onSetupTurnTourPage,
-                onSearch = onSearch,
-                onChooseCandidate = onChooseCandidate,
-                onCancelChoosing = onCancelChoosing,
-                onSync = onSync,
-                onOpenAppSettings = onOpenAppSettings
-            )
-            return@RaavuTheme
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(pageBg)
+        ) {
+            // Round 2 Point 3: Show any settings save failure fixed at the top of whichever page
+            // is open (without scrolling) until the person explicitly closes or resolves it.
+            if (!settingsSaveError.isNullOrBlank()) {
+                SettingsSaveErrorBar(
+                    message = settingsSaveError,
+                    privacyActivationFailed = settingsSaveErrorPrivacyFailed,
+                    onRetryPrivacy = onRetryPrivacyModeOn,
+                    onLeavePrivacyOff = onLeavePrivacyModeOff,
+                    onDismiss = onDismissSettingsError
+                )
+            }
 
-        if (showSettingsScreen && settingsSnapshot != null) {
-            SettingsScreen(
-                settings = settingsSnapshot,
-                settingsSaveError = settingsSaveError,
-                onResetSettings = { onResetSettings(true) },
-                onBack = onCloseSettings,
-                onSetWakeMinute = onSetWakeMinute,
-                onSetOwnSleepNeed = onSetOwnSleepNeed,
-                onSetUnits = onSetUnits,
-                onSetLook = onSetLook,
-                onSetCompactDashboard = onSetCompactDashboard,
-                onSetFoldCards = onSetFoldCards,
-                onSetSameOrderAllDay = onSetSameOrderAllDay,
-                onSetHideStress = onSetHideStress,
-                onSetHideCalories = onSetHideCalories,
-                onSetPrivacyMode = onSetPrivacyMode,
-                showFeatureList = showFeatureListScreen,
-                onSetShowFeatureList = onSetShowFeatureListScreen
-            )
-            return@RaavuTheme
-        }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (showingSetup) {
+                    SetupScreen(
+                        settings = settingsSnapshot!!,
+                        syncStatus = syncStatus,
+                        settingsSaveError = settingsSaveError,
+                        settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+                        onResetSettings = { onResetSettings(false) },
+                        onStartWithRing = onSetupStartWithRing,
+                        onShowExample = onSetupShowExample,
+                        onBackToQuestion = onSetupBackToQuestion,
+                        onKeepSavedRing = onSetupKeepSavedRing,
+                        onLeaveSetup = onSetupLeave,
+                        onFinishSetup = onSetupFinish,
+                        onTurnTourPage = onSetupTurnTourPage,
+                        onSearch = onSearch,
+                        onChooseCandidate = onChooseCandidate,
+                        onCancelChoosing = onCancelChoosing,
+                        onSync = onSync,
+                        onOpenAppSettings = onOpenAppSettings
+                    )
+                } else if (showSettingsScreen && settingsSnapshot != null) {
+                    SettingsScreen(
+                        settings = settingsSnapshot,
+                        settingsSaveError = settingsSaveError,
+                        onResetSettings = { onResetSettings(true) },
+                        onBack = onCloseSettings,
+                        onSetWakeMinute = onSetWakeMinute,
+                        onSetOwnSleepNeed = onSetOwnSleepNeed,
+                        onSetUnits = onSetUnits,
+                        onSetLook = onSetLook,
+                        onSetCompactDashboard = onSetCompactDashboard,
+                        onSetFoldCards = onSetFoldCards,
+                        onSetSameOrderAllDay = onSetSameOrderAllDay,
+                        onSetHideStress = onSetHideStress,
+                        onSetHideCalories = onSetHideCalories,
+                        onSetPrivacyMode = onSetPrivacyMode,
+                        showFeatureList = showFeatureListScreen,
+                        onSetShowFeatureList = onSetShowFeatureListScreen
+                    )
+                } else {
+                    // Android back gesture from Ring/Trends returns smoothly to Today.
+                    BackHandler(enabled = selectedTab != AppTab.TODAY) {
+                        onSelectTab(AppTab.TODAY)
+                    }
 
-        // Android back gesture from Ring/Trends returns smoothly to Today.
-        BackHandler(enabled = selectedTab != AppTab.TODAY) {
-            onSelectTab(AppTab.TODAY)
-        }
-
-        Scaffold(
-            containerColor = if (showingNightPage) colors.nightGround else colors.page,
-            bottomBar = {
-                // Equal-width tab slots (50% width each) so Today and Ring labels never clip or
-                // overflow at 200% text scale (Point 24), matching Raavu's calm palette & Night mode.
-                Surface(
-                    color = if (showingNightPage) colors.nightGround else colors.card,
-                    contentColor = if (showingNightPage) colors.nightAmber else colors.inkPrimary
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                        androidx.compose.material3.HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = if (showingNightPage) colors.nightAmberDim.copy(alpha = 0.22f) else colors.hairline
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (tab in AppTab.allTabs) {
-                                val isSelected = (selectedTab == tab)
-                                val activeTint = if (showingNightPage) colors.nightAmber else colors.readinessInk
-                                val inactiveTint = if (showingNightPage) colors.nightAmberDim else colors.inkSecondary
-                                val indicator = if (showingNightPage) colors.nightAmber.copy(alpha = 0.14f) else colors.track
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 56.dp)
-                                        .clip(RoundedCornerShape(RaavuRadius.inner))
-                                        .clickable(role = Role.Tab) {
-                                            if (tab == AppTab.TODAY && selectedTab == AppTab.TODAY) {
-                                                // Re-tapping Today jumps back to today's date (mirrors iOS MainTabs).
-                                                todaySnapshot?.let { snap ->
-                                                    if (snap.canJumpToToday) onSelectDay(snap.todayIso)
-                                                }
-                                            } else {
-                                                onSelectTab(tab)
-                                            }
-                                        }
-                                        .semantics(mergeDescendants = true) { selected = isSelected }
-                                        .padding(vertical = 6.dp, horizontal = 2.dp)
-                                        .testTag(tab.tag),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(if (isSelected) indicator else androidx.compose.ui.graphics.Color.Transparent)
-                                            .padding(horizontal = 18.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        RaavuSymbol(
-                                            name = tab.symbol,
-                                            tint = if (isSelected) activeTint else inactiveTint
-                                        )
-                                    }
-                                    Text(
-                                        text = tab.label,
-                                        style = RaavuType.caption,
-                                        color = if (isSelected) activeTint else inactiveTint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center,
+                    Scaffold(
+                        containerColor = if (showingNightPage) colors.nightGround else colors.page,
+                        bottomBar = {
+                            // Equal-width tab slots (50% width each) so Today and Ring labels never clip or
+                            // overflow at 200% text scale (Point 24), matching Raavu's calm palette & Night mode.
+                            Surface(
+                                color = if (showingNightPage) colors.nightGround else colors.card,
+                                contentColor = if (showingNightPage) colors.nightAmber else colors.inkPrimary
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                                    androidx.compose.material3.HorizontalDivider(
+                                        thickness = 0.75.dp,
+                                        color = if (showingNightPage) colors.nightAmberDim.copy(alpha = 0.22f) else colors.hairline
+                                    )
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("${tab.tag}_label")
+                                            .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        for (tab in AppTab.allTabs) {
+                                            val isSelected = (selectedTab == tab)
+                                            val activeTint = if (showingNightPage) colors.nightAmber else colors.readinessInk
+                                            val inactiveTint = if (showingNightPage) colors.nightAmberDim else colors.inkSecondary
+                                            val indicator = if (showingNightPage) colors.nightAmber.copy(alpha = 0.14f) else colors.track
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 56.dp)
+                                                    .clip(RoundedCornerShape(RaavuRadius.inner))
+                                                    .clickable(role = Role.Tab) {
+                                                        if (tab == AppTab.TODAY && selectedTab == AppTab.TODAY) {
+                                                            // Re-tapping Today jumps back to today's date (mirrors iOS MainTabs).
+                                                            todaySnapshot?.let { snap ->
+                                                                if (snap.canJumpToToday) onSelectDay(snap.todayIso)
+                                                            }
+                                                        } else {
+                                                            onSelectTab(tab)
+                                                        }
+                                                    }
+                                                    .semantics(mergeDescendants = true) { selected = isSelected }
+                                                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                                                    .testTag(tab.tag),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(if (isSelected) indicator else androidx.compose.ui.graphics.Color.Transparent)
+                                                        .padding(horizontal = 18.dp, vertical = 4.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    RaavuSymbol(
+                                                        name = tab.symbol,
+                                                        tint = if (isSelected) activeTint else inactiveTint
+                                                    )
+                                                }
+                                                Text(
+                                                    text = tab.label,
+                                                    style = RaavuType.caption,
+                                                    color = if (isSelected) activeTint else inactiveTint,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("${tab.tag}_label")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            val openPrivacySettingsAction: (() -> Unit)? =
+                                if (settingsSnapshot?.settingsProblemCode != null) {
+                                    {
+                                        onSelectTab(AppTab.RING)
+                                        onOpenSettings()
+                                    }
+                                } else {
+                                    null
+                                }
+                            when (selectedTab) {
+                                AppTab.TODAY -> {
+                                    TodayScreen(
+                                        snapshot = todaySnapshot,
+                                        loadError = todayLoadError,
+                                        staleReadWarning = staleReadWarning,
+                                        liveSyncStatus = syncStatus,
+                                        isRefreshing = isRefreshingToday,
+                                        isLoadingDifferentDay = isLoadingDifferentDay,
+                                        nightNumbersDay = nightNumbersDay,
+                                        onSetNightNumbersDay = onSetNightNumbersDay,
+                                        morningOpen = morningOpen,
+                                        onSetMorningOpen = onSetMorningOpen,
+                                        onRefresh = onRefreshToday,
+                                        onSelectDay = onSelectDay,
+                                        onMoveDay = onMoveDay,
+                                        onToggleCardFold = onToggleCardFold,
+                                        onNavigateToRing = { onSelectTab(AppTab.RING) },
+                                        privacyModeActive = effectivePrivacy,
+                                        privacyCover = privacyCover,
+                                        onOpenPrivacySettings = openPrivacySettingsAction,
+                                        onOpenSleepTimes = onOpenSleepTimes,
+                                        onOpenExampleMorning = onOpenExampleMorningSheet
+                                    )
+                                }
+                                AppTab.TRENDS -> {
+                                    TrendsScreen(
+                                        snapshot = trendsSnapshot,
+                                        loadError = trendsLoadError,
+                                        staleReadWarning = trendsStaleReadWarning,
+                                        liveSyncStatus = syncStatus,
+                                        rangeDays = trendsRangeDays,
+                                        onSelectRange = onSelectTrendsRange,
+                                        isRefreshing = isRefreshingTrends,
+                                        onRefresh = onRefreshTrends,
+                                        onMarkWeekSeen = onMarkWeekSeen,
+                                        privacyModeActive = effectivePrivacy,
+                                        privacyCover = privacyCover,
+                                        onOpenPrivacySettings = openPrivacySettingsAction
+                                    )
+                                }
+                                AppTab.RING -> {
+                                    RingTabScreen(
+                                        status = syncStatus,
+                                        initError = syncInitError,
+                                        ringBattery = ringBattery,
+                                        isRefreshing = isRefreshingRing,
+                                        onRefresh = onRefreshRing,
+                                        onSetTestMode = onSetTestMode,
+                                        onSearch = onSearch,
+                                        onSync = onSync,
+                                        onCancel = onCancel,
+                                        onForget = onForget,
+                                        onChooseCandidate = onChooseCandidate,
+                                        onCancelChoosing = onCancelChoosing,
+                                        onSetLoggingPreferences = onSetLoggingPreferences,
+                                        onTurnOnLogging = onTurnOnLogging,
+                                        onOpenSettings = onOpenSettings
                                     )
                                 }
                             }
                         }
                     }
+
+                    if (showExampleMorningSheet && settingsSnapshot != null) {
+                        ExampleMorningModalSheet(
+                            example = settingsSnapshot.exampleMorning,
+                            onDismiss = onDismissExampleMorningSheet
+                        )
+                    }
+
+                    if (showFeatureNewsSheet && settingsSnapshot != null && featureNewsItems.isNotEmpty() && !effectivePrivacy) {
+                        FeatureNewsModalSheet(
+                            tour = settingsSnapshot.tour,
+                            features = featureNewsItems,
+                            isVisibleAndUncovered = isActivityResumed && !effectivePrivacy,
+                            onMarkedShown = onMarkFeatureNewsShown,
+                            onOpenFullFeatureList = {
+                                onDismissFeatureNewsSheet()
+                                onSelectTab(AppTab.RING)
+                                onOpenSettings()
+                                onSetShowFeatureListScreen(true)
+                            },
+                            onDismiss = onDismissFeatureNewsSheet
+                        )
+                    }
+
+                    if (showSleepTimesSheet && !effectivePrivacy) {
+                        SleepTimesModalSheet(
+                            choices = sleepTimeChoices,
+                            isLoading = sleepTimesLoading,
+                            isSaving = sleepTimesSaving,
+                            errorMessage = sleepTimesError,
+                            pickedStartIso = sleepTimesPickedStartIso,
+                            pickedEndIso = sleepTimesPickedEndIso,
+                            onSelectionChanged = onSleepTimesSelectionChanged,
+                            onSave = onSaveSleepTimes,
+                            onUseRingsTimes = onUseRingsSleepTimes,
+                            onDismiss = onDismissSleepTimes
+                        )
+                    }
                 }
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsSaveErrorBar(
+    message: String,
+    privacyActivationFailed: Boolean,
+    onRetryPrivacy: () -> Unit,
+    onLeavePrivacyOff: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalRaavuColors.current
+    Surface(
+        shape = RoundedCornerShape(RaavuRadius.inner),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.statusFair.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.s)
+            .testTag("settings_save_error_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.m),
+            verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
+                verticalAlignment = Alignment.Top
             ) {
-                val openPrivacySettingsAction: (() -> Unit)? =
-                    if (settingsSnapshot?.settingsProblemCode != null) {
-                        {
-                            onSelectTab(AppTab.RING)
-                            onOpenSettings()
-                        }
-                    } else {
-                        null
-                    }
-                when (selectedTab) {
-                    AppTab.TODAY -> {
-                        TodayScreen(
-                            snapshot = todaySnapshot,
-                            loadError = todayLoadError,
-                            staleReadWarning = staleReadWarning,
-                            liveSyncStatus = syncStatus,
-                            isRefreshing = isRefreshingToday,
-                            isLoadingDifferentDay = isLoadingDifferentDay,
-                            nightNumbersDay = nightNumbersDay,
-                            onSetNightNumbersDay = onSetNightNumbersDay,
-                            morningOpen = morningOpen,
-                            onSetMorningOpen = onSetMorningOpen,
-                            onRefresh = onRefreshToday,
-                            onSelectDay = onSelectDay,
-                            onMoveDay = onMoveDay,
-                            onToggleCardFold = onToggleCardFold,
-                            onNavigateToRing = { onSelectTab(AppTab.RING) },
-                            privacyModeActive = effectivePrivacy,
-                            privacyCover = privacyCover,
-                            onOpenPrivacySettings = openPrivacySettingsAction,
-                            onOpenSleepTimes = onOpenSleepTimes,
-                            onOpenExampleMorning = onOpenExampleMorningSheet
+                RaavuSymbol(name = "exclamationmark.circle.fill", tint = colors.statusFairInk, size = 18.dp)
+                Text(
+                    text = message,
+                    style = RaavuType.body,
+                    color = colors.inkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
+                verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (privacyActivationFailed) {
+                    TextButton(
+                        onClick = onRetryPrivacy,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("privacy_retry_button")
+                    ) {
+                        Text(
+                            text = "Try again",
+                            style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.readinessInk
                         )
                     }
-                    AppTab.TRENDS -> {
-                        TrendsScreen(
-                            snapshot = trendsSnapshot,
-                            loadError = trendsLoadError,
-                            staleReadWarning = trendsStaleReadWarning,
-                            liveSyncStatus = syncStatus,
-                            rangeDays = trendsRangeDays,
-                            onSelectRange = onSelectTrendsRange,
-                            isRefreshing = isRefreshingTrends,
-                            onRefresh = onRefreshTrends,
-                            onMarkWeekSeen = onMarkWeekSeen,
-                            privacyModeActive = effectivePrivacy,
-                            privacyCover = privacyCover,
-                            onOpenPrivacySettings = openPrivacySettingsAction
+                    TextButton(
+                        onClick = onLeavePrivacyOff,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("privacy_leave_off_button")
+                    ) {
+                        Text(
+                            text = "Leave it off",
+                            style = RaavuType.body,
+                            color = colors.inkSecondary
                         )
                     }
-                    AppTab.RING -> {
-                        RingTabScreen(
-                            status = syncStatus,
-                            initError = syncInitError,
-                            ringBattery = ringBattery,
-                            isRefreshing = isRefreshingRing,
-                            onRefresh = onRefreshRing,
-                            onSetTestMode = onSetTestMode,
-                            onSearch = onSearch,
-                            onSync = onSync,
-                            onCancel = onCancel,
-                            onForget = onForget,
-                            onChooseCandidate = onChooseCandidate,
-                            onCancelChoosing = onCancelChoosing,
-                            onSetLoggingPreferences = onSetLoggingPreferences,
-                            onTurnOnLogging = onTurnOnLogging,
-                            onOpenSettings = onOpenSettings
+                } else {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("dismiss_settings_error_button")
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.readinessInk
                         )
                     }
                 }
             }
-        }
-
-        if (showExampleMorningSheet && settingsSnapshot != null) {
-            ExampleMorningModalSheet(
-                example = settingsSnapshot.exampleMorning,
-                onDismiss = onDismissExampleMorningSheet
-            )
-        }
-
-        if (showFeatureNewsSheet && settingsSnapshot != null && featureNewsItems.isNotEmpty() && !effectivePrivacy) {
-            FeatureNewsModalSheet(
-                tour = settingsSnapshot.tour,
-                features = featureNewsItems,
-                isVisibleAndUncovered = isActivityResumed && !effectivePrivacy,
-                onMarkedShown = onMarkFeatureNewsShown,
-                onOpenFullFeatureList = {
-                    onDismissFeatureNewsSheet()
-                    onSelectTab(AppTab.RING)
-                    onOpenSettings()
-                    onSetShowFeatureListScreen(true)
-                },
-                onDismiss = onDismissFeatureNewsSheet
-            )
-        }
-
-        if (showSleepTimesSheet && !effectivePrivacy) {
-            SleepTimesModalSheet(
-                choices = sleepTimeChoices,
-                isLoading = sleepTimesLoading,
-                isSaving = sleepTimesSaving,
-                errorMessage = sleepTimesError,
-                pickedStartIso = sleepTimesPickedStartIso,
-                pickedEndIso = sleepTimesPickedEndIso,
-                onSelectionChanged = onSleepTimesSelectionChanged,
-                onSave = onSaveSleepTimes,
-                onUseRingsTimes = onUseRingsSleepTimes,
-                onDismiss = onDismissSleepTimes
-            )
         }
     }
 }

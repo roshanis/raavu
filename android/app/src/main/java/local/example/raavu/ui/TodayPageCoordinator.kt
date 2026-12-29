@@ -188,21 +188,33 @@ object FoldPersistence {
 
 /**
  * Process-scoped serial executor and pending-state coordinator for settings updates (Round 1
- * Points 2, 14 & 27):
+ * Points 2, 14 & 27; Round 2 Point 3):
  * - Runs settings writes off the Activity's read worker so a slow Today read never delays a
  *   Privacy mode write, and destroying/rotating the old Activity never drops the write or loses
  *   its result.
- * - Tracks any in-flight fail-closed Privacy mode activation (`pendingPrivacyOn`) so a
- *   recreated Activity arms `FLAG_SECURE` and `PrivacyCoverCard` on Frame 1 BEFORE `setContent`.
- * - Tracks sticky `pendingResetHeldMoment` across back-to-back edits so a wake-up time or sleep
- *   need change quickly followed by another toggle never drops the held-moment reset (Point 14).
- * - Retains any failed write (`unshownFailure`) across subsequent coalesced writes and mid-rotation
- *   listener gaps until a live Activity actually displays it and calls `markFailureShown` (Point 27).
+ * - Tracks any in-flight OR failed Privacy mode activation (`pendingPrivacyOnCount` and
+ *   `privacyActivationFailed`) so a recreated Activity arms `FLAG_SECURE` and `PrivacyCoverCard`
+ *   on Frame 1, an older failure can never lift the cover while a newer activation is waiting,
+ *   and a failed Privacy activation keeps readings covered until "Try again" succeeds or the
+ *   person explicitly taps "Leave it off".
+ * - Tracks sticky `pendingResetHeldMoment` across back-to-back edits (Point 14).
+ * - Retains and combines failed writes (`unshownFailure`) across coalesced writes, screen
+ *   changes, and rotations until the person explicitly dismisses or resolves them (Round 2 Point 3).
  */
 object SettingsPersistence {
+    private val RESET_ELIGIBLE_ERROR_CODES = setOf(
+        "settings_problem_reset_required",
+        "settings_unreadable",
+        "settings_newer_version",
+        "settings_damaged_reset_required"
+    )
+
     data class RetainedFailure(
         val failureSeq: Long,
-        val error: local.example.raavu.engine.EngineError
+        val error: local.example.raavu.engine.EngineError,
+        val failureCount: Int = 1,
+        val offersReset: Boolean = false,
+        val privacyActivationFailed: Boolean = false
     )
 
     data class Outcome(
@@ -222,7 +234,8 @@ object SettingsPersistence {
 
     private var latestSeq: Long = 0L
     private var inFlightCount: Int = 0
-    private var pendingPrivacyOn: Boolean = false
+    private var pendingPrivacyOnCount: Int = 0
+    private var privacyActivationFailed: Boolean = false
     private var pendingReloadPages: Boolean = false
     private var pendingResetHeldMoment: Boolean = false
     private var pendingSuccessSnapshot: SettingsSnapshot? = null
@@ -238,26 +251,44 @@ object SettingsPersistence {
 
     fun peekUnshownFailure(): RetainedFailure? = synchronized(lock) { unshownFailure }
 
-    fun markFailureShown(failureSeq: Long) {
+    fun isResetEligibleCode(code: String?): Boolean = code != null && code in RESET_ELIGIBLE_ERROR_CODES
+
+    /**
+     * Clears the retained error banner once the person explicitly dismisses it, taps "Leave it off",
+     * or resolves it. Never clears a newer failure that arrived after `upToSeq`.
+     */
+    fun clearFailure(upToSeq: Long? = null, clearPrivacyFailure: Boolean = true) {
         synchronized(lock) {
             val current = unshownFailure
-            if (current != null && current.failureSeq <= failureSeq) {
+            if (current != null && (upToSeq == null || current.failureSeq <= upToSeq)) {
                 unshownFailure = null
+            }
+            if (clearPrivacyFailure) {
+                privacyActivationFailed = false
             }
         }
     }
 
+    /** Backwards-compatible alias used by unit tests; clears failure up to `failureSeq`. */
+    fun markFailureShown(failureSeq: Long) {
+        clearFailure(upToSeq = failureSeq, clearPrivacyFailure = true)
+    }
+
     /**
-     * Frame-1 synchronous Privacy mode check combining any in-flight fail-closed Privacy
-     * activation with `EarlyPrivacyModeReader.readPrivacyModeSync`.
+     * Frame-1 synchronous Privacy mode check combining any in-flight or failed Privacy activation
+     * with `EarlyPrivacyModeReader.readPrivacyModeSync`.
      */
     fun effectiveInitialPrivacyMode(storageDir: File): Boolean {
-        val pendingOn = synchronized(lock) { inFlightCount > 0 && pendingPrivacyOn }
-        if (pendingOn) return true
+        val protectedInMemory = synchronized(lock) {
+            pendingPrivacyOnCount > 0 || privacyActivationFailed
+        }
+        if (protectedInMemory) return true
         return EarlyPrivacyModeReader.readPrivacyModeSync(storageDir)
     }
 
-    fun isPrivacyActivationPending(): Boolean = synchronized(lock) { inFlightCount > 0 && pendingPrivacyOn }
+    fun isPrivacyActivationPending(): Boolean = synchronized(lock) { pendingPrivacyOnCount > 0 }
+
+    fun isPrivacyActivationFailed(): Boolean = synchronized(lock) { privacyActivationFailed }
 
     fun hasPendingWrites(): Boolean = synchronized(lock) { inFlightCount > 0 }
 
@@ -265,13 +296,14 @@ object SettingsPersistence {
         activatingPrivacy: Boolean,
         reloadPages: Boolean,
         resetHeldMoment: Boolean,
+        isResetAction: Boolean = false,
         performWrite: () -> EngineResult<SettingsSnapshot>
     ): Long {
         val mySeq = synchronized(lock) {
             latestSeq += 1L
             inFlightCount += 1
             if (activatingPrivacy) {
-                pendingPrivacyOn = true
+                pendingPrivacyOnCount += 1
             }
             if (reloadPages) {
                 pendingReloadPages = true
@@ -288,28 +320,78 @@ object SettingsPersistence {
             }
             val result = try {
                 performWrite()
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 EngineResult.Failure(
                     local.example.raavu.engine.EngineError(
                         "settings_save_failed",
-                        t.message ?: "That change couldn't be saved. Try again."
+                        "That change couldn't be saved. Try again."
                     )
                 )
             }
             val outcome: Outcome? = synchronized(lock) {
                 inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
+                if (activatingPrivacy) {
+                    pendingPrivacyOnCount = (pendingPrivacyOnCount - 1).coerceAtLeast(0)
+                }
                 when (result) {
                     is EngineResult.Success -> {
                         pendingSuccessSnapshot = result.data
                         if (resetHeldMoment) {
                             pendingResetHeldMoment = true
                         }
+                        if (activatingPrivacy) {
+                            privacyActivationFailed = false
+                            val cur = unshownFailure
+                            if (cur != null && cur.privacyActivationFailed && cur.failureCount == 1) {
+                                unshownFailure = null
+                            } else if (cur != null && cur.privacyActivationFailed) {
+                                unshownFailure = cur.copy(privacyActivationFailed = false)
+                            }
+                        }
+                        if (isResetAction) {
+                            privacyActivationFailed = false
+                            val cur = unshownFailure
+                            if (cur != null && cur.offersReset && cur.failureCount == 1) {
+                                unshownFailure = null
+                            } else if (cur != null && cur.offersReset) {
+                                unshownFailure = cur.copy(offersReset = false)
+                            }
+                        }
                     }
                     is EngineResult.Failure -> {
-                        unshownFailure = RetainedFailure(
-                            failureSeq = mySeq,
-                            error = result.error
+                        if (activatingPrivacy) {
+                            privacyActivationFailed = true
+                        }
+                        val plainMessage = result.error.message.ifBlank {
+                            "That change couldn't be saved. Try again."
+                        }
+                        val incomingError = local.example.raavu.engine.EngineError(
+                            code = result.error.code,
+                            message = plainMessage
                         )
+                        val incomingOffersReset = isResetEligibleCode(incomingError.code)
+                        val existing = unshownFailure
+                        unshownFailure = if (existing == null) {
+                            RetainedFailure(
+                                failureSeq = mySeq,
+                                error = incomingError,
+                                failureCount = 1,
+                                offersReset = incomingOffersReset,
+                                privacyActivationFailed = activatingPrivacy
+                            )
+                        } else {
+                            val combinedMessage = combineFailureMessages(existing, plainMessage)
+                            RetainedFailure(
+                                failureSeq = mySeq,
+                                error = local.example.raavu.engine.EngineError(
+                                    code = incomingError.code,
+                                    message = combinedMessage
+                                ),
+                                failureCount = existing.failureCount + 1,
+                                offersReset = existing.offersReset || incomingOffersReset,
+                                privacyActivationFailed = existing.privacyActivationFailed || activatingPrivacy
+                            )
+                        }
                     }
                 }
                 if (mySeq == latestSeq) {
@@ -317,7 +399,6 @@ object SettingsPersistence {
                     val finalResetHeld = pendingResetHeldMoment
                     val finalFailure = unshownFailure
                     val finalSuccess = pendingSuccessSnapshot
-                    pendingPrivacyOn = false
                     pendingReloadPages = false
                     pendingResetHeldMoment = false
                     pendingSuccessSnapshot = null
@@ -345,6 +426,16 @@ object SettingsPersistence {
         return mySeq
     }
 
+    private fun combineFailureMessages(existing: RetainedFailure, nextMessage: String): String {
+        val prefix = "More than one settings change couldn't be saved."
+        val prevBody = existing.error.message.removePrefix("$prefix ").trim()
+        val nextBody = nextMessage.trim()
+        return when {
+            prevBody.contains(nextBody) -> "$prefix $prevBody"
+            else -> "$prefix $prevBody $nextBody"
+        }
+    }
+
     /** Waits on a background thread for any already-queued settings writes to finish on disk. */
     fun awaitPending() {
         try {
@@ -358,7 +449,8 @@ object SettingsPersistence {
         synchronized(lock) {
             latestSeq = 0L
             inFlightCount = 0
-            pendingPrivacyOn = false
+            pendingPrivacyOnCount = 0
+            privacyActivationFailed = false
             pendingReloadPages = false
             pendingResetHeldMoment = false
             pendingSuccessSnapshot = null

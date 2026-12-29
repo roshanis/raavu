@@ -20,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -278,6 +279,9 @@ fun SleepTimesModalSheet(
         val selectedIdx = if (isStart) selectedStartIdx else selectedEndIdx
         AlertDialog(
             onDismissRequest = { pickingSide = null },
+            containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkPrimary,
             title = {
                 Text(
                     text = if (isStart) choices.fellAsleepLabel else choices.wokeUpLabel,
@@ -315,7 +319,14 @@ fun SleepTimesModalSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
                         ) {
-                            RadioButton(selected = idx == selectedIdx, onClick = null)
+                            RadioButton(
+                                selected = idx == selectedIdx,
+                                onClick = null,
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = colors.readinessInk,
+                                    unselectedColor = colors.inkSecondary
+                                )
+                            )
                             Text(text = opt.label, style = RaavuType.body, color = colors.inkPrimary)
                         }
                     }
@@ -323,7 +334,7 @@ fun SleepTimesModalSheet(
             },
             confirmButton = {
                 TextButton(onClick = { pickingSide = null }) {
-                    Text("Cancel")
+                    Text(text = "Cancel", color = colors.inkSecondary)
                 }
             }
         )

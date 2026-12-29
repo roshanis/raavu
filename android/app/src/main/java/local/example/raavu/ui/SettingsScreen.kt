@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -178,12 +179,6 @@ fun SettingsScreen(
                             )
                         }
                     }
-                }
-                if (!settingsSaveError.isNullOrBlank()) {
-                    RaavuBanner(
-                        text = settingsSaveError,
-                        modifier = Modifier.testTag("settings_save_error_banner")
-                    )
                 }
 
                 // 1. Mornings section (SettingsLayout.Part.mornings)
@@ -488,6 +483,9 @@ fun ResetSettingsConfirmDialog(
     val colors = LocalRaavuColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        titleContentColor = colors.inkPrimary,
+        textContentColor = colors.inkSecondary,
         modifier = Modifier.testTag("reset_settings_confirm_dialog"),
         title = {
             Text(
@@ -794,6 +792,9 @@ private fun SettingsOptionDialog(
     val colors = LocalRaavuColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        titleContentColor = colors.inkPrimary,
+        textContentColor = colors.inkPrimary,
         title = { Text(text = title, style = RaavuType.cardTitle, color = colors.inkPrimary) },
         text = {
             Column(
@@ -816,7 +817,14 @@ private fun SettingsOptionDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
                     ) {
-                        RadioButton(selected = isSelected, onClick = null)
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = colors.readinessInk,
+                                unselectedColor = colors.inkSecondary
+                            )
+                        )
                         Text(
                             text = opt.label,
                             style = RaavuType.body,
@@ -829,7 +837,7 @@ private fun SettingsOptionDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(text = "Cancel", color = colors.inkSecondary)
             }
         }
     )

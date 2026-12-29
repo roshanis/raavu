@@ -145,6 +145,7 @@ class SetupAndSettingsEmulatorTest {
             File("${syncDb.absolutePath}-shm"),
             File(context.filesDir, "raavu-sync-state.json"),
             File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-privacy-on"),
             File(context.filesDir, "sleep-times.json"),
             File(context.filesDir, "score-revision.json")
         ).forEach { it.deleteRecursively() }
@@ -155,6 +156,7 @@ class SetupAndSettingsEmulatorTest {
         RaavuSyncHost.resetAndReconfigure(context)
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
+        SettingsPersistence.resetForTest()
     }
 
     private fun markSetupCompleteAndFeaturesSeen(context: Context) {
@@ -1171,16 +1173,21 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_list").fetchSemanticsNodes().isNotEmpty()
             }
+            // Wait for Today to show "The ring recorded this night, but its sleep stages are missing." (Point 7)
             composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
-            if (composeRule.onAllNodesWithText("No sleep recorded for this night.", substring = true)
+            if (composeRule.onAllNodesWithText("sleep stages are missing", substring = true)
                     .fetchSemanticsNodes().isEmpty()
             ) {
                 composeRule.onNodeWithTag("today_slot_night").performClick()
             }
             composeRule.waitUntil(10_000L) {
-                composeRule.onAllNodesWithText("No sleep recorded for this night.", substring = true)
+                composeRule.onAllNodesWithText("sleep stages are missing", substring = true)
                     .fetchSemanticsNodes().isNotEmpty()
             }
+            assertTrue(
+                "Recorded night without stages must not say 'No sleep recorded'",
+                composeRule.onAllNodesWithText("No sleep recorded", substring = true).fetchSemanticsNodes().isEmpty()
+            )
 
             // Button MUST appear in the no-stages branch because the night is corrected!
             composeRule.onNodeWithTag("correct_sleep_times_button")
@@ -1310,11 +1317,18 @@ class SetupAndSettingsEmulatorTest {
             }
             composeRule.onNodeWithTag("example_morning_title").performScrollTo().assertIsDisplayed()
 
-            // Point 5: Scrolling to "Last night" at 200% font scale still displays "These numbers are made up."
-            // right on the Last night card AND every night row's TalkBack label begins with "Example:".
-            composeRule.onNodeWithTag("example_morning_night_made_up_label").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("example_morning_night_made_up_label")
+            // Round 2 Point 5: Scroll all the way down to the bottom of "Last night" at 200% font
+            // scale so the title scrolls off screen, and verify the fixed "These numbers are made up."
+            // bar STAYS pinned inside the visible top of the viewport (plus TalkBack "Example:" prefixes)!
+            composeRule.onNodeWithTag("example_night_row_HRV").performScrollTo().assertIsDisplayed()
+            val fixedBarBounds = composeRule.onNodeWithTag("example_morning_made_up_label")
+                .assertIsDisplayed()
                 .assertTextContains("These numbers are made up.", substring = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "Round 2 Point 5: Fixed 'These numbers are made up.' bar must stay pinned near top of viewport after scrolling to HRV (top=${fixedBarBounds.top}, bottom=${fixedBarBounds.bottom})",
+                fixedBarBounds.top >= 0.dp && fixedBarBounds.bottom <= 220.dp
+            )
             val nightRows = composeRule.onAllNodes(
                 androidx.compose.ui.test.SemanticsMatcher("tag starts with example_night_row_") { node ->
                     node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("example_night_row_") == true
@@ -1348,6 +1362,27 @@ class SetupAndSettingsEmulatorTest {
                 "Point 13: Tour page 2 heading must start near the top of the screen (top=${page2TitleBounds.top})",
                 page2TitleBounds.top >= 0.dp && page2TitleBounds.top < 200.dp
             )
+
+            // Round 2 Point 5 (sheet): Skip to empty Today -> open Example morning modal sheet ->
+            // scroll down to HRV at 200% font scale and verify the fixed bar stays pinned at top!
+            composeRule.onNodeWithTag("setup_tour_skip_button").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("empty_secondary_action_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("empty_secondary_action_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("example_morning_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("example_night_row_HRV").performScrollTo().assertIsDisplayed()
+            val sheetBarBounds = composeRule.onNodeWithTag("example_morning_made_up_label")
+                .assertIsDisplayed()
+                .assertTextContains("These numbers are made up.", substring = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "Round 2 Point 5: Sheet 'These numbers are made up.' bar must stay pinned near top after scrolling to HRV (top=${sheetBarBounds.top}, bottom=${sheetBarBounds.bottom})",
+                sheetBarBounds.top >= 0.dp && sheetBarBounds.bottom <= 260.dp
+            )
+            composeRule.onNodeWithTag("example_morning_done_button").performClick()
         }
 
         // Part B: Settings screen at 200% font scale
@@ -1378,8 +1413,10 @@ class SetupAndSettingsEmulatorTest {
 
     @Test
     fun settingsProblemMidSetupOffersFreshSettingsRecoveryOnRingExampleAndTour() {
-        // Round 1 Points 24 & 25: Settings trouble in the middle of setup (Ring, Example, Tour)
-        // must offer the same "Start with fresh settings" button + Privacy-off confirmation warning.
+        // Round 1 Points 24 & 25 + Round 2 Point 6:
+        // - Partly damaged settings (canSave==true) on Tour show banner & reset button AND let Next go on keeping .damaged.
+        // - Unrecoverable mid-setup corruption on Example and Ring shows fixed error banner, disables refused steps,
+        //   offers "Start with fresh settings" with Privacy-off warning, and recovers cleanly.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
         TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
@@ -1387,30 +1424,26 @@ class SetupAndSettingsEmulatorTest {
         val settingsFile = File(context.filesDir, "raavu-settings.json")
         val damagedBackup = File(context.filesDir, "raavu-settings.json.damaged")
 
-        // 1. Tour page with one bad field -> shows banner, disables Next, offers Start with fresh settings.
-        val badTour = """{"kind":"raavu-android-settings","schema":1,"setupStep":"tour","tourPage":1,"look":"oops"}"""
+        // 1. Tour page with one bad field (canSave==true, explicit privacyMode:false):
+        //    shows banner + "Start with fresh settings", AND Next stays ENABLED and advances while saving .damaged!
+        val badTour = """{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"setupStep":"tour","tourPage":1,"look":"oops"}"""
         settingsFile.writeText(badTour)
         ActivityScenario.launch(MainActivity::class.java).use {
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("setup_settings_problem_banner").assertIsDisplayed()
-            composeRule.onNodeWithTag("setup_tour_next_button").assertIsNotEnabled()
-            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed().performClick()
-            composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText("Privacy mode will be off, so your readings show again.", substring = true)
-                .assertIsDisplayed()
-            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
-            composeRule.waitUntil(15_000L) {
-                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
-                    damagedBackup.isFile
+            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed()
+            composeRule.onNodeWithTag("setup_tour_next_button").assertIsEnabled().performClick()
+            composeRule.waitUntil(10_000L) {
+                damagedBackup.isFile &&
+                    composeRule.onAllNodesWithText("3 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals(badTour, damagedBackup.readText())
         }
 
-        // 2. Example page: file becomes damaged mid-setup -> tapping Continue shows error AND offers reset button!
+        // 2. Example page: file becomes unparseable mid-setup -> tapping Continue shows fixed error,
+        //    disables Continue, AND offers "Start with fresh settings" with Privacy-off warning!
         cleanupAllFiles(context)
         ActivityScenario.launch(MainActivity::class.java).use {
             composeRule.waitUntil(15_000L) {
@@ -1426,6 +1459,39 @@ class SetupAndSettingsEmulatorTest {
                 composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty() &&
                     composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithTag("setup_example_continue").assertIsNotEnabled()
+            composeRule.onNodeWithTag("reset_settings_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Privacy mode will be off, so your readings show again.", substring = true)
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    damagedBackup.isFile
+            }
+            assertEquals("{broken mid example", damagedBackup.readText())
+        }
+
+        // 3. Ring setup page: file becomes unparseable mid-setup -> tapping "Do this later" shows
+        //    fixed error, disables "Do this later", offers "Start with fresh settings", and recovers!
+        cleanupAllFiles(context)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_yes_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_ring_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText("{broken mid ring")
+            composeRule.onNodeWithTag("setup_later_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_later_button").assertIsNotEnabled()
             composeRule.onNodeWithTag("reset_settings_button").performClick()
             composeRule.waitUntil(5_000L) {
                 composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
@@ -1435,37 +1501,16 @@ class SetupAndSettingsEmulatorTest {
                 composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
                     damagedBackup.isFile
             }
-            assertEquals("{broken mid example", damagedBackup.readText())
-        }
-
-        // 3. Ring setup page with one bad field -> shows banner, disables "Do this later", offers reset button!
-        cleanupAllFiles(context)
-        val badRing = """{"kind":"raavu-android-settings","schema":1,"setupStep":"ring","look":"oops"}"""
-        settingsFile.writeText(badRing)
-        ActivityScenario.launch(MainActivity::class.java).use {
-            composeRule.waitUntil(15_000L) {
-                composeRule.onAllNodesWithTag("setup_ring_screen").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("setup_settings_problem_banner").assertIsDisplayed()
-            composeRule.onNodeWithTag("setup_later_button").assertIsNotEnabled()
-            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed().performClick()
-            composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
-            composeRule.waitUntil(15_000L) {
-                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty() &&
-                    damagedBackup.isFile
-            }
-            assertEquals(badRing, damagedBackup.readText())
+            assertEquals("{broken mid ring", damagedBackup.readText())
         }
     }
 
     @Test
     fun failedFirstSettingsEditRemainsVisibleWhenSecondQuickEditSucceeds() {
-        // Round 1 Point 27: Two quick changes on Settings where the first fails (wake-up time when
-        // raavu-sync-state.json is unreadable) and the second succeeds (Compact dashboard toggle)
-        // must keep the failure banner visible on screen while applying the second change!
+        // Round 1 Point 27 + Round 2 Point 3: Two quick changes on Settings where the first fails
+        // (wake-up time sync update when raavu-sync-state.json is unreadable) and the second
+        // succeeds (Compact dashboard toggle) must keep the fixed failure banner visible WITHOUT
+        // scrolling across Settings, Ring, Today, and rotation until the person taps "Dismiss"!
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
         val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
@@ -1490,28 +1535,25 @@ class SetupAndSettingsEmulatorTest {
                 composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Corrupt raavu-sync-state.json so the wake-up time update fails while Compact dashboard
-            // (which only writes raavu-settings.json) succeeds right after it in the same burst!
+            // Corrupt raavu-sync-state.json so the wake-up time sync update fails while Compact
+            // dashboard succeeds right after it in the same burst!
             File(context.filesDir, "raavu-sync-state.json").writeText("{corrupt sync state")
             RaavuSyncHost.resetAndReconfigure(context)
 
             TodayTestOverrides.settingsWriteDelayMs = 400L
             try {
-                // First quick change: Wake-up time -> 08:00 (will fail with wake_sync_save_failed)
                 composeRule.onNodeWithTag("setting_wake_time").performScrollTo().performClick()
                 composeRule.waitUntil(5_000L) {
                     composeRule.onAllNodesWithTag("option_480").fetchSemanticsNodes().isNotEmpty()
                 }
                 composeRule.onNodeWithTag("option_480").performScrollTo().performClick()
 
-                // Second quick change right after: Compact dashboard ON (succeeds!)
                 composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().performClick()
             } finally {
                 TodayTestOverrides.settingsWriteDelayMs = 0L
             }
 
-            // Wait for both queued writes to finish: Compact dashboard MUST be ON AND the wake-up
-            // failure banner MUST be visible on Settings!
+            // Fixed banner MUST be visible WITHOUT scrolling even while Settings is scrolled down!
             composeRule.waitUntil(15_000L) {
                 var ok = false
                 scenario.onActivity { act ->
@@ -1519,10 +1561,167 @@ class SetupAndSettingsEmulatorTest {
                 }
                 ok && composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("settings_save_error_banner").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithText("wake-up time couldn't be saved", substring = true)
-                .performScrollTo()
-                .assertIsDisplayed()
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+            composeRule.onNodeWithText("ring settings couldn't be updated", substring = true).assertIsDisplayed()
+
+            // Navigate Back to Ring, switch to Today, re-open Settings, and rotate: banner stays visible!
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+
+            // Dismissing clears the banner cleanly.
+            composeRule.onNodeWithTag("dismiss_settings_error_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun failedPrivacyActivationKeepsReadingsCoveredAcrossPagesWithTryAgainAndLeaveItOff() {
+        // Round 2 Points 1 & 3:
+        // - Turning Privacy mode ON, leaving Settings before a slow write fails -> readings stay
+        //   covered with FLAG_SECURE ON, fixed banner offers "Try again" & "Leave it off" across
+        //   pages and rotation.
+        // - "Leave it off" explicitly uncovers Today; "Try again" once writable succeeds and creates
+        //   raavu-privacy-on, keeping readings covered even if raavu-settings.json is moved aside!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val markerFile = File(context.filesDir, "raavu-privacy-on")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Force Privacy-ON write to fail (newer schema with explicit privacyMode:false).
+            val goodSettingsBytes = settingsFile.readText()
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":99,"privacyMode":false}""")
+            TodayTestOverrides.settingsWriteDelayMs = 500L
+            try {
+                composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+                // Navigate Back to Ring -> Today BEFORE the slow write fails!
+                composeRule.onNodeWithTag("settings_back_button").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("tab_today").performClick()
+            } finally {
+                TodayTestOverrides.settingsWriteDelayMs = 0L
+            }
+
+            // Wait for the failed Privacy-ON write: Today MUST stay covered with FLAG_SECURE ON
+            // and fixed banner offering "Try again" and "Leave it off"!
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("privacy_cover_card").assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Failed Privacy-ON MUST keep FLAG_SECURE armed", hasSecure)
+            }
+
+            // Recreate -> still covered with FLAG_SECURE on Frame 1 and Try again / Leave it off!
+            scenario.recreate()
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Rotated Activity MUST keep FLAG_SECURE armed after failed Privacy-ON", hasSecure)
+            }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Restore writable settings file and tap "Try again" -> Privacy mode saves ON, banner clears,
+            // and raavu-privacy-on marker is created!
+            settingsFile.writeText(goodSettingsBytes)
+            composeRule.onNodeWithTag("privacy_retry_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty() &&
+                    markerFile.isFile
+            }
+            composeRule.onNodeWithTag("privacy_cover_card").assertIsDisplayed()
+
+            // Round 2 Point 1 end-to-end: Moving ONLY raavu-settings.json away while raavu-privacy-on
+            // exists MUST still arm FLAG_SECURE on Frame 1 and keep Today covered on cold restart!
+            assertTrue(settingsFile.delete())
+            scenario.recreate()
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Missing settings with raavu-privacy-on MUST arm FLAG_SECURE on Frame 1", hasSecure)
+            }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+        }
+
+        // Also test "Leave it off" path explicitly uncovers Today and clears FLAG_SECURE.
+        cleanupAllFiles(context)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":99,"privacyMode":false}""")
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("privacy_leave_off_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertFalse("'Leave it off' must clear FLAG_SECURE", hasSecure)
+            }
         }
     }
 

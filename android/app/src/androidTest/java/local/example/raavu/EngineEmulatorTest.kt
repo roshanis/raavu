@@ -136,6 +136,7 @@ class EngineEmulatorTest {
             File(context.filesDir, "raavu-sync-state.json"),
             File(context.filesDir, "raavu-settings.json"),
             File(context.filesDir, "raavu-settings.json.damaged"),
+            File(context.filesDir, "raavu-privacy-on"),
             File(context.filesDir, "sleep-times.json"),
             File(context.filesDir, "score-revision.json")
         ).forEach { it.delete() }

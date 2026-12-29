@@ -90,19 +90,25 @@ public struct AndroidAppSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Result of reading `<storageDir>/raavu-settings.json` without ever overwriting an unreadable,
-/// damaged, or newer-version file.
+/// Result of reading `<storageDir>/raavu-settings.json` (plus the tiny companion privacy marker
+/// `<storageDir>/raavu-privacy-on`) without ever overwriting an unreadable, damaged, or
+/// newer-version file.
 ///
-/// Privacy fail-closed guarantee (Promise P2):
-/// - When the file does not exist (`.none`), `privacyMode` is `false`.
-/// - When the file exists, if `privacyMode` can be read as a JSON boolean (`true` or `false`),
-///   that exact value is used. If it cannot be read (malformed JSON, unreadable file, non-regular
-///   entry, wrong type, or absent in a wrong-kind/newer-version file), `privacyMode` stays `true`
-///   so readings never silently uncover themselves.
+/// Unified Privacy rule (Promise P2, identical in Swift and Kotlin `EarlyPrivacyModeReader`):
+/// - When `raavu-settings.json` exists and contains a readable JSON boolean `"privacyMode"`, that
+///   exact boolean wins.
+/// - When `raavu-settings.json` exists WITHOUT a readable boolean `"privacyMode"` (missing key,
+///   misspelled key, wrong type, invalid UTF-8, malformed/trailing JSON, unreadable, non-regular),
+///   readings stay covered (`privacyMode = true`) even if the marker is absent, because Raavu
+///   always writes `"privacyMode"` so its absence is damage.
+/// - When `raavu-settings.json` is missing (`ENOENT`): if `raavu-privacy-on` is present (or
+///   unstatable), readings stay covered (`.missingWhileProtected`); if both are absent, it is a
+///   first start (not covered).
 /// - One bad field in a schema-1 file (e.g. `"look":"oops"`) keeps all other valid fields intact
 ///   in `recovered` rather than resetting them to defaults.
 public enum AndroidSettingsFileState: Equatable, Sendable {
     case none
+    case missingWhileProtected
     case loaded(AndroidAppSettings)
     case damaged(Data, recovered: AndroidAppSettings, privacyKnown: Bool, canRecoverFields: Bool)
     case unreadable
@@ -112,6 +118,10 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
         switch self {
         case .none:
             return .defaults
+        case .missingWhileProtected:
+            var safe = AndroidAppSettings.defaults
+            safe.privacyMode = true
+            return safe
         case .loaded(let s):
             return s
         case .damaged(_, let recovered, _, _):
@@ -130,6 +140,7 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
     public var problemCode: String? {
         switch self {
         case .none, .loaded: return nil
+        case .missingWhileProtected: return "privacy_marker_only"
         case .damaged: return "damaged"
         case .unreadable: return "unreadable"
         case .newerVersion: return "newer_version"
@@ -140,6 +151,8 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
         switch self {
         case .none, .loaded:
             return nil
+        case .missingWhileProtected:
+            return "Your settings file is missing while Privacy mode was on, so Raavu is keeping your readings hidden to be safe. Turn Privacy mode off below or start with fresh settings."
         case .damaged(_, _, let privacyKnown, let canRecoverFields):
             if canRecoverFields && privacyKnown {
                 return "Some earlier settings couldn't be read, so Raavu kept the rest and used defaults for what was damaged. Your earlier file is still on this phone; saving a change or starting with fresh settings keeps a copy beside the new one."
@@ -157,7 +170,7 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
 
     public var canSave: Bool {
         switch self {
-        case .none, .loaded: return true
+        case .none, .missingWhileProtected, .loaded: return true
         case .damaged(_, _, _, let canRecoverFields): return canRecoverFields
         case .unreadable, .newerVersion: return false
         }
@@ -170,6 +183,12 @@ public enum AndroidSettingsFileState: Equatable, Sendable {
         switch self {
         case .none, .loaded:
             return PrivacyCoverPayload(title: base.title, detail: base.detail, symbol: base.symbol)
+        case .missingWhileProtected:
+            return PrivacyCoverPayload(
+                title: base.title,
+                detail: "Your settings file is missing while Privacy mode was on, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to turn Privacy mode off or start with fresh settings.",
+                symbol: base.symbol
+            )
         case .damaged(_, _, let privacyKnown, let canRecoverFields):
             let detail: String
             if privacyKnown && canRecoverFields {
@@ -227,11 +246,19 @@ public enum AndroidSettingsStoreError: Error, Equatable, Sendable, CustomStringC
 /// - Writes via POSIX `O_CREAT | O_EXCL` temp file + `fsync` + `rename` + directory `fsync`.
 public enum AndroidSettingsStore {
     public static let fileName = "raavu-settings.json"
+    public static let privacyMarkerFileName = "raavu-privacy-on"
     public static let kind = "raavu-android-settings"
     public static let schemaVersion = 1
     public static let maxBackupCopies = 99
 
     private static let ioLock = NSLock()
+
+    #if DEBUG
+    /// Debug/test-only hook called inside `resetPreservingOld` right AFTER moving the old settings
+    /// file aside and BEFORE writing the replacement file, so tests can verify both write-failure
+    /// rollback and mid-reset crash protection via `raavu-privacy-on`.
+    public static var debugBeforeResetWrite: (() throws -> Void)?
+    #endif
 
     private struct FileEnvelope: Codable {
         var kind: String
@@ -288,6 +315,42 @@ public enum AndroidSettingsStore {
             .appendingPathComponent(fileName, isDirectory: false)
     }
 
+    public static func privacyMarkerURL(in storageDir: String) throws -> URL {
+        let settingsURL = try fileURL(in: storageDir)
+        return settingsURL.deletingLastPathComponent()
+            .appendingPathComponent(privacyMarkerFileName, isDirectory: false)
+    }
+
+    private static func privacyMarkerActive(in storageDir: String) -> Bool {
+        guard let markerURL = try? privacyMarkerURL(in: storageDir) else {
+            return true
+        }
+        var st = stat()
+        if lstat(markerURL.path, &st) != 0 {
+            let err = errno
+            return !(err == ENOENT || err == ENOTDIR)
+        }
+        return true
+    }
+
+    private static func createPrivacyMarker(at markerURL: URL) throws {
+        var st = stat()
+        if lstat(markerURL.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+            return
+        }
+        try writeRawAtomic(Data(), to: markerURL)
+    }
+
+    private static func removePrivacyMarker(at markerURL: URL) {
+        if unlink(markerURL.path) == 0 {
+            let dirFD = open(markerURL.deletingLastPathComponent().path, O_RDONLY)
+            if dirFD >= 0 {
+                _ = fsync(dirFD)
+                close(dirFD)
+            }
+        }
+    }
+
     public static func damagedCopyURL(for url: URL, number: Int = 1) -> URL {
         backupCopyURL(for: url, suffixBase: ".damaged", number: number)
     }
@@ -314,10 +377,14 @@ public enum AndroidSettingsStore {
         guard let url = try? fileURL(in: storageDir) else {
             return .unreadable
         }
+        let markerActive = privacyMarkerActive(in: storageDir)
         var st = stat()
         if lstat(url.path, &st) != 0 {
             let err = errno
             if err == ENOENT || err == ENOTDIR {
+                if markerActive {
+                    return .missingWhileProtected
+                }
                 if migrateWakeMinute,
                    let legacyStore = try? AndroidStateStore(storageDir: storageDir),
                    legacyStore.state.wakeMinute != AutoSyncPolicy.defaultWakeMinute {
@@ -393,13 +460,12 @@ public enum AndroidSettingsStore {
         if let explicitPrivacy {
             settings.privacyMode = explicitPrivacy
             privacyKnown = true
-        } else if privacyBadType {
+        } else {
+            // Round 2 Point 1: Raavu always writes "privacyMode", so a missing or non-boolean flag
+            // in an existing file is damage and keeps readings covered even without the marker.
+            hadBadField = true
             settings.privacyMode = true
             privacyKnown = false
-        } else {
-            // Absent `privacyMode` in a trusted schema-1 object means false.
-            settings.privacyMode = false
-            privacyKnown = true
         }
 
         if let v = dict["wakeMinute"] {
@@ -541,6 +607,7 @@ public enum AndroidSettingsStore {
     ) throws -> AndroidAppSettings {
         try ioLock.withLock {
             let url = try fileURL(in: storageDir)
+            let markerURL = try privacyMarkerURL(in: storageDir)
             let existing = readLocked(storageDir: storageDir, migrateWakeMinute: true)
             switch existing {
             case .unreadable:
@@ -554,23 +621,44 @@ public enum AndroidSettingsStore {
                 mutate(&next)
                 let normalized = normalize(next)
                 try keepDamagedCopy(oldBytes, of: url)
-                try writeAtomic(normalized, to: url)
+                try writeSettingsWithPrivacyMarker(normalized, to: url, markerURL: markerURL)
                 return normalized
-            case .none, .loaded:
+            case .none, .missingWhileProtected, .loaded:
                 var next = existing.effectiveSettings
                 mutate(&next)
                 let normalized = normalize(next)
-                try writeAtomic(normalized, to: url)
+                try writeSettingsWithPrivacyMarker(normalized, to: url, markerURL: markerURL)
                 return normalized
             }
         }
     }
 
-    /// User-confirmed recovery for all three trouble states (`.damaged`, `.unreadable`,
-    /// `.newerVersion`): moves the existing entry at `raavu-settings.json` aside beside the new
-    /// file using POSIX `rename` (which works even for `chmod 000` files, directories, and
-    /// symlinks) and writes fresh defaults atomically. If the old file cannot be moved, throws
-    /// `cannotMoveOldFile` and leaves disk untouched.
+    /// Writes `raavu-settings.json` while keeping the companion `raavu-privacy-on` marker in the
+    /// fail-closed order (Round 2 Point 1):
+    /// - Turning Privacy mode ON: create marker FIRST, then write settings.
+    /// - Turning Privacy mode OFF: write settings FIRST, then remove marker.
+    private static func writeSettingsWithPrivacyMarker(
+        _ settings: AndroidAppSettings,
+        to url: URL,
+        markerURL: URL
+    ) throws {
+        if settings.privacyMode {
+            try createPrivacyMarker(at: markerURL)
+            try writeAtomic(settings, to: url)
+        } else {
+            try writeAtomic(settings, to: url)
+            removePrivacyMarker(at: markerURL)
+        }
+    }
+
+    /// User-confirmed recovery for all trouble states (`.damaged`, `.unreadable`, `.newerVersion`,
+    /// `.missingWhileProtected`):
+    /// - If Privacy mode was on or unknown, creates `raavu-privacy-on` FIRST before moving the old
+    ///   file aside so a crash/stop between rename and write keeps readings covered (Round 2 Point 2).
+    /// - Moves the old entry aside via POSIX `rename`.
+    /// - Writes fresh defaults atomically; if the write fails, moves the old file back to its
+    ///   original path and leaves `raavu-privacy-on` intact so nothing is lost or uncovered.
+    /// - Removes `raavu-privacy-on` ONLY AFTER the fresh settings file commits on disk.
     @discardableResult
     public static func resetPreservingOld(
         storageDir: String,
@@ -578,7 +666,15 @@ public enum AndroidSettingsStore {
     ) throws -> AndroidAppSettings {
         try ioLock.withLock {
             let url = try fileURL(in: storageDir)
+            let markerURL = try privacyMarkerURL(in: storageDir)
             let existingState = readLocked(storageDir: storageDir, migrateWakeMinute: false)
+            let wasProtectedOrUnknown = existingState.effectiveSettings.privacyMode
+
+            if wasProtectedOrUnknown {
+                try createPrivacyMarker(at: markerURL)
+            }
+
+            var movedBackupURL: URL? = nil
             var st = stat()
             if lstat(url.path, &st) == 0 {
                 let suffixBase: String
@@ -592,20 +688,19 @@ public enum AndroidSettingsStore {
                     )
                 }
                 if rename(url.path, backupURL.path) != 0 {
-                    let err = errno
                     throw AndroidSettingsStoreError.cannotMoveOldFile(
-                        "Raavu couldn't move the old settings file aside (error \(err)), so your settings were not reset."
+                        "Raavu couldn't move the old settings file aside, so your settings were not reset. Check that storage isn't full and try again."
                     )
                 }
+                movedBackupURL = backupURL
                 let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
                 if dirFD >= 0 {
                     _ = fsync(dirFD)
                     close(dirFD)
                 }
             } else if errno != ENOENT && errno != ENOTDIR {
-                let err = errno
                 throw AndroidSettingsStoreError.cannotMoveOldFile(
-                    "Raavu couldn't reach its settings folder (error \(err)), so your settings were not reset."
+                    "Raavu couldn't reach its settings folder on this phone, so your settings were not reset. Try again."
                 )
             }
 
@@ -614,7 +709,29 @@ public enum AndroidSettingsStore {
                 fresh.startedWithRing = true
                 fresh.seenFeatures = AndroidFeatureTour.noted(seen: nil)
             }
-            try writeAtomic(fresh, to: url)
+            do {
+                #if DEBUG
+                try debugBeforeResetWrite?()
+                #endif
+                try writeAtomic(fresh, to: url)
+            } catch {
+                if let backupURL = movedBackupURL {
+                    if rename(backupURL.path, url.path) == 0 {
+                        let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
+                        if dirFD >= 0 {
+                            _ = fsync(dirFD)
+                            close(dirFD)
+                        }
+                    }
+                }
+                if let storeErr = error as? AndroidSettingsStoreError {
+                    throw storeErr
+                }
+                throw AndroidSettingsStoreError.ioFailed(
+                    "Raavu couldn't save fresh settings on this phone. Your earlier settings file was kept. Check that storage isn't full and try again."
+                )
+            }
+            removePrivacyMarker(at: markerURL)
             return fresh
         }
     }
@@ -694,11 +811,16 @@ public enum AndroidSettingsStore {
 
     private static func writeRawAtomic(_ data: Data, to url: URL) throws {
         let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let plainSaveFailure = "Raavu couldn't save your settings on this phone. Check that storage isn't full and try again."
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+        }
         let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
-            throw AndroidSettingsStoreError.ioFailed("open failed (errno \(errno))")
+            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
         }
         var closed = false
         defer {
@@ -711,29 +833,25 @@ public enum AndroidSettingsStore {
                 let n = write(fd, base.advanced(by: totalWritten), data.count - totalWritten)
                 if n < 0 {
                     if errno == EINTR { continue }
-                    let err = errno
                     _ = unlink(tmpURL.path)
-                    throw AndroidSettingsStoreError.ioFailed("write failed (errno \(err))")
+                    throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
                 }
                 totalWritten += n
             }
         }
         if fsync(fd) != 0 {
-            let err = errno
             _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed("fsync failed (errno \(err))")
+            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
         }
         if close(fd) != 0 {
-            let err = errno
             closed = true
             _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed("close failed (errno \(err))")
+            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
         }
         closed = true
         if rename(tmpURL.path, url.path) != 0 {
-            let err = errno
             _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed("rename failed (errno \(err))")
+            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
         }
         let dirFD = open(dir.path, O_RDONLY)
         if dirFD >= 0 {

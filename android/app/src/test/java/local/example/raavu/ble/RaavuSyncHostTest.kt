@@ -213,14 +213,29 @@ class RaavuSyncHostTest {
             assertEquals(0, refreshCalls)
             assertEquals("Synced 21:05", (sameFormat as EngineResult.Success).data.lastSyncedText)
 
-            // Switched to 12-hour clock -> MUST invoke refresh and publish the fresh 12-hour status!
-            val changedFormat = RaavuSyncHost.resolveCachedOrRefresh(dbPath, "false|en-US|America/Chicago") {
-                refreshCalls += 1
-                EngineResult.Success(status12h)
+            // Round 2 Point 8: When the format changed while closed, registering a listener with
+            // the new expected format key MUST NOT replay the stale 24-hour status before refresh!
+            val listenerReceived = mutableListOf<SyncStatus>()
+            val formatListener: (SyncStatus) -> Unit = { listenerReceived.add(it) }
+            RaavuSyncHost.addListener(formatListener, expectedFormatKey = "false|en-US|America/Chicago")
+            try {
+                assertTrue(
+                    "addListener must NOT hand out stale 24-hour cached status when format changed",
+                    listenerReceived.isEmpty()
+                )
+
+                // Switched to 12-hour clock -> MUST invoke refresh and publish the fresh 12-hour status!
+                val changedFormat = RaavuSyncHost.resolveCachedOrRefresh(dbPath, "false|en-US|America/Chicago") {
+                    refreshCalls += 1
+                    EngineResult.Success(status12h)
+                }
+                assertEquals(1, refreshCalls)
+                assertEquals("Synced 9:05 PM", (changedFormat as EngineResult.Success).data.lastSyncedText)
+                assertEquals("Synced 9:05 PM", RaavuSyncHost.latestStatus?.lastSyncedText)
+                assertEquals(listOf("Synced 9:05 PM"), listenerReceived.map { it.lastSyncedText })
+            } finally {
+                RaavuSyncHost.removeListener(formatListener)
             }
-            assertEquals(1, refreshCalls)
-            assertEquals("Synced 9:05 PM", (changedFormat as EngineResult.Success).data.lastSyncedText)
-            assertEquals("Synced 9:05 PM", RaavuSyncHost.latestStatus?.lastSyncedText)
         } finally {
             RaavuSyncHost.resetHostForTest()
         }

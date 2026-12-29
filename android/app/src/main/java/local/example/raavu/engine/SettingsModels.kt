@@ -253,62 +253,98 @@ data class SleepTimeCorrectionResult(
 )
 
 /**
- * Synchronous Frame-1 reader for `privacyMode` from `<filesDir>/raavu-settings.json` used in
- * `MainActivity.onCreate` BEFORE `setContent` so `FLAG_SECURE` and `setRecentsScreenshotEnabled`
- * are armed before the first frame ever draws (Promise P2). Never writes to disk.
+ * Synchronous Frame-1 reader for `privacyMode` from `<filesDir>/raavu-settings.json` plus its
+ * companion marker `<filesDir>/raavu-privacy-on`, used in `MainActivity.onCreate` BEFORE
+ * `setContent` so `FLAG_SECURE` and `setRecentsScreenshotEnabled` are armed before the first frame
+ * ever draws (Promise P2). Never writes to disk.
  *
- * Parity rule with Swift `AndroidSettingsStore.read` (Round 1 Point 1):
- * - File absent (`NoSuchFileException`) -> `false`.
- * - Non-regular entry (directory/symlink), unreadable file, invalid UTF-8, or malformed/trailing
- *   JSON -> `true` (fail closed so readings stay covered).
- * - JSON object containing key `"privacyMode"`: if boolean, return that exact boolean (`true` or
- *   `false`); if any non-boolean type (`null`, number, string, object, array), return `true`.
- * - JSON object omitting `"privacyMode"`: return `false` ONLY when `"kind"` is
- *   `"raavu-android-settings"` AND `"schema"` is integer `1`; otherwise return `true`.
+ * Exact shared truth table with Swift `AndroidSettingsStore.read` (Round 2 Point 1):
+ * - When `raavu-settings.json` exists and contains a readable JSON boolean `"privacyMode"`, that
+ *   exact boolean wins (whether the marker exists or not).
+ * - When `raavu-settings.json` exists WITHOUT a readable JSON boolean `"privacyMode"` (missing
+ *   key, misspelled key, non-boolean value, non-regular entry, unreadable file, invalid UTF-8, or
+ *   malformed/trailing JSON), return `true` (covered) even without the marker: Raavu always writes
+ *   the flag, so a missing one is damage.
+ * - When `raavu-settings.json` is absent (`NoSuchFileException`), the marker `raavu-privacy-on`
+ *   decides: present (or unreadable) -> `true` (covered); absent -> `false` (first start).
  */
 object EarlyPrivacyModeReader {
     const val SETTINGS_FILE_NAME = "raavu-settings.json"
-    private const val EXPECTED_KIND = "raavu-android-settings"
-    private const val MAX_SCHEMA = 1
+    const val PRIVACY_MARKER_FILE_NAME = "raavu-privacy-on"
+
+    fun isPrivacyMarkerActive(storageDir: File): Boolean {
+        val markerPath = File(storageDir, PRIVACY_MARKER_FILE_NAME).toPath()
+        return try {
+            Files.readAttributes(markerPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            true
+        } catch (_: NoSuchFileException) {
+            false
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * Removes `raavu-privacy-on` ONLY when the user explicitly chose "Leave it off" after turning
+     * Privacy mode on failed AND `raavu-settings.json` either explicitly says `"privacyMode": false`
+     * or is absent. Never removes the marker if `raavu-settings.json` is damaged, unreadable, or
+     * says `"privacyMode": true`.
+     */
+    fun clearPrivacyMarkerIfSettingsAllowUncovered(storageDir: File) {
+        val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
+        val settingsAllowOff = try {
+            val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            if (!attrs.isRegularFile) {
+                false
+            } else {
+                parseExplicitPrivacyBoolean(Files.readAllBytes(path)) == false
+            }
+        } catch (_: NoSuchFileException) {
+            true
+        } catch (_: Exception) {
+            false
+        }
+        if (settingsAllowOff) {
+            try {
+                File(storageDir, PRIVACY_MARKER_FILE_NAME).delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun readPrivacyModeSync(storageDir: File): Boolean {
         val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
         val attrs = try {
             Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         } catch (_: NoSuchFileException) {
-            return false
+            return isPrivacyMarkerActive(storageDir)
         } catch (_: Exception) {
             return true
         }
         if (!attrs.isRegularFile) return true
 
         return try {
-            val bytes = Files.readAllBytes(path)
+            parseExplicitPrivacyBoolean(Files.readAllBytes(path)) ?: true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun parseExplicitPrivacyBoolean(bytes: ByteArray): Boolean? {
+        return try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             val raw = decoder.decode(ByteBuffer.wrap(bytes)).toString()
             val tokener = JSONTokener(raw)
             val parsed = tokener.nextValue()
-            val root = parsed as? JSONObject ?: return true
-            if (tokener.nextClean() != '\u0000') return true
-
-            if (root.has("privacyMode")) {
-                val rawPrivacy = root.opt("privacyMode")
-                return if (rawPrivacy is Boolean) rawPrivacy else true
-            }
-
-            val kindVal = root.opt("kind")
-            val schemaVal = root.opt("schema")
-            val schemaInt = when (schemaVal) {
-                is Int -> schemaVal
-                is Long -> if (schemaVal in Int.MIN_VALUE..Int.MAX_VALUE) schemaVal.toInt() else null
-                else -> null
-            }
-            val trustedSchemaOne = (kindVal is String && kindVal == EXPECTED_KIND && schemaInt == MAX_SCHEMA)
-            !trustedSchemaOne
+            val root = parsed as? JSONObject ?: return null
+            if (tokener.nextClean() != '\u0000') return null
+            if (!root.has("privacyMode")) return null
+            val rawPrivacy = root.opt("privacyMode")
+            rawPrivacy as? Boolean
         } catch (_: Exception) {
-            true
+            null
         }
     }
 }

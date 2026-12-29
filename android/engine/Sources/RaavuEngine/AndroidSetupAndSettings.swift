@@ -680,13 +680,12 @@ public enum AndroidSettingsBuilder {
         // User-confirmed recovery for damaged, unreadable, or newer-version settings files.
         if patch.action == "reset_settings" {
             matchingController?.clearSearchListForSetup()
+            let fresh: AndroidAppSettings
             do {
-                let fresh = try AndroidSettingsStore.resetPreservingOld(
+                fresh = try AndroidSettingsStore.resetPreservingOld(
                     storageDir: trimmedStorage,
                     keepSetupCompleted: patch.keepSetupCompleted ?? false
                 )
-                try? matchingController?.setWakeMinuteFromSettings(fresh.wakeMinute)
-                matchingController?.setOwnSleepNeedFromSettings(fresh.ownSleepNeedMinutes)
             } catch let err as AndroidSettingsStoreError {
                 let code: String
                 switch err {
@@ -698,7 +697,22 @@ public enum AndroidSettingsBuilder {
             } catch {
                 return .failure(
                     code: "settings_reset_failed",
-                    message: "Raavu couldn't start with fresh settings: \(error)"
+                    message: "Raavu couldn't start with fresh settings just now. Check that storage isn't full and try again."
+                )
+            }
+            matchingController?.setOwnSleepNeedFromSettings(fresh.ownSleepNeedMinutes)
+            // Round 2 Point 4: Settings file is the source of truth; pass the reset wake-up time
+            // to sync without hiding failures via `try?`.
+            do {
+                try syncWakeMinuteToStateStore(
+                    fresh.wakeMinute,
+                    storageDir: trimmedStorage,
+                    matchingController: matchingController
+                )
+            } catch {
+                return .failure(
+                    code: "wake_sync_save_failed",
+                    message: "Fresh settings were saved, but your ring settings couldn't be updated with the default wake-up time just now. Raavu will line them up again next time it opens."
                 )
             }
             return buildSnapshot(
@@ -713,15 +727,16 @@ public enum AndroidSettingsBuilder {
             )
         }
 
-        // Refuse setup actions when settings have a problem (damaged, unreadable, or newer version)
-        // so "Yes" / "Not yet" never silently replace or ignore an untrusted file (Point 3).
+        // Round 2 Point 6: Refuse setup actions ONLY when nothing can be saved (unreadable, newer
+        // version, or unparseable file). Partly damaged files (`canSave == true`) let setup go on
+        // and preserve a `.damaged` copy beside the new file, matching Settings and the notice.
         let setupActions: Set<String> = [
             "start_with_ring", "show_example", "back_to_question", "keep_saved_ring",
             "leave_setup", "finish_setup", "turn_tour",
         ]
         if let action = patch.action, setupActions.contains(action) {
             let currentState = AndroidSettingsStore.read(storageDir: trimmedStorage, migrateWakeMinute: true)
-            if currentState.problemCode != nil {
+            if !currentState.canSave {
                 return .failure(
                     code: "settings_problem_reset_required",
                     message: currentState.problemMessage
@@ -742,38 +757,9 @@ public enum AndroidSettingsBuilder {
             }
         }
 
-        // Point 14: If updating wakeMinute, verify the settings file is writable first and persist
-        // wakeMinute into sync state without hiding errors via `try?`, so both stores stay in step.
-        if let wake = patch.wakeMinute {
-            let currentSettingsState = AndroidSettingsStore.read(storageDir: trimmedStorage, migrateWakeMinute: true)
-            switch currentSettingsState {
-            case .unreadable:
-                return .failure(code: "settings_unreadable", message: AndroidSettingsStoreError.unreadableAtLoad.description)
-            case .newerVersion(let v, _, _):
-                return .failure(code: "settings_newer_version", message: AndroidSettingsStoreError.newerVersion(v).description)
-            case .damaged(_, _, _, let canRecoverFields) where !canRecoverFields:
-                return .failure(code: "settings_damaged_reset_required", message: AndroidSettingsStoreError.damagedRequiresReset.description)
-            case .none, .loaded, .damaged:
-                break
-            }
-            let clamped = AutoSyncPolicy.forWake(wake).wakeMinute
-            do {
-                if let matchingController {
-                    try matchingController.setWakeMinuteFromSettings(clamped)
-                } else {
-                    let stateStore = try AndroidStateStore(storageDir: trimmedStorage)
-                    if stateStore.state.wakeMinute != clamped {
-                        _ = try stateStore.update { $0.wakeMinute = clamped }
-                    }
-                }
-            } catch {
-                return .failure(
-                    code: "wake_sync_save_failed",
-                    message: "Your wake-up time couldn't be saved to your ring settings just now. Try again."
-                )
-            }
-        }
-
+        // Round 2 Point 4: Save `raavu-settings.json` FIRST (it is the source of truth), then pass
+        // wakeMinute to sync so a failed settings save (e.g. 99 backup slots full) never leaves sync
+        // changed while settings stayed at the old wake-up time.
         let updated: AndroidAppSettings
         do {
             updated = try AndroidSettingsStore.update(storageDir: trimmedStorage) { s in
@@ -854,11 +840,29 @@ public enum AndroidSettingsBuilder {
             }
             return .failure(code: code, message: err.description)
         } catch {
-            return .failure(code: "settings_save_failed", message: String(describing: error))
+            return .failure(
+                code: "settings_save_failed",
+                message: "That settings change couldn't be saved just now. Check that storage isn't full and try again."
+            )
         }
 
         if patch.ownSleepNeedMinutes != nil {
             matchingController?.setOwnSleepNeedFromSettings(updated.ownSleepNeedMinutes)
+        }
+
+        if patch.wakeMinute != nil {
+            do {
+                try syncWakeMinuteToStateStore(
+                    updated.wakeMinute,
+                    storageDir: trimmedStorage,
+                    matchingController: matchingController
+                )
+            } catch {
+                return .failure(
+                    code: "wake_sync_save_failed",
+                    message: "Your wake-up time was saved, but your ring settings couldn't be updated just now. Raavu will line them up again next time it opens."
+                )
+            }
         }
 
         return buildSnapshot(
@@ -1122,6 +1126,22 @@ public enum AndroidSettingsBuilder {
             return (try history.hasReadings()) ? .hasReadings : .empty
         } catch {
             return .unreadableOrNewer
+        }
+    }
+
+    private static func syncWakeMinuteToStateStore(
+        _ wakeMinute: Int,
+        storageDir: String,
+        matchingController: AndroidSyncController?
+    ) throws {
+        let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
+        if let matchingController {
+            try matchingController.setWakeMinuteFromSettings(clamped)
+        } else {
+            let stateStore = try AndroidStateStore(storageDir: storageDir)
+            if stateStore.state.wakeMinute != clamped {
+                _ = try stateStore.update { $0.wakeMinute = clamped }
+            }
         }
     }
 

@@ -129,9 +129,37 @@ object RaavuSyncHost {
         return scan && connect
     }
 
-    fun addListener(listener: (SyncStatus) -> Unit) {
+    internal fun currentFormatKey(context: Context? = appContext): String? {
+        val use24h = TodayTestOverrides.use24HourClockOverride
+            ?: context?.let { DateFormat.is24HourFormat(it) }
+            ?: return null
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        return "$use24h|$localeId|$tzId"
+    }
+
+    /**
+     * Registers [listener] for status updates. Replays the cached [latestStatus] immediately ONLY
+     * when the phone's 12h/24h clock, locale, and timezone still match `lastConfiguredFormatKey`
+     * (Round 2 Point 8), so a restored Ring tab never briefly flashes an old 24h or 12h timestamp
+     * before the format refresh completes.
+     */
+    fun addListener(
+        listener: (SyncStatus) -> Unit,
+        expectedFormatKey: String? = currentFormatKey()
+    ) {
         listeners.add(listener)
-        latestStatus?.let(listener)
+        val cachedToReplay = synchronized(initLock) {
+            synchronized(statusLock) {
+                val cached = latestStatus
+                if (cached != null && (expectedFormatKey == null || lastConfiguredFormatKey == expectedFormatKey)) {
+                    cached
+                } else {
+                    null
+                }
+            }
+        }
+        cachedToReplay?.let(listener)
     }
 
     fun removeListener(listener: (SyncStatus) -> Unit) {

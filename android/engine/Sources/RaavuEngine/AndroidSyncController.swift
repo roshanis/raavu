@@ -164,6 +164,24 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
         )
         openStoreIfNeeded()
+        // Round 2 Point 4: `raavu-settings.json` is the source of truth for wake-up time; bring
+        // sync state back in line on startup if an earlier settings/reset write succeeded while
+        // the sync state update failed.
+        let startupSettings = AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false)
+        switch startupSettings {
+        case .loaded(let s):
+            if self.stateStore.state.wakeMinute != s.wakeMinute {
+                _ = try? self.stateStore.update { $0.wakeMinute = s.wakeMinute }
+            }
+            setOwnSleepNeedFromSettings(s.ownSleepNeedMinutes)
+        case .damaged(_, let s, _, let canRecover) where canRecover:
+            if self.stateStore.state.wakeMinute != s.wakeMinute {
+                _ = try? self.stateStore.update { $0.wakeMinute = s.wakeMinute }
+            }
+            setOwnSleepNeedFromSettings(s.ownSleepNeedMinutes)
+        default:
+            break
+        }
         refreshPairing()
     }
 

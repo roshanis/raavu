@@ -47,16 +47,35 @@ class SettingsAndPrivacyUnitTest {
     fun earlyPrivacyReaderMatchesSwiftFailClosedRuleAcrossAllUntrustedFiles() {
         val dir = tempFolder.newFolder("edge")
         val file = File(dir, "raavu-settings.json")
+        val marker = File(dir, EarlyPrivacyModeReader.PRIVACY_MARKER_FILE_NAME)
 
-        // 1. One bad field ("look":"oops") with privacyMode:true -> stays true; with false -> stays false.
+        // Round 2 Point 1 shared truth table (identical to Swift AndroidSettingsStore.read):
+        // 0. Missing settings file + present privacy marker -> covered (true)!
+        marker.writeText("")
+        assertTrue("Missing settings with privacy marker MUST stay covered", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        // 0b. Missing settings file + absent privacy marker -> first start (false).
+        assertTrue(marker.delete())
+        assertFalse(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+
+        // 1. One bad field ("look":"oops") with readable boolean privacyMode wins (with or without marker).
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"look":"oops"}""")
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        marker.writeText("")
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"look":"oops"}""")
-        assertFalse(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        assertFalse("Readable privacyMode:false in settings wins even if marker exists", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        marker.delete()
 
-        // 2. Trusted schema 1 omitting privacyMode -> false.
+        // 2. Existing schema-1 file omitting privacyMode or misspelling it ("privacyModf":true) -> covered even without marker!
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"compactDashboard":true}""")
-        assertFalse(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        assertTrue("Missing privacyMode flag is damage -> MUST stay covered", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyModf":true}""")
+        assertTrue("Misspelled privacyModf flag is damage -> MUST stay covered", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+
+        // 2b. Float schema (1.0): missing flag -> covered; explicit false -> uncovered (matches Swift).
+        file.writeText("""{"kind":"raavu-android-settings","schema":1.0,"look":"oops"}""")
+        assertTrue("schema:1.0 without privacyMode MUST stay covered", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1.0,"privacyMode":false,"look":"oops"}""")
+        assertFalse("schema:1.0 with explicit privacyMode:false wins", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
 
         // 3. Wrong type for privacyMode -> fail closed (true).
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":"false"}""")
@@ -141,6 +160,7 @@ class SettingsAndPrivacyUnitTest {
             assertTrue(deliveredLatch.await(5, TimeUnit.SECONDS))
             assertEquals(1, delivered.size)
             assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+            SettingsPersistence.clearFailure()
 
             // Point 14: Wake-up time change (resetHeldMoment=true) rapidly followed by a second
             // edit (resetHeldMoment=false) must NOT drop resetHeldMoment when the second write wins!
@@ -360,6 +380,58 @@ class SettingsAndPrivacyUnitTest {
                             assertEquals(okSnap, delivered[0].latestSuccessSnapshot)
                             assertTrue(delivered[0].resetHeldMoment)
                             assertEquals("second_failed", delivered[0].retainedFailure?.error?.code)
+
+                            // Round 2 Point 3: Two failures in one burst MUST combine into ONE message
+                            // covering both, and a failed Privacy-ON write keeps effectiveInitialPrivacyMode=true
+                            // AND never lets an older failure lift a newer pending Privacy-ON activation!
+                            SettingsPersistence.clearFailure()
+                            delivered.clear()
+                            val twoFailLatch = CountDownLatch(1)
+                            val gateTwo = CountDownLatch(1)
+                            val listener7: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                                delivered.add(outcome)
+                                twoFailLatch.countDown()
+                            }
+                            SettingsPersistence.removeListener(listener6)
+                            SettingsPersistence.addListener(listener7)
+                            try {
+                                SettingsPersistence.submitUpdate(
+                                    activatingPrivacy = false,
+                                    reloadPages = false,
+                                    resetHeldMoment = false
+                                ) {
+                                    gateTwo.await(5, TimeUnit.SECONDS)
+                                    EngineResult.Failure(EngineError("first_err", "First setting failed."))
+                                }
+                                SettingsPersistence.submitUpdate(
+                                    activatingPrivacy = true,
+                                    reloadPages = true,
+                                    resetHeldMoment = false
+                                ) {
+                                    EngineResult.Failure(EngineError("second_err", "Privacy mode couldn't be saved."))
+                                }
+                                // While write #1 is blocked and write #2 (activatingPrivacy=true) is waiting,
+                                // isPrivacyActivationPending MUST stay true!
+                                assertTrue(SettingsPersistence.isPrivacyActivationPending())
+                                assertTrue(SettingsPersistence.effectiveInitialPrivacyMode(dir))
+                                gateTwo.countDown()
+                                assertTrue(twoFailLatch.await(5, TimeUnit.SECONDS))
+                                val combined = delivered[0].retainedFailure
+                                assertNotNull(combined)
+                                assertEquals(2, combined!!.failureCount)
+                                assertTrue(
+                                    "Combined message must mention both failures: ${combined.error.message}",
+                                    combined.error.message.contains("First setting failed.") &&
+                                        combined.error.message.contains("Privacy mode couldn't be saved.")
+                                )
+                                assertTrue(combined.privacyActivationFailed)
+                                assertTrue(
+                                    "Failed Privacy-ON activation MUST keep effectiveInitialPrivacyMode=true until resolved",
+                                    SettingsPersistence.effectiveInitialPrivacyMode(dir)
+                                )
+                            } finally {
+                                SettingsPersistence.removeListener(listener7)
+                            }
                         } finally {
                             SettingsPersistence.removeListener(listener6)
                         }

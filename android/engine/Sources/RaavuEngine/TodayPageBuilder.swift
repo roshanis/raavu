@@ -1771,17 +1771,19 @@ public enum TodayPageBuilder {
         var hypnogram: TodayHypnogramPayload? = nil
         var stageTotalsList: [TodayStageTotalPayload] = []
 
+        if let n = nightRecord,
+           let win = DashboardWording.sleepWindow(start: n.start.iso, end: n.end.iso) {
+            let inBedMins = n.end.minutes(since: n.start)
+            inBedLine = inBedMins > 0
+                ? "\(win) · \(DashboardWording.shortDuration(inBedMins)) in bed"
+                : win
+        }
+
         if let n = nightRecord, !n.stages.isEmpty {
             for s in n.stages where s.minutes > 0 {
                 totals[s.stage, default: 0] += s.minutes
             }
             asleep = (totals["light"] ?? 0) + (totals["deep"] ?? 0) + (totals["rem"] ?? 0)
-            if let win = DashboardWording.sleepWindow(start: n.start.iso, end: n.end.iso) {
-                let inBedMins = n.end.minutes(since: n.start)
-                inBedLine = inBedMins > 0
-                    ? "\(win) · \(DashboardWording.shortDuration(inBedMins)) in bed"
-                    : win
-            }
             let stagesState = SleepStagesState.of(totals: totals)
             if case .unreadable = stagesState {
                 stagesUnreadableLine = stagesState.line
@@ -1995,6 +1997,9 @@ public enum TodayPageBuilder {
         )
 
         let hasUsableStages = (nightRecord != nil && !(nightRecord?.stages.isEmpty ?? true))
+        let emptyNightMessage = hasRecordedNight
+            ? "The ring recorded this night, but its sleep stages are missing."
+            : "No sleep recorded for this night. Wear the ring to bed and sync in the morning."
         return TodayLastNightPayload(
             title: "Last night",
             inBedLine: inBedLine,
@@ -2008,7 +2013,7 @@ public enum TodayPageBuilder {
             canCorrectSleepTimes: hasRecordedNight && (hasUsableStages || isCorrected),
             correctSleepTimesLabel: SleepTimesWording.title,
             isCorrected: isCorrected,
-            emptyNightMessage: "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
+            emptyNightMessage: emptyNightMessage,
             sleepBalance: sleepBalancePayload,
             tonightBedtime: bedtimeModule,
             overnightHR: overnightHR

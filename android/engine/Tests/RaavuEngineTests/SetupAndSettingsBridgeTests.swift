@@ -864,7 +864,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
     // MARK: - 10. Round 1 Point 3: Confirmed reset_settings works for damaged, unreadable, and newer files
 
     func testResetSettingsRecoversDamagedUnreadableAndNewerFilesKeepingOldBesideNew() throws {
-        // 1. Damaged file: "Not yet" (show_example) must NOT silently replace it; only confirmed reset_settings does.
+        // 1. Corrupt file: "Not yet" (show_example) refuses (canSave==false); only confirmed reset_settings resets it.
         let damagedDir = tempDir.appendingPathComponent("reset-damaged", isDirectory: true)
         try FileManager.default.createDirectory(at: damagedDir, withIntermediateDirectories: true)
         let damagedURL = try AndroidSettingsStore.fileURL(in: damagedDir.path)
@@ -874,8 +874,23 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             storageDir: damagedDir.path,
             patchJSON: #"{"action":"show_example"}"#
         )
-        XCTAssertFalse(refusedShowExample.ok, "'Not yet' must refuse while settings file is damaged")
+        XCTAssertFalse(refusedShowExample.ok, "'Not yet' must refuse while settings file is unparseable")
         XCTAssertEqual(try Data(contentsOf: damagedURL), Data("{broken".utf8), "Damaged file must stay untouched until confirmed reset")
+
+        // Round 2 Point 6: Partly damaged schema-1 file (canSave==true, e.g. one bad "look" field)
+        // MUST let setup go on and keep a .damaged copy beside the new file!
+        let partialDir = tempDir.appendingPathComponent("partial-setup-p6", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialDir, withIntermediateDirectories: true)
+        let partialURL = try AndroidSettingsStore.fileURL(in: partialDir.path)
+        let partialBytes = Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"setupStep":"tour","tourPage":1,"look":"oops"}"#.utf8)
+        try partialBytes.write(to: partialURL)
+        let partialProceed = AndroidSettingsBuilder.applyUpdate(
+            storageDir: partialDir.path,
+            patchJSON: #"{"action":"turn_tour","tourPage":2}"#
+        )
+        XCTAssertTrue(partialProceed.ok, "Partly damaged file (canSave==true) must let setup proceed")
+        XCTAssertEqual(partialProceed.data?.tour.currentPage, 2)
+        XCTAssertEqual(try Data(contentsOf: AndroidSettingsStore.damagedCopyURL(for: partialURL)), partialBytes)
 
         let resDamaged = AndroidSettingsBuilder.applyUpdate(
             storageDir: damagedDir.path,
@@ -1182,5 +1197,219 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             afterUK.lastSyncedText.contains("10 Nov") || afterUK.lastSyncedText.contains("10:15"),
             "Expected en-GB locale formatting propagated via buildSnapshot: \(afterUK.lastSyncedText)"
         )
+    }
+
+    // MARK: - 15. Round 2 Point 1: Privacy marker `raavu-privacy-on` + identical Swift/Kotlin truth table
+
+    func testPrivacyMarkerOrderAndExactTruthTableWithMissingSettingsMisspelledFlagAndFloatSchema() throws {
+        let dir = tempDir.appendingPathComponent("r2-p1", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let settingsURL = try AndroidSettingsStore.fileURL(in: dir.path)
+        let markerURL = try AndroidSettingsStore.privacyMarkerURL(in: dir.path)
+        let dbURL = dir.appendingPathComponent("sample-r2p1.db")
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbURL.path, throughDay: "2026-11-16").ok)
+        let tz = "America/Chicago"
+        let morningUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 8, minute: 30, timeZoneID: tz)
+
+        // First start: no settings file and no marker -> not covered.
+        XCTAssertFalse(AndroidSettingsStore.read(storageDir: dir.path).effectiveSettings.privacyMode)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+
+        // Turn Privacy mode ON -> creates raavu-privacy-on AND writes raavu-settings.json.
+        let savedOn = try AndroidSettingsStore.update(storageDir: dir.path) { $0.privacyMode = true }
+        XCTAssertTrue(savedOn.privacyMode)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: markerURL.path), "Turning Privacy ON must create raavu-privacy-on")
+
+        // Move ONLY raavu-settings.json aside -> marker keeps readings covered on both Today and Trends!
+        let movedAside = dir.appendingPathComponent("moved-aside.json")
+        try FileManager.default.moveItem(at: settingsURL, to: movedAside)
+        let missingProtected = AndroidSettingsStore.read(storageDir: dir.path)
+        XCTAssertEqual(missingProtected, .missingWhileProtected)
+        XCTAssertTrue(missingProtected.effectiveSettings.privacyMode)
+        let todayMissing = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: dir.path, dbPath: dbURL.path, dayISO: "2026-11-16",
+            timeZoneID: tz, nowUnixSeconds: morningUnix, momentNowUnixSeconds: morningUnix,
+            heldNeedMinutes: nil, use24HourClock: false, useImperialUnits: false,
+            alwaysOpen: false, localeID: "en-US", isSampleData: true
+        ).data)
+        XCTAssertEqual(todayMissing.emptyState, "privacy_mode")
+        XCTAssertNil(todayMissing.hero)
+        let trendsMissing = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: dir.path, dbPath: dbURL.path, rangeDays: 7,
+            timeZoneID: tz, nowUnixSeconds: morningUnix,
+            use24HourClock: false, useImperialUnits: false, localeID: "en-US", isSampleData: true
+        ).data)
+        XCTAssertEqual(trendsMissing.emptyState, "privacy_mode")
+        XCTAssertNil(trendsMissing.scores)
+
+        // Turning Privacy mode OFF writes settings first, then removes raavu-privacy-on.
+        let savedOff = try AndroidSettingsStore.update(storageDir: dir.path) { $0.privacyMode = false }
+        XCTAssertFalse(savedOff.privacyMode)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path), "Turning Privacy OFF must remove raavu-privacy-on")
+
+        // Shared truth table identical to Kotlin EarlyPrivacyModeReader:
+        let corpus: [(label: String, json: String?, marker: Bool, expectedCovered: Bool)] = [
+            ("first-start-none", nil, false, false),
+            ("missing-with-marker", nil, true, true),
+            ("explicit-false-wins-over-marker", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false}"#, true, false),
+            ("explicit-true-wins-without-marker", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":true}"#, false, true),
+            ("misspelled-privacyModf-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyModf":true}"#, false, true),
+            ("missing-privacyMode-in-schema1-covered", #"{"kind":"raavu-android-settings","schema":1,"compactDashboard":true}"#, false, true),
+            ("float-schema-missing-flag-covered", #"{"kind":"raavu-android-settings","schema":1.0,"look":"oops"}"#, false, true),
+            ("float-schema-explicit-false-wins", #"{"kind":"raavu-android-settings","schema":1.0,"privacyMode":false,"look":"oops"}"#, true, false),
+            ("wrong-type-string-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":"false"}"#, false, true),
+            ("newer-schema-missing-flag-covered", #"{"kind":"raavu-android-settings","schema":99,"compactDashboard":true}"#, false, true),
+            ("newer-schema-explicit-false-wins", #"{"kind":"raavu-android-settings","schema":99,"privacyMode":false}"#, true, false),
+            ("malformed-json-covered", "{not json", false, true),
+        ]
+        for row in corpus {
+            try? FileManager.default.removeItem(at: settingsURL)
+            try? FileManager.default.removeItem(at: markerURL)
+            if let j = row.json {
+                try Data(j.utf8).write(to: settingsURL)
+            }
+            if row.marker {
+                try Data().write(to: markerURL)
+            }
+            let covered = AndroidSettingsStore.read(storageDir: dir.path).effectiveSettings.privacyMode
+            XCTAssertEqual(covered, row.expectedCovered, "Truth table mismatch for '\(row.label)'")
+        }
+    }
+
+    // MARK: - 16. Round 2 Point 2: Safe resetPreservingOld rollback on failed write + mid-reset crash protection
+
+    func testResetPreservingOldRestoresOriginalFileOnFailedWriteAndProtectsMidResetStop() throws {
+        let dir = tempDir.appendingPathComponent("r2-p2", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let settingsURL = try AndroidSettingsStore.fileURL(in: dir.path)
+        let markerURL = try AndroidSettingsStore.privacyMarkerURL(in: dir.path)
+        let damagedBackupURL = AndroidSettingsStore.damagedCopyURL(for: settingsURL)
+
+        let originalJSON = #"{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"look":"oops"}"#
+        let originalBytes = Data(originalJSON.utf8)
+        try originalBytes.write(to: settingsURL)
+        // Ensure marker is absent beforehand to prove resetPreservingOld creates it BEFORE moving the file!
+        try? FileManager.default.removeItem(at: markerURL)
+
+        var sawMissingSettingsButActiveMarkerBetweenRenameAndWrite = false
+        AndroidSettingsStore.debugBeforeResetWrite = {
+            // Simulate a stop/crash right between moving the old file aside and writing the fresh file:
+            // At this exact point, raavu-settings.json is moved to .damaged, NO new file exists yet,
+            // and raavu-privacy-on MUST already exist on disk so a restart stays covered!
+            let settingsGone = !FileManager.default.fileExists(atPath: settingsURL.path)
+            let backupPresent = FileManager.default.fileExists(atPath: damagedBackupURL.path)
+            let markerPresent = FileManager.default.fileExists(atPath: markerURL.path)
+            sawMissingSettingsButActiveMarkerBetweenRenameAndWrite = settingsGone && backupPresent && markerPresent
+            throw AndroidSettingsStoreError.ioFailed(
+                "Raavu couldn't save your settings on this phone. Check that storage isn't full and try again."
+            )
+        }
+        defer { AndroidSettingsStore.debugBeforeResetWrite = nil }
+
+        let failRes = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":true}"#
+        )
+        XCTAssertFalse(failRes.ok, "Simulated reset write failure must fail loudly")
+        XCTAssertEqual(failRes.error?.code, "settings_reset_failed")
+        XCTAssertFalse(
+            failRes.error?.message.localizedCaseInsensitiveContains("errno") == true,
+            "Error message must be plain words with no errno: \(failRes.error?.message ?? "")"
+        )
+        XCTAssertTrue(
+            sawMissingSettingsButActiveMarkerBetweenRenameAndWrite,
+            "Between rename and write, raavu-privacy-on MUST already protect against a mid-reset stop"
+        )
+        // After failed write: original file MUST be moved back intact, .damaged cleared, and readings stay covered!
+        XCTAssertEqual(try Data(contentsOf: settingsURL), originalBytes, "Failed reset must restore original settings file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: damagedBackupURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: markerURL.path))
+        XCTAssertTrue(AndroidSettingsStore.read(storageDir: dir.path).effectiveSettings.privacyMode)
+
+        // Now let reset succeed -> fresh file written with privacyMode:false, .damaged preserved, marker removed!
+        AndroidSettingsStore.debugBeforeResetWrite = nil
+        let okRes = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dir.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":true}"#
+        )
+        XCTAssertTrue(okRes.ok)
+        XCTAssertEqual(okRes.data?.privacyMode, false)
+        XCTAssertEqual(try Data(contentsOf: damagedBackupURL), originalBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path), "Successful reset must remove raavu-privacy-on")
+    }
+
+    // MARK: - 17. Round 2 Point 4: Wake-up time single source of truth (settings first, sync second, startup reconcile)
+
+    func testWakeUpTimeSettingsFirstNeverDivergesSyncOnFailedSaveAndReconcilesOnRestart() throws {
+        let tz = TimeZone(identifier: "America/Chicago")!
+
+        // Case A: Starting at 06:30 with damaged Look and all 99 .damaged backup slots full,
+        // picking 09:00 fails on settings FIRST -> sync state & live controller MUST stay at 06:30!
+        let dirA = tempDir.appendingPathComponent("r2-p4-99slots", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        let settingsURLA = try AndroidSettingsStore.fileURL(in: dirA.path)
+        try Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"wakeMinute":390,"look":"oops"}"#.utf8)
+            .write(to: settingsURLA)
+        for n in 1...AndroidSettingsStore.maxBackupCopies {
+            try Data("occupied".utf8).write(to: AndroidSettingsStore.damagedCopyURL(for: settingsURLA, number: n))
+        }
+        let stateStoreA = try AndroidStateStore(storageDir: dirA.path)
+        try stateStoreA.update { $0.wakeMinute = 390 }
+        let ctrlA = try AndroidSyncController(
+            storageDir: dirA.path,
+            dbPath: dirA.appendingPathComponent("ring.db").path,
+            timeZone: tz,
+            radio: DummyIdleRadio()
+        )
+        XCTAssertEqual(ctrlA.stateStore.state.wakeMinute, 390)
+
+        let failWake = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dirA.path,
+            patchJSON: #"{"wakeMinute":540}"#,
+            liveController: ctrlA
+        )
+        XCTAssertFalse(failWake.ok)
+        XCTAssertEqual(failWake.error?.code, "settings_no_room")
+        XCTAssertEqual(AndroidSettingsStore.read(storageDir: dirA.path).effectiveSettings.wakeMinute, 390)
+        XCTAssertEqual(ctrlA.stateStore.state.wakeMinute, 390, "Failed settings write must NOT change live controller wakeMinute")
+        XCTAssertEqual(try AndroidStateStore(storageDir: dirA.path).state.wakeMinute, 390, "Failed settings write must NOT change disk sync wakeMinute")
+
+        // Case B: Reset ("Start fresh") with an unwritable/corrupt sync file must report failure
+        // (no `try?`), save fresh 07:30 in settings, and reconcile sync back to 07:30 on next start!
+        let dirB = tempDir.appendingPathComponent("r2-p4-reset", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let settingsURLB = try AndroidSettingsStore.fileURL(in: dirB.path)
+        let syncURLB = dirB.appendingPathComponent("raavu-sync-state.json")
+        try Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"wakeMinute":390,"look":"oops"}"#.utf8)
+            .write(to: settingsURLB)
+        // Put a corrupt sync state file so sync update fails during reset!
+        try Data("{corrupt sync state".utf8).write(to: syncURLB)
+
+        let resetFailSync = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dirB.path,
+            patchJSON: #"{"action":"reset_settings","keepSetupCompleted":true}"#
+        )
+        XCTAssertFalse(resetFailSync.ok, "Reset must NOT silently hide a failed sync wake-up update via try?")
+        XCTAssertEqual(resetFailSync.error?.code, "wake_sync_save_failed")
+        XCTAssertEqual(
+            AndroidSettingsStore.read(storageDir: dirB.path).effectiveSettings.wakeMinute,
+            450,
+            "Settings file is the truth and now holds default 07:30"
+        )
+
+        // Case C: Next start with writable sync state (still holding stale 06:30) reconciles to 07:30!
+        try FileManager.default.removeItem(at: syncURLB)
+        let staleSync = try AndroidStateStore(storageDir: dirB.path)
+        try staleSync.update { $0.wakeMinute = 390 }
+        XCTAssertEqual(staleSync.state.wakeMinute, 390)
+
+        let ctrlB = try AndroidSyncController(
+            storageDir: dirB.path,
+            dbPath: dirB.appendingPathComponent("ring.db").path,
+            timeZone: tz,
+            radio: DummyIdleRadio()
+        )
+        XCTAssertEqual(ctrlB.stateStore.state.wakeMinute, 450, "Next start must reconcile sync wakeMinute from raavu-settings.json")
+        XCTAssertEqual(try AndroidStateStore(storageDir: dirB.path).state.wakeMinute, 450)
     }
 }
