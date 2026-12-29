@@ -937,20 +937,6 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
-    /// The ring's logging settings in words: "Heart rate every 30 min · SpO2 on · Stress on · HRV on ·
-    /// Temperature on".
-    static func loggingWords(_ settings: [RingSetting]) -> String {
-        settings.map { setting -> String in
-            switch setting {
-            case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
-            case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
-            case .stress(let on): return "Stress " + (on ? "on" : "off")
-            case .hrv(let on): return "HRV " + (on ? "on" : "off")
-            case .temperature(let on): return "Temperature " + (on ? "on" : "off")
-            }
-        }.joined(separator: " · ")
-    }
-
     /// iOS completed the pending connect: the ring came into range. Either a sync takes the connection
     /// over, or the ring is let go at once and the automatic sync is planned again (the connection may
     /// come in the night hold, after the time it was armed for; the morning sync must not be lost).
@@ -1190,7 +1176,7 @@ final class RingSyncModel: ObservableObject {
             let isOn = known.confirmed == true
             // Cut short, a read says nothing new about the settings it didn't get to: their words stay as well.
             if !isOn || loggingSent.unconfirmed(by: result.settings).isEmpty {
-                loggingSummary = Self.loggingWords(result.settings)
+                loggingSummary = result.settingsInWords
                 defaults.set(loggingSummary, forKey: Key.loggingSummary)
             }
             loggingIsOn = isOn

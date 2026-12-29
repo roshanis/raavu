@@ -57,7 +57,7 @@ public struct RingLoggingPreferences: Codable, Equatable, Sendable {
         }
     }
 
-    /// Plain-language summary matching `RingSyncModel.loggingWords`.
+    /// Plain-language summary matching `SyncResult.settingsInWords`.
     public var summaryLine: String {
         let spo2 = spo2Enabled ? "on" : "off"
         let stress = stressEnabled ? "on" : "off"
