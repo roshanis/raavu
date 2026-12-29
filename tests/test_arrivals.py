@@ -44,7 +44,7 @@ def test_the_number_is_hidden_only_while_something_flies_and_a_tap_shows_it():
     assert ".onTapGesture { arriving.finish(arrival) }" in number
     # VoiceOver has it at once: a hidden view says nothing, so the words are given here.
     assert ".accessibilityElement(children: .ignore)" in number
-    assert '.accessibilityLabel("\\(label), \\(value)")' in number
+    assert '.accessibilityLabel("\\(label), \\(value)" + (unit.map { " \\($0)" } ?? ""))' in number
     lead = _body(CARDS, "private func leadColumn(")
     assert ".arrives(landing, arriving, number:" in lead
     # All the words that say how good the score is wait with it.
@@ -63,16 +63,18 @@ def test_the_number_is_hidden_only_while_something_flies_and_a_tap_shows_it():
 def test_the_view_does_what_the_rules_say():
     play = _body(VIEW, "private struct ArrivesModifier")
     # With every change of the moment, the number (a sync can bring another one) or its place on the screen.
-    assert "return Step(moment: now, number: number, ready: arriving.seen != nil && room > 0)" in play
+    assert "return Step(moment: now, number: number, wordsOnly: arriving.wordsOnly && moment?.inSight == true," in play
+    assert "ready: arriving.numberSeen != nil && room > 0)" in play
     assert ".task(id: step) { await play(step) }" in play
-    # Not in sight before it is known to be: a number below the fold keeps its turn. As soon as a little of the number or of its
-    # words is in sight they come, so nothing is there first and then goes away.
-    assert "fileprivate var seen: Bool? { numberSeen.map { $0 || wordsSeen } }" in VIEW and "static let sliver = 0.05" in VIEW
+    # Not in sight before it is known to be: a number below the fold keeps its turn. As soon as a little of the number is in
+    # sight they come, so nothing is there first and then goes away. Its words alone take off nothing.
+    assert "fileprivate var wordsOnly: Bool { numberSeen == false && wordsSeen }" in VIEW and "static let sliver = 0.05" in VIEW
     assert ".onSight(ofShare: Arriving.sliver) { arriving.numberSeen = $0 }" in play
     assert ".onSight(ofShare: Arriving.sliver) { arriving.wordsSeen = $0 }" in VIEW
-    assert "now?.inSight = arriving.seen == true && moment?.inSight == true" in play
+    assert "now?.inSight = arriving.numberSeen == true && moment?.inSight == true" in play
+    assert "let settles = now.wordsOnly ? Arrival.wordsWait : Arrival.settles" in play
     # A page that is still moving settles first: the same step can take the number out of sight, and then there is a new one.
-    ended, settled = play.index("ready: false)"), play.index("Task.sleep(for: .seconds(Arrival.settles))")
+    ended, settled = play.index("ready: false)"), play.index("Task.sleep(for: .seconds(settles))")
     assert ended < settled < play.index("ready: true)") < play.index("flight.aim(at: places,")
     # Noted when they know where to go, so an app that ends in the middle doesn't play it again.
     assert play.index("flight.aim(at: places,") < play.index("arriving.played = moment.stamp") < play.index("arriving.landing.land()")
@@ -104,6 +106,24 @@ def test_nothing_is_drawn_that_nobody_sees():
     assert nights.count("return flying = false") == 2, "nowhere to land, or nobody looking"
 
 
+def test_words_stay_readable_where_something_flies():
+    # What flies fades out right behind them. That takes both in one group, and nothing of the card with them.
+    clear = _body(VIEW, "func staysClear(of flight: SwarmFlight?)")
+    assert "if flight != nil {" in clear and ".blendMode(.destinationOut)" in clear
+    number = _body(MOMENTS, "private struct MomentNumber")
+    lead = _body(CARDS, "private func leadColumn(")
+    for place, words in ((number, 2), (lead, 1)):
+        assert place.count(".staysClear(of: arriving.flight)") == words
+        assert place.rindex(".staysClear(") < place.index(".compositingGroup()")
+    # The word under the evening's number is one of them.
+    assert 'unit: stepsReadAt == nil ? nil : page.steps == 1 ? "step" : "steps", arrival: arrival)' in _body(MOMENTS, "struct YourDayCard")
+    # Around the step bar: every line of the card's text.
+    card = CARDS[CARDS.index("struct ActivityCard"):CARDS.index("private var stepPace")]
+    text = card[card.index("VStack(alignment: .leading, spacing: Space.s)"):card.index(".accessibilityElement(children: .combine)")]
+    assert text.count(".staysClear(of: birds)") == 6 and "wellPastLine.staysClear(of: birds)" in text
+    assert text.rindex(".staysClear(") < text.index(".compositingGroup()")
+
+
 def test_a_page_hears_of_every_sheet_that_a_card_opens():
     for page in (TODAY, _code(APP / "TrendsScreen.swift")):
         assert ".onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }" in page
@@ -133,6 +153,9 @@ def test_a_score_is_never_there_before_its_starlings():
     assert reading < summary and "LoadingCards(" in phone[reading:summary] and "summaryCards(" not in phone[reading:summary]
     # Where the summary has to stand in for longer, its score stays: nothing flies into it that morning.
     assert "if shows { summaryDay = day }" in phone[summary:]
+    # A dash or yesterday's score takes nothing from today's first one.
+    assert "let scored = s.latest.map { $0.date == day && $0.readiness != nil } ?? false" in phone[summary:]
+    assert ".onChange(of: scored && !waiting && !privacyMode, initial: true)" in phone[summary:]
     assert "guard part != .morning || summaryDay != page.iso else { return nil }" in _body(TODAY, "private func arrival(")
 
 
@@ -151,7 +174,7 @@ def test_the_guides_say_what_flies():
     for word in ("starlings", "butterflies", "water", "fireflies", "about 5 seconds", "at a tap", "VoiceOver", "Reduce Motion",
                  "Low Power Mode", "Privacy mode", "Same order all day"):
         assert word in section, word
-    assert "something last flew into the first number on Today" in (HERE / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
+    assert "that had its flight into the first number on Today, or skipped it" in (HERE / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert (CORE / "Arrival.swift").exists()
 
 

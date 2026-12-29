@@ -35,6 +35,7 @@ public struct Water: Sendable {
     public init(places: [SwarmPlace], width: Double, count: Int = 2_600, seed: UInt64 = 7) {
         var random = Seeded(state: seed)
         self.width = min(1_200, max(120, Swarm.side(width)))
+        let places = SwarmPlace.real(places)
         strokes = places.isEmpty ? [] : (0..<max(0, count)).map { i in
             let home = SwarmBody.home(of: i, trail: 0, &random)
             // Darker and lighter lanes, as water has.
@@ -47,7 +48,7 @@ public struct Water: Sendable {
     /// The next picture, `seconds` after the last one.
     public mutating func flow(_ seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
-        time += min(seconds, Swarm.longestGap)
+        time += seconds
         let time = time, now = Self.body(at: time, width: width), soon = Self.body(at: time + 0.03, width: width)
         strokes.withUnsafeMutableBufferPointer { strokes in
             for i in strokes.indices { Self.place(&strokes[i], time: time, now: now, soon: soon) }

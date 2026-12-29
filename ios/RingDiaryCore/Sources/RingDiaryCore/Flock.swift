@@ -136,6 +136,7 @@ public struct Flock: Sendable {
     /// Another shape from here on. The birds stay where they are, and fly there.
     public mutating func aim(at shape: Shape) {
         var random = Seeded(state: ~seed)
+        let shape = if case .places(let places) = shape { Shape.places(SwarmPlace.real(places)) } else { shape }
         for i in birds.indices {
             let share = random.next(), across = random.next() + random.next() - 1, which = random.next()
             switch shape {

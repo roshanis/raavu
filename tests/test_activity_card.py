@@ -35,7 +35,7 @@ def test_the_line_and_its_starlings_once_a_day():
     src = CARDS.read_text(encoding="utf-8")
     card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]
     # Issue 168: under the bar, so only with a target, and never while the check-in covers the numbers.
-    assert "if isWellPast { wellPastLine }" in card
+    assert "if isWellPast { wellPastLine.staysClear(of: birds) }" in card
     well = card[card.index("private var isWellPast: Bool"):card.index("private var birdsMoment")]
     assert "!redactionReasons.contains(.placeholder) && dailyTarget?.isWellPast(steps: page.steps) == true" in well
     line = card[card.index("private var wellPastLine"):]

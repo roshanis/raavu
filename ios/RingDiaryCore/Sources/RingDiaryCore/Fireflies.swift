@@ -60,6 +60,7 @@ public struct Fireflies: Sendable {
 
     /// The next picture, `seconds` after the last one.
     public mutating func fly(_ seconds: Double) {
+        time += Swarm.missed(seconds)
         Swarm.steps(seconds) { step in
             time += step
             let time = time, unit = height / 2

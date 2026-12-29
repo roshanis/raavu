@@ -71,6 +71,7 @@ public struct Butterflies: Sendable {
         var random = Seeded(state: seed)
         let width = min(1_200, max(120, Swarm.side(width)))
         self.width = width
+        let places = SwarmPlace.real(places)
         let now = Self.body(at: 0, width: width), soon = Self.body(at: 0.02, width: width)
         all = places.isEmpty ? [] : (0..<max(0, count)).map { i in
             let home = SwarmBody.home(of: i, trail: 0.08, &random)
@@ -98,6 +99,7 @@ public struct Butterflies: Sendable {
 
     /// The next picture, `seconds` after the last one.
     public mutating func fly(_ seconds: Double) {
+        time += Swarm.missed(seconds)
         Swarm.steps(seconds) { step in
             time += step
             if !matched, time >= Self.flies { match() }

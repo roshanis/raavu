@@ -18,10 +18,11 @@ func stepPace(page: DayPage, stepsReadAt: Date?) -> StepPaceSummary? {
                                       history: history)
 }
 
-/// The big number at the top of a moment card, with its small capital label above it.
+/// The big number at the top of a moment card, with its small capital label above it and, where it has one, its unit under it.
 private struct MomentNumber: View {
     let label: String
     let value: String
+    var unit: String? = nil
     var ink: Color = Ink.primary
     /// What flies into it at this time of day: the number shows once it has landed, or at a tap.
     var arrival: Arrival.Moment? = nil
@@ -33,19 +34,24 @@ private struct MomentNumber: View {
                 .font(DashFont.caption)
                 .tracking(1.5)
                 .foregroundStyle(Ink.secondary)
+                .staysClear(of: arriving.flight)
             Text(value)
                 .font(DashFont.leadNumber)
                 .foregroundStyle(ink)
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
                 .arrives(arrival, arriving, number: value)
+            if let unit {
+                Text(unit).font(DashFont.body).foregroundStyle(Ink.secondary).staysClear(of: arriving.flight)
+            }
         }
         .frame(maxWidth: .infinity)
+        .compositingGroup()   // for `staysClear`
         .contentShape(Rectangle())
         .onTapGesture { arriving.finish(arrival) }
         // Said at once, also while the number is still hidden.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label), \(value)")
+        .accessibilityLabel("\(label), \(value)" + (unit.map { " \($0)" } ?? ""))
     }
 }
 
@@ -270,14 +276,12 @@ struct YourDayCard: View {
         let pace = stepPace(page: page, stepsReadAt: stepsReadAt)
         VStack(spacing: Space.m) {
             MomentNumber(label: TodayMoment.yourDayTitle,
-                         value: TodayMoment.stepsValue(steps: page.steps, read: stepsReadAt != nil), arrival: arrival)
+                         value: TodayMoment.stepsValue(steps: page.steps, read: stepsReadAt != nil),
+                         unit: stepsReadAt == nil ? nil : page.steps == 1 ? "step" : "steps", arrival: arrival)
             if stepsReadAt == nil {
                 // Never "0 steps" for a day whose steps were not read: the same line as the afternoon card.
                 Text(TodayMoment.noStepsYet).font(DashFont.caption).foregroundStyle(Ink.secondary)
                     .multilineTextAlignment(.center)
-            } else {
-                Text(page.steps == 1 ? "step" : "steps").font(DashFont.body).foregroundStyle(Ink.secondary)
-                    .padding(.top, -Space.s)
             }
             if let pace {
                 if let usual = TodayMoment.paceLine(usualByNow: pace.usualByNow, throughHour: pace.throughHour) {

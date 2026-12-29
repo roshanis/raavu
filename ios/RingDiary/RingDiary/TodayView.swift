@@ -418,6 +418,8 @@ struct TodayView: View {
             // first. It is today's page by its title; Privacy mode covers it as well.
             let day = String(WallClock.isoMinute(DashboardDates.fixedNow ?? Date()).prefix(10))
             let waiting = checkInWaits(day: day, isToday: true)
+            // Today's own Readiness is among them: yesterday's, or a dash, takes nothing from today's first score.
+            let scored = s.latest.map { $0.date == day && $0.readiness != nil } ?? false
             if waiting {
                 MorningCheckInCard(day: day, trends: [], saves: !ring.isDemo, readsFile: !ring.isDemo, waiting: true,
                                    onAnswer: { noteCheckIn($0, day: day) }, onSkip: { checkInSkippedDay = day })
@@ -426,7 +428,7 @@ struct TodayView: View {
                 if waiting { CoveredCards() } else { summaryCards(s, proxy: proxy) }
             }
             .privacyCover(privacyMode)
-            .onChange(of: !waiting && !privacyMode, initial: true) { _, shows in if shows { summaryDay = day } }
+            .onChange(of: scored && !waiting && !privacyMode, initial: true) { _, shows in if shows { summaryDay = day } }
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners

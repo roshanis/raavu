@@ -313,6 +313,24 @@ struct SwarmView: View {
     }
 }
 
+extension View {
+    /// Words that stand where something flies: the marks behind them fade away softly, so that none fills the space between
+    /// their letters. It takes them out of what is drawn before the words, up to the `compositingGroup()` around both, and
+    /// leaves the card as it is.
+    func staysClear(of flight: SwarmFlight?) -> some View {
+        background {
+            if flight != nil {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.black.opacity(0.85))
+                    .padding(.horizontal, -3)
+                    .padding(.vertical, -2)
+                    .blur(radius: 4)
+                    .blendMode(.destinationOut)
+            }
+        }
+    }
+}
+
 // MARK: - A number they fly into
 
 /// What a view keeps while something flies into its number. Nothing of it outlives the view but the one stamp in the
@@ -328,8 +346,8 @@ struct SwarmView: View {
     fileprivate var numberSeen: Bool?
     /// The same for the words that wait with it, where there are any (`waits(with:)`).
     fileprivate var wordsSeen = false
-    /// Out of sight they keep their turn.
-    fileprivate var seen: Bool? { numberSeen.map { $0 || wordsSeen } }
+    /// Only words are in sight, and not what flies: the number is, whenever the picture around it (`SwarmView`) is drawn for it.
+    fileprivate var wordsOnly: Bool { numberSeen == false && wordsSeen }
 
     /// Nothing is noted for a held picture.
     fileprivate var played: String {
@@ -347,11 +365,11 @@ struct SwarmView: View {
         withAnimation(.easeOut(duration: 0.2)) { end() }
     }
 
-    fileprivate func sees(_ moment: Arrival.Moment?, number: String?, ready: Bool) -> Landing.Orders {
+    fileprivate func sees(_ moment: Arrival.Moment?, number: String?, wordsOnly: Bool, ready: Bool) -> Landing.Orders {
         // With Reduce Motion or in Low Power Mode the number is there without fading in.
         withAnimation(moment?.moves == true ? .easeOut(duration: 0.3) : nil) {
             var next = landing
-            let orders = next.sees(moment, number: number, ready: ready, played: played)
+            let orders = next.sees(moment, number: number, wordsOnly: wordsOnly, ready: ready, played: played)
             if next != landing { landing = next }
             if orders.end { flight = nil }
             if orders.begin, let moment { flight = .arriving(Arrival(moment.part)) }
@@ -388,13 +406,15 @@ private struct ArrivesModifier: ViewModifier {
     private struct Step: Equatable {
         let moment: Arrival.Moment?
         let number: String?
+        let wordsOnly: Bool
         let ready: Bool
     }
 
     private var step: Step {
         var now = moment
-        now?.inSight = arriving.seen == true && moment?.inSight == true
-        return Step(moment: now, number: number, ready: arriving.seen != nil && room > 0)
+        now?.inSight = arriving.numberSeen == true && moment?.inSight == true
+        return Step(moment: now, number: number, wordsOnly: arriving.wordsOnly && moment?.inSight == true,
+                    ready: arriving.numberSeen != nil && room > 0)
     }
 
     func body(content: Content) -> some View {
@@ -421,9 +441,10 @@ private struct ArrivesModifier: ViewModifier {
     private func play(_ now: Step) async {
         // What is over is over at once. What begins waits until the page has settled: this same step may have moved the number
         // out of sight, and then there is a new one.
-        _ = arriving.sees(now.moment, number: now.number, ready: false)
-        guard now.ready, (try? await Task.sleep(for: .seconds(Arrival.settles))) != nil else { return }
-        let orders = arriving.sees(now.moment, number: now.number, ready: true)
+        _ = arriving.sees(now.moment, number: now.number, wordsOnly: now.wordsOnly, ready: false)
+        let settles = now.wordsOnly ? Arrival.wordsWait : Arrival.settles
+        guard now.ready, (try? await Task.sleep(for: .seconds(settles))) != nil else { return }
+        let orders = arriving.sees(now.moment, number: now.number, wordsOnly: now.wordsOnly, ready: true)
         guard let moment = now.moment, let flight = arriving.flight else { return }
         let arrival = Arrival(moment.part)
         if orders.aim {

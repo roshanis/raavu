@@ -471,6 +471,7 @@ struct ScoreHero: View {
                 .font(.footnote.weight(.medium))
                 .tracking(1.4)
                 .foregroundStyle(Ink.secondary)
+                .staysClear(of: arriving.flight)
             Text(s.score.map(String.init) ?? "–")
                 .font(DashFont.leadNumber)
                 .foregroundStyle(s.score == nil ? Ink.secondary : Ink.primary)
@@ -500,6 +501,7 @@ struct ScoreHero: View {
             .waits(landing, with: arriving)
         }
         .frame(maxWidth: .infinity)
+        .compositingGroup()   // for `staysClear`
         .contentShape(Rectangle())
     }
 
@@ -1626,13 +1628,14 @@ struct ActivityCard: View {
                             Text("steps").font(DashFont.body).foregroundStyle(Ink.secondary)
                         }
                     }
+                    .staysClear(of: birds)
                     if let target {
                         PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { bar = $0 }
                             .background { flight }
                             // Behind the words around it.
                             .zIndex(-1)
-                        if isWellPast { wellPastLine }
+                        if isWellPast { wellPastLine.staysClear(of: birds) }
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
@@ -1640,16 +1643,20 @@ struct ActivityCard: View {
                                                         hideCalories: hideCalories))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .staysClear(of: birds)
                     if let pace = stepPace {
                         Text(pace.summaryLine)
                             .font(.footnote).foregroundStyle(Ink.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .staysClear(of: birds)
                     }
                     Text(targetLine(target))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let asOf { asOfLine(asOf) }
+                        .staysClear(of: birds)
+                    if let asOf { asOfLine(asOf).staysClear(of: birds) }
                 }
+                .compositingGroup()   // for `staysClear`
                 .accessibilityElement(children: .combine)
                 if let hourly = page.hourly {
                     Module(title: "Steps per hour", value: DashboardWording.busiestTitle(hourly),

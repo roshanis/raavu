@@ -12,6 +12,9 @@ public struct SwarmPlace: Equatable, Sendable {
         self.y = y
     }
 
+    /// Without places that aren't numbers: nothing can fly there.
+    static func real(_ places: [SwarmPlace]) -> [SwarmPlace] { places.filter { $0.x.isFinite && $0.y.isFinite } }
+
     /// Where something is drawn in a picture of one byte a pixel (0 clear, 255 full), row by row: a number, to be filled
     /// by a swarm. In pixels from its middle.
     public static func drawn(in picture: [UInt8], width: Int) -> [SwarmPlace] {
@@ -50,6 +53,9 @@ enum Swarm {
     static let longestGap = 0.25
     static let shortestStep = 1.0 / 60
 
+    /// What a longer gap than that adds to a swarm's clock alone. What is due by then is due, and the others move on to it.
+    static func missed(_ seconds: Double) -> Double { seconds.isFinite ? max(0, seconds - longestGap) : 0 }
+
     /// Cuts the time since the last picture into steps that a spring can follow.
     static func steps(_ seconds: Double, _ step: (Double) -> Void) {
         guard seconds.isFinite, seconds > 0 else { return }
@@ -73,7 +79,7 @@ enum Swarm {
     }
 
     /// 0 for a long time before 0, then the time itself, with a soft change from one to the other: `soft` seconds.
-    static func after(_ x: Double, soft: Double) -> Double { soft * log(1 + exp(x / soft)) }
+    static func after(_ x: Double, soft: Double) -> Double { x > 30 * soft ? x : soft * log(1 + exp(x / soft)) }
 
     static func mix(_ a: Double, _ b: Double, _ share: Double) -> Double { a + (b - a) * share }
 }

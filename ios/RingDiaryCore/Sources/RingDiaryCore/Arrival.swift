@@ -18,6 +18,8 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// A page may still be moving when its number comes, so they wait this long first: by then the view knows whether the
     /// number is in sight. In seconds.
     public static let settles = 0.1
+    /// Words under a number that is out of sight wait this long for it, in seconds: whoever scrolls up to it sees them first.
+    public static let wordsWait = 0.5
 
     /// How long the number (at night the moon) waits from when they know it, in seconds.
     public var lands: Double {
@@ -51,13 +53,14 @@ public enum Arrival: String, CaseIterable, Sendable {
     }
 
     /// The time since the last picture, cut so that every swarm flies all of it (`Swarm.longestGap`): the number shows by the
-    /// clock, so after a picture that came late they have to be where the clock says. A longer time than it takes them to
-    /// land is not made up for.
+    /// clock, so after a picture that came late they have to be where the clock says. Of a very long time they fly the last six
+    /// seconds: enough to get from anywhere to their places. The rest is the first piece, and only their clock goes on in it
+    /// (`Swarm.missed`).
     public static func pieces(of gap: Double) -> [Double] {
         guard gap.isFinite, gap > 0 else { return [] }
-        let gap = min(gap, 6), whole = Int(gap / Swarm.longestGap)
-        let rest = gap - Double(whole) * Swarm.longestGap
-        return [Double](repeating: Swarm.longestGap, count: whole) + (rest > 1e-9 ? [rest] : [])
+        let flown = min(gap, 6), whole = Int(flown / Swarm.longestGap)
+        let rest = flown - Double(whole) * Swarm.longestGap
+        return (gap > flown ? [gap - flown] : []) + [Double](repeating: Swarm.longestGap, count: whole) + (rest > 1e-9 ? [rest] : [])
     }
 
     /// What a page shows, and whether anyone sees it.

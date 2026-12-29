@@ -24,6 +24,10 @@ public struct Landing: Equatable, Sendable {
     private var number: String?
     private var aimed = false
     private var landed = false
+    /// The part of the day (`Arrival.Moment.stamp`) whose number someone has seen without a flight: with Reduce Motion or in
+    /// Low Power Mode, or because only its words were in sight. It doesn't go away when that changes. Kept while the page is
+    /// open, and in no setting.
+    private var stood: String?
 
     public init() {}
 
@@ -33,22 +37,26 @@ public struct Landing: Equatable, Sendable {
     /// nothing flies here at all. Out of sight they wait too: they must not be there first and then go away.
     public func hides(_ moment: Arrival.Moment?, played: String) -> Bool {
         guard let moment else { return false }
-        return flies ? !landed : moment.waits(played: played)
+        return flies ? !landed : moment.stamp != stood && moment.waits(played: played)
     }
 
-    /// With every change of the moment, the number or the room for it. `moment` is in sight as soon as anything that waits is,
-    /// the number or its words, so that nothing on the screen waits without something on its way. `ready`: the view has its
-    /// place on the screen, and the page has settled.
-    public mutating func sees(_ moment: Arrival.Moment?, number: String?, ready: Bool, played: String) -> Orders {
+    /// With every change of the moment, the number or the room for it. `moment` is in sight when the number is: what flies
+    /// into it is drawn around it. `wordsOnly`: of all that waits only words under the number are in sight. Nobody could see a
+    /// flight there, so the words show without one, and nothing on the screen waits without something on its way. `ready`: the
+    /// view has its place on the screen, and the page has settled.
+    public mutating func sees(_ moment: Arrival.Moment?, number: String?, wordsOnly: Bool = false, ready: Bool,
+                              played: String) -> Orders {
         var orders = Orders()
         // A sync that brings another number ends the flight into the old one: the new one is there at once.
         if let start, moment?.goesOn(since: start) != true || (aimed && number != self.number) {
             end()
             orders.end = true
         }
-        guard let moment, ready else { return orders }
+        guard let moment else { return orders }
+        if !flies, moment.known, wordsOnly ? ready : moment.inSight && !hides(moment, played: played) { stood = moment.stamp }
+        guard ready else { return orders }
         if !flies {
-            guard moment.starts(played: played) else { return orders }
+            guard moment.stamp != stood, moment.starts(played: played) else { return orders }
             start = moment
             orders.begin = true
         }
@@ -62,5 +70,9 @@ public struct Landing: Equatable, Sendable {
     public mutating func land() { landed = flies }
 
     /// Also at a tap: the number is there.
-    public mutating func end() { self = Landing() }
+    public mutating func end() {
+        let stood = stood
+        self = Landing()
+        self.stood = stood
+    }
 }
