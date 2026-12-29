@@ -1921,4 +1921,167 @@ class BackupRestoreDeleteEmulatorTest {
             )
         }
     }
+
+    @Test
+    fun deleteAllThenNewProcessFinishesAndAllowsRestoreChooseFolderAndBackupWithoutReset() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        val priorBackupDir = newExternalTempDir(context, "ext-post-del-prior-backup")
+        val afterDeleteBackupDir = newExternalTempDir(context, "ext-post-del-new-folder")
+
+        // 1. Process 1 (:restart_probe separate OS PID): seed data in context.filesDir, save a
+        //    locked backup in priorBackupDir, run Delete all my data through close_raavu (leaving
+        //    delete-all-confirmed on disk), and kill itself.
+        val replyThread = HandlerThread("post-del-probe-reply").apply { start() }
+        val pid1: Int
+        try {
+            val bindLatch = CountDownLatch(1)
+            val disconnectLatch = CountDownLatch(1)
+            val messengerRef = AtomicReference<Messenger?>()
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    messengerRef.set(Messenger(service))
+                    bindLatch.countDown()
+                }
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    disconnectLatch.countDown()
+                }
+            }
+            val intent = Intent(context, ProcessRestartProbeService::class.java)
+            assertTrue("Failed to bind restart probe", context.bindService(intent, conn, Context.BIND_AUTO_CREATE))
+            assertTrue("Timed out binding restart probe", bindLatch.await(15, TimeUnit.SECONDS))
+
+            val replyLatch = CountDownLatch(1)
+            val replyRef = AtomicReference<Bundle>()
+            val replyMessenger = Messenger(object : Handler(replyThread.looper) {
+                override fun handleMessage(msg: Message) {
+                    replyRef.set(Bundle(msg.data))
+                    replyLatch.countDown()
+                }
+            })
+            val req = Message.obtain(null, ProcessRestartProbeService.MSG_DELETE_ALL_KILL_AT_STEP).apply {
+                replyTo = replyMessenger
+                data = Bundle().apply {
+                    putString(ProcessRestartProbeService.KEY_STORAGE_DIR, context.filesDir.absolutePath)
+                    putString(ProcessRestartProbeService.KEY_DB_PATH, syncDb.absolutePath)
+                    putString(ProcessRestartProbeService.KEY_BACKUP_DIR, priorBackupDir.absolutePath)
+                    putString(ProcessRestartProbeService.KEY_KILL_STEP, "close_raavu")
+                    putString(ProcessRestartProbeService.KEY_TIME_ZONE, TIME_ZONE_CHICAGO)
+                    putString(ProcessRestartProbeService.KEY_BACKUP_PASSWORD, MADE_UP_PASS_BACKUP)
+                }
+            }
+            messengerRef.get()!!.send(req)
+            assertTrue("Timed out waiting for Process 1 delete-all", replyLatch.await(45, TimeUnit.SECONDS))
+            assertTrue("Expected Process 1 (:restart_probe) to exit after close_raavu", disconnectLatch.await(15, TimeUnit.SECONDS))
+            try {
+                context.unbindService(conn)
+            } catch (_: Exception) {
+            }
+            val killed = replyRef.get()!!
+            assertTrue(
+                "Process 1 delete-all failed: ${killed.getString(ProcessRestartProbeService.KEY_ERROR)}",
+                killed.getBoolean(ProcessRestartProbeService.KEY_OK)
+            )
+            assertTrue(
+                "Expected delete-all-confirmed mark left by Process 1",
+                killed.getBoolean(ProcessRestartProbeService.KEY_MARK_PRESENT)
+            )
+            pid1 = killed.getInt(ProcessRestartProbeService.KEY_PID)
+        } finally {
+            replyThread.quitSafely()
+        }
+        assertNotEquals("Process 2 must be a different OS process than Process 1", pid1, android.os.Process.myPid())
+
+        val priorBackupFile = priorBackupDir.listFiles()!!
+            .first { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+
+        val morningUnix = unixSeconds(2026, 11, 16, 9, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.deviceSecureOverride = true
+        TodayTestOverrides.deviceLockPromptOverride = { _, _ -> true }
+        TodayTestOverrides.allowLocalBackupFileUris = true
+        TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(priorBackupFile) }
+        TodayTestOverrides.pickedBackupFolderUriOverride = { Uri.fromFile(afterDeleteBackupDir) }
+
+        // 2. Process 2 (real MainActivity launch, ZERO resetForTest() calls!):
+        //    MainActivity detects delete-all-confirmed, automatically finishes the delete
+        //    (running eraseAndroidPlatformData -> BackupAndRestoreHost.clearAllForErase),
+        //    clears the mark, publishes blocksWork=false, and opens fresh Setup.
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(25_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertFalse(
+                "delete-all-confirmed mark must be removed once Process 2 finishes deletion",
+                File(context.filesDir, "delete-all-confirmed").exists()
+            )
+
+            // Skip Setup -> Ring -> Settings (still in Process 2, NO resetForTest()!).
+            composeRule.onNodeWithTag("setup_no_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_example_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_example_continue").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_skip_button").performClick()
+
+            openSettingsFromMainTabs()
+
+            // A. Restore the prior backup in this SAME process right after deletion finished!
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("from the backup.", substring = true)
+
+            // B. Choose a new backups folder and save a new backup in this SAME process!
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_NEW_PHONE)
+            composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_NEW_PHONE)
+            composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_folder_row").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            val newBackupFiles = afterDeleteBackupDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+            assertEquals("Expected 1 new backup file after choosing folder & backing up", 1, newBackupFiles.size)
+
+            // C. Back up now works in this SAME process too.
+            composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+            composeRule.waitUntil(20_000L) {
+                composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "Expected no backup error after post-delete Back up now",
+                composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+            )
+        }
+    }
 }

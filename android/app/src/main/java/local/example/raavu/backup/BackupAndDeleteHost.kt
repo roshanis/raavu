@@ -90,8 +90,11 @@ object DeleteAllHost {
         latestStatus = null
     }
 
-    private fun publish(status: DeleteAllStatusInfo) {
+    internal fun publish(status: DeleteAllStatusInfo) {
         latestStatus = status
+        if (!status.blocksWork) {
+            BackupAndRestoreHost.clearEraseBlock()
+        }
         for (l in listeners) {
             l(status)
         }
@@ -453,6 +456,18 @@ object BackupAndRestoreHost {
             )
         }
         return true
+    }
+
+    /**
+     * Lifts [eraseBlocked] once [DeleteAllHost] publishes a completed status (`blocksWork == false`),
+     * so choosing a folder, backing up, and restoring work immediately in the same process that
+     * finished an interrupted deletion (never cleared after a failed/timed-out erase or at
+     * `close_raavu`).
+     */
+    internal fun clearEraseBlock() {
+        synchronized(stateLock) {
+            eraseBlocked = false
+        }
     }
 
     fun resetForTest() {

@@ -23,6 +23,7 @@ import local.example.raavu.backup.SafBackupFolderBridge
 import local.example.raavu.backup.SafChildEntry
 import local.example.raavu.backup.SafDocumentOps
 import local.example.raavu.backup.UnwrappedBackupKey
+import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SettingsJsonParser
 import org.json.JSONArray
@@ -797,6 +798,95 @@ class BackupFolderAndParserUnitTest {
         } finally {
             BackupAndRestoreHost.keyStoreFactory = prevFactory
             BackupAndRestoreHost.resetForTest()
+        }
+    }
+
+    @Test
+    fun deleteAllLiftsBackupEraseBlockOnlyWhenFinishedStatusHasBlocksWorkFalse() {
+        val storage = tempFolder.newFolder("erase-lifts-block")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val ctx = selfAppContext()
+        val prevFactory = BackupAndRestoreHost.keyStoreFactory
+        try {
+            BackupAndRestoreHost.resetForTest()
+            DeleteAllHost.clearCachedStatusForTest()
+            val backend = TestMemoryWrapBackend()
+            BackupAndRestoreHost.keyStoreFactory = { BackupKeyStore(backend) }
+
+            fun status(state: String, blocksWork: Boolean) = DeleteAllStatusInfo(
+                state = state,
+                blocksWork = blocksWork,
+                hidesApp = blocksWork,
+                title = state,
+                body = "",
+                message = null,
+                tryAgainLabel = "Try again",
+                leftParts = emptyList()
+            )
+
+            // 1. Run a failed erase -> publish "failed" (blocksWork=true) -> backup MUST NOT start.
+            assertFalse(
+                DeleteAllHost.eraseAndroidPlatformDataInternal(
+                    storageDir = storage,
+                    deleteRingKey = { true },
+                    deleteBackupKey = { false },
+                    releaseSafGrants = { true },
+                    backupDrainTimeoutMs = 5_000L
+                )
+            )
+            DeleteAllHost.publish(status("failed", blocksWork = true))
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            Thread.sleep(150L)
+            assertEquals(
+                "Backup must stay blocked after a failed erase",
+                BackupPasswordPromptKind.NONE,
+                BackupAndRestoreHost.currentState().activePasswordPrompt
+            )
+
+            // 2. Run a clean erase (Process 1 reaching close_raavu, blocksWork=true) -> MUST STILL stay blocked.
+            assertTrue(
+                DeleteAllHost.eraseAndroidPlatformDataInternal(
+                    storageDir = storage,
+                    deleteRingKey = { true },
+                    deleteBackupKey = { dir -> BackupAndRestoreHost.keyStoreFactory().deleteForErase(dir) },
+                    releaseSafGrants = { true },
+                    backupDrainTimeoutMs = 5_000L
+                )
+            )
+            DeleteAllHost.publish(status("close_raavu", blocksWork = true))
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            Thread.sleep(150L)
+            assertEquals(
+                "Backup must stay blocked at close_raavu",
+                BackupPasswordPromptKind.NONE,
+                BackupAndRestoreHost.currentState().activePasswordPrompt
+            )
+
+            // 3. Publish finished state ("none", blocksWork=false) -> block MUST lift so backup starts!
+            DeleteAllHost.publish(status("none", blocksWork = false))
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            val afterFinish = awaitBackupIdlePrompt()
+            assertEquals(
+                "Backup must start once DeleteAllHost publishes finished status (blocksWork=false)",
+                BackupPasswordPromptKind.CREATE,
+                afterFinish.activePasswordPrompt
+            )
+        } finally {
+            BackupAndRestoreHost.keyStoreFactory = prevFactory
+            BackupAndRestoreHost.resetForTest()
+            DeleteAllHost.clearCachedStatusForTest()
         }
     }
 }
