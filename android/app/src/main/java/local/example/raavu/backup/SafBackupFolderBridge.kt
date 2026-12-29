@@ -52,6 +52,13 @@ interface BackupFolderCallbacks {
 interface BackupSealerCallbacks {
     fun seal(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray?
     fun open(sealed: ByteArray, key: ByteArray, aad: ByteArray): ByteArray?
+    fun lastErrorCode(): String?
+
+    companion object {
+        const val ERROR_OUT_OF_MEMORY = "out_of_memory"
+        const val ERROR_AUTH_FAILED = "auth_failed"
+        const val ERROR_FAILED = "failed"
+    }
 }
 
 /**
@@ -66,21 +73,54 @@ interface DeleteAllCallbacks {
 
 /**
  * Platform JCA AES-256-GCM sealer backing Swift `BackupLock.lock` / `BackupLock.unlock`.
+ * Distinguishes `OutOfMemoryError` from authentication/key errors via [lastErrorCode] (Point 8).
  */
-class JcaBackupSealerCallbacks : BackupSealerCallbacks {
-    override fun seal(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? =
-        try {
-            BackupCrypto.sealAesGcm(plain, key, aad)
-        } catch (_: Throwable) {
-            null
-        }
+class JcaBackupSealerCallbacks internal constructor(
+    private val sealFn: (ByteArray, ByteArray, ByteArray) -> ByteArray = { p, k, a ->
+        BackupCrypto.sealAesGcm(p, k, a)
+    },
+    private val openFn: (ByteArray, ByteArray, ByteArray) -> ByteArray = { s, k, a ->
+        BackupCrypto.openAesGcm(s, k, a)
+    }
+) : BackupSealerCallbacks {
+    constructor() : this(
+        sealFn = { p, k, a -> BackupCrypto.sealAesGcm(p, k, a) },
+        openFn = { s, k, a -> BackupCrypto.openAesGcm(s, k, a) }
+    )
 
-    override fun open(sealed: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? =
-        try {
-            BackupCrypto.openAesGcm(sealed, key, aad)
+    @Volatile
+    private var lastError: String? = null
+
+    override fun lastErrorCode(): String? = lastError
+
+    override fun seal(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? {
+        lastError = null
+        return try {
+            sealFn(plain, key, aad)
+        } catch (_: OutOfMemoryError) {
+            lastError = BackupSealerCallbacks.ERROR_OUT_OF_MEMORY
+            null
         } catch (_: Throwable) {
+            lastError = BackupSealerCallbacks.ERROR_FAILED
             null
         }
+    }
+
+    override fun open(sealed: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? {
+        lastError = null
+        return try {
+            openFn(sealed, key, aad)
+        } catch (_: OutOfMemoryError) {
+            lastError = BackupSealerCallbacks.ERROR_OUT_OF_MEMORY
+            null
+        } catch (_: BackupDecryptionException) {
+            lastError = BackupSealerCallbacks.ERROR_AUTH_FAILED
+            null
+        } catch (_: Throwable) {
+            lastError = BackupSealerCallbacks.ERROR_FAILED
+            null
+        }
+    }
 }
 
 internal data class SafChildEntry(
@@ -887,25 +927,73 @@ object RestoreFileStaging {
     }
 
     /**
-     * Releases every persisted SAF URI grant held by this app during Delete all my data (D8).
-     * Never deletes or modifies any files inside those folders!
+     * Releases a single persisted SAF URI grant (if held) and verifies it is no longer held.
      */
-    fun releaseAllPersistedTreePermissions(context: Context) {
+    fun releasePersistedTreePermission(context: Context, uri: Uri): Boolean {
         val resolver = context.contentResolver
         val grants = try {
             resolver.persistedUriPermissions
         } catch (_: Throwable) {
-            return
+            return false
         }
-        for (perm in grants) {
+        val matching = grants.filter { it.uri == uri }
+        if (matching.isEmpty()) return true
+        for (perm in matching) {
             val flags = (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
                 (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             if (flags != 0) {
                 try {
                     resolver.releasePersistableUriPermission(perm.uri, flags)
                 } catch (_: Throwable) {
+                    return false
                 }
             }
         }
+        return try {
+            resolver.persistedUriPermissions.none { it.uri == uri }
+        } catch (_: Throwable) {
+            false
+        }
     }
+
+    /**
+     * Releases every persisted SAF URI grant held by this app except [keepUri] (when non-null),
+     * returning true only when no unwanted persisted grants remain (Point 11d).
+     * Never deletes or modifies any files inside those folders!
+     */
+    fun releaseUnusedPersistedTreePermissions(context: Context, keepUri: String?): Boolean {
+        val resolver = context.contentResolver
+        val grants = try {
+            resolver.persistedUriPermissions
+        } catch (_: Throwable) {
+            return false
+        }
+        var allReleased = true
+        for (perm in grants) {
+            if (keepUri != null && perm.uri.toString() == keepUri) continue
+            val flags = (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            if (flags != 0) {
+                try {
+                    resolver.releasePersistableUriPermission(perm.uri, flags)
+                } catch (_: Throwable) {
+                    allReleased = false
+                }
+            }
+        }
+        val remaining = try {
+            resolver.persistedUriPermissions
+        } catch (_: Throwable) {
+            return false
+        }
+        return allReleased && remaining.none { keepUri == null || it.uri.toString() != keepUri }
+    }
+
+    /**
+     * Releases every persisted SAF URI grant held by this app during Delete all my data (D8) or
+     * Stop backups, returning true only when all persisted grants are confirmed gone.
+     * Never deletes or modifies any files inside those folders!
+     */
+    fun releaseAllPersistedTreePermissions(context: Context): Boolean =
+        releaseUnusedPersistedTreePermissions(context, keepUri = null)
 }

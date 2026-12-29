@@ -70,7 +70,7 @@ public enum AndroidSyncRuntime {
                 EngineEnvelope<SyncStatusSnapshot>.failure(code: "deleting", message: AndroidWording.deleteAllWorking)
             )
         }
-        AndroidBackupTempCopies.removeAtLaunch()
+        AndroidBackupTempCopies.removeAtLaunchOnce()
 
         let (previous, myGen) = lock.withLock { () -> (AndroidSyncController?, Int64) in
             runtimeGeneration += 1
@@ -376,6 +376,7 @@ public enum AndroidSyncRuntime {
     public static func runBackupJSON(
         storageDir: String,
         dbPath: String,
+        expectedFolderUri: String? = nil,
         timeZoneID: String,
         use24HourClock: Bool,
         localeID: String,
@@ -389,6 +390,7 @@ public enum AndroidSyncRuntime {
         let env = AndroidBackupRuntime.runBackup(
             storageDir: storageDir,
             dbPath: dbPath,
+            expectedFolderUri: expectedFolderUri,
             timeZoneID: timeZoneID,
             use24HourClock: use24HourClock,
             localeID: localeID,
@@ -427,8 +429,12 @@ public enum AndroidSyncRuntime {
         return EngineBridge.encodeEnvelope(env)
     }
 
-    public static func deleteAllStatusJSON(storageDir: String, dbPath: String = "") -> String {
-        AndroidDeleteAllRuntime.statusJSON(storageDir: storageDir, dbPath: dbPath)
+    public static func deleteAllStatusJSON(
+        storageDir: String,
+        dbPath: String = "",
+        extraTempDirs: [URL] = []
+    ) -> String {
+        AndroidDeleteAllRuntime.statusJSON(storageDir: storageDir, dbPath: dbPath, extraTempDirs: extraTempDirs)
     }
 
     public static func deleteAllActionJSON(

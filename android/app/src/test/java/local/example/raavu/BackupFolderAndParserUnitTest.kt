@@ -1,8 +1,17 @@
 package local.example.raavu
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.hardware.biometrics.BiometricPrompt
+import local.example.raavu.backup.BackupAndRestoreHost
+import local.example.raavu.backup.BackupCrypto
+import local.example.raavu.backup.BackupDecryptionException
 import local.example.raavu.backup.BackupFolderCallbacks
+import local.example.raavu.backup.BackupRestoreUiState
+import local.example.raavu.backup.BackupSealerCallbacks
 import local.example.raavu.backup.DeviceLockPrompt
+import local.example.raavu.backup.DeviceLockStatus
+import local.example.raavu.backup.JcaBackupSealerCallbacks
 import local.example.raavu.backup.LocalDirBackupFolderBridge
 import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.backup.SafBackupFolderBridge
@@ -410,5 +419,100 @@ class BackupFolderAndParserUnitTest {
         )
         assertEquals(expectedNewDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
         assertTrue(docs.values.none { it.first.contains(".replacing-") })
+    }
+
+    @Test
+    fun backupSequenceCountersResetAcrossProcessDeathAndPreserveWithinSameProcess() {
+        val current = BackupRestoreUiState(settingsReloadSeq = 0L, restoreSuccessSeq = 0L)
+        val livePid = "proc-live-1"
+
+        // Same process (rotation): keep saved seqs so already-handled events don't re-fire.
+        val sameProc = BackupAndRestoreHost.resolveRestoredSequences(
+            savedProcessId = livePid,
+            savedSettingsSeq = 2L,
+            savedRestoreSeq = 1L,
+            current = current,
+            liveProcessId = livePid
+        )
+        assertEquals(2L to 1L, sameProc)
+
+        // Different process (after Android reclaimed process): reset to fresh host's 0L so seq 1 & 2 aren't ignored!
+        val newProc = BackupAndRestoreHost.resolveRestoredSequences(
+            savedProcessId = "proc-dead-old",
+            savedSettingsSeq = 2L,
+            savedRestoreSeq = 1L,
+            current = current,
+            liveProcessId = livePid
+        )
+        assertEquals(0L to 0L, newProc)
+
+        // Missing processId (older state): also reset safely to current host's seqs.
+        val missingPid = BackupAndRestoreHost.resolveRestoredSequences(
+            savedProcessId = null,
+            savedSettingsSeq = 2L,
+            savedRestoreSeq = 1L,
+            current = current,
+            liveProcessId = livePid
+        )
+        assertEquals(0L to 0L, missingPid)
+    }
+
+    @Test
+    fun backupLastTextOverrideClearsWhenFreshSettingsLoadArrives() {
+        BackupAndRestoreHost.resetForTest()
+        try {
+            BackupAndRestoreHost.setLastTextOverrideForTest("Today 09:30", seq = 2L)
+            assertEquals("Today 09:30", BackupAndRestoreHost.currentState().backupLastTextOverride)
+
+            // Stale settings load started before backup completed (seq 1 < 2) must NOT clear override.
+            BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq = 1L)
+            assertEquals("Today 09:30", BackupAndRestoreHost.currentState().backupLastTextOverride)
+
+            // Fresh settings load started at or after seq 2 clears override so "Yesterday 09:30" wins!
+            BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq = 2L)
+            assertNull(BackupAndRestoreHost.currentState().backupLastTextOverride)
+        } finally {
+            BackupAndRestoreHost.resetForTest()
+        }
+    }
+
+    @Test
+    fun jcaBackupSealerCallbacksReportsOutOfMemorySeparatelyFromAuthFailure() {
+        val oomSealer = JcaBackupSealerCallbacks(
+            sealFn = { _, _, _ -> throw OutOfMemoryError("simulated seal OOM") },
+            openFn = { _, _, _ -> throw OutOfMemoryError("simulated open OOM") }
+        )
+        assertNull(oomSealer.seal(ByteArray(4), ByteArray(32), ByteArray(4)))
+        assertEquals(BackupSealerCallbacks.ERROR_OUT_OF_MEMORY, oomSealer.lastErrorCode())
+        assertNull(oomSealer.open(ByteArray(4), ByteArray(32), ByteArray(4)))
+        assertEquals(BackupSealerCallbacks.ERROR_OUT_OF_MEMORY, oomSealer.lastErrorCode())
+
+        val authFailSealer = JcaBackupSealerCallbacks(
+            sealFn = { _, _, _ -> ByteArray(16) },
+            openFn = { _, _, _ -> throw BackupDecryptionException("bad tag") }
+        )
+        assertNotNull(authFailSealer.seal(ByteArray(4), ByteArray(32), ByteArray(4)))
+        assertNull(authFailSealer.lastErrorCode())
+        assertNull(authFailSealer.open(ByteArray(4), ByteArray(32), ByteArray(4)))
+        assertEquals(BackupSealerCallbacks.ERROR_AUTH_FAILED, authFailSealer.lastErrorCode())
+    }
+
+    @Test
+    fun unknownDeviceLockStatusIsTreatedAsUnavailableNeverNoLock() {
+        val noKeyguardContext = object : ContextWrapper(null) {
+            override fun getSystemService(name: String): Any? = null
+        }
+        assertEquals(DeviceLockStatus.UNKNOWN, DeviceLockPrompt.deviceLockStatus(noKeyguardContext))
+        assertTrue(
+            "Unknown lock status must never claim no screen lock is set",
+            DeviceLockPrompt.isDeviceSecure(noKeyguardContext)
+        )
+        val outcome = DeviceLockPrompt.confirmBlocking(
+            activityProvider = { null },
+            context = noKeyguardContext,
+            title = "Confirm",
+            subtitle = "Confirm"
+        )
+        assertEquals(LockConfirmOutcome.UNAVAILABLE, outcome)
     }
 }

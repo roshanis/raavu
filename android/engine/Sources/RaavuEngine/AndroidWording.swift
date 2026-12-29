@@ -284,8 +284,24 @@ public enum AndroidWording {
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
     public static let backupConfigUnreadable =
         "Your backup settings couldn't be read, so Raavu stopped backups here instead of starting over with a new backup folder."
-    public static let backupNoSpace =
-        "There isn't enough free space on this phone to save a backup. Free up space and tap Back up now again."
+    public static let backupResetConfigButton = "Start backup settings again"
+    public static let backupResetConfigConfirmTitle = "Start backup settings again?"
+    public static let backupResetConfigConfirmMessage =
+        "Raavu will keep the unreadable backup settings file aside and let you choose a new backup folder. Copies already in any folder stay untouched."
+    public static let backupResetConfigConfirmButton = "Start again"
+    public static let backupResetConfigFailed =
+        "Raavu couldn't start backup settings again just now. Check that storage isn't full and try again."
+    public static let backupFolderChanged =
+        "Your backups folder changed before this copy was saved. Tap Back up now to save to the folder chosen now."
+    public static let backupRecordSaveFailed =
+        "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today will leave that copy untouched."
+    public static let backupNoSpaceOnPhone =
+        "There isn't enough free space on this phone to save a backup. Free up space on this phone and tap Back up now again."
+    public static let backupNoSpaceInFolder =
+        "There isn't enough free space where your backups folder is stored. Free up space there and tap Back up now again."
+    public static let backupNoSpace = backupNoSpaceOnPhone
+    public static let backupOutOfMemory =
+        "This phone ran out of memory while locking the backup, so nothing was saved. Close other apps and try again."
     public static let backupLockedTooLarge =
         "This phone's backup copy is larger than the 32 MB limit Raavu can lock at once on Android. Nothing was saved."
 
@@ -336,6 +352,8 @@ public enum AndroidWording {
     public static let restoreTooLarge = PhoneBackupRestoreWording.tooLarge
     public static let restoreLockedTooLarge =
         "That locked backup is larger than the 32 MB limit Raavu can open on this phone. Nothing was changed."
+    public static let restoreOutOfMemory =
+        "This phone ran out of memory while opening that backup. Nothing was changed. Close other apps and try again."
     public static let restoreNotABackup = PhoneBackupRestoreWording.notABackup
     public static let restoreFailed = PhoneBackupRestoreWording.restoreFailed
     public static let restoreSameDatabase = "That is this phone's own data. Nothing was changed."
@@ -360,7 +378,7 @@ public enum AndroidWording {
         case .otherOwnerLater:
             return "Another phone or a new install is now saving backups in this folder, so this phone stopped. Choose another folder for this phone."
         case .todayTaken:
-            return "Today's copy in this folder came from another phone or an earlier install, so it was left as it is. Tap Back up now again tomorrow."
+            return "Raavu couldn't confirm that today's copy in this folder was saved by this install, so it was left as it is. Tap Back up now again tomorrow."
         case .busy:
             return "A ring sync or backup task is running. Try again when it's done."
         case .noData:

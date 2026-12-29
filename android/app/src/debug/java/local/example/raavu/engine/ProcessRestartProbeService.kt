@@ -279,7 +279,8 @@ class ProcessRestartProbeService : Service() {
             }
             val backed = unwrapped.use { k ->
                 RaavuSyncHost.engineClient.runBackup(
-                    storageDir.absolutePath, dbFile.absolutePath, tz, true, "en-US",
+                    storageDir.absolutePath, dbFile.absolutePath,
+                    "file://${backupDir.absolutePath}", tz, true, "en-US",
                     k.key, k.salt, k.rounds, folderBridge, JcaBackupSealerCallbacks()
                 )
             }

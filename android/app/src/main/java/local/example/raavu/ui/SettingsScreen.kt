@@ -107,6 +107,7 @@ fun SettingsScreen(
     onChooseBackupFolder: () -> Unit = {},
     onBackUpNow: () -> Unit = {},
     onStopBackups: () -> Unit = {},
+    onResetBackupConfig: () -> Unit = {},
     onPickRestoreFile: () -> Unit = {},
     showBackupPasswordCreate: Boolean = false,
     backupPasswordCreateError: String? = null,
@@ -157,6 +158,7 @@ fun SettingsScreen(
     var confirmingReset by rememberSaveable { mutableStateOf(false) }
     var confirmingBackupFolder by rememberSaveable { mutableStateOf(false) }
     var confirmingStopBackups by rememberSaveable { mutableStateOf(false) }
+    var confirmingResetBackupConfig by rememberSaveable { mutableStateOf(false) }
     var confirmingRestore by rememberSaveable { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(settingsSaveErrorOffersReset, errorNamesReset) {
@@ -376,6 +378,16 @@ fun SettingsScreen(
                                 text = backups.configProblemMessage!!,
                                 tag = "backup_config_problem_row"
                             )
+                            if (backups.canResetConfig) {
+                                RaavuHairline()
+                                SettingsActionRow(
+                                    title = backups.resetConfigButtonLabel,
+                                    symbol = "arrow.counterclockwise",
+                                    enabled = !anyBusy,
+                                    tag = "backup_reset_config_button",
+                                    onClick = { confirmingResetBackupConfig = true }
+                                )
+                            }
                             RaavuHairline()
                         }
                         if (backups.hasFolder && !backupConfigBroken) {
@@ -649,6 +661,57 @@ fun SettingsScreen(
                 ) {
                     Text(
                         text = settings.backups.alertCancelLabel,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    if (confirmingResetBackupConfig) {
+        AlertDialog(
+            onDismissRequest = { confirmingResetBackupConfig = false },
+            containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            modifier = Modifier.testTag("backup_reset_config_dialog"),
+            title = {
+                Text(
+                    text = settings.backups.resetConfigConfirmTitle,
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = settings.backups.resetConfigConfirmMessage,
+                    style = RaavuType.body,
+                    color = colors.inkSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingResetBackupConfig = false
+                        onResetBackupConfig()
+                    },
+                    modifier = Modifier.testTag("backup_reset_config_confirm_button")
+                ) {
+                    Text(
+                        text = settings.backups.resetConfigConfirmButton,
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmingResetBackupConfig = false },
+                    modifier = Modifier.testTag("backup_reset_config_cancel_button")
+                ) {
+                    Text(
+                        text = settings.backups.stopCancelLabel,
                         style = RaavuType.body,
                         color = colors.inkSecondary
                     )

@@ -55,7 +55,7 @@ object DeleteAllHost {
      * Ensures Swift's `libdispatch` main queue (`MainActor`) is bridged onto Android's main
      * `ALooper` once per process before any background thread awaits `@MainActor DeleteAllFlow`.
      */
-    private fun ensureMainLooperAttached(storageDir: File, dbPath: String) {
+    private fun ensureMainLooperAttached(storageDir: File, dbPath: String, cacheDirPath: String) {
         if (mainLooperAttached) return
         val mainLooper = Looper.getMainLooper() ?: return
         if (Looper.myLooper() == mainLooper) {
@@ -65,7 +65,7 @@ object DeleteAllHost {
         val latch = CountDownLatch(1)
         Handler(mainLooper).post {
             try {
-                RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath)
+                RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath, cacheDirPath)
                 mainLooperAttached = true
             } finally {
                 latch.countDown()
@@ -107,12 +107,13 @@ object DeleteAllHost {
         dbPath: String = File(storageDir, "ring.db").absolutePath
     ): DeleteAllStatusInfo {
         val ctx = context.applicationContext
+        val cacheDirPath = ctx.cacheDir.absolutePath
         NativeEngine.configureTempDirectory(ctx.cacheDir, overwrite = true)
         val onMain = Looper.myLooper() == Looper.getMainLooper()
         if (!onMain) {
-            ensureMainLooperAttached(storageDir, dbPath)
+            ensureMainLooperAttached(storageDir, dbPath, cacheDirPath)
         }
-        return when (val res = RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath)) {
+        return when (val res = RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath, cacheDirPath)) {
             is EngineResult.Success -> {
                 if (onMain) mainLooperAttached = true
                 publish(res.data)
@@ -157,7 +158,7 @@ object DeleteAllHost {
         executor.execute {
             try {
                 NativeEngine.configureTempDirectory(appCtx.cacheDir, overwrite = true)
-                ensureMainLooperAttached(storageDir, dbPath)
+                ensureMainLooperAttached(storageDir, dbPath, appCtx.cacheDir.absolutePath)
                 val callbacks = object : DeleteAllCallbacks {
                     override fun confirmDeviceLock(): Int =
                         DeviceLockPrompt.confirmBlocking(
@@ -226,8 +227,8 @@ object DeleteAllHost {
         val ringKeyGone = AndroidKeyStoreIdentity().deleteForErase()
         val backupKeyGone = BackupKeyStore().deleteForErase(storageDir)
         BackupAndRestoreHost.clearAllForErase()
-        RestoreFileStaging.releaseAllPersistedTreePermissions(context)
-        return ringKeyGone && backupKeyGone
+        val safGrantsGone = RestoreFileStaging.releaseAllPersistedTreePermissions(context)
+        return ringKeyGone && backupKeyGone && safGrantsGone
     }
 }
 
@@ -253,6 +254,7 @@ data class BackupRestoreUiState(
     val backupProblem: String? = null,
     val backupNote: String? = null,
     val backupLastTextOverride: String? = null,
+    val backupLastTextOverrideSeq: Long = 0L,
     val restoreBusy: Boolean = false,
     val restoreResult: RestoreResult? = null,
     val activePasswordPrompt: BackupPasswordPromptKind = BackupPasswordPromptKind.NONE,
@@ -271,6 +273,7 @@ data class BackupRestoreUiState(
  * never drops running work or deletes a staged restore file while restore is reading it.
  */
 object BackupAndRestoreHost {
+    private val processId: String = java.util.UUID.randomUUID().toString()
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "raavu-backup-restore").apply { isDaemon = true }
     }
@@ -284,6 +287,58 @@ object BackupAndRestoreHost {
     private var pendingBackupFolderUri: String? = null
     private var pendingRestoreStaged: RestoreFileStaging.StagedFile? = null
     private var pendingRestoreInspection: BackupInspectionResult? = null
+
+    fun currentProcessId(): String = processId
+
+    /**
+     * Resolves `(lastHandledBackupSettingsSeq, lastHandledRestoreSuccessSeq)` during `onCreate`.
+     * Counters only carry across Activity recreations within the SAME OS process; after process
+     * death (different `processId` or missing `savedProcessId`), they reset to the fresh process's
+     * current counters so new-process notifications (1, 2, ...) are never ignored (Round 1 Point 5).
+     */
+    internal fun resolveRestoredSequences(
+        savedProcessId: String?,
+        savedSettingsSeq: Long?,
+        savedRestoreSeq: Long?,
+        current: BackupRestoreUiState,
+        liveProcessId: String = processId
+    ): Pair<Long, Long> {
+        if (savedProcessId != null && savedProcessId == liveProcessId) {
+            return (savedSettingsSeq ?: current.settingsReloadSeq) to
+                (savedRestoreSeq ?: current.restoreSuccessSeq)
+        }
+        return current.settingsReloadSeq to current.restoreSuccessSeq
+    }
+
+    /**
+     * Clears [BackupRestoreUiState.backupLastTextOverride] once a settings reload started at or
+     * after [BackupRestoreUiState.backupLastTextOverrideSeq] finishes, so freshly formatted
+     * `"Yesterday 09:30"` wins over an earlier `"Today 09:30"` override (Round 1 Point 6a).
+     */
+    fun clearLastTextOverrideIfSuperseded(loadedAtBackupSeq: Long) {
+        val updated = synchronized(stateLock) {
+            if (state.backupLastTextOverride != null && loadedAtBackupSeq >= state.backupLastTextOverrideSeq) {
+                val next = state.copy(backupLastTextOverride = null)
+                state = next
+                next
+            } else {
+                null
+            }
+        }
+        if (updated != null) {
+            for (l in listeners) l(updated)
+        }
+    }
+
+    internal fun setLastTextOverrideForTest(text: String, seq: Long) {
+        updateState {
+            it.copy(
+                backupLastTextOverride = text,
+                backupLastTextOverrideSeq = seq,
+                settingsReloadSeq = maxOf(it.settingsReloadSeq, seq)
+            )
+        }
+    }
 
     fun currentState(): BackupRestoreUiState = state
 
@@ -447,6 +502,7 @@ object BackupAndRestoreHost {
         storageDir: File,
         dbPath: String,
         uri: Uri,
+        previousFolderUri: String? = null,
         tzId: String,
         use24h: Boolean,
         localeId: String,
@@ -465,6 +521,7 @@ object BackupAndRestoreHost {
         for (l in listeners) l(snapshotAfterStart)
 
         val appCtx = context.applicationContext
+        val uriString = uri.toString()
         if (uri.scheme == "content") {
             try {
                 appCtx.contentResolver.takePersistableUriPermission(
@@ -475,10 +532,17 @@ object BackupAndRestoreHost {
             }
         }
 
+        fun releaseIfRejected() {
+            if (uri.scheme == "content" && uriString != previousFolderUri) {
+                RestoreFileStaging.releasePersistedTreePermission(appCtx, uri)
+            }
+        }
+
         executor.execute {
             val folderName = RestoreFileStaging.folderDisplayName(appCtx, uri)
-            val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, uri.toString(), allowLocal)
+            val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, uriString, allowLocal)
             if (bridge == null) {
+                releaseIfRejected()
                 updateState {
                     it.copy(
                         backupBusy = false,
@@ -490,21 +554,25 @@ object BackupAndRestoreHost {
             val check = RaavuSyncHost.engineClient.checkBackupFolder(
                 storageDir = storageDir.absolutePath,
                 dbPath = dbPath,
-                folderUri = uri.toString(),
+                folderUri = uriString,
                 folderName = folderName,
                 timeZoneId = tzId,
                 folderHost = bridge
             )
             when (check) {
                 is EngineResult.Failure -> {
+                    releaseIfRejected()
                     updateState { it.copy(backupBusy = false, backupProblem = check.error.message) }
                 }
                 is EngineResult.Success -> {
                     val payload = check.data
                     if (!payload.accepted) {
+                        releaseIfRejected()
                         updateState { it.copy(backupBusy = false, backupProblem = payload.problemMessage) }
                         return@execute
                     }
+                    // Point 11d: Release persisted grants to any previously chosen folder(s).
+                    RestoreFileStaging.releaseUnusedPersistedTreePermissions(appCtx, keepUri = uriString)
                     updateState {
                         it.copy(
                             backupLastTextOverride = null,
@@ -528,7 +596,7 @@ object BackupAndRestoreHost {
                         appCtx = appCtx,
                         storageDir = storageDir,
                         dbPath = dbPath,
-                        folderUriString = uri.toString(),
+                        folderUriString = uriString,
                         tzId = tzId,
                         use24h = use24h,
                         localeId = localeId,
@@ -685,6 +753,7 @@ object BackupAndRestoreHost {
         val res = RaavuSyncHost.engineClient.runBackup(
             storageDir = storageDir,
             dbPath = dbPath,
+            folderUri = folderUriString,
             timeZoneId = tzId,
             use24HourClock = use24h,
             localeId = localeId,
@@ -703,12 +772,14 @@ object BackupAndRestoreHost {
                 )
                 is EngineResult.Success -> {
                     val data = res.data
+                    val nextSeq = cur.settingsReloadSeq + 1L
                     cur.copy(
                         backupBusy = false,
                         backupProblem = if (data.saved) null else data.problemMessage,
                         backupNote = if (data.saved) data.statusMessage else null,
                         backupLastTextOverride = if (data.saved) data.lastBackupText else cur.backupLastTextOverride,
-                        settingsReloadSeq = cur.settingsReloadSeq + 1L
+                        backupLastTextOverrideSeq = if (data.saved) nextSeq else cur.backupLastTextOverrideSeq,
+                        settingsReloadSeq = nextSeq
                     )
                 }
             }
@@ -867,7 +938,7 @@ object BackupAndRestoreHost {
         }
     }
 
-    fun stopBackupsNow(storageDir: File) {
+    fun stopBackupsNow(context: Context, storageDir: File) {
         if (DeleteAllHost.latestStatus?.blocksWork == true) return
         val started = synchronized(stateLock) {
             if (state.backupBusy || state.restoreBusy) false
@@ -880,8 +951,12 @@ object BackupAndRestoreHost {
         val snapshotAfterStart = state
         for (l in listeners) l(snapshotAfterStart)
 
+        val appCtx = context.applicationContext
         executor.execute {
             val res = RaavuSyncHost.engineClient.stopBackups(storageDir.absolutePath)
+            if (res is EngineResult.Success && res.data.stopped) {
+                RestoreFileStaging.releaseAllPersistedTreePermissions(appCtx)
+            }
             updateState { cur ->
                 when {
                     res is EngineResult.Success && res.data.stopped -> cur.copy(
@@ -900,6 +975,51 @@ object BackupAndRestoreHost {
                         backupProblem = res.error.message
                     )
                     else -> cur.copy(backupBusy = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts backup settings again after `raavu-backups.json` became damaged or unreadable
+     * (Round 1 Point 7). Refuses newer-version config files in the Swift engine, releases any
+     * persisted SAF folder grants, and triggers a fresh Settings reload.
+     */
+    fun resetDamagedBackupConfig(context: Context, storageDir: File) {
+        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
+                true
+            }
+        }
+        if (!started) return
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        executor.execute {
+            val res = RaavuSyncHost.engineClient.updateSettings(
+                storageDir = storageDir.absolutePath,
+                patchJson = """{"action":"reset_backup_config"}"""
+            )
+            if (res is EngineResult.Success) {
+                RestoreFileStaging.releaseAllPersistedTreePermissions(appCtx)
+            }
+            updateState { cur ->
+                when (res) {
+                    is EngineResult.Success -> cur.copy(
+                        backupBusy = false,
+                        backupProblem = null,
+                        backupNote = null,
+                        backupLastTextOverride = null,
+                        settingsReloadSeq = cur.settingsReloadSeq + 1L
+                    )
+                    is EngineResult.Failure -> cur.copy(
+                        backupBusy = false,
+                        backupProblem = res.error.message
+                    )
                 }
             }
         }
@@ -1088,9 +1208,13 @@ object BackupAndRestoreHost {
 
         val (staged, info) = pair
         executor.execute {
+            var deriveOom = false
             val key: ByteArray? = try {
                 val salt = Base64.decode(info.saltBase64, Base64.DEFAULT)
                 BackupCrypto.deriveKey(passwordChars, salt, info.rounds!!)
+            } catch (_: OutOfMemoryError) {
+                deriveOom = true
+                null
             } catch (_: Throwable) {
                 null
             } finally {
@@ -1100,7 +1224,11 @@ object BackupAndRestoreHost {
                 updateState {
                     it.copy(
                         restoreBusy = false,
-                        passwordDialogError = "That backup file didn't pass its check. Nothing was changed. Try another backup."
+                        passwordDialogError = if (deriveOom) {
+                            "This phone ran out of memory while opening that backup. Nothing was changed. Close other apps and try again."
+                        } else {
+                            "That backup file didn't pass its check. Nothing was changed. Try another backup."
+                        }
                     )
                 }
                 return@execute

@@ -71,6 +71,11 @@ public struct SettingsBackupsSectionPayload: Codable, Equatable, Sendable {
     public let hasRingData: Bool
     public let configProblemCode: String?
     public let configProblemMessage: String?
+    public let canResetConfig: Bool
+    public let resetConfigButtonLabel: String
+    public let resetConfigConfirmTitle: String
+    public let resetConfigConfirmMessage: String
+    public let resetConfigConfirmButton: String
     public let chooseFolderLabel: String
     public let chooseAnotherLabel: String
     public let backUpNowLabel: String
@@ -648,6 +653,11 @@ public enum AndroidSettingsBuilder {
                 hasRingData: backupHasRingData,
                 configProblemCode: backupConfigProblemCode,
                 configProblemMessage: backupConfigProblemMessage,
+                canResetConfig: backupConfigState == .damaged || backupConfigState == .unreadable,
+                resetConfigButtonLabel: AndroidWording.backupResetConfigButton,
+                resetConfigConfirmTitle: AndroidWording.backupResetConfigConfirmTitle,
+                resetConfigConfirmMessage: AndroidWording.backupResetConfigConfirmMessage,
+                resetConfigConfirmButton: AndroidWording.backupResetConfigConfirmButton,
                 chooseFolderLabel: AndroidWording.backupChooseFolder,
                 chooseAnotherLabel: AndroidWording.backupChooseAnother,
                 backUpNowLabel: AndroidWording.backupNow,
@@ -877,10 +887,40 @@ public enum AndroidSettingsBuilder {
         // Validate explicit action if present.
         let validActions: Set<String> = [
             "start_with_ring", "show_example", "back_to_question", "keep_saved_ring",
-            "leave_setup", "finish_setup", "turn_tour", "note_features_seen", "reset_settings",
+            "leave_setup", "finish_setup", "turn_tour", "note_features_seen",
+            "reset_settings", "reset_backup_config",
         ]
         if let action = patch.action, !validActions.contains(action) {
             return .failure(code: "invalid_action", message: "Unknown settings/setup action.")
+        }
+
+        // Round 1 Point 7: User-confirmed recovery for damaged/unreadable `raavu-backups.json`
+        // (explicitly refuses newer-version backup configs, and leaves `raavu-settings.json` untouched).
+        if patch.action == "reset_backup_config" {
+            let resetRes = AndroidBackupRuntime.resetDamagedConfig(storageDir: trimmedStorage)
+            if !resetRes.ok {
+                return .failure(
+                    code: resetRes.error?.code ?? "backup_config_reset_failed",
+                    message: resetRes.error?.message ?? AndroidWording.backupResetConfigFailed
+                )
+            }
+            if resetRes.data?.stopped == false {
+                return .failure(
+                    code: "busy",
+                    message: resetRes.data?.message ?? AndroidWording.backupProblem(.busy)
+                )
+            }
+            return buildSnapshot(
+                storageDir: trimmedStorage,
+                appVersion: patch.appVersion ?? "0.7.5",
+                buildNumber: patch.buildNumber ?? "1",
+                use24HourClock: patch.use24HourClock ?? false,
+                phoneUseImperial: patch.phoneUseImperial ?? false,
+                localeID: patch.localeId ?? "",
+                timeZoneID: patch.timeZoneId ?? "",
+                liveController: matchingController,
+                fallbackDBPath: fallbackDBPath
+            )
         }
 
         // User-confirmed recovery for damaged, unreadable, or newer-version settings files.

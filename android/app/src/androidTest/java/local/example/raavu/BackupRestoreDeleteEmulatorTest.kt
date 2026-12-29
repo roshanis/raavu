@@ -483,7 +483,8 @@ class BackupRestoreDeleteEmulatorTest {
         assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
         val backed = unwrapped.use { k ->
             RaavuSyncHost.engineClient.runBackup(
-                context.filesDir.absolutePath, seededDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                context.filesDir.absolutePath, seededDb.absolutePath,
+                "file://${backupDir.absolutePath}", TIME_ZONE_CHICAGO, true, "en-US",
                 k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
             )
         }
@@ -680,7 +681,8 @@ class BackupRestoreDeleteEmulatorTest {
         assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
         val backed = unwrapped.use { k ->
             RaavuSyncHost.engineClient.runBackup(
-                context.filesDir.absolutePath, oldDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                context.filesDir.absolutePath, oldDb.absolutePath,
+                "file://${externalFolder.absolutePath}", TIME_ZONE_CHICAGO, true, "en-US",
                 k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
             )
         }
@@ -1059,7 +1061,8 @@ class BackupRestoreDeleteEmulatorTest {
         assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
         val backed = unwrapped.use { k ->
             RaavuSyncHost.engineClient.runBackup(
-                context.filesDir.absolutePath, seedDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                context.filesDir.absolutePath, seedDb.absolutePath,
+                "file://${externalDir.absolutePath}", TIME_ZONE_CHICAGO, true, "en-US",
                 k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
             )
         }
@@ -1555,6 +1558,14 @@ class BackupRestoreDeleteEmulatorTest {
                     setOf(BackupFolderCallbacks.MARKER_NAME, "ring-phone-2026-11-10.db.gz"),
                     listShellDirNames(otherFolderPath).toSet()
                 )
+                // Point 11d: Rejected other-owner folder's persisted SAF grant must be released
+                // while preserving the accepted folder's grant.
+                val persistedAfterReject = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }
+                assertEquals(
+                    "Only the accepted folder's persisted SAF grant may remain after rejecting another folder",
+                    listOf(persistedTreeUri!!),
+                    persistedAfterReject
+                )
 
                 // 4. Rename the chosen folder out from under Raavu -> Back up now reports a clear problem,
                 //    and SafBackupFolderBridge.readMarkerStatus() reports MARKER_NOT_DOWNLOADED (never ABSENT)!
@@ -1816,6 +1827,10 @@ class BackupRestoreDeleteEmulatorTest {
             composeRule.onNodeWithTag("backup_config_problem_row").performScrollTo()
                 .assertIsDisplayed()
                 .assertTextContains("newer version of Raavu", substring = true)
+            assertTrue(
+                "Newer-version backup config must NOT show Start backup settings again button",
+                composeRule.onAllNodesWithTag("backup_reset_config_button").fetchSemanticsNodes().isEmpty()
+            )
             composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
                 .assertIsNotEnabled()
             composeRule.onNodeWithTag("backup_restore_button").performScrollTo()
@@ -1823,8 +1838,9 @@ class BackupRestoreDeleteEmulatorTest {
         }
         assertEquals("Newer raavu-backups.json must remain byte-for-byte unchanged", newerText, cfgFile.readText())
 
-        // 2. Point 5 (damaged file): Settings explains backup settings couldn't be read, disables
-        //    choosing a folder, and leaves file untouched rather than inventing a new owner.
+        // 2. Point 5 & Round 1 Point 7 (damaged file): Settings explains backup settings couldn't be
+        //    read, disables choosing a folder, leaves file untouched until confirmed, and offers
+        //    "Start backup settings again" which keeps the damaged file aside and recovers cleanly.
         val damagedText = "{corrupt-backup-config"
         cfgFile.writeText(damagedText)
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -1834,8 +1850,26 @@ class BackupRestoreDeleteEmulatorTest {
                 .assertTextContains("Your backup settings couldn't be read", substring = true)
             composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
                 .assertIsNotEnabled()
+            assertEquals("Damaged raavu-backups.json must not be silently replaced before confirmation", damagedText, cfgFile.readText())
+
+            composeRule.onNodeWithTag("backup_reset_config_button").performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("backup_reset_config_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_reset_config_confirm_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_config_problem_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_choose_folder_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
+                .assertIsEnabled()
         }
-        assertEquals("Damaged raavu-backups.json must not be silently replaced", damagedText, cfgFile.readText())
+        val savedDamaged = File(context.filesDir, "raavu-backups.json.damaged-1")
+        assertTrue("Expected damaged backup config copy kept aside", savedDamaged.isFile)
+        assertEquals(damagedText, savedDamaged.readText())
+        savedDamaged.delete()
         cfgFile.delete()
 
         // 3. Point 9 (emulator heap limit): 32 MiB locked round-trip works cleanly with 2x-heap

@@ -244,10 +244,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val backupRestoreListener: (BackupRestoreUiState) -> Unit = { state ->
+    private val backupRestoreListener: (BackupRestoreUiState) -> Unit = { _ ->
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
-                applyBackupRestoreState(state)
+                applyBackupRestoreState(BackupAndRestoreHost.currentState())
             }
         }
     }
@@ -373,27 +373,29 @@ class MainActivity : ComponentActivity() {
         isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
         val launchDbPath = TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext)
         val initialDeleteStatus = DeleteAllHost.checkStatusSync(this, filesDir, launchDbPath)
-        deleteAllStatusState = initialDeleteStatus
-        wasHidingForDeleteAll = initialDeleteStatus.hidesApp
         DeleteAllHost.addListener(deleteAllListener)
+        val liveDeleteStatus = DeleteAllHost.latestStatus ?: initialDeleteStatus
+        deleteAllStatusState = liveDeleteStatus
+        wasHidingForDeleteAll = liveDeleteStatus.hidesApp
 
+        // Round 1 Point 9: Register listener BEFORE reading currentState() so no transition
+        // (such as restore finishing) can slip through between snapshot read and registration.
         BackupAndRestoreHost.attachActivity(this)
+        BackupAndRestoreHost.addListener(backupRestoreListener)
         val initialBackupState = BackupAndRestoreHost.currentState()
         backupRestoreState = initialBackupState
-        if (savedInstanceState != null) {
-            lastHandledBackupSettingsSeq = savedInstanceState.getLong(
-                STATE_BACKUP_SETTINGS_SEQ,
-                initialBackupState.settingsReloadSeq
-            )
-            lastHandledRestoreSuccessSeq = savedInstanceState.getLong(
-                STATE_RESTORE_SUCCESS_SEQ,
-                initialBackupState.restoreSuccessSeq
-            )
-        } else {
-            lastHandledBackupSettingsSeq = initialBackupState.settingsReloadSeq
-            lastHandledRestoreSuccessSeq = initialBackupState.restoreSuccessSeq
-        }
-        BackupAndRestoreHost.addListener(backupRestoreListener)
+        // Round 1 Point 5: Restore sequence counters ONLY within the same OS process so a
+        // recreated process (counters starting at 0) never ignores fresh folder/restore events.
+        val (restoredBackupSettingsSeq, restoredRestoreSuccessSeq) = BackupAndRestoreHost.resolveRestoredSequences(
+            savedProcessId = savedInstanceState?.getString(STATE_BACKUP_HOST_PROCESS_ID),
+            savedSettingsSeq = savedInstanceState?.takeIf { it.containsKey(STATE_BACKUP_SETTINGS_SEQ) }
+                ?.getLong(STATE_BACKUP_SETTINGS_SEQ),
+            savedRestoreSeq = savedInstanceState?.takeIf { it.containsKey(STATE_RESTORE_SUCCESS_SEQ) }
+                ?.getLong(STATE_RESTORE_SUCCESS_SEQ),
+            current = initialBackupState
+        )
+        lastHandledBackupSettingsSeq = restoredBackupSettingsSeq
+        lastHandledRestoreSuccessSeq = restoredRestoreSuccessSeq
 
         // Promise P2 (Frame 1) & Round 3 Point 1: SettingsPersistence is the single source of truth
         // while the process lives. Restore from savedInstanceState ONLY when its processId differs
@@ -836,6 +838,7 @@ class MainActivity : ComponentActivity() {
                 onChooseBackupFolder = { launchBackupFolderPicker() },
                 onBackUpNow = { triggerBackUpNow() },
                 onStopBackups = { stopBackupsNow() },
+                onResetBackupConfig = { resetDamagedBackupConfig() },
                 onPickRestoreFile = { launchRestoreFilePicker() },
                 showBackupPasswordCreate = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE,
                 backupPasswordCreateError = if (backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE) {
@@ -940,6 +943,7 @@ class MainActivity : ComponentActivity() {
                         is EngineResult.Failure -> initSyncError = initSync.error
                     }
 
+                    val backupSeqAtStart = BackupAndRestoreHost.currentState().settingsReloadSeq
                     val settingsSeq = synchronized(reloadLock) {
                         settingsRequestSeq += 1L
                         settingsRequestSeq
@@ -1014,7 +1018,8 @@ class MainActivity : ComponentActivity() {
                         result = res,
                         settingsSeq = settingsSeq,
                         settingsBuiltAtSyncRevision = settingsBuiltAtSyncRev,
-                        settingsResult = settingsRes
+                        settingsResult = settingsRes,
+                        backupSeqAtStart = backupSeqAtStart
                     )
                 }
             )
@@ -1068,7 +1073,8 @@ class MainActivity : ComponentActivity() {
                                     seq = payload.settingsSeq,
                                     result = payload.settingsResult,
                                     fromInitialLaunch = true,
-                                    builtAtSyncRevision = payload.settingsBuiltAtSyncRevision
+                                    builtAtSyncRevision = payload.settingsBuiltAtSyncRevision,
+                                    loadedAtBackupSeq = payload.backupSeqAtStart
                                 )
                                 applyTodayResult(
                                     requestId = payload.requestId,
@@ -1175,7 +1181,8 @@ class MainActivity : ComponentActivity() {
         val result: EngineResult<TodayPageSnapshot>,
         val settingsSeq: Long,
         val settingsBuiltAtSyncRevision: Long,
-        val settingsResult: EngineResult<SettingsSnapshot>
+        val settingsResult: EngineResult<SettingsSnapshot>,
+        val backupSeqAtStart: Long
     )
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1217,6 +1224,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(STATE_SLEEP_TIMES_PICKED_START, sleepTimesPickedStartIso)
         outState.putString(STATE_SLEEP_TIMES_PICKED_END, sleepTimesPickedEndIso)
         outState.putLong(STATE_SLEEP_TIMES_SAVE_SEQ, pendingSleepTimesSaveSeq)
+        outState.putString(STATE_BACKUP_HOST_PROCESS_ID, BackupAndRestoreHost.currentProcessId())
         outState.putLong(STATE_BACKUP_SETTINGS_SEQ, lastHandledBackupSettingsSeq)
         outState.putLong(STATE_RESTORE_SUCCESS_SEQ, lastHandledRestoreSuccessSeq)
         outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
@@ -1403,6 +1411,9 @@ class MainActivity : ComponentActivity() {
                     enqueueRingBatteryReload()
                     refreshSyncStatusIfFormatChanged(tzId, wallToday)
                 }
+                if (showSettingsScreen && (dayChanged || tzChanged)) {
+                    enqueueSettingsReload()
+                }
             }
             TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
                 // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
@@ -1496,6 +1507,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
         private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
         private const val STATE_SLEEP_TIMES_SAVE_SEQ = "raavu.sleepTimesSaveSeq"
+        private const val STATE_BACKUP_HOST_PROCESS_ID = "raavu.backupHostProcessId"
         private const val STATE_BACKUP_SETTINGS_SEQ = "raavu.backupSettingsSeq"
         private const val STATE_RESTORE_SUCCESS_SEQ = "raavu.restoreSuccessSeq"
         private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
@@ -2307,6 +2319,7 @@ class MainActivity : ComponentActivity() {
         val use24h = resolveUse24HourClock()
         val useImperial = resolveUseImperialUnits()
         val localeId = TodayTestOverrides.currentLocaleId()
+        val backupSeqAtStart = BackupAndRestoreHost.currentState().settingsReloadSeq
         val seq = synchronized(reloadLock) {
             settingsRequestSeq += 1L
             settingsRequestSeq
@@ -2330,7 +2343,8 @@ class MainActivity : ComponentActivity() {
                         seq = seq,
                         result = res,
                         fromInitialLaunch = false,
-                        builtAtSyncRevision = builtAtRev
+                        builtAtSyncRevision = builtAtRev,
+                        loadedAtBackupSeq = backupSeqAtStart
                     )
                 }
             }
@@ -2517,7 +2531,8 @@ class MainActivity : ComponentActivity() {
         fromPersistence: Boolean = false,
         builtAtSyncRevision: Long? = null,
         persistenceState: SettingsPersistence.PersistenceSnapshot? = null,
-        wakeSyncReloadNeeded: Boolean = false
+        wakeSyncReloadNeeded: Boolean = false,
+        loadedAtBackupSeq: Long? = null
     ): Boolean {
         if (fromPersistence) {
             synchronized(reloadLock) {
@@ -2531,6 +2546,9 @@ class MainActivity : ComponentActivity() {
         when (result) {
             is EngineResult.Success -> {
                 val snap = result.data
+                if (loadedAtBackupSeq != null) {
+                    BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq)
+                }
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
                 syncFailureStateFromPersistence(livePersistence)
                 settingsSnapshotState = snap
@@ -2966,6 +2984,7 @@ class MainActivity : ComponentActivity() {
             storageDir = filesDir,
             dbPath = currentBackupDbPath(),
             uri = uri,
+            previousFolderUri = settingsSnapshotState?.backups?.folderUri,
             tzId = TodayTestOverrides.currentTimeZoneId(),
             use24h = resolveUse24HourClock(),
             localeId = TodayTestOverrides.currentLocaleId(),
@@ -3027,7 +3046,12 @@ class MainActivity : ComponentActivity() {
 
     private fun stopBackupsNow() {
         if (deleteAllStatusState?.blocksWork == true) return
-        BackupAndRestoreHost.stopBackupsNow(filesDir)
+        BackupAndRestoreHost.stopBackupsNow(applicationContext, filesDir)
+    }
+
+    private fun resetDamagedBackupConfig() {
+        if (deleteAllStatusState?.blocksWork == true) return
+        BackupAndRestoreHost.resetDamagedBackupConfig(applicationContext, filesDir)
     }
 
     private fun launchRestoreFilePicker() {

@@ -160,6 +160,7 @@ public enum EngineJNIDispatch {
     public static func runBackup(
         storageDir: String,
         dbPath: String,
+        expectedFolderUri: String? = nil,
         timeZoneID: String,
         use24HourClock: Bool,
         localeID: String,
@@ -172,6 +173,7 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.runBackupJSON(
             storageDir: storageDir,
             dbPath: dbPath,
+            expectedFolderUri: expectedFolderUri,
             timeZoneID: timeZoneID,
             use24HourClock: use24HourClock,
             localeID: localeID,
@@ -205,8 +207,16 @@ public enum EngineJNIDispatch {
         )
     }
 
-    public static func deleteAllStatus(storageDir: String, dbPath: String = "") -> String {
-        AndroidSyncRuntime.deleteAllStatusJSON(storageDir: storageDir, dbPath: dbPath)
+    public static func deleteAllStatus(
+        storageDir: String,
+        dbPath: String = "",
+        extraTempDirs: [URL] = []
+    ) -> String {
+        AndroidSyncRuntime.deleteAllStatusJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            extraTempDirs: extraTempDirs
+        )
     }
 
     public static func deleteAllAction(
@@ -572,13 +582,23 @@ public enum JNIBridgeCore {
         env: JNIBridgeEnv,
         storageDir: OpaquePointer?,
         dbPath: OpaquePointer? = nil,
-        dispatch: (String, String) -> String = EngineJNIDispatch.deleteAllStatus
+        cacheDir: OpaquePointer? = nil,
+        dispatch: (String, String, [URL]) -> String = EngineJNIDispatch.deleteAllStatus
     ) -> OpaquePointer? {
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath) else {
             return nil
         }
-        return makeString(in: env, string: dispatch(storage, db))
+        let extraTemps: [URL]
+        if let cacheDir, let cache = readString(from: env, jstr: cacheDir) {
+            let trimmed = cache.trimmingCharacters(in: .whitespacesAndNewlines)
+            extraTemps = trimmed.isEmpty ? [] : [URL(fileURLWithPath: trimmed, isDirectory: true)]
+        } else if cacheDir != nil {
+            return nil
+        } else {
+            extraTemps = []
+        }
+        return makeString(in: env, string: dispatch(storage, db, extraTemps))
     }
 
     public static func handleUpdateSettings(
@@ -1268,6 +1288,7 @@ private final class JNIBackupSealer: BackupSealer {
     private let hostGlobalRef: jobject
     private let mSeal: jmethodID
     private let mOpen: jmethodID
+    private let mLastErrorCode: jmethodID
 
     init?(env: UnsafeMutablePointer<JNIEnv?>, host: jobject) {
         guard let table = env.pointee?.pointee else { return nil }
@@ -1287,7 +1308,8 @@ private final class JNIBackupSealer: BackupSealer {
         }
 
         guard let mSeal = find("seal", "([B[B[B)[B"),
-              let mOpen = find("open", "([B[B[B)[B") else {
+              let mOpen = find("open", "([B[B[B)[B"),
+              let mLastErrorCode = find("lastErrorCode", "()Ljava/lang/String;") else {
             table.DeleteGlobalRef(env, globalRef)
             return nil
         }
@@ -1295,6 +1317,7 @@ private final class JNIBackupSealer: BackupSealer {
         self.hostGlobalRef = globalRef
         self.mSeal = mSeal
         self.mOpen = mOpen
+        self.mLastErrorCode = mLastErrorCode
     }
 
     deinit {
@@ -1304,25 +1327,49 @@ private final class JNIBackupSealer: BackupSealer {
     }
 
     private func invoke(_ method: jmethodID, input: Data, key: Data, aad: Data) throws -> Data {
-        let out: Data? = JVMThreadAttachment.withEnv(vm: vm) { env -> Data? in
-            guard let table = env.pointee?.pointee else { return nil }
-            guard table.PushLocalFrame(env, 16) == JNI_OK else { return nil }
+        enum CallResult {
+            case ok(Data)
+            case outOfMemory
+            case failed
+        }
+        let outcome: CallResult = JVMThreadAttachment.withEnv(vm: vm) { env -> CallResult in
+            guard let table = env.pointee?.pointee else { return .failed }
+            guard table.PushLocalFrame(env, 16) == JNI_OK else { return .outOfMemory }
             defer { _ = table.PopLocalFrame(env, nil) }
             guard let jIn = makeJByteArray(env, table: table, data: input),
                   let jKey = makeJByteArray(env, table: table, data: key),
                   let jAad = makeJByteArray(env, table: table, data: aad) else {
-                return nil
+                if table.ExceptionCheck(env) != 0 {
+                    table.ExceptionClear(env)
+                }
+                return .outOfMemory
             }
             let args = [jvalue(l: jIn), jvalue(l: jKey), jvalue(l: jAad)]
             let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, method, $0.baseAddress) }
             if table.ExceptionCheck(env) != 0 {
                 table.ExceptionClear(env)
-                return nil
+                return .failed
             }
-            return readJByteArray(env, table: table, array: obj)
-        } ?? nil
-        guard let out else { throw BackupLockError.damaged }
-        return out
+            if let bytes = readJByteArray(env, table: table, array: obj) {
+                return .ok(bytes)
+            }
+            let errObj = table.CallObjectMethodA(env, hostGlobalRef, mLastErrorCode, nil)
+            if table.ExceptionCheck(env) != 0 {
+                table.ExceptionClear(env)
+                return .failed
+            }
+            if let errObj,
+               let bridgeEnv = makeBridgeEnv(env),
+               JNIBridgeCore.readString(from: bridgeEnv, jstr: OpaquePointer(errObj)) == "out_of_memory" {
+                return .outOfMemory
+            }
+            return .failed
+        } ?? .failed
+        switch outcome {
+        case .ok(let data): return data
+        case .outOfMemory: throw AndroidBackupSealerError.outOfMemory
+        case .failed: throw BackupLockError.damaged
+        }
     }
 
     func seal(_ plain: Data, key: Data, aad: Data) throws -> Data {
@@ -1961,6 +2008,7 @@ public func raavu_nativeRunBackup(
     clazz: jclass?,
     storageDir: jstring?,
     dbPath: jstring?,
+    folderUri: jstring?,
     timeZoneId: jstring?,
     use24HourClock: jboolean,
     localeId: jstring?,
@@ -1973,6 +2021,7 @@ public func raavu_nativeRunBackup(
     guard let env, let table = env.pointee?.pointee, let bridgeEnv = makeBridgeEnv(env) else { return nil }
     guard let storage = JNIBridgeCore.readString(from: bridgeEnv, jstr: storageDir.map { OpaquePointer($0) }),
           let db = JNIBridgeCore.readString(from: bridgeEnv, jstr: dbPath.map { OpaquePointer($0) }),
+          let uri = JNIBridgeCore.readString(from: bridgeEnv, jstr: folderUri.map { OpaquePointer($0) }),
           let tz = JNIBridgeCore.readString(from: bridgeEnv, jstr: timeZoneId.map { OpaquePointer($0) }),
           let loc = JNIBridgeCore.readString(from: bridgeEnv, jstr: localeId.map { OpaquePointer($0) }) else {
         return nil
@@ -1988,6 +2037,7 @@ public func raavu_nativeRunBackup(
     let response = EngineJNIDispatch.runBackup(
         storageDir: storage,
         dbPath: db,
+        expectedFolderUri: uri,
         timeZoneID: tz,
         use24HourClock: use24HourClock != 0,
         localeID: loc,
@@ -2049,13 +2099,15 @@ public func raavu_nativeDeleteAllStatus(
     env: UnsafeMutablePointer<JNIEnv?>?,
     clazz: jclass?,
     storageDir: jstring?,
-    dbPath: jstring?
+    dbPath: jstring?,
+    cacheDir: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     return JNIBridgeCore.handleDeleteAllStatus(
         env: bridgeEnv,
         storageDir: storageDir.map { OpaquePointer($0) },
-        dbPath: dbPath.map { OpaquePointer($0) }
+        dbPath: dbPath.map { OpaquePointer($0) },
+        cacheDir: cacheDir.map { OpaquePointer($0) }
     ).map { UnsafeMutableRawPointer($0) }
 }
 

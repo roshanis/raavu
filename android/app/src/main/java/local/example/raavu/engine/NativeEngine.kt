@@ -256,6 +256,7 @@ object NativeEngine {
     external fun nativeRunBackup(
         storageDir: String,
         dbPath: String,
+        folderUri: String,
         timeZoneId: String,
         use24HourClock: Boolean,
         localeId: String,
@@ -274,7 +275,7 @@ object NativeEngine {
         keyBytes: ByteArray?,
         sealerHost: BackupSealerCallbacks?
     ): String?
-    external fun nativeDeleteAllStatus(storageDir: String, dbPath: String): String?
+    external fun nativeDeleteAllStatus(storageDir: String, dbPath: String, cacheDir: String): String?
     external fun nativeDeleteAllAction(
         storageDir: String,
         dbPath: String,
@@ -452,6 +453,7 @@ class NativeEngineClient {
     fun runBackup(
         storageDir: String,
         dbPath: String,
+        folderUri: String,
         timeZoneId: String = TimeZone.getDefault().id,
         use24HourClock: Boolean = true,
         localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
@@ -463,7 +465,7 @@ class NativeEngineClient {
     ): EngineResult<BackupRunResult> = callNative(
         invoke = {
             NativeEngine.nativeRunBackup(
-                storageDir, dbPath, timeZoneId, use24HourClock, localeId,
+                storageDir, dbPath, folderUri, timeZoneId, use24HourClock, localeId,
                 keyBytes, saltBytes, rounds, folderHost, sealerHost
             )
         },
@@ -493,9 +495,10 @@ class NativeEngineClient {
 
     fun deleteAllStatus(
         storageDir: String,
-        dbPath: String
+        dbPath: String,
+        cacheDir: String = ""
     ): EngineResult<DeleteAllStatusInfo> = callNative(
-        invoke = { NativeEngine.nativeDeleteAllStatus(storageDir, dbPath) },
+        invoke = { NativeEngine.nativeDeleteAllStatus(storageDir, dbPath, cacheDir) },
         parse = SettingsJsonParser::parseDeleteAllStatus
     )
 

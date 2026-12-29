@@ -39,12 +39,37 @@ enum class LockConfirmOutcome(val wireCode: Int) {
  * dialog states that plainly and this helper allows the confirmed action to proceed (matching
  * iOS `OwnerAnswer.noPasscode.allowsAction`).
  */
+/**
+ * Screen-lock status reported by Android's `KeyguardManager`. Distinguishes [UNKNOWN] (service
+ * missing or threw) from [NO_LOCK] so an unavailable lock service is never treated as an unlocked
+ * phone (Round 1 Point 11c).
+ */
+enum class DeviceLockStatus {
+    SECURE,
+    NO_LOCK,
+    UNKNOWN
+}
+
 object DeviceLockPrompt {
-    fun isDeviceSecure(context: Context): Boolean {
-        TodayTestOverrides.deviceSecureOverride?.let { return it }
-        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        return km?.isDeviceSecure == true
+    fun deviceLockStatus(context: Context): DeviceLockStatus {
+        TodayTestOverrides.deviceSecureOverride?.let {
+            return if (it) DeviceLockStatus.SECURE else DeviceLockStatus.NO_LOCK
+        }
+        return try {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                ?: return DeviceLockStatus.UNKNOWN
+            if (km.isDeviceSecure) DeviceLockStatus.SECURE else DeviceLockStatus.NO_LOCK
+        } catch (_: Throwable) {
+            DeviceLockStatus.UNKNOWN
+        }
     }
+
+    /**
+     * Returns `true` unless Android explicitly confirms the phone has no screen lock set, so the
+     * UI never tells the person "no screen lock is set" when lock status could not be determined.
+     */
+    fun isDeviceSecure(context: Context): Boolean =
+        deviceLockStatus(context) != DeviceLockStatus.NO_LOCK
 
     /**
      * Classifies a `BiometricPrompt.AuthenticationCallback.onAuthenticationError` code into
@@ -77,8 +102,10 @@ object DeviceLockPrompt {
                 LockConfirmOutcome.CANCELLED
             }
         }
-        if (!isDeviceSecure(context)) {
-            return LockConfirmOutcome.CONFIRMED
+        when (deviceLockStatus(context)) {
+            DeviceLockStatus.NO_LOCK -> return LockConfirmOutcome.CONFIRMED
+            DeviceLockStatus.UNKNOWN -> return LockConfirmOutcome.UNAVAILABLE
+            DeviceLockStatus.SECURE -> Unit
         }
         val activity = activityProvider() ?: return LockConfirmOutcome.UNAVAILABLE
         if (activity.isFinishing || activity.isDestroyed) return LockConfirmOutcome.UNAVAILABLE

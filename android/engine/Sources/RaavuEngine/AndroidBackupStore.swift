@@ -21,6 +21,9 @@ public enum AndroidBackupTempCopies {
     public static let restorePrefix = "phone-restore-"
     public static let importGzipPrefix = "ring-import-gz-"
 
+    private static let launchCleanupLock = NSLock()
+    private static var didRunLaunchCleanup = false
+
     public static func isOurs(_ name: String) -> Bool {
         name.hasPrefix(backupPrefix)
             || name.hasPrefix(restorePrefix)
@@ -32,6 +35,27 @@ public enum AndroidBackupTempCopies {
             _ = DeleteAllData.emptyTemporary(dir, isOurs: isOurs)
         }
     }
+
+    /// Sweeps leftover temporary backup/restore copies at most once per OS process so a later
+    /// `configureSync` call can never delete a staged restore file while restore is reading it
+    /// (Round 1 Point 10).
+    public static func removeAtLaunchOnce(in directories: [URL] = [FileManager.default.temporaryDirectory]) {
+        let shouldRun = launchCleanupLock.withLock { () -> Bool in
+            guard !didRunLaunchCleanup else { return false }
+            didRunLaunchCleanup = true
+            return true
+        }
+        guard shouldRun else { return }
+        removeAtLaunch(in: directories)
+    }
+
+    #if DEBUG
+    public static func resetLaunchCleanupForTests() {
+        launchCleanupLock.withLock {
+            didRunLaunchCleanup = false
+        }
+    }
+    #endif
 }
 
 // MARK: - Persisted backup configuration (`raavu-backups.json`)
@@ -55,6 +79,9 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
     public var lastBackupKeyIdHex: String?
     /// Folder URI of the last successful backup.
     public var lastBackupFolderUri: String?
+    /// Marker folder UUID of the currently selected folder (when known), so a stale folder bridge
+    /// pointing at a previously chosen folder is refused even before writing (Round 1 Point 5).
+    public var selectedFolderNumber: String?
     /// Number of readings (`samples + sleep_sessions`) in each written copy, keyed by
     /// `"\(folder)|\(day)|\(fileSHA256)"`. Used so a smaller snapshot (or an earlier copy whose
     /// reading count isn't known) never replaces today's copy and instead sets it aside.
@@ -69,6 +96,7 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         state: PhoneBackupState = PhoneBackupState(),
         lastBackupKeyIdHex: String? = nil,
         lastBackupFolderUri: String? = nil,
+        selectedFolderNumber: String? = nil,
         writtenReadingCounts: [String: Int]? = nil
     ) {
         self.kind = kind
@@ -79,6 +107,7 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         self.state = state
         self.lastBackupKeyIdHex = lastBackupKeyIdHex
         self.lastBackupFolderUri = lastBackupFolderUri
+        self.selectedFolderNumber = selectedFolderNumber
         self.writtenReadingCounts = writtenReadingCounts
     }
 
@@ -161,6 +190,11 @@ public enum AndroidBackupConfigError: Error, Equatable, Sendable {
     case newerVersion
     case damaged
     case unreadable
+    case cannotMoveOldFile
+}
+
+public enum AndroidBackupSealerError: Error, Equatable, Sendable {
+    case outOfMemory
 }
 
 public enum AndroidBackupStore {
@@ -262,6 +296,67 @@ public enum AndroidBackupStore {
             }
             try writeAtomic(config, to: fileURL(in: storageDir))
             return config
+        }
+    }
+
+    /// Moves a damaged or unreadable `raavu-backups.json` aside (`raavu-backups.json.damaged-N`)
+    /// and writes a fresh empty config with a new owner UUID (Round 1 Point 7).
+    /// Explicitly refuses `.newerVersion` so a file saved by a newer app version is never replaced.
+    @discardableResult
+    public static func resetDamagedConfig(storageDir: String) throws -> AndroidBackupConfig {
+        try DataGate.shared.check()
+        return try ioLock.withLock {
+            try AndroidDataGateBarrier.withAccess {
+                let state = readStateLocked(storageDir: storageDir)
+                switch state {
+                case .newerVersion:
+                    throw AndroidBackupConfigError.newerVersion
+                case .missing:
+                    let fresh = AndroidBackupConfig()
+                    try writeAtomic(fresh, to: fileURL(in: storageDir))
+                    return fresh
+                case .loaded(let existing):
+                    return existing
+                case .damaged, .unreadable:
+                    let url = fileURL(in: storageDir)
+                    let dir = url.deletingLastPathComponent()
+                    var movedAside: URL?
+                    var st = stat()
+                    if lstat(url.path, &st) == 0 {
+                        var chosen: URL?
+                        for n in 1...99 {
+                            let candidate = dir.appendingPathComponent("\(fileName).damaged-\(n)")
+                            var cst = stat()
+                            if lstat(candidate.path, &cst) != 0 && errno == ENOENT {
+                                chosen = candidate
+                                break
+                            }
+                        }
+                        guard let backupURL = chosen else {
+                            throw AndroidBackupConfigError.cannotMoveOldFile
+                        }
+                        guard rename(url.path, backupURL.path) == 0 else {
+                            throw AndroidBackupConfigError.cannotMoveOldFile
+                        }
+                        movedAside = backupURL
+                        let dirFD = open(dir.path, O_RDONLY)
+                        if dirFD >= 0 {
+                            _ = fsync(dirFD)
+                            close(dirFD)
+                        }
+                    }
+                    let fresh = AndroidBackupConfig()
+                    do {
+                        try writeAtomic(fresh, to: url)
+                    } catch {
+                        if let backupURL = movedAside {
+                            _ = rename(backupURL.path, url.path)
+                        }
+                        throw error
+                    }
+                    return fresh
+                }
+            }
         }
     }
 
@@ -442,6 +537,36 @@ public final class AndroidBackupFolderBridge: PhoneBackupFolderAccess {
     }
     public func size(of name: String) throws -> Int64 { try sizeFn(name) }
     public func digest(of name: String) throws -> String { try digestFn(name) }
+}
+
+private final class OomTrackingBackupSealer: BackupSealer {
+    private let base: any BackupSealer
+    private let lock = NSLock()
+    private var _sawOutOfMemory = false
+
+    var sawOutOfMemory: Bool { lock.withLock { _sawOutOfMemory } }
+
+    init(_ base: any BackupSealer) {
+        self.base = base
+    }
+
+    func seal(_ plain: Data, key: Data, aad: Data) throws -> Data {
+        do {
+            return try base.seal(plain, key: key, aad: aad)
+        } catch AndroidBackupSealerError.outOfMemory {
+            lock.withLock { _sawOutOfMemory = true }
+            throw AndroidBackupSealerError.outOfMemory
+        }
+    }
+
+    func open(_ sealed: Data, key: Data, aad: Data) throws -> Data {
+        do {
+            return try base.open(sealed, key: key, aad: aad)
+        } catch AndroidBackupSealerError.outOfMemory {
+            lock.withLock { _sawOutOfMemory = true }
+            throw AndroidBackupSealerError.outOfMemory
+        }
+    }
 }
 
 /// `BackupSealer` implementation backed by Kotlin JCA AES-256-GCM (or a test sealer in unit tests).
@@ -699,10 +824,15 @@ public enum AndroidBackupRuntime {
             ))
         }
 
+        var selectedFolderNumber: String? = nil
+        if case .success(let plan) = checkResult, plan.markerToWrite == nil {
+            selectedFolderNumber = plan.folder
+        }
         do {
             try AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
                 cfg.folderUri = trimmedUri
                 cfg.folderName = cleanName
+                cfg.selectedFolderNumber = selectedFolderNumber
                 cfg.state = cfg.state.recordingChosen(at: now)
             }
         } catch {
@@ -755,6 +885,7 @@ public enum AndroidBackupRuntime {
             try AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
                 cfg.folderUri = nil
                 cfg.folderName = nil
+                cfg.selectedFolderNumber = nil
             }
             return .success(BackupStopPayload(stopped: true, message: nil))
         } catch let cfgErr as AndroidBackupConfigError {
@@ -767,12 +898,41 @@ public enum AndroidBackupRuntime {
         }
     }
 
+    /// Starts backup settings again after `raavu-backups.json` became damaged or unreadable,
+    /// moving the old file aside and leaving copies in any folder untouched (Round 1 Point 7).
+    /// Refuses files written by a newer version of Raavu.
+    public static func resetDamagedConfig(storageDir: String) -> EngineEnvelope<BackupStopPayload> {
+        guard !storageDir.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage path is empty.")
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        guard tryAcquireBusy() else {
+            return .success(BackupStopPayload(stopped: false, message: AndroidWording.backupProblem(.busy)))
+        }
+        defer { releaseBusy() }
+        do {
+            _ = try AndroidBackupStore.resetDamagedConfig(storageDir: trimmedStorage)
+            return .success(BackupStopPayload(stopped: true, message: nil))
+        } catch AndroidBackupConfigError.newerVersion {
+            return .failure(code: "config_newer_version", message: AndroidWording.backupConfigNewerVersion)
+        } catch {
+            return .failure(code: "backup_config_reset_failed", message: AndroidWording.backupResetConfigFailed)
+        }
+    }
+
     /// Saves one password-locked (key kind 2) backup into the chosen folder, using shared
     /// `PhoneBackupSave.check`, `RingDatabase.writeBackup`, `BackupLock.lock(..., kind: .password)`,
     /// and `PhoneBackupSave.save` (with D3 read-back size & SHA-256 verification and D5 temp cleanup).
     public static func runBackup(
         storageDir: String,
         dbPath: String,
+        expectedFolderUri: String? = nil,
         timeZoneID: String,
         use24HourClock: Bool,
         localeID: String,
@@ -783,20 +943,26 @@ public enum AndroidBackupRuntime {
         folderAccess: any PhoneBackupFolderAccess,
         sealer: any BackupSealer,
         liveController: AndroidSyncController? = nil,
-        writeLockedFile: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+        writeLockedFile: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+        beforeFolderWrite: (() -> Void)? = nil,
+        afterFolderSaveBeforeRecordUpdate: (() -> Void)? = nil
     ) -> EngineEnvelope<BackupRunPayload> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
         }
+        if let expectedFolderUri, expectedFolderUri.utf8.contains(0) {
+            return .failure(code: "invalid_path", message: "Folder URI contains an embedded NUL byte.")
+        }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedExpectedUri = expectedFolderUri?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {
             return .failure(code: "invalid_path", message: "Storage or database path is empty.")
         }
         guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
             return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
         }
-        guard (try? DataGate.shared.check()) != nil else {
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
             return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
         }
         let locale = AndroidWording.resolveLocale(localeID)
@@ -824,6 +990,15 @@ public enum AndroidBackupRuntime {
                 lastBackupText: currentLastText,
                 problemCode: "no_folder",
                 problemMessage: AndroidWording.backupProblem(.noAccess)
+            ))
+        }
+        // Point 5: Verify the destination URI matches the currently saved folder before touching it.
+        if let expected = trimmedExpectedUri, initialConfig.folderUri != expected {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "folder_changed",
+                problemMessage: AndroidWording.backupFolderChanged
             ))
         }
         guard tryAcquireBusy() else {
@@ -908,6 +1083,19 @@ public enum AndroidBackupRuntime {
                 problemMessage: problemText(problem, folderInUse: true)
             ))
         }
+        // Point 5: If the saved folder choice already has a recorded marker folder number and this
+        // folderAccess holds a different marker folder number (stale previously-selected drive),
+        // refuse before taking a snapshot or writing anything.
+        if let expectedFolderNumber = initialConfig.selectedFolderNumber,
+           !expectedFolderNumber.isEmpty,
+           (checkPlan.markerToWrite != nil || checkPlan.folder != expectedFolderNumber) {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "folder_changed",
+                problemMessage: AndroidWording.backupFolderChanged
+            ))
+        }
 
         // 2. Clean leftover backup temp folders, create a private temp directory removed in defer (D5).
         _ = DeleteAllData.emptyTemporary(
@@ -924,8 +1112,8 @@ public enum AndroidBackupRuntime {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
-                problemCode: noSpace ? "no_space" : "not_saved",
-                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+                problemCode: noSpace ? "no_space_phone" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
             ))
         }
         defer { try? FileManager.default.removeItem(at: workDir) }
@@ -956,8 +1144,8 @@ public enum AndroidBackupRuntime {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
-                problemCode: noSpace ? "no_space" : "not_saved",
-                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+                problemCode: noSpace ? "no_space_phone" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
             ))
         }
 
@@ -974,8 +1162,8 @@ public enum AndroidBackupRuntime {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
-                problemCode: noSpace ? "no_space" : "not_saved",
-                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+                problemCode: noSpace ? "no_space_phone" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
             ))
         }
         guard snapshotReadingCount > 0 else {
@@ -1015,12 +1203,13 @@ public enum AndroidBackupRuntime {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
-                problemCode: noSpace ? "no_space" : "not_saved",
-                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+                problemCode: noSpace ? "no_space_phone" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
             ))
         }
 
         // 3c. Lock the verified gzip snapshot with key kind 2 (password, salt, rounds) via Android crypto.
+        let trackedSealer = OomTrackingBackupSealer(sealer)
         let lockedData: Data
         do {
             lockedData = try BackupLock.lock(
@@ -1029,10 +1218,18 @@ public enum AndroidBackupRuntime {
                 kind: .password,
                 salt: saltBytes,
                 rounds: rounds,
-                sealer: sealer
+                sealer: trackedSealer
             )
         } catch {
             recordFailure(storageDir: trimmedStorage, at: now)
+            if trackedSealer.sawOutOfMemory {
+                return .success(BackupRunPayload(
+                    saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                    lastBackupText: currentLastText,
+                    problemCode: "out_of_memory",
+                    problemMessage: AndroidWording.backupOutOfMemory
+                ))
+            }
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
@@ -1048,7 +1245,9 @@ public enum AndroidBackupRuntime {
         do {
             let lockedPath = copy.path + ".locked"
             let lockedURL = URL(fileURLWithPath: lockedPath)
-            try writeLockedFile(lockedData, lockedURL)
+            try AndroidDataGateBarrier.withAccess {
+                try writeLockedFile(lockedData, lockedURL)
+            }
             guard verifyFileMatchesData(at: lockedURL, expected: lockedData) else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
             }
@@ -1070,8 +1269,22 @@ public enum AndroidBackupRuntime {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
-                problemCode: noSpace ? "no_space" : "not_saved",
-                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+                problemCode: noSpace ? "no_space_phone" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
+            ))
+        }
+
+        // Point 5: Re-verify the saved folder selection right before writing into the folder.
+        beforeFolderWrite?()
+        let latestBeforeWriteState = AndroidBackupStore.readState(storageDir: trimmedStorage)
+        guard case .loaded(let latestBeforeWrite) = latestBeforeWriteState,
+              latestBeforeWrite.folderUri == initialConfig.folderUri,
+              (trimmedExpectedUri == nil || latestBeforeWrite.folderUri == trimmedExpectedUri) else {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "folder_changed",
+                problemMessage: AndroidWording.backupFolderChanged
             ))
         }
 
@@ -1126,14 +1339,47 @@ public enum AndroidBackupRuntime {
                 fileSHA256: saved.written.fileSHA256,
                 damage: saved.written.damage
             )
-            let updatedConfig = try? AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
-                cfg.state = cfg.state.recordingSuccess(at: now, day: saved.written.day, copy: entry)
-                cfg.lastBackupKeyIdHex = currentKeyIdHex
-                cfg.lastBackupFolderUri = cfg.folderUri
-                cfg.recordReadingCount(snapshotReadingCount, for: entry)
+            afterFolderSaveBeforeRecordUpdate?()
+            // Point 11b: Never swallow failure to save the ownership record in raavu-backups.json.
+            let updatedConfig: AndroidBackupConfig
+            do {
+                var folderChangedDuringWrite = false
+                updatedConfig = try AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
+                    if cfg.folderUri != initialConfig.folderUri ||
+                        (trimmedExpectedUri != nil && cfg.folderUri != trimmedExpectedUri) {
+                        folderChangedDuringWrite = true
+                        return
+                    }
+                    cfg.state = cfg.state.recordingSuccess(at: now, day: saved.written.day, copy: entry)
+                    cfg.lastBackupKeyIdHex = currentKeyIdHex
+                    cfg.lastBackupFolderUri = cfg.folderUri
+                    cfg.selectedFolderNumber = saved.written.folder
+                    cfg.recordReadingCount(snapshotReadingCount, for: entry)
+                }
+                if folderChangedDuringWrite {
+                    return .success(BackupRunPayload(
+                        saved: false,
+                        skippedUnchanged: false,
+                        replacedOwnCopy: saved.replacedOwnCopy,
+                        setAsideName: saved.setAsideName,
+                        lastBackupText: currentLastText,
+                        problemCode: "folder_changed",
+                        problemMessage: AndroidWording.backupFolderChanged
+                    ))
+                }
+            } catch {
+                return .success(BackupRunPayload(
+                    saved: false,
+                    skippedUnchanged: false,
+                    replacedOwnCopy: saved.replacedOwnCopy,
+                    setAsideName: saved.setAsideName,
+                    lastBackupText: currentLastText,
+                    problemCode: "record_save_failed",
+                    problemMessage: AndroidWording.backupRecordSaveFailed
+                ))
             }
             let newLastText = formatLastBackup(
-                updatedConfig?.state.lastBackupAt ?? now,
+                updatedConfig.state.lastBackupAt ?? now,
                 now: now,
                 timeZone: zone,
                 use24HourClock: use24HourClock,
@@ -1159,8 +1405,8 @@ public enum AndroidBackupRuntime {
                     replacedOwnCopy: false,
                     setAsideName: nil,
                     lastBackupText: currentLastText,
-                    problemCode: "no_space",
-                    problemMessage: AndroidWording.backupNoSpace
+                    problemCode: "no_space_folder",
+                    problemMessage: AndroidWording.backupNoSpaceInFolder
                 ))
             }
             return .success(BackupRunPayload(
@@ -1402,9 +1648,10 @@ public enum AndroidBackupRuntime {
                     title: AndroidWording.restoreCopyFailed, lines: [], errorCode: "cannot_read"
                 ))
             }
+            let trackedRestoreSealer = OomTrackingBackupSealer(sealer)
             let unlockedBytes: Data
             do {
-                unlockedBytes = try BackupLock.unlock(lockedBytes, key: keyBytes, sealer: sealer)
+                unlockedBytes = try BackupLock.unlock(lockedBytes, key: keyBytes, sealer: trackedRestoreSealer)
             } catch BackupLockError.wrongKey {
                 return .success(RestoreResultPayload(
                     restored: false, alreadyImported: false, wrongPassword: true, rowsAdded: 0,
@@ -1416,6 +1663,12 @@ public enum AndroidBackupRuntime {
                     title: AndroidWording.restoreNewerVersion, lines: [], errorCode: "newer_version"
                 ))
             } catch {
+                if trackedRestoreSealer.sawOutOfMemory {
+                    return .success(RestoreResultPayload(
+                        restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                        title: AndroidWording.restoreOutOfMemory, lines: [], errorCode: "out_of_memory"
+                    ))
+                }
                 return .success(RestoreResultPayload(
                     restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
                     title: AndroidWording.restoreDamaged, lines: [], errorCode: "damaged"
@@ -1424,13 +1677,16 @@ public enum AndroidBackupRuntime {
             let workDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent(AndroidBackupTempCopies.restorePrefix + UUID().uuidString, isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-                unlockedTempDir = workDir
+                try AndroidDataGateBarrier.withAccess {
+                    try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                    unlockedTempDir = workDir
+                    let isGzip = unlockedBytes.count >= 2 && unlockedBytes[0] == 0x1F && unlockedBytes[1] == 0x8B
+                    let outName = isGzip ? "backup.db.gz" : "backup.db"
+                    let outURL = workDir.appendingPathComponent(outName, isDirectory: false)
+                    try unlockedBytes.write(to: outURL, options: .atomic)
+                }
                 let isGzip = unlockedBytes.count >= 2 && unlockedBytes[0] == 0x1F && unlockedBytes[1] == 0x8B
-                let outName = isGzip ? "backup.db.gz" : "backup.db"
-                let outURL = workDir.appendingPathComponent(outName, isDirectory: false)
-                try unlockedBytes.write(to: outURL, options: .atomic)
-                importPath = outURL.path
+                importPath = workDir.appendingPathComponent(isGzip ? "backup.db.gz" : "backup.db", isDirectory: false).path
             } catch {
                 return .success(RestoreResultPayload(
                     restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,

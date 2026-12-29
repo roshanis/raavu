@@ -186,7 +186,7 @@ public struct DeleteAllPlatformCallbacks: Sendable {
 final class AndroidDeleteAllWorker: DeleteAllWork {
     let storageDir: URL
     let dbPath: String
-    let extraTempDirs: [URL]
+    var extraTempDirs: [URL]
     var callbacks: DeleteAllPlatformCallbacks
     var lastConfirmUnavailable: Bool = false
 
@@ -451,6 +451,14 @@ public enum AndroidDeleteAllRuntime {
     ) -> Session {
         let key = storageDir.standardizedFileURL.path
         if let existing = activeSession, existing.storageKey == key {
+            // Point 11a: Merge any newly provided cache/temp directories into an existing session
+            // created at startup before the action call supplied them.
+            for dir in extraTempDirs {
+                let std = dir.standardizedFileURL.path
+                if !existing.worker.extraTempDirs.contains(where: { $0.standardizedFileURL.path == std }) {
+                    existing.worker.extraTempDirs.append(dir)
+                }
+            }
             if let callbacks {
                 existing.worker.callbacks = callbacks
             }
@@ -474,7 +482,11 @@ public enum AndroidDeleteAllRuntime {
     /// - On Darwin/Linux main thread: uses `MainActor.assumeIsolated` so synchronous callers never
     ///   deadlock blocking the main thread on `MainActor.run`.
     /// - Off the main thread: hops cleanly to `MainActor` (drained by the attached main `ALooper`).
-    public static func statusJSON(storageDir: String, dbPath: String = "") -> String {
+    public static func statusJSON(
+        storageDir: String,
+        dbPath: String = "",
+        extraTempDirs: [URL] = []
+    ) -> String {
         #if os(Android)
         if gettid() == getpid() {
             ensureAndroidMainQueueAttached()
@@ -484,7 +496,7 @@ public enum AndroidDeleteAllRuntime {
             let box = MainBox()
             DispatchQueue.main.async {
                 let env = MainActor.assumeIsolated {
-                    statusAsync(storageDir: storageDir, dbPath: dbPath)
+                    statusAsync(storageDir: storageDir, dbPath: dbPath, extraTempDirs: extraTempDirs)
                 }
                 box.json = EngineBridge.encodeEnvelope(env)
             }
@@ -500,7 +512,7 @@ public enum AndroidDeleteAllRuntime {
         #else
         if Thread.isMainThread {
             let env = MainActor.assumeIsolated {
-                statusAsync(storageDir: storageDir, dbPath: dbPath)
+                statusAsync(storageDir: storageDir, dbPath: dbPath, extraTempDirs: extraTempDirs)
             }
             return EngineBridge.encodeEnvelope(env)
         }
@@ -510,7 +522,7 @@ public enum AndroidDeleteAllRuntime {
         let sem = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
             let env = await MainActor.run {
-                statusAsync(storageDir: storageDir, dbPath: dbPath)
+                statusAsync(storageDir: storageDir, dbPath: dbPath, extraTempDirs: extraTempDirs)
             }
             box.json = EngineBridge.encodeEnvelope(env)
             sem.signal()
