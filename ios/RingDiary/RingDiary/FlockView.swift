@@ -73,7 +73,8 @@ struct FlockView: View {
             // A stroke behind the bird, longer the faster it flies.
             let back = min(4.5, 1 + speed * 0.028) / speed * unit
             let at = CGPoint(x: middle.x + bird.x * unit, y: middle.y + bird.y * unit)
-            let end = CGPoint(x: at.x - bird.vx * back, y: at.y - bird.vy * back)
+            // A bird that stands still is a dot, and a line without length may not be drawn at all.
+            let end = CGPoint(x: at.x - bird.vx * back - 0.01, y: at.y - bird.vy * back)
             if bird.far {
                 far[bird.tint].move(to: at)
                 far[bird.tint].addLine(to: end)

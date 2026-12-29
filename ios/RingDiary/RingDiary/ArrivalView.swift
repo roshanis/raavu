@@ -24,8 +24,12 @@ final class SwarmFlight {
     /// Sample mode only: one moment, held still for a picture.
     private(set) var held = false
 
-    private init(_ kind: Kind, aimed: Bool) {
+    /// The shortest time from one picture to the next, in seconds.
+    let gap: Double
+
+    private init(_ kind: Kind, aimed: Bool, gap: Double = 1.0 / 30) {
         self.kind = kind
+        self.gap = gap
         aimedAt = aimed ? .now : nil
     }
 
@@ -39,7 +43,9 @@ final class SwarmFlight {
 
     /// Starlings are in the air at once. The others begin with `aim(at:)`.
     static func arriving(_ arrival: Arrival) -> SwarmFlight {
-        guard arrival == .starlings else { return SwarmFlight(.none, aimed: false) }
+        guard arrival == .starlings else {
+            return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? 1.0 / 60 : 1.0 / 30)
+        }
         return SwarmFlight(.birds(Flock(count: 1_800, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
     }
 
@@ -194,13 +200,13 @@ final class SwarmFlight {
             guard let w = b.wings else {
                 // Two wings, as two short strokes that open and close.
                 for side in [-1.0, 1.0] {
-                    let angle = b.tilt - .pi / 2 + side * (0.32 + 1.05 * b.open)
+                    let angle = b.tilt - .pi / 2 + side * (0.42 + 0.85 * b.open)
                     strokes[b.tint].move(to: CGPoint(x: b.x, y: b.y))
                     strokes[b.tint].addLine(to: CGPoint(x: b.x + cos(angle) * b.size, y: b.y + sin(angle) * b.size))
                 }
                 continue
             }
-            let form = forms[large], open = w.sideways ? 1 : 0.22 + 0.78 * b.open
+            let form = forms[large], open = w.sideways ? 0.75 + 0.25 * b.open : 0.28 + 0.72 * b.open
             large += 1
             for side in w.sideways ? [1.0] : [-1.0, 1.0] {
                 let place = CGAffineTransform(translationX: b.x, y: b.y).rotated(by: b.tilt)
@@ -271,12 +277,13 @@ final class SwarmFlight {
     }
 }
 
-/// Draws a flight, 30 pictures a second at most. It takes no tap, and VoiceOver has what it flies into.
+/// Draws a flight, 30 pictures a second at most, and 60 of butterflies: the others are streaks along their way, but a
+/// wing is a shape, and a shape shows every jump. It takes no tap, and VoiceOver has what it flies into.
 struct SwarmView: View {
     let flight: SwarmFlight
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: flight.held)) { context in
+        TimelineView(.animation(minimumInterval: flight.gap, paused: flight.held)) { context in
             Canvas { canvas, size in flight.draw(at: context.date, on: canvas, size: size) }
         }
         .allowsHitTesting(false)

@@ -102,7 +102,7 @@ def test_what_flies_takes_no_tap_and_makes_no_sound():
     view = (CARDS.parent / "ArrivalView.swift").read_text(encoding="utf-8")
     drawn = view[view.index("struct SwarmView: View"):view.index("@MainActor @Observable final class Arriving")]
     assert ".allowsHitTesting(false)" in drawn and ".accessibilityHidden(true)" in drawn
-    assert "minimumInterval: 1.0 / 30, paused: flight.held" in drawn
+    assert "minimumInterval: flight.gap, paused: flight.held" in drawn
     text = view + "".join((CORE / f"{name}.swift").read_text(encoding="utf-8")
                           for name in ("StepBirds", "Arrival", "Flock", "Butterflies", "Water", "Fireflies"))
     for word in ("sensoryFeedback", "UINotification", "AVFoundation", "AudioServices", "UserNotifications"):

@@ -99,18 +99,56 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(wings.count, 64)
         XCTAssertFalse(wings.indices.contains { i in wings.dropFirst(i + 1).contains(wings[i]) }, "no two alike")
         XCTAssertEqual(Set(wings.map(\.color)).count, Butterflies.colors)
-        for _ in 0..<45 { swarm.fly(1.0 / 30) }
-        XCTAssertLessThan(swarm.all.filter { distance($0.x, $0.y) < 3 }.count, 60, "in the air")
+        XCTAssertTrue(swarm.all.allSatisfy { $0.x > 180 }, "none is there from nowhere: they all come in from the right")
+        for _ in 0..<Int(Butterflies.lands * 60) { swarm.fly(1.0 / 60) }
+        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 330, "settled")
         XCTAssertEqual(swarm.strength, 1)
-        for b in swarm.all {
-            XCTAssertLessThan(abs(b.x), 260)
-            XCTAssertLessThan(abs(b.y), 120)
-        }
-        for _ in 0..<Int((Butterflies.lands - 1.5) * 30) { swarm.fly(1.0 / 30) }
-        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 3 }.count, 330, "settled")
-        XCTAssertEqual(swarm.strength, 1)
-        for _ in 0..<45 { swarm.fly(1.0 / 30) }
+        let before = swarm.all
+        swarm.fly(1.0 / 60)
+        XCTAssertTrue(zip(before, swarm.all).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.15 }, "and still")
+        for _ in 0..<75 { swarm.fly(1.0 / 60) }
         XCTAssertEqual(swarm.strength, 0)
+    }
+
+    /// "Afternoon is still not smooth": they hovered, each its own way, and jumped into the number.
+    func testTheButterfliesFlyAsOneAndNeverJump() {
+        var swarm = Butterflies(places: places, width: 350)
+        var before = swarm.all, alike: [Double] = [], middle = 0.0
+        for picture in 1...Int(Butterflies.lands * 60) {
+            swarm.fly(1.0 / 60)
+            let ways = zip(before, swarm.all).map { SwarmPlace(x: $1.x - $0.x, y: $1.y - $0.y) }
+            let time = Double(picture) / 60
+            for (i, way) in ways.enumerated() {
+                XCTAssertLessThan(hypot(way.x, way.y), 6, "\(i) at \(time)")
+                XCTAssertLessThan(abs(swarm.all[i].tilt - before[i].tilt), 0.12, "\(i) at \(time)")
+                XCTAssertLessThan(abs(swarm.all[i].open - before[i].open), 0.07, "\(i) at \(time)")
+                XCTAssertLessThan(abs(swarm.all[i].y), 100)
+            }
+            if time > 0.5, time < Butterflies.flies {
+                middle += swarm.all.reduce(0) { $0 + $1.x } / Double(swarm.all.count) < 100 ? 1.0 / 60 : 0
+                if picture % 15 == 0 { alike.append(sameWay(swarm.all, ways)) }
+            }
+            before = swarm.all
+        }
+        // The first ones, each its own way, came to 0.35; the starlings come to 0.5.
+        XCTAssertGreaterThan(alike.reduce(0, +) / Double(alike.count), 0.8, "neighbours fly the same way")
+        XCTAssertGreaterThan(alike.min() ?? 0, 0.5)
+        XCTAssertGreaterThan(middle, 0.4, "a turn over the number before they settle")
+    }
+
+    /// How alike the ways of neighbours are: 1 for the same way, 0 for each its own.
+    private func sameWay(_ all: [Butterflies.Butterfly], _ ways: [SwarmPlace]) -> Double {
+        var sum = 0.0, count = 0.0
+        for i in stride(from: 0, to: all.count, by: 4) {
+            let near = all.indices.filter { $0 != i }.map { ($0, hypot(all[$0].x - all[i].x, all[$0].y - all[i].y)) }
+            for (j, _) in near.sorted(by: { $0.1 < $1.1 }).prefix(5) {
+                let both = hypot(ways[i].x, ways[i].y) * hypot(ways[j].x, ways[j].y)
+                guard both > 0 else { continue }
+                sum += (ways[i].x * ways[j].x + ways[i].y * ways[j].y) / both
+                count += 1
+            }
+        }
+        return sum / max(1, count)
     }
 
     /// "Number is only seen after water is gone."
@@ -168,7 +206,7 @@ final class ArrivalTests: XCTestCase {
             water.flow(gap)
             lights.fly(gap)
         }
-        XCTAssertTrue(one.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && abs($0.x) < 400 })
+        XCTAssertTrue(one.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && abs($0.x) < 700 })
         XCTAssertTrue(water.strokes.allSatisfy { $0.x.isFinite && $0.y.isFinite })
         XCTAssertTrue(lights.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && (0...1.01).contains($0.light) })
         XCTAssertTrue(Butterflies(places: [], width: 350).all.isEmpty)
