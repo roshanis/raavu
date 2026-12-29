@@ -5,6 +5,9 @@ import local.example.raavu.backup.BackupFolderCallbacks
 import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.LocalDirBackupFolderBridge
 import local.example.raavu.backup.LockConfirmOutcome
+import local.example.raavu.backup.SafBackupFolderBridge
+import local.example.raavu.backup.SafChildEntry
+import local.example.raavu.backup.SafDocumentOps
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SettingsJsonParser
 import org.json.JSONArray
@@ -137,5 +140,127 @@ class BackupFolderAndParserUnitTest {
         assertEquals(LockConfirmOutcome.CANCELLED, LockConfirmOutcome.fromWireCode(0))
         assertEquals(LockConfirmOutcome.CONFIRMED, LockConfirmOutcome.fromWireCode(1))
         assertEquals(LockConfirmOutcome.UNAVAILABLE, LockConfirmOutcome.fromWireCode(2))
+    }
+
+    @Test
+    fun safBackupFolderBridgeTreatsListingFailureAsNotReadableAndDeletesEmptyDocsWhenOutputStreamIsNull() {
+        val deletedHandles = mutableListOf<Any>()
+        val createdNames = mutableListOf<String>()
+        var failListing = true
+        var failOpenOutputWithNull = false
+        var failOpenOutputWithNoSpace = false
+        var providerAppendsBin = false
+        val docs = linkedMapOf<String, Pair<String, ByteArray>>()
+        var nextId = 1
+
+        val fakeOps = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry>? {
+                if (failListing) return null
+                return docs.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+            }
+
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+
+            override fun createDocument(mimeType: String, displayName: String): Any? {
+                val id = "doc-${nextId++}"
+                val actualName = if (providerAppendsBin) "$displayName.bin" else displayName
+                docs[id] = actualName to ByteArray(0)
+                createdNames.add(actualName)
+                return id
+            }
+
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                docs[id] = displayName to existing.second
+                return id
+            }
+
+            override fun deleteDocument(handle: Any): Boolean {
+                deletedHandles.add(handle)
+                return docs.remove(handle as String) != null
+            }
+
+            override fun openInputStream(handle: Any): java.io.InputStream? {
+                val bytes = docs[handle as String]?.second ?: return null
+                return java.io.ByteArrayInputStream(bytes)
+            }
+
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                if (failOpenOutputWithNull) return null
+                if (failOpenOutputWithNoSpace) {
+                    return object : java.io.OutputStream() {
+                        override fun write(b: Int) {
+                            throw java.io.IOException("write failed: ENOSPC (No space left on device)")
+                        }
+                    }
+                }
+                val id = handle as String
+                val name = docs[id]?.first ?: return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        docs[id] = name to toByteArray()
+                    }
+                }
+            }
+
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val bridge = SafBackupFolderBridge(fakeOps)
+
+        // 1. Listing failure MUST report MARKER_NOT_DOWNLOADED (never MARKER_ABSENT!).
+        assertNull(bridge.listJson())
+        assertEquals(
+            "Listing failure must report MARKER_NOT_DOWNLOADED, never MARKER_ABSENT",
+            BackupFolderCallbacks.MARKER_NOT_DOWNLOADED,
+            bridge.readMarkerStatus()
+        )
+
+        // Missing local directory must also report MARKER_NOT_DOWNLOADED.
+        val missingDir = File(tempFolder.root, "does-not-exist-folder")
+        assertEquals(
+            BackupFolderCallbacks.MARKER_NOT_DOWNLOADED,
+            LocalDirBackupFolderBridge(missingDir).readMarkerStatus()
+        )
+
+        // 2. Listing succeeds on empty folder -> MARKER_ABSENT.
+        failListing = false
+        assertEquals(BackupFolderCallbacks.MARKER_ABSENT, bridge.readMarkerStatus())
+
+        // 3. create() when openOutputStream returns null MUST delete the empty document it just created!
+        failOpenOutputWithNull = true
+        assertEquals("open_output_failed", bridge.create("roshi-ring-backups.json.tmp", "hello".toByteArray()))
+        assertTrue("Empty document left behind after openOutputStream == null in create()", docs.isEmpty())
+        assertEquals(1, deletedHandles.size)
+
+        // 4. copyLocalFile() when openOutputStream returns null MUST also delete the empty document it just created!
+        val srcFile = tempFolder.newFile("local-copy.bin").apply { writeBytes("payload".toByteArray()) }
+        assertEquals(
+            "open_output_failed",
+            bridge.copyLocalFile(srcFile.absolutePath, ".ring-phone-2026-11-16.db.gz.tmp")
+        )
+        assertTrue("Empty document left behind after openOutputStream == null in copyLocalFile()", docs.isEmpty())
+        assertEquals(2, deletedHandles.size)
+
+        // 5. Out-of-space write deletes partial document and returns ERROR_NO_SPACE.
+        failOpenOutputWithNull = false
+        failOpenOutputWithNoSpace = true
+        assertEquals(
+            BackupFolderCallbacks.ERROR_NO_SPACE,
+            bridge.copyLocalFile(srcFile.absolutePath, ".ring-phone-2026-11-16.db.gz.tmp")
+        )
+        assertTrue("Partial document left behind after ENOSPC", docs.isEmpty())
+        assertEquals(3, deletedHandles.size)
+
+        // 6. Provider silently appending .bin deletes the misnamed document and returns provider_renamed.
+        failOpenOutputWithNoSpace = false
+        providerAppendsBin = true
+        assertEquals("provider_renamed", bridge.create(".roshi-ring-backups.json.tmp", "hi".toByteArray()))
+        assertTrue("Misnamed document left behind", docs.isEmpty())
+        assertEquals(4, deletedHandles.size)
     }
 }

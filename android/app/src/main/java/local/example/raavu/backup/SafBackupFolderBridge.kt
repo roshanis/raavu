@@ -36,6 +36,7 @@ interface BackupFolderCallbacks {
         const val MARKER_NAME = "roshi-ring-backups.json"
         const val MAX_MARKER_BYTES = 64 * 1024
         const val ERROR_FILE_CHANGED = "file_changed"
+        const val ERROR_NO_SPACE = "no_space"
     }
 }
 
@@ -76,41 +77,35 @@ class JcaBackupSealerCallbacks : BackupSealerCallbacks {
         }
 }
 
-/**
- * Android Storage Access Framework (`DocumentsContract`) implementation of `PhoneBackupFolderAccess`.
- *
- * Safety rules:
- * - Zero storage permissions required; operates strictly within the persisted SAF tree URI.
- * - Uses MIME `"application/octet-stream"` on `createDocument` and verifies the resulting
- *   `COLUMN_DISPLAY_NAME` matches `requestedName` verbatim (removing a misnamed entry we just
- *   created and returning an error if a provider silently appended an extension).
- * - Never overwrites an existing file in `create`, `copyLocalFile`, or `rename`.
- * - `replace(targetName, fromName, expectedDigest)` re-verifies `targetName`'s SHA-256 under a
- *   process lock, stages `targetName` to a hidden free name, renames the already-verified `fromName`
- *   to `targetName` (rolling back on failure), and only afterwards deletes the staged old copy.
- */
-class SafBackupFolderBridge(
-    private val context: Context,
+internal data class SafChildEntry(
+    val documentId: String,
+    val handle: Any,
+    val name: String,
+    val mimeType: String,
+    val size: Long?
+) {
+    val isDirectory: Boolean get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+}
+
+internal interface SafDocumentOps {
+    fun queryChildren(): List<SafChildEntry>?
+    fun queryDisplayName(handle: Any): String?
+    fun createDocument(mimeType: String, displayName: String): Any?
+    fun renameDocument(handle: Any, displayName: String): Any?
+    fun deleteDocument(handle: Any): Boolean
+    fun openInputStream(handle: Any): java.io.InputStream?
+    fun openOutputStream(handle: Any, mode: String): java.io.OutputStream?
+    fun queryAssetLength(handle: Any): Long?
+}
+
+internal class ContentResolverSafDocumentOps(
+    private val resolver: ContentResolver,
     private val treeUri: Uri
-) : BackupFolderCallbacks {
-    private val resolver: ContentResolver = context.contentResolver
-    private val opLock = Any()
-
-    private data class ChildEntry(
-        val documentId: String,
-        val uri: Uri,
-        val name: String,
-        val mimeType: String,
-        val size: Long?
-    ) {
-        val isDirectory: Boolean get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
-    }
-
+) : SafDocumentOps {
     private fun rootDocId(): String = DocumentsContract.getTreeDocumentId(treeUri)
-
     private fun rootDocUri(): Uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId())
 
-    private fun queryChildren(): List<ChildEntry>? {
+    override fun queryChildren(): List<SafChildEntry>? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId())
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -119,7 +114,7 @@ class SafBackupFolderBridge(
             DocumentsContract.Document.COLUMN_SIZE
         )
         return try {
-            val out = ArrayList<ChildEntry>()
+            val out = ArrayList<SafChildEntry>()
             resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -137,7 +132,7 @@ class SafBackupFolderBridge(
                         null
                     }
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    out.add(ChildEntry(docId, docUri, name, mime, size))
+                    out.add(SafChildEntry(docId, docUri, name, mime, size))
                 }
             } ?: return null
             out
@@ -146,15 +141,107 @@ class SafBackupFolderBridge(
         }
     }
 
-    private fun findChild(name: String): ChildEntry? = queryChildren()?.firstOrNull { it.name == name }
+    override fun queryDisplayName(handle: Any): String? = try {
+        resolver.query(handle as Uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Throwable) {
+        null
+    }
 
-    private fun queryDisplayName(uri: Uri): String? {
-        return try {
-            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+    override fun createDocument(mimeType: String, displayName: String): Any? = try {
+        DocumentsContract.createDocument(resolver, rootDocUri(), mimeType, displayName)
+    } catch (_: Throwable) {
+        null
+    }
+
+    override fun renameDocument(handle: Any, displayName: String): Any? = try {
+        DocumentsContract.renameDocument(resolver, handle as Uri, displayName)
+    } catch (_: Throwable) {
+        null
+    }
+
+    override fun deleteDocument(handle: Any): Boolean = try {
+        DocumentsContract.deleteDocument(resolver, handle as Uri)
+    } catch (_: Throwable) {
+        false
+    }
+
+    override fun openInputStream(handle: Any): java.io.InputStream? = resolver.openInputStream(handle as Uri)
+
+    override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? =
+        resolver.openOutputStream(handle as Uri, mode)
+
+    override fun queryAssetLength(handle: Any): Long? = try {
+        resolver.openAssetFileDescriptor(handle as Uri, "r")?.use { afd ->
+            if (afd.length >= 0L) afd.length else null
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+internal fun isNoSpaceThrowable(t: Throwable): Boolean {
+    var cur: Throwable? = t
+    while (cur != null) {
+        try {
+            if (cur is android.system.ErrnoException && cur.errno == android.system.OsConstants.ENOSPC) {
+                return true
             }
+        } catch (_: LinkageError) {
+        }
+        val msg = cur.message?.lowercase().orEmpty()
+        if (msg.contains("enospc") || msg.contains("no space left") || msg.contains("not enough space")) {
+            return true
+        }
+        cur = cur.cause
+    }
+    return false
+}
+
+/**
+ * Android Storage Access Framework (`DocumentsContract`) implementation of `PhoneBackupFolderAccess`.
+ *
+ * Safety rules:
+ * - Zero storage permissions required; operates strictly within the persisted SAF tree URI.
+ * - Uses MIME `"application/octet-stream"` on `createDocument` and verifies the resulting
+ *   `COLUMN_DISPLAY_NAME` matches `requestedName` verbatim (removing a misnamed entry we just
+ *   created and returning an error if a provider silently appended an extension).
+ * - Never overwrites an existing file in `create`, `copyLocalFile`, or `rename`.
+ * - Removes any newly created document if `openOutputStream` returns `null` or writing throws.
+ * - Treats a failed folder listing as `MARKER_NOT_DOWNLOADED` (never `MARKER_ABSENT`), so an
+ *   unreadable folder is never mistaken for an empty new folder.
+ * - `replace(targetName, fromName, expectedDigest)` re-verifies `targetName`'s SHA-256 under a
+ *   process lock, stages `targetName` to a hidden free name, renames the already-verified `fromName`
+ *   to `targetName` (rolling back on failure), and only afterwards deletes the staged old copy.
+ */
+class SafBackupFolderBridge internal constructor(
+    private val ops: SafDocumentOps
+) : BackupFolderCallbacks {
+    constructor(context: Context, treeUri: Uri) : this(
+        ContentResolverSafDocumentOps(context.contentResolver, treeUri)
+    )
+
+    private val opLock = Any()
+
+    private fun queryChildren(): List<SafChildEntry>? = try {
+        ops.queryChildren()
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun findChild(name: String): SafChildEntry? = queryChildren()?.firstOrNull { it.name == name }
+
+    private fun queryDisplayName(handle: Any): String? = try {
+        ops.queryDisplayName(handle)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun deleteQuietly(handle: Any) {
+        try {
+            ops.deleteDocument(handle)
         } catch (_: Throwable) {
-            null
         }
     }
 
@@ -174,10 +261,11 @@ class SafBackupFolderBridge(
     }
 
     override fun readMarkerStatus(): Int = synchronized(opLock) {
-        val entry = findChild(BackupFolderCallbacks.MARKER_NAME)
+        val children = queryChildren() ?: return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        val entry = children.firstOrNull { it.name == BackupFolderCallbacks.MARKER_NAME }
             ?: return BackupFolderCallbacks.MARKER_ABSENT
         if (entry.isDirectory) return BackupFolderCallbacks.MARKER_BYTES
-        val bytes = readCappedBytes(entry.uri) ?: return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        val bytes = readCappedBytes(entry.handle) ?: return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
         if (bytes.isEmpty() && entry.size == null) BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
         else BackupFolderCallbacks.MARKER_BYTES
     }
@@ -185,12 +273,12 @@ class SafBackupFolderBridge(
     override fun readMarkerBytes(): ByteArray? = synchronized(opLock) {
         val entry = findChild(BackupFolderCallbacks.MARKER_NAME) ?: return null
         if (entry.isDirectory) return ByteArray(0)
-        readCappedBytes(entry.uri)
+        readCappedBytes(entry.handle)
     }
 
-    private fun readCappedBytes(uri: Uri): ByteArray? {
+    private fun readCappedBytes(handle: Any): ByteArray? {
         return try {
-            resolver.openInputStream(uri)?.use { input ->
+            ops.openInputStream(handle)?.use { input ->
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(8192)
                 var total = 0
@@ -215,34 +303,31 @@ class SafBackupFolderBridge(
         val children = queryChildren() ?: return "list_failed"
         if (children.any { it.name == name }) return "already_exists"
         val createdUri = try {
-            DocumentsContract.createDocument(resolver, rootDocUri(), "application/octet-stream", name)
+            ops.createDocument("application/octet-stream", name)
         } catch (_: Throwable) {
             null
         } ?: return "create_failed"
 
         val actualName = queryDisplayName(createdUri)
         if (actualName != name) {
-            try {
-                DocumentsContract.deleteDocument(resolver, createdUri)
-            } catch (_: Throwable) {
-            }
+            deleteQuietly(createdUri)
             return "provider_renamed"
         }
 
         return try {
-            val out = resolver.openOutputStream(createdUri, "wt")
-                ?: return "open_output_failed"
+            val out = ops.openOutputStream(createdUri, "wt")
+            if (out == null) {
+                deleteQuietly(createdUri)
+                return "open_output_failed"
+            }
             out.use { stream ->
                 stream.write(contents)
                 stream.flush()
             }
             null
-        } catch (_: Throwable) {
-            try {
-                DocumentsContract.deleteDocument(resolver, createdUri)
-            } catch (_: Throwable) {
-            }
-            "write_failed"
+        } catch (t: Throwable) {
+            deleteQuietly(createdUri)
+            if (isNoSpaceThrowable(t)) BackupFolderCallbacks.ERROR_NO_SPACE else "write_failed"
         }
     }
 
@@ -253,23 +338,23 @@ class SafBackupFolderBridge(
         if (children.any { it.name == destName }) return "already_exists"
 
         val createdUri = try {
-            DocumentsContract.createDocument(resolver, rootDocUri(), "application/octet-stream", destName)
+            ops.createDocument("application/octet-stream", destName)
         } catch (_: Throwable) {
             null
         } ?: return "create_failed"
 
         val actualName = queryDisplayName(createdUri)
         if (actualName != destName) {
-            try {
-                DocumentsContract.deleteDocument(resolver, createdUri)
-            } catch (_: Throwable) {
-            }
+            deleteQuietly(createdUri)
             return "provider_renamed"
         }
 
         return try {
-            val out = resolver.openOutputStream(createdUri, "wt")
-                ?: return "open_output_failed"
+            val out = ops.openOutputStream(createdUri, "wt")
+            if (out == null) {
+                deleteQuietly(createdUri)
+                return "open_output_failed"
+            }
             FileInputStream(sourceFile).use { input ->
                 out.use { output ->
                     val buf = ByteArray(64 * 1024)
@@ -282,12 +367,9 @@ class SafBackupFolderBridge(
                 }
             }
             null
-        } catch (_: Throwable) {
-            try {
-                DocumentsContract.deleteDocument(resolver, createdUri)
-            } catch (_: Throwable) {
-            }
-            "copy_failed"
+        } catch (t: Throwable) {
+            deleteQuietly(createdUri)
+            if (isNoSpaceThrowable(t)) BackupFolderCallbacks.ERROR_NO_SPACE else "copy_failed"
         }
     }
 
@@ -296,7 +378,7 @@ class SafBackupFolderBridge(
         if (children.any { it.name == toName }) return "destination_exists"
         val src = children.firstOrNull { it.name == fromName } ?: return "source_missing"
         return try {
-            val renamed = DocumentsContract.renameDocument(resolver, src.uri, toName)
+            val renamed = ops.renameDocument(src.handle, toName)
                 ?: return "rename_failed"
             val actualName = queryDisplayName(renamed)
             if (actualName != toName) "rename_name_mismatch" else null
@@ -310,7 +392,7 @@ class SafBackupFolderBridge(
             val children = queryChildren() ?: return "list_failed"
             val target = children.firstOrNull { it.name == targetName } ?: return "target_missing"
             val source = children.firstOrNull { it.name == fromName } ?: return "source_missing"
-            val liveDigest = streamDigest(target.uri) ?: return "digest_failed"
+            val liveDigest = streamDigest(target.handle) ?: return "digest_failed"
             if (liveDigest != expectedDigest) {
                 return BackupFolderCallbacks.ERROR_FILE_CHANGED
             }
@@ -321,30 +403,27 @@ class SafBackupFolderBridge(
                 ?: return "no_staging_name"
 
             val stagedUri = try {
-                DocumentsContract.renameDocument(resolver, target.uri, stagingName)
+                ops.renameDocument(target.handle, stagingName)
             } catch (_: Throwable) {
                 null
             } ?: return "stage_rename_failed"
 
             val swappedUri = try {
-                DocumentsContract.renameDocument(resolver, source.uri, targetName)
+                ops.renameDocument(source.handle, targetName)
             } catch (_: Throwable) {
                 null
             }
             if (swappedUri == null || queryDisplayName(swappedUri) != targetName) {
                 // Roll back the staged original file back to targetName so nothing is lost.
                 try {
-                    DocumentsContract.renameDocument(resolver, stagedUri, targetName)
+                    ops.renameDocument(stagedUri, targetName)
                 } catch (_: Throwable) {
                 }
                 return "swap_rename_failed"
             }
 
             // New verified backup is in place under targetName; remove only the staged old copy.
-            try {
-                DocumentsContract.deleteDocument(resolver, stagedUri)
-            } catch (_: Throwable) {
-            }
+            deleteQuietly(stagedUri)
             null
         }
 
@@ -353,10 +432,8 @@ class SafBackupFolderBridge(
         if (entry.isDirectory) return -1L
         if (entry.size != null) return entry.size
         try {
-            resolver.openAssetFileDescriptor(entry.uri, "r")?.use { afd ->
-                if (afd.length >= 0L) return afd.length
-            }
-            resolver.openInputStream(entry.uri)?.use { input ->
+            ops.queryAssetLength(entry.handle)?.let { return it }
+            ops.openInputStream(entry.handle)?.use { input ->
                 val buf = ByteArray(64 * 1024)
                 var total = 0L
                 while (true) {
@@ -374,13 +451,13 @@ class SafBackupFolderBridge(
     override fun digestOf(name: String): String? = synchronized(opLock) {
         val entry = findChild(name) ?: return null
         if (entry.isDirectory) return null
-        streamDigest(entry.uri)
+        streamDigest(entry.handle)
     }
 
-    private fun streamDigest(uri: Uri): String? {
+    private fun streamDigest(handle: Any): String? {
         return try {
             val md = MessageDigest.getInstance("SHA-256")
-            resolver.openInputStream(uri)?.use { input ->
+            ops.openInputStream(handle)?.use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
@@ -427,9 +504,14 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
     }
 
     override fun readMarkerStatus(): Int = synchronized(opLock) {
-        val f = child(BackupFolderCallbacks.MARKER_NAME)
-        if (!f.exists()) BackupFolderCallbacks.MARKER_ABSENT
-        else if (!f.canRead()) BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        if (!directory.isDirectory || !directory.canRead()) {
+            return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        }
+        val files = directory.listFiles() ?: return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        val f = files.firstOrNull { it.name == BackupFolderCallbacks.MARKER_NAME }
+            ?: return BackupFolderCallbacks.MARKER_ABSENT
+        if (f.isDirectory) return BackupFolderCallbacks.MARKER_BYTES
+        if (!f.canRead()) BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
         else BackupFolderCallbacks.MARKER_BYTES
     }
 
@@ -455,9 +537,9 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 it.fd.sync()
             }
             null
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             f.delete()
-            "write_failed"
+            if (isNoSpaceThrowable(t)) BackupFolderCallbacks.ERROR_NO_SPACE else "write_failed"
         }
     }
 
@@ -480,9 +562,9 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 }
             }
             null
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             dst.delete()
-            "copy_failed"
+            if (isNoSpaceThrowable(t)) BackupFolderCallbacks.ERROR_NO_SPACE else "copy_failed"
         }
     }
 

@@ -34,11 +34,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import local.example.raavu.backup.BackupCrypto
+import local.example.raavu.backup.BackupFolderCallbacks
 import local.example.raavu.backup.BackupKeyStore
 import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.JcaBackupSealerCallbacks
 import local.example.raavu.backup.LocalDirBackupFolderBridge
 import local.example.raavu.backup.LockConfirmOutcome
+import local.example.raavu.backup.SafBackupFolderBridge
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.EngineResult
@@ -1187,6 +1189,415 @@ class BackupRestoreDeleteEmulatorTest {
         } finally {
             TodayTestOverrides.deviceLockOutcomeOverride = null
             runShellCommand("locksettings clear --old $syntheticEmulatorPin")
+        }
+    }
+
+    private fun findAccessibilityNode(
+        packageFilter: (String) -> Boolean,
+        predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val roots = buildList {
+            uiAutomation.rootInActiveWindow?.let { add(it) }
+            for (window in uiAutomation.windows) {
+                window.root?.let { add(it) }
+            }
+        }
+        fun dfs(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (predicate(node)) return node
+            for (i in 0 until node.childCount) {
+                dfs(node.getChild(i))?.let { return it }
+            }
+            return null
+        }
+        for (root in roots) {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (packageFilter(pkg)) {
+                dfs(root)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun isDocumentsUiOpen(): Boolean {
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val activePkg = uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (activePkg.contains("documentsui")) return true
+        return uiAutomation.windows.any { w ->
+            val pkg = w.root?.packageName?.toString().orEmpty()
+            pkg.contains("documentsui")
+        }
+    }
+
+    private fun tapNodeCenter(node: android.view.accessibility.AccessibilityNodeInfo) {
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        assertTrue("Expected non-empty screen bounds for node: $rect", rect.width() > 0 && rect.height() > 0)
+        val cx = (rect.left + rect.right) / 2
+        val cy = (rect.top + rect.bottom) / 2
+        runShellCommand("input tap $cx $cy")
+    }
+
+    private fun waitForAndTapDocumentsUiItem(
+        label: String,
+        timeoutMs: Long = 10_000L,
+        resourceIdSuffix: String? = "title",
+        requireEnabled: Boolean = false
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var attempts = 0
+        while (System.currentTimeMillis() < deadline) {
+            val node = findAccessibilityNode(
+                packageFilter = { it.contains("documentsui") || it == "android" }
+            ) { n ->
+                val text = n.text?.toString()?.trim().orEmpty()
+                val resId = n.viewIdResourceName.orEmpty()
+                val idOk = resourceIdSuffix == null || resId.endsWith(resourceIdSuffix)
+                val enabledOk = !requireEnabled || n.isEnabled
+                text.equals(label, ignoreCase = true) && idOk && enabledOk && n.isVisibleToUser
+            }
+            if (node != null) {
+                tapNodeCenter(node)
+                Thread.sleep(450L)
+                return
+            }
+            attempts++
+            if (attempts % 5 == 0) {
+                val scrollable = findAccessibilityNode({ it.contains("documentsui") }) { n ->
+                    n.viewIdResourceName.orEmpty().endsWith("dir_list") ||
+                        n.viewIdResourceName.orEmpty().endsWith("roots_list")
+                }
+                scrollable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }
+            Thread.sleep(150L)
+        }
+        throw AssertionError("Could not find DocumentsUI item '$label' (resSuffix=$resourceIdSuffix) within ${timeoutMs}ms")
+    }
+
+    private fun openDocumentsUiDocumentsFolder() {
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadline) {
+            // 1. If breadcrumb already ends with "Documents", check if it's the active folder or tap it.
+            val docsBreadcrumb = findAccessibilityNode({ it.contains("documentsui") }) { n ->
+                n.viewIdResourceName.orEmpty().endsWith("breadcrumb_text") &&
+                    n.text?.toString()?.trim() == "Documents" &&
+                    n.isVisibleToUser
+            }
+            if (docsBreadcrumb != null) {
+                tapNodeCenter(docsBreadcrumb)
+                Thread.sleep(450L)
+                return
+            }
+
+            // 2. If "Documents" folder item is visible in the current directory list, tap it.
+            val docsDirItem = findAccessibilityNode({ it.contains("documentsui") }) { n ->
+                n.text?.toString()?.trim() == "Documents" &&
+                    n.viewIdResourceName.orEmpty().endsWith("title") &&
+                    n.isVisibleToUser
+            }
+            if (docsDirItem != null) {
+                tapNodeCenter(docsDirItem)
+                Thread.sleep(450L)
+                return
+            }
+
+            // 3. Otherwise open the "Show roots" drawer and choose device storage root (Build.MODEL),
+            //    then open "Documents" from there.
+            val showRoots = findAccessibilityNode({ it.contains("documentsui") }) { n ->
+                n.contentDescription?.toString()?.equals("Show roots", ignoreCase = true) == true && n.isVisibleToUser
+            }
+            if (showRoots != null) {
+                tapNodeCenter(showRoots)
+                Thread.sleep(500L)
+                val model = android.os.Build.MODEL
+                val rootNode = findAccessibilityNode({ it.contains("documentsui") }) { n ->
+                    val text = n.text?.toString()?.trim().orEmpty()
+                    val resId = n.viewIdResourceName.orEmpty()
+                    resId.endsWith("title") && n.isVisibleToUser &&
+                        (text.equals(model, ignoreCase = true) ||
+                            text.contains("sdk_gphone", ignoreCase = true) ||
+                            text.contains("Android SDK", ignoreCase = true))
+                }
+                if (rootNode != null) {
+                    tapNodeCenter(rootNode)
+                    Thread.sleep(500L)
+                    waitForAndTapDocumentsUiItem("Documents", resourceIdSuffix = "title")
+                    return
+                }
+            }
+            Thread.sleep(150L)
+        }
+        throw AssertionError("Could not navigate to Documents folder inside DocumentsUI")
+    }
+
+    private fun pickSafFolderThroughDocumentsUi(folderName: String) {
+        val waitOpenDeadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < waitOpenDeadline && !isDocumentsUiOpen()) {
+            Thread.sleep(150L)
+        }
+        assertTrue("Expected real DocumentsUI folder picker to open", isDocumentsUiOpen())
+        openDocumentsUiDocumentsFolder()
+        waitForAndTapDocumentsUiItem(folderName, resourceIdSuffix = "title")
+        waitForAndTapDocumentsUiItem("USE THIS FOLDER", resourceIdSuffix = "button1", requireEnabled = true)
+        // Android 11+ shows an "Allow Raavu to access files in <folder>?" confirmation dialog.
+        waitForAndTapDocumentsUiItem("ALLOW", resourceIdSuffix = "button1", requireEnabled = true)
+        val waitCloseDeadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < waitCloseDeadline && isDocumentsUiOpen()) {
+            Thread.sleep(150L)
+        }
+        assertFalse("Expected DocumentsUI to close after ALLOW", isDocumentsUiOpen())
+    }
+
+    private fun pickSafFileThroughDocumentsUi(folderName: String, fileName: String) {
+        val waitOpenDeadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < waitOpenDeadline && !isDocumentsUiOpen()) {
+            Thread.sleep(150L)
+        }
+        assertTrue("Expected real DocumentsUI file picker to open", isDocumentsUiOpen())
+        openDocumentsUiDocumentsFolder()
+        waitForAndTapDocumentsUiItem(folderName, resourceIdSuffix = "title")
+        waitForAndTapDocumentsUiItem(fileName, resourceIdSuffix = "title")
+        val waitCloseDeadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < waitCloseDeadline && isDocumentsUiOpen()) {
+            Thread.sleep(150L)
+        }
+        assertFalse("Expected DocumentsUI file picker to close after selecting file", isDocumentsUiOpen())
+    }
+
+    private fun writeShellFile(path: String, text: String) {
+        val fds = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommandRw("tee $path")
+        ParcelFileDescriptor.AutoCloseOutputStream(fds[1]).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+        ParcelFileDescriptor.AutoCloseInputStream(fds[0]).bufferedReader().use { it.readText() }
+    }
+
+    private fun sha256HexOfShellFile(path: String): String {
+        val out = runShellCommand("sha256sum $path").trim()
+        return out.substringBefore(' ').trim()
+    }
+
+    private fun listShellDirNames(path: String): List<String> {
+        val out = runShellCommand("ls -A $path").trim()
+        if (out.isEmpty()) return emptyList()
+        return out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    @Test
+    fun realSafDocumentsUiFolderAndFilePickerHandlesBackupReplaceOtherOwnerMovedAndRestore() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().take(8)
+        val newFolderName = "RaavuSafNew_$suffix"
+        val movedFolderName = "RaavuSafMoved_$suffix"
+        val otherFolderName = "RaavuSafOther_$suffix"
+        val newFolderPath = "/sdcard/Documents/$newFolderName"
+        val movedFolderPath = "/sdcard/Documents/$movedFolderName"
+        val otherFolderPath = "/sdcard/Documents/$otherFolderName"
+        val todayIso = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = TimeZone.getTimeZone(TIME_ZONE_CHICAGO)
+        }.format(java.util.Date())
+        val expectedBackupFileName = "ring-phone-$todayIso.db.gz"
+
+        runShellCommand("mkdir -p $newFolderPath $otherFolderPath")
+        assertTrue(
+            "Expected $newFolderName to exist under /sdcard/Documents: ${listShellDirNames("/sdcard/Documents")}",
+            newFolderName in listShellDirNames("/sdcard/Documents")
+        )
+        // Seed "other install" folder with a different owner marker + existing backup file.
+        val otherMarkerJson = """{"folder":"other-folder-1","kind":"roshi-ring-phone-backups","owner":"other-owner-uuid-1","schema":1}"""
+        writeShellFile("$otherFolderPath/roshi-ring-backups.json", otherMarkerJson)
+        writeShellFile("$otherFolderPath/ring-phone-2026-11-10.db.gz", "other-install-backup")
+
+        try {
+            val seededDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+            val originalScores = (RaavuSyncHost.engineClient.dayScores(
+                seededDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+            ) as EngineResult.Success).data
+            assertTrue(originalScores.hasData)
+            markSetupCompleteAndFeaturesSeen(context)
+
+            val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+            TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+            TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+            TodayTestOverrides.use24HourClockOverride = true
+            // Real SAF pickers ONLY: ZERO folder/file URI overrides, allowLocalBackupFileUris = false!
+            TodayTestOverrides.allowLocalBackupFileUris = false
+            TodayTestOverrides.pickedBackupFolderUriOverride = null
+            TodayTestOverrides.pickedRestoreFileUriOverride = null
+            TodayTestOverrides.deviceSecureOverride = false
+
+            var persistedTreeUri: String? = null
+            var digestAfterFirstBackup = ""
+            var digestAfterSecondBackup = ""
+
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openSettingsFromMainTabs()
+
+                // 1. Choose new folder through Android's real OpenDocumentTree -> first backup via SafBackupFolderBridge!
+                composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                pickSafFolderThroughDocumentsUi(newFolderName)
+
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+                composeRule.waitUntil(35_000L) {
+                    composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_row").performScrollTo()
+                    .assertTextContains(newFolderName, substring = true)
+                composeRule.onNodeWithTag("backup_last_row").performScrollTo()
+                    .assertTextContains("Today ", substring = true)
+                assertTrue(
+                    "Unexpected problem after first real SAF backup",
+                    composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+                )
+
+                val filesAfterFirst = listShellDirNames(newFolderPath)
+                assertEquals(
+                    "Expected only marker + today's backup after first SAF backup, got $filesAfterFirst",
+                    setOf(BackupFolderCallbacks.MARKER_NAME, expectedBackupFileName),
+                    filesAfterFirst.toSet()
+                )
+                digestAfterFirstBackup = sha256HexOfShellFile("$newFolderPath/$expectedBackupFileName")
+                assertEquals(64, digestAfterFirstBackup.length)
+
+                // Record the real persisted content:// tree URI saved by Raavu.
+                val settingsAfterFirst = RaavuSyncHost.engineClient.settingsSnapshot(
+                    context.filesDir.absolutePath, "0.7.5", "1", true, false, "en-US", TIME_ZONE_CHICAGO
+                ) as EngineResult.Success
+                persistedTreeUri = settingsAfterFirst.data.backups.folderUri
+                assertTrue(
+                    "Expected real content:// SAF tree URI, got $persistedTreeUri",
+                    persistedTreeUri?.startsWith("content://") == true
+                )
+
+                // 2. Add a new day of synthetic readings and run a second backup the SAME DAY -> SafBackupFolderBridge.replace!
+                seedRealSyncDatabase(context, "2026-11-17")
+
+                composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+                composeRule.waitUntil(35_000L) {
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_last_row").performScrollTo()
+                    .assertTextContains("Today ", substring = true)
+                assertTrue(
+                    "Unexpected problem after second same-day SAF backup",
+                    composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+                )
+
+                val filesAfterSecond = listShellDirNames(newFolderPath)
+                assertEquals(
+                    "Second same-day SAF backup must leave exactly 1 backup file + marker and 0 hidden files, got $filesAfterSecond",
+                    setOf(BackupFolderCallbacks.MARKER_NAME, expectedBackupFileName),
+                    filesAfterSecond.toSet()
+                )
+                digestAfterSecondBackup = sha256HexOfShellFile("$newFolderPath/$expectedBackupFileName")
+                assertEquals(64, digestAfterSecondBackup.length)
+                assertNotEquals(
+                    "Second same-day SAF backup must replace today's file with new content",
+                    digestAfterFirstBackup,
+                    digestAfterSecondBackup
+                )
+
+                // 3. Choose a folder belonging to another install through real OpenDocumentTree -> refused cleanly!
+                composeRule.onNodeWithTag("backup_choose_another_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                pickSafFolderThroughDocumentsUi(otherFolderName)
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains("another phone or an earlier install", substring = true)
+                // Previous chosen folder stays selected, and other install's folder is untouched.
+                composeRule.onNodeWithTag("backup_folder_row").performScrollTo()
+                    .assertTextContains(newFolderName, substring = true)
+                assertEquals(
+                    setOf(BackupFolderCallbacks.MARKER_NAME, "ring-phone-2026-11-10.db.gz"),
+                    listShellDirNames(otherFolderPath).toSet()
+                )
+
+                // 4. Rename the chosen folder out from under Raavu -> Back up now reports a clear problem,
+                //    and SafBackupFolderBridge.readMarkerStatus() reports MARKER_NOT_DOWNLOADED (never ABSENT)!
+                runShellCommand("mv $newFolderPath $movedFolderPath")
+                val directSafBridge = SafBackupFolderBridge(context, Uri.parse(persistedTreeUri!!))
+                assertNull("Expected listJson() == null for moved SAF folder", directSafBridge.listJson())
+                assertEquals(
+                    "Moved/missing SAF folder must return MARKER_NOT_DOWNLOADED, never MARKER_ABSENT",
+                    BackupFolderCallbacks.MARKER_NOT_DOWNLOADED,
+                    directSafBridge.readMarkerStatus()
+                )
+
+                composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+                composeRule.waitUntil(20_000L) {
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains("can't reach", substring = true)
+            }
+
+            // 5. Wipe local app data + keys, then restore the real SAF backup file through Android's real OpenDocument!
+            cleanupAllFilesAndKeys(context)
+            markSetupCompleteAndFeaturesSeen(context)
+            TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+            TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO) }
+            TodayTestOverrides.allowLocalBackupFileUris = false
+            TodayTestOverrides.pickedBackupFolderUriOverride = null
+            TodayTestOverrides.pickedRestoreFileUriOverride = null
+            TodayTestOverrides.deviceSecureOverride = false
+
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openSettingsFromMainTabs()
+                composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+                pickSafFileThroughDocumentsUi(movedFolderName, expectedBackupFileName)
+
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("restore_password_confirm").performClick()
+                composeRule.waitUntil(35_000L) {
+                    composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                    .assertTextContains("from the backup.", substring = true)
+
+                val restoredDb = SampleDataSupport.syncDatabaseFile(context)
+                val restoredDay16 = (RaavuSyncHost.engineClient.dayScores(
+                    restoredDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+                ) as EngineResult.Success).data
+                val restoredDay17 = (RaavuSyncHost.engineClient.dayScores(
+                    restoredDb.absolutePath, "2026-11-17", TIME_ZONE_CHICAGO
+                ) as EngineResult.Success).data
+                assertTrue("Expected restored SAMPLE_DAY readings", restoredDay16.hasData)
+                assertTrue("Expected restored 2026-11-17 readings from second same-day SAF backup", restoredDay17.hasData)
+                assertEquals(originalScores.readiness, restoredDay16.readiness)
+                assertEquals(originalScores.sleep, restoredDay16.sleep)
+            }
+        } finally {
+            runShellCommand("rm -rf $newFolderPath $movedFolderPath $otherFolderPath")
         }
     }
 }
