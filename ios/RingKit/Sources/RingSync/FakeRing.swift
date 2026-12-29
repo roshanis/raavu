@@ -260,6 +260,7 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
     private var _connectError: RingLinkError?
     private var _discoverError: RingLinkError?
     private var _systemHold = false
+    private var _disconnectDrainTimesOut = false
     private var _systemLink: SystemLink = .none
     private var _reachedRing = false
     private var _connectsThroughSystemLink = 0
@@ -587,19 +588,30 @@ public final class FakeRing: RingSignalReading, @unchecked Sendable {
         return RingArrival(event: event, at: locked({ _arrivalClock })?())
     }
 
-    public func disconnect() async { _ = await disconnectAndDrain() }
+    /// When true, `disconnectAndDrainResult` reports `completed: false` (simulating a 5-second drain timeout).
+    public var disconnectDrainTimesOut: Bool {
+        get { locked { _disconnectDrainTimesOut } }
+        set { locked { _disconnectDrainTimesOut = newValue } }
+    }
+
+    public func disconnect() async { _ = await disconnectAndDrainResult() }
 
     public func disconnectAndDrain() async -> [RingLinkEvent] {
+        await disconnectAndDrainResult().events
+    }
+
+    public func disconnectAndDrainResult() async -> LinkDrain {
         let cancelled = Task.isCancelled
         return locked {
             let tail = arrived.map(\.event) + pending.prefix { $0.at <= clock.elapsed }.map(\.event)
+            let timedOut = _disconnectDrainTimesOut
             _disconnects += 1
             if cancelled { _disconnectsWhileCancelled += 1 }
             isConnected = false
             pending.removeAll()
             arrived.removeAll()
             _lateSignals.removeAll()
-            return tail
+            return LinkDrain(events: tail, completed: !timedOut)
         }
     }
 

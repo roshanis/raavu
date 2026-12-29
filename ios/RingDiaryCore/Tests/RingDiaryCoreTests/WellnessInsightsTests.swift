@@ -37,6 +37,37 @@ final class WellnessInsightsTests: XCTestCase {
         XCTAssertFalse(grid.summaryLine.contains("\u{2014}"))
     }
 
+    func testCoverageCalendarExplanationsFollowPassedLocaleDateOrder() {
+        let day = CoverageDayInput(
+            iso: "2026-11-16",
+            sleepMinutes: 450,
+            hasSleepScore: true,
+            restingHR: 56,
+            hrv: 44,
+            steps: 8200,
+            temperature: 36.2
+        )
+        let usGrid = DataCoverageCalendar.build(
+            days: [day],
+            throughISO: "2026-11-16",
+            windowDays: 1,
+            units: .metric,
+            locale: Locale(identifier: "en-US")
+        )
+        let gbGrid = DataCoverageCalendar.build(
+            days: [day],
+            throughISO: "2026-11-16",
+            windowDays: 1,
+            units: .metric,
+            locale: Locale(identifier: "en-GB")
+        )
+        let usSleep = usGrid.rows.first { $0.metric == .sleep }!.cells[0].explanation
+        let gbSleep = gbGrid.rows.first { $0.metric == .sleep }!.cells[0].explanation
+        XCTAssertTrue(usSleep.contains("Nov 16"), "Expected US date order in: \(usSleep)")
+        XCTAssertTrue(gbSleep.contains("16 Nov"), "Expected GB date order in: \(gbSleep)")
+        XCTAssertNotEqual(usSleep, gbSleep)
+    }
+
     // MARK: - Time-of-day step pace
 
     func testStepPaceMatchesWeekdaysAndProjectsEndOfDay() throws {

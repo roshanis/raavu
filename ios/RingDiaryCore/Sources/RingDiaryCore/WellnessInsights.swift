@@ -134,7 +134,7 @@ public enum DataCoverageCalendar {
 
     /// Builds a coverage matrix for the `windowDays` calendar days ending on `throughISO` (oldest first).
     public static func build(days: [CoverageDayInput], throughISO: String, windowDays: Int = 7,
-                             units: UnitSystem = .metric) -> CoverageGrid {
+                             units: UnitSystem = .metric, locale: Locale = .current) -> CoverageGrid {
         let count = max(1, min(30, windowDays))
         var byDay: [String: CoverageDayInput] = [:]
         for d in days { byDay[d.iso] = d }
@@ -153,7 +153,7 @@ public enum DataCoverageCalendar {
         let rows: [CoverageRow] = CoverageMetric.allCases.map { metric in
             let cells: [CoverageCell] = targetDays.map { iso in
                 let input = byDay[iso]
-                let (state, explanation) = evaluate(metric: metric, iso: iso, input: input, units: units)
+                let (state, explanation) = evaluate(metric: metric, iso: iso, input: input, units: units, locale: locale)
                 total += 1
                 if state == .recorded { recorded += 1 }
                 return CoverageCell(
@@ -180,8 +180,8 @@ public enum DataCoverageCalendar {
     }
 
     private static func evaluate(metric: CoverageMetric, iso: String, input: CoverageDayInput?,
-                                 units: UnitSystem) -> (CoverageState, String) {
-        let dayLabel = DashboardWording.shortDate(iso)
+                                 units: UnitSystem, locale: Locale) -> (CoverageState, String) {
+        let dayLabel = DashboardWording.shortDate(iso, locale: locale)
         guard let input else {
             return (.missing, "\(metric.fullLabel) on \(dayLabel): no data recorded. Wear the ring and sync to fill this day.")
         }
