@@ -714,9 +714,11 @@ class BackupRestoreDeleteEmulatorTest {
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
             }
-            repeat(3) {
+            for (nextPageLabel in listOf("2 of 4", "3 of 4", "4 of 4")) {
                 composeRule.onNodeWithTag("setup_tour_next_button").performClick()
-                composeRule.waitForIdle()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithText(nextPageLabel, substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
             }
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("setup_tour_open_without_ring_button").fetchSemanticsNodes().isNotEmpty()
