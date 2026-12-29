@@ -19,6 +19,8 @@ object TodayTestOverrides {
     const val loadDelayMs: Long = 0L
     const val settingsWriteDelayMs: Long = 0L
     const val sleepTimesWriteDelayMs: Long = 0L
+    const val backupDelayMs: Long = 0L
+    const val restoreDelayMs: Long = 0L
     val onStartupBeforeUiCallback: (() -> Unit)? = null
     val onBeforeRestoreStateCallback: (() -> Unit)? = null
     val deviceSecureOverride: Boolean? = null

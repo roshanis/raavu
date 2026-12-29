@@ -33,6 +33,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import local.example.raavu.backup.BackupAndRestoreHost
 import local.example.raavu.backup.BackupCrypto
 import local.example.raavu.backup.BackupFolderCallbacks
 import local.example.raavu.backup.BackupKeyStore
@@ -119,6 +120,7 @@ class BackupRestoreDeleteEmulatorTest {
         TodayTestOverrides.reset()
         SettingsPersistence.resetForTest()
         SleepTimesPersistence.resetForTest()
+        BackupAndRestoreHost.resetForTest()
         initialFontScale = readCurrentFontScale()
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -192,6 +194,7 @@ class BackupRestoreDeleteEmulatorTest {
         RaavuSyncHost.engineClient.resetPretendRing()
         SettingsPersistence.resetForTest()
         SleepTimesPersistence.resetForTest()
+        BackupAndRestoreHost.resetForTest()
     }
 
     private fun seedRealSyncDatabase(context: Context, throughDay: String = SAMPLE_DAY): File {
@@ -1598,6 +1601,178 @@ class BackupRestoreDeleteEmulatorTest {
             }
         } finally {
             runShellCommand("rm -rf $newFolderPath $movedFolderPath $otherFolderPath")
+        }
+    }
+
+    @Test
+    fun rotationKeepsRunningBackupRunningRestoreAndOpenPasswordDialogsEmpty() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backupDir = newExternalTempDir(context, "ext-rotation-backup")
+        val seededDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        val originalScores = (RaavuSyncHost.engineClient.dayScores(
+            seededDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+        ) as EngineResult.Success).data
+        assertTrue(originalScores.hasData)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.allowLocalBackupFileUris = true
+        TodayTestOverrides.pickedBackupFolderUriOverride = { Uri.fromFile(backupDir) }
+        TodayTestOverrides.deviceSecureOverride = false
+
+        var firstDigest = ""
+        var backupFilePath = ""
+        var expectedScoresAfterSecond = originalScores
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openSettingsFromMainTabs()
+
+            // 1. Open create-backup password dialog, type text, rotate -> dialog stays open, FLAG_SECURE stays set, inputs come back EMPTY!
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_password_first_input").performTextInput("typed-before-turn")
+            assertTrue("FLAG_SECURE must be set before rotation", isActivityFlagSecureSet(scenario))
+
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("FLAG_SECURE must remain set immediately after rotation", isActivityFlagSecureSet(scenario))
+            val firstFieldAfterTurn = composeRule.onNodeWithTag("backup_password_first_input")
+                .fetchSemanticsNode().config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) {
+                    androidx.compose.ui.text.AnnotatedString("")
+                }.text
+            val secondFieldAfterTurn = composeRule.onNodeWithTag("backup_password_second_input")
+                .fetchSemanticsNode().config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) {
+                    androidx.compose.ui.text.AnnotatedString("")
+                }.text
+            assertEquals("Typed password must NEVER survive rotation", "", firstFieldAfterTurn)
+            assertEquals("Confirm password must come back empty after rotation", "", secondFieldAfterTurn)
+
+            // Enter password after rotation -> first backup finishes cleanly!
+            composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+            composeRule.waitUntil(35_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            val firstFile = backupDir.listFiles()!!
+                .first { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+            backupFilePath = firstFile.absolutePath
+            firstDigest = LocalDirBackupFolderBridge(backupDir).digestOf(firstFile.name)!!
+
+            // 2. Rotate MID-BACKUP -> "Saving a backup..." stays visible after recreate and finishes with updated copy!
+            val updatedDb = seedRealSyncDatabase(context, "2026-11-17")
+            expectedScoresAfterSecond = (RaavuSyncHost.engineClient.dayScores(
+                updatedDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+            ) as EngineResult.Success).data
+            assertTrue(expectedScoresAfterSecond.hasData)
+            TodayTestOverrides.backupDelayMs = 2_000L
+            composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.recreate()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitUntil(35_000L) {
+                composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            TodayTestOverrides.backupDelayMs = 0L
+            assertTrue(
+                "Unexpected problem after mid-backup rotation",
+                composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+            )
+            val secondDigest = LocalDirBackupFolderBridge(backupDir).digestOf(firstFile.name)!!
+            assertNotEquals("Expected second backup to replace file after mid-backup rotation", firstDigest, secondDigest)
+        }
+
+        // 3 & 4. Fresh phone: rotate with restore password dialog open AND rotate MID-RESTORE!
+        val backupFile = File(backupFilePath)
+        assertTrue("Expected locked backup file to exist", backupFile.isFile)
+        cleanupAllFilesAndKeys(context)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.deviceSecureOverride = false
+        TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(backupFile) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // 3. Type text in restore password dialog and rotate -> dialog stays open, FLAG_SECURE stays set, field EMPTY!
+            composeRule.onNodeWithTag("restore_password_input").performTextInput("typed-restore-before-turn")
+            assertTrue("FLAG_SECURE must be set while restore password dialog is open", isActivityFlagSecureSet(scenario))
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("FLAG_SECURE must remain set after rotation", isActivityFlagSecureSet(scenario))
+            val restoreFieldAfterTurn = composeRule.onNodeWithTag("restore_password_input")
+                .fetchSemanticsNode().config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) {
+                    androidx.compose.ui.text.AnnotatedString("")
+                }.text
+            assertEquals("Typed restore password must NEVER survive rotation", "", restoreFieldAfterTurn)
+
+            // 4. Enter password and rotate MID-RESTORE -> staged file survives onDestroy, "Restoring..." stays visible,
+            //    summary appears, and Today + Trends reload with the restored scores/readings!
+            TodayTestOverrides.restoreDelayMs = 2_000L
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_working_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.recreate()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_working_row").fetchSemanticsNodes().isNotEmpty() ||
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitUntil(35_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            TodayTestOverrides.restoreDelayMs = 0L
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("from the backup.", substring = true)
+
+            // Verify Today and Trends reloaded automatically after mid-restore rotation!
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+                .assertTextContains(expectedScoresAfterSecond.readiness.toString(), substring = true)
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("trends_scores_card").assertIsDisplayed()
         }
     }
 }

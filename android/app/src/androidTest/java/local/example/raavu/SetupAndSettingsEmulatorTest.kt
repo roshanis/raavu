@@ -32,6 +32,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.PhoneIdentityStatus
+import local.example.raavu.backup.BackupAndRestoreHost
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SampleDataSupport
@@ -104,6 +105,7 @@ class SetupAndSettingsEmulatorTest {
         TodayTestOverrides.reset()
         SettingsPersistence.resetForTest()
         SleepTimesPersistence.resetForTest()
+        BackupAndRestoreHost.resetForTest()
         initialFontScale = readCurrentFontScale()
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -164,6 +166,7 @@ class SetupAndSettingsEmulatorTest {
         RaavuSyncHost.engineClient.resetPretendRing()
         SettingsPersistence.resetForTest()
         SleepTimesPersistence.resetForTest()
+        BackupAndRestoreHost.resetForTest()
     }
 
     private fun markSetupCompleteAndFeaturesSeen(context: Context) {

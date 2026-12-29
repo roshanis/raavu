@@ -179,7 +179,8 @@ fun BackupPasswordCreateDialog(
                 if (busy) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
+                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
+                        modifier = Modifier.testTag("backup_password_create_working_row")
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
@@ -460,7 +461,8 @@ fun RestorePasswordDialog(
                 if (busy) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
+                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
+                        modifier = Modifier.testTag("restore_password_working_row")
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),

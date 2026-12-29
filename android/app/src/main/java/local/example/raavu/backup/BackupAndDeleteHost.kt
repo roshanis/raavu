@@ -2,22 +2,31 @@ package local.example.raavu.backup
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.BackupInspectionResult
 import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.NativeEngine
+import local.example.raavu.engine.RestoreResult
+import local.example.raavu.engine.SettingsBackupsSection
 import local.example.raavu.engine.SettingsJsonParser
+import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.SettingsPersistence
 import local.example.raavu.ui.SleepTimesPersistence
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Process-scoped coordinator for Delete all my data (Promise D8).
@@ -212,7 +221,944 @@ object DeleteAllHost {
 
         val ringKeyGone = AndroidKeyStoreIdentity().deleteForErase()
         val backupKeyGone = BackupKeyStore().deleteForErase(storageDir)
+        BackupAndRestoreHost.clearAllForErase()
         RestoreFileStaging.releaseAllPersistedTreePermissions(context)
         return ringKeyGone && backupKeyGone
+    }
+}
+
+/**
+ * Which backup/restore password dialog (if any) is currently open across configuration changes.
+ * Typed password text is NEVER stored here — Compose dialogs keep text only in transient
+ * `remember` state so a rotated dialog always reopens empty with `FLAG_SECURE` armed.
+ */
+enum class BackupPasswordPromptKind {
+    NONE,
+    CREATE,
+    REENTER,
+    RESTORE
+}
+
+/**
+ * Immutable UI state owned by [BackupAndRestoreHost] for the lifetime of the Android process so
+ * rotating the phone never loses a running backup/restore, its result or error, its open password
+ * dialog, or required Today/Trends/Settings reloads.
+ */
+data class BackupRestoreUiState(
+    val backupBusy: Boolean = false,
+    val backupProblem: String? = null,
+    val backupLastTextOverride: String? = null,
+    val restoreBusy: Boolean = false,
+    val restoreResult: RestoreResult? = null,
+    val activePasswordPrompt: BackupPasswordPromptKind = BackupPasswordPromptKind.NONE,
+    val passwordDialogError: String? = null,
+    val settingsReloadSeq: Long = 0L,
+    val restoreSuccessSeq: Long = 0L
+) {
+    val hasSensitivePasswordDialogOpen: Boolean
+        get() = activePasswordPrompt != BackupPasswordPromptKind.NONE
+}
+
+/**
+ * Process-scoped host for backup and restore work, modeled after [DeleteAllHost] and
+ * `SettingsPersistence`. Owns the background worker thread, staged restore file lifecycle, and
+ * observable [BackupRestoreUiState] so Activity recreation (`onDestroy` / `onCreate` on rotation)
+ * never drops running work or deletes a staged restore file while restore is reading it.
+ */
+object BackupAndRestoreHost {
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-backup-restore").apply { isDaemon = true }
+    }
+    private val stateLock = Any()
+    private val listeners = CopyOnWriteArraySet<(BackupRestoreUiState) -> Unit>()
+    private val currentActivityRef = AtomicReference<WeakReference<Activity>?>(null)
+
+    @Volatile
+    private var state: BackupRestoreUiState = BackupRestoreUiState()
+
+    private var pendingBackupFolderUri: String? = null
+    private var pendingRestoreStaged: RestoreFileStaging.StagedFile? = null
+    private var pendingRestoreInspection: BackupInspectionResult? = null
+
+    fun currentState(): BackupRestoreUiState = state
+
+    fun addListener(listener: (BackupRestoreUiState) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: (BackupRestoreUiState) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun attachActivity(activity: Activity) {
+        currentActivityRef.set(WeakReference(activity))
+    }
+
+    fun detachActivity(activity: Activity) {
+        val existing = currentActivityRef.get()
+        if (existing?.get() === activity) {
+            currentActivityRef.compareAndSet(existing, null)
+        }
+    }
+
+    private fun currentLiveActivity(): Activity? {
+        val act = currentActivityRef.get()?.get() ?: return null
+        return if (act.isFinishing || act.isDestroyed) null else act
+    }
+
+    private fun updateState(transform: (BackupRestoreUiState) -> BackupRestoreUiState): BackupRestoreUiState {
+        val updated = synchronized(stateLock) {
+            val next = transform(state)
+            state = next
+            next
+        }
+        for (l in listeners) {
+            l(updated)
+        }
+        return updated
+    }
+
+    fun clearUiForDeleteAll() {
+        var stagedToClean: RestoreFileStaging.StagedFile? = null
+        synchronized(stateLock) {
+            pendingBackupFolderUri = null
+            if (!state.restoreBusy) {
+                stagedToClean = pendingRestoreStaged
+                pendingRestoreStaged = null
+                pendingRestoreInspection = null
+            }
+        }
+        stagedToClean?.cleanup()
+        updateState {
+            it.copy(
+                backupProblem = null,
+                backupLastTextOverride = null,
+                restoreResult = null,
+                activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                passwordDialogError = null
+            )
+        }
+    }
+
+    fun clearAllForErase() {
+        awaitIdle(timeoutMs = 5_000L)
+        val stagedToClean = synchronized(stateLock) {
+            pendingBackupFolderUri = null
+            val s = pendingRestoreStaged
+            pendingRestoreStaged = null
+            pendingRestoreInspection = null
+            s
+        }
+        stagedToClean?.cleanup()
+        updateState {
+            BackupRestoreUiState(
+                settingsReloadSeq = it.settingsReloadSeq,
+                restoreSuccessSeq = it.restoreSuccessSeq
+            )
+        }
+    }
+
+    fun resetForTest() {
+        awaitIdle(timeoutMs = 5_000L)
+        val stagedToClean = synchronized(stateLock) {
+            pendingBackupFolderUri = null
+            val s = pendingRestoreStaged
+            pendingRestoreStaged = null
+            pendingRestoreInspection = null
+            s
+        }
+        stagedToClean?.cleanup()
+        synchronized(stateLock) {
+            state = BackupRestoreUiState()
+        }
+    }
+
+    private fun awaitIdle(timeoutMs: Long) {
+        val latch = CountDownLatch(1)
+        executor.execute { latch.countDown() }
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    fun dismissBackupPasswordCreate() {
+        synchronized(stateLock) {
+            if (state.backupBusy) return
+            pendingBackupFolderUri = null
+        }
+        updateState {
+            if (it.activePasswordPrompt == BackupPasswordPromptKind.CREATE) {
+                it.copy(activePasswordPrompt = BackupPasswordPromptKind.NONE, passwordDialogError = null)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun dismissBackupPasswordReenter() {
+        synchronized(stateLock) {
+            if (state.backupBusy) return
+            pendingBackupFolderUri = null
+        }
+        updateState {
+            if (it.activePasswordPrompt == BackupPasswordPromptKind.REENTER) {
+                it.copy(activePasswordPrompt = BackupPasswordPromptKind.NONE, passwordDialogError = null)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun switchReenterToCreatePassword() {
+        updateState {
+            if (it.backupBusy) it
+            else it.copy(activePasswordPrompt = BackupPasswordPromptKind.CREATE, passwordDialogError = null)
+        }
+    }
+
+    fun dismissRestorePasswordDialog() {
+        val stagedToClean = synchronized(stateLock) {
+            if (state.restoreBusy) return
+            val s = pendingRestoreStaged
+            pendingRestoreStaged = null
+            pendingRestoreInspection = null
+            s
+        }
+        stagedToClean?.cleanup()
+        updateState {
+            if (it.activePasswordPrompt == BackupPasswordPromptKind.RESTORE) {
+                it.copy(activePasswordPrompt = BackupPasswordPromptKind.NONE, passwordDialogError = null)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun handlePickedBackupFolder(
+        context: Context,
+        storageDir: File,
+        dbPath: String,
+        uri: Uri,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean
+    ) {
+        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true, backupProblem = null)
+                true
+            }
+        }
+        if (!started) return
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        if (uri.scheme == "content") {
+            try {
+                appCtx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+        }
+
+        executor.execute {
+            val folderName = RestoreFileStaging.folderDisplayName(appCtx, uri)
+            val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, uri.toString(), allowLocal)
+            if (bridge == null) {
+                updateState {
+                    it.copy(
+                        backupBusy = false,
+                        backupProblem = "Raavu can't reach that folder. Choose the folder again, or make a new one."
+                    )
+                }
+                return@execute
+            }
+            val check = RaavuSyncHost.engineClient.checkBackupFolder(
+                storageDir = storageDir.absolutePath,
+                dbPath = dbPath,
+                folderUri = uri.toString(),
+                folderName = folderName,
+                timeZoneId = tzId,
+                folderHost = bridge
+            )
+            when (check) {
+                is EngineResult.Failure -> {
+                    updateState { it.copy(backupBusy = false, backupProblem = check.error.message) }
+                }
+                is EngineResult.Success -> {
+                    val payload = check.data
+                    if (!payload.accepted) {
+                        updateState { it.copy(backupBusy = false, backupProblem = payload.problemMessage) }
+                        return@execute
+                    }
+                    updateState {
+                        it.copy(
+                            backupLastTextOverride = null,
+                            settingsReloadSeq = it.settingsReloadSeq + 1L
+                        )
+                    }
+                    if (!payload.readyForBackup) {
+                        updateState { it.copy(backupBusy = false, backupProblem = payload.problemMessage) }
+                        return@execute
+                    }
+                    if (!payload.hasRingData) {
+                        updateState {
+                            it.copy(
+                                backupBusy = false,
+                                backupProblem = "There's nothing to back up yet. Back up now works after this phone's first ring sync."
+                            )
+                        }
+                        return@execute
+                    }
+                    continueBackupFlowOnWorker(
+                        appCtx = appCtx,
+                        storageDir = storageDir,
+                        dbPath = dbPath,
+                        folderUriString = uri.toString(),
+                        tzId = tzId,
+                        use24h = use24h,
+                        localeId = localeId,
+                        allowLocal = allowLocal
+                    )
+                }
+            }
+        }
+    }
+
+    fun startBackupFlow(
+        context: Context,
+        storageDir: File,
+        dbPath: String,
+        folderUriString: String,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean
+    ) {
+        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true, backupProblem = null)
+                true
+            }
+        }
+        if (!started) return
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        executor.execute {
+            continueBackupFlowOnWorker(
+                appCtx = appCtx,
+                storageDir = storageDir,
+                dbPath = dbPath,
+                folderUriString = folderUriString,
+                tzId = tzId,
+                use24h = use24h,
+                localeId = localeId,
+                allowLocal = allowLocal
+            )
+        }
+    }
+
+    private fun continueBackupFlowOnWorker(
+        appCtx: Context,
+        storageDir: File,
+        dbPath: String,
+        folderUriString: String,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean
+    ) {
+        val keyStore = BackupKeyStore()
+        when (keyStore.status(storageDir)) {
+            is BackupKeyStore.KeyStatus.NotSet -> {
+                synchronized(stateLock) { pendingBackupFolderUri = folderUriString }
+                updateState {
+                    it.copy(
+                        backupBusy = false,
+                        activePasswordPrompt = BackupPasswordPromptKind.CREATE,
+                        passwordDialogError = null
+                    )
+                }
+            }
+            is BackupKeyStore.KeyStatus.NeedsPasswordReentry -> {
+                synchronized(stateLock) { pendingBackupFolderUri = folderUriString }
+                updateState {
+                    it.copy(
+                        backupBusy = false,
+                        activePasswordPrompt = BackupPasswordPromptKind.REENTER,
+                        passwordDialogError = null
+                    )
+                }
+            }
+            is BackupKeyStore.KeyStatus.Ready -> {
+                when (val unwrappedRes = keyStore.unwrapForBackup(storageDir)) {
+                    is BackupKeyStore.UnwrapResult.Success -> {
+                        unwrappedRes.key.use { unwrapped ->
+                            executeBackupWithKeyOnWorker(
+                                appCtx = appCtx,
+                                storageDir = storageDir.absolutePath,
+                                dbPath = dbPath,
+                                folderUriString = folderUriString,
+                                tzId = tzId,
+                                use24h = use24h,
+                                localeId = localeId,
+                                allowLocal = allowLocal,
+                                keyBytes = unwrapped.key,
+                                saltBytes = unwrapped.salt,
+                                rounds = unwrapped.rounds
+                            )
+                        }
+                    }
+                    BackupKeyStore.UnwrapResult.NotSet -> {
+                        synchronized(stateLock) { pendingBackupFolderUri = folderUriString }
+                        updateState {
+                            it.copy(
+                                backupBusy = false,
+                                activePasswordPrompt = BackupPasswordPromptKind.CREATE,
+                                passwordDialogError = null
+                            )
+                        }
+                    }
+                    is BackupKeyStore.UnwrapResult.NeedsPasswordReentry -> {
+                        synchronized(stateLock) { pendingBackupFolderUri = folderUriString }
+                        updateState {
+                            it.copy(
+                                backupBusy = false,
+                                activePasswordPrompt = BackupPasswordPromptKind.REENTER,
+                                passwordDialogError = null
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun executeBackupWithKeyOnWorker(
+        appCtx: Context,
+        storageDir: String,
+        dbPath: String,
+        folderUriString: String,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean,
+        keyBytes: ByteArray,
+        saltBytes: ByteArray,
+        rounds: Int
+    ) {
+        val delayMs = TodayTestOverrides.backupDelayMs
+        if (delayMs > 0L) {
+            try {
+                Thread.sleep(delayMs)
+            } catch (_: InterruptedException) {
+            }
+        }
+        val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, folderUriString, allowLocal)
+        if (bridge == null) {
+            updateState {
+                it.copy(
+                    backupBusy = false,
+                    backupProblem = "Raavu can't reach your backups folder. Tap Choose another folder and pick it again."
+                )
+            }
+            return
+        }
+        val res = RaavuSyncHost.engineClient.runBackup(
+            storageDir = storageDir,
+            dbPath = dbPath,
+            timeZoneId = tzId,
+            use24HourClock = use24h,
+            localeId = localeId,
+            keyBytes = keyBytes,
+            saltBytes = saltBytes,
+            rounds = rounds,
+            folderHost = bridge,
+            sealerHost = JcaBackupSealerCallbacks()
+        )
+        updateState { cur ->
+            when (res) {
+                is EngineResult.Failure -> cur.copy(
+                    backupBusy = false,
+                    backupProblem = res.error.message
+                )
+                is EngineResult.Success -> {
+                    val data = res.data
+                    cur.copy(
+                        backupBusy = false,
+                        backupProblem = if (data.saved) null else data.problemMessage,
+                        backupLastTextOverride = if (data.saved) data.lastBackupText else cur.backupLastTextOverride,
+                        settingsReloadSeq = cur.settingsReloadSeq + 1L
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitNewBackupPassword(
+        context: Context,
+        storageDir: File,
+        dbPath: String,
+        fallbackFolderUri: String?,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean,
+        saveFailedText: String,
+        passwordChars: CharArray
+    ) {
+        val folderUri = synchronized(stateLock) { pendingBackupFolderUri } ?: fallbackFolderUri
+        if (folderUri.isNullOrBlank()) {
+            passwordChars.fill('\u0000')
+            dismissBackupPasswordCreate()
+            return
+        }
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true, passwordDialogError = null)
+                true
+            }
+        }
+        if (!started) {
+            passwordChars.fill('\u0000')
+            return
+        }
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        executor.execute {
+            val unwrapped = try {
+                BackupKeyStore().setNewPassword(storageDir, passwordChars)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            if (unwrapped == null) {
+                updateState {
+                    it.copy(backupBusy = false, passwordDialogError = saveFailedText)
+                }
+                return@execute
+            }
+            synchronized(stateLock) { pendingBackupFolderUri = null }
+            updateState {
+                it.copy(
+                    activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                    passwordDialogError = null
+                )
+            }
+            unwrapped.use { key ->
+                executeBackupWithKeyOnWorker(
+                    appCtx = appCtx,
+                    storageDir = storageDir.absolutePath,
+                    dbPath = dbPath,
+                    folderUriString = folderUri,
+                    tzId = tzId,
+                    use24h = use24h,
+                    localeId = localeId,
+                    allowLocal = allowLocal,
+                    keyBytes = key.key,
+                    saltBytes = key.salt,
+                    rounds = key.rounds
+                )
+            }
+        }
+    }
+
+    fun submitReenterBackupPassword(
+        context: Context,
+        storageDir: File,
+        dbPath: String,
+        fallbackFolderUri: String?,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean,
+        wrongText: String,
+        saveFailedText: String,
+        passwordChars: CharArray
+    ) {
+        val folderUri = synchronized(stateLock) { pendingBackupFolderUri } ?: fallbackFolderUri
+        if (folderUri.isNullOrBlank()) {
+            passwordChars.fill('\u0000')
+            dismissBackupPasswordReenter()
+            return
+        }
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true, passwordDialogError = null)
+                true
+            }
+        }
+        if (!started) {
+            passwordChars.fill('\u0000')
+            return
+        }
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        executor.execute {
+            val outcome = try {
+                BackupKeyStore().reenterExistingPassword(storageDir, passwordChars)
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            when (outcome) {
+                is BackupKeyStore.ReentryResult.Success -> {
+                    synchronized(stateLock) { pendingBackupFolderUri = null }
+                    updateState {
+                        it.copy(
+                            activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                            passwordDialogError = null
+                        )
+                    }
+                    outcome.key.use { key ->
+                        executeBackupWithKeyOnWorker(
+                            appCtx = appCtx,
+                            storageDir = storageDir.absolutePath,
+                            dbPath = dbPath,
+                            folderUriString = folderUri,
+                            tzId = tzId,
+                            use24h = use24h,
+                            localeId = localeId,
+                            allowLocal = allowLocal,
+                            keyBytes = key.key,
+                            saltBytes = key.salt,
+                            rounds = key.rounds
+                        )
+                    }
+                }
+                BackupKeyStore.ReentryResult.WrongPassword -> {
+                    updateState { it.copy(backupBusy = false, passwordDialogError = wrongText) }
+                }
+                is BackupKeyStore.ReentryResult.Failed -> {
+                    updateState {
+                        it.copy(
+                            backupBusy = false,
+                            passwordDialogError = outcome.message.ifBlank { saveFailedText }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopBackupsNow(storageDir: File) {
+        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        val started = synchronized(stateLock) {
+            if (state.backupBusy || state.restoreBusy) false
+            else {
+                state = state.copy(backupBusy = true)
+                true
+            }
+        }
+        if (!started) return
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        executor.execute {
+            val res = RaavuSyncHost.engineClient.stopBackups(storageDir.absolutePath)
+            updateState { cur ->
+                when {
+                    res is EngineResult.Success && res.data.stopped -> cur.copy(
+                        backupBusy = false,
+                        backupProblem = null,
+                        backupLastTextOverride = null,
+                        settingsReloadSeq = cur.settingsReloadSeq + 1L
+                    )
+                    res is EngineResult.Success && res.data.message != null -> cur.copy(
+                        backupBusy = false,
+                        backupProblem = res.data.message
+                    )
+                    res is EngineResult.Failure -> cur.copy(
+                        backupBusy = false,
+                        backupProblem = res.error.message
+                    )
+                    else -> cur.copy(backupBusy = false)
+                }
+            }
+        }
+    }
+
+    fun handlePickedRestoreFile(
+        context: Context,
+        storageDir: File,
+        dbPath: String,
+        uri: Uri,
+        tzId: String,
+        backupsWording: SettingsBackupsSection?
+    ) {
+        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        val started = synchronized(stateLock) {
+            if (state.restoreBusy || state.backupBusy) false
+            else {
+                state = state.copy(restoreBusy = true, restoreResult = null)
+                true
+            }
+        }
+        if (!started) return
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val appCtx = context.applicationContext
+        val unlockTitle = backupsWording?.restoreButtonTitle ?: "Restore from a backup"
+        val unlockReason = backupsWording?.restoreUnlockReason ?: "Confirm that you want to restore a backup into Raavu."
+        val notConfirmedText = backupsWording?.restoreNotConfirmed ?: "Not confirmed, so nothing was changed."
+        val promptUnavailableText = backupsWording?.restorePromptUnavailable
+            ?: "Android couldn't show the screen-lock prompt just now, so nothing was changed. Try again."
+        val copyFailedText = backupsWording?.restoreCopyFailed
+            ?: "Raavu couldn't read that backup file. Nothing was changed. Try again."
+
+        executor.execute {
+            val confirmOutcome = DeviceLockPrompt.confirmBlocking(
+                activityProvider = { currentLiveActivity() },
+                context = appCtx,
+                title = unlockTitle,
+                subtitle = unlockReason
+            )
+            if (confirmOutcome != LockConfirmOutcome.CONFIRMED) {
+                val isUnavailable = (confirmOutcome == LockConfirmOutcome.UNAVAILABLE)
+                updateState {
+                    it.copy(
+                        restoreBusy = false,
+                        restoreResult = RestoreResult(
+                            restored = false,
+                            alreadyImported = false,
+                            wrongPassword = false,
+                            rowsAdded = 0,
+                            title = if (isUnavailable) promptUnavailableText else notConfirmedText,
+                            lines = emptyList(),
+                            errorCode = if (isUnavailable) "prompt_unavailable" else "not_confirmed"
+                        )
+                    )
+                }
+                return@execute
+            }
+
+            when (val stagedOutcome = RestoreFileStaging.copyPickedBackupToTemp(appCtx, uri)) {
+                RestoreFileStaging.StageOutcome.TooLarge -> {
+                    updateState {
+                        it.copy(
+                            restoreBusy = false,
+                            restoreResult = RestoreResult(
+                                restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                title = "That backup is larger than the 4 GiB import limit. Nothing was changed.",
+                                lines = emptyList(), errorCode = "too_large"
+                            )
+                        )
+                    }
+                    return@execute
+                }
+                RestoreFileStaging.StageOutcome.Failed -> {
+                    updateState {
+                        it.copy(
+                            restoreBusy = false,
+                            restoreResult = RestoreResult(
+                                restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                title = copyFailedText, lines = emptyList(), errorCode = "copy_failed"
+                            )
+                        )
+                    }
+                    return@execute
+                }
+                is RestoreFileStaging.StageOutcome.Ready -> {
+                    val staged = stagedOutcome.staged
+                    val inspected = RaavuSyncHost.engineClient.inspectBackupFile(staged.file.absolutePath)
+                    if (inspected is EngineResult.Failure) {
+                        staged.cleanup()
+                        updateState {
+                            it.copy(
+                                restoreBusy = false,
+                                restoreResult = RestoreResult(
+                                    restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                    title = inspected.error.message, lines = emptyList(), errorCode = inspected.error.code
+                                )
+                            )
+                        }
+                        return@execute
+                    }
+                    val info = (inspected as EngineResult.Success).data
+                    if (info.status == "password_locked") {
+                        val oldStaged = synchronized(stateLock) {
+                            val prev = pendingRestoreStaged
+                            pendingRestoreStaged = staged
+                            pendingRestoreInspection = info
+                            prev
+                        }
+                        oldStaged?.cleanup()
+                        updateState {
+                            it.copy(
+                                restoreBusy = false,
+                                activePasswordPrompt = BackupPasswordPromptKind.RESTORE,
+                                passwordDialogError = null
+                            )
+                        }
+                        return@execute
+                    }
+                    if (info.status != "unlocked") {
+                        staged.cleanup()
+                        updateState {
+                            it.copy(
+                                restoreBusy = false,
+                                restoreResult = RestoreResult(
+                                    restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                    title = info.message ?: copyFailedText,
+                                    lines = emptyList(), errorCode = info.status
+                                )
+                            )
+                        }
+                        return@execute
+                    }
+
+                    val delayMs = TodayTestOverrides.restoreDelayMs
+                    if (delayMs > 0L) {
+                        try {
+                            Thread.sleep(delayMs)
+                        } catch (_: InterruptedException) {
+                        }
+                    }
+
+                    // Plain unlocked backup (or non-backup file): delegate directly to Swift importHistory.
+                    val res = RaavuSyncHost.engineClient.restoreBackup(
+                        storageDir = storageDir.absolutePath,
+                        dbPath = dbPath,
+                        sourcePath = staged.file.absolutePath,
+                        timeZoneId = tzId,
+                        keyBytes = null,
+                        sealerHost = null
+                    )
+                    staged.cleanup()
+                    finishRestoreOnWorker(res)
+                }
+            }
+        }
+    }
+
+    fun submitRestorePassword(
+        storageDir: File,
+        dbPath: String,
+        tzId: String,
+        passwordChars: CharArray
+    ) {
+        val pair = synchronized(stateLock) {
+            if (state.restoreBusy || state.backupBusy) null
+            else {
+                val staged = pendingRestoreStaged
+                val info = pendingRestoreInspection
+                if (staged == null || info == null || info.saltBase64 == null || info.rounds == null) {
+                    null
+                } else {
+                    state = state.copy(restoreBusy = true, passwordDialogError = null)
+                    staged to info
+                }
+            }
+        }
+        if (pair == null) {
+            passwordChars.fill('\u0000')
+            if (!state.restoreBusy) dismissRestorePasswordDialog()
+            return
+        }
+        val snapshotAfterStart = state
+        for (l in listeners) l(snapshotAfterStart)
+
+        val (staged, info) = pair
+        executor.execute {
+            val key: ByteArray? = try {
+                val salt = Base64.decode(info.saltBase64, Base64.DEFAULT)
+                BackupCrypto.deriveKey(passwordChars, salt, info.rounds!!)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            if (key == null) {
+                updateState {
+                    it.copy(
+                        restoreBusy = false,
+                        passwordDialogError = "That backup file didn't pass its check. Nothing was changed. Try another backup."
+                    )
+                }
+                return@execute
+            }
+            val delayMs = TodayTestOverrides.restoreDelayMs
+            if (delayMs > 0L) {
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                }
+            }
+            val res = try {
+                RaavuSyncHost.engineClient.restoreBackup(
+                    storageDir = storageDir.absolutePath,
+                    dbPath = dbPath,
+                    sourcePath = staged.file.absolutePath,
+                    timeZoneId = tzId,
+                    keyBytes = key,
+                    sealerHost = JcaBackupSealerCallbacks()
+                )
+            } finally {
+                key.fill(0)
+            }
+            if (res is EngineResult.Success && res.data.wrongPassword) {
+                updateState {
+                    it.copy(restoreBusy = false, passwordDialogError = res.data.title)
+                }
+                return@execute
+            }
+            synchronized(stateLock) {
+                if (pendingRestoreStaged === staged) {
+                    pendingRestoreStaged = null
+                    pendingRestoreInspection = null
+                }
+            }
+            staged.cleanup()
+            finishRestoreOnWorker(res)
+        }
+    }
+
+    private fun finishRestoreOnWorker(res: EngineResult<RestoreResult>) {
+        updateState { cur ->
+            val resultObj = when (res) {
+                is EngineResult.Failure -> RestoreResult(
+                    restored = false,
+                    alreadyImported = false,
+                    wrongPassword = false,
+                    rowsAdded = 0,
+                    title = res.error.message,
+                    lines = emptyList(),
+                    errorCode = res.error.code
+                )
+                is EngineResult.Success -> res.data
+            }
+            val restoredOk = resultObj.restored
+            cur.copy(
+                restoreBusy = false,
+                restoreResult = resultObj,
+                activePasswordPrompt = if (cur.activePasswordPrompt == BackupPasswordPromptKind.RESTORE) {
+                    BackupPasswordPromptKind.NONE
+                } else {
+                    cur.activePasswordPrompt
+                },
+                passwordDialogError = null,
+                settingsReloadSeq = if (restoredOk) cur.settingsReloadSeq + 1L else cur.settingsReloadSeq,
+                restoreSuccessSeq = if (restoredOk) cur.restoreSuccessSeq + 1L else cur.restoreSuccessSeq
+            )
+        }
     }
 }
