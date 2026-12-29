@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
     private var syncInitErrorState by mutableStateOf<EngineError?>(null)
     private var lastGoodRingBattery by mutableStateOf<RingBatteryInfo?>(null)
     private var latestRingBattery by mutableStateOf<RingBatteryInfo?>(null)
+    private var latestLastSyncedText by mutableStateOf<String?>(null)
+    private var ringBatteryRequestSeq: Long = 0L
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
@@ -298,12 +300,14 @@ class MainActivity : ComponentActivity() {
                     } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
                         enqueueTrendsReload()
                     } else if (enteringRing && !synchronized(reloadLock) { startupInFlight }) {
-                        // Blocking 5: Refresh ringBattery.lastSyncedText for current clock/zone/12-24h/locale.
-                        if (initialPageLoaded) {
-                            enqueueTodayReload()
-                        } else if (trendsSnapshotState != null) {
-                            enqueueTrendsReload()
-                        }
+                        // Leftovers #5 & #9: Directly refresh Ring battery & 12h/24h "Synced"
+                        // header even if Today's first read failed (`initialPageLoaded == false`).
+                        enqueueRingBatteryReload()
+                        RaavuSyncHost.refreshStatus(
+                            use24HourClock = resolveUse24HourClock(),
+                            localeId = TodayTestOverrides.currentLocaleId(),
+                            timeZoneId = TodayTestOverrides.currentTimeZoneId()
+                        )
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -339,7 +343,8 @@ class MainActivity : ComponentActivity() {
                     lastGoodBattery = lastGoodRingBattery,
                     latestBattery = latestRingBattery,
                     todayBattery = todaySnapshotState?.ringBattery,
-                    trendsBattery = trendsSnapshotState?.ringBattery
+                    trendsBattery = trendsSnapshotState?.ringBattery,
+                    latestLastSyncedText = latestLastSyncedText
                 ),
                 isRefreshingRing = isRefreshingRing,
                 onRefreshRing = { onPullToRefreshRing() },
@@ -558,6 +563,8 @@ class MainActivity : ComponentActivity() {
                 }
                 if (selectedTab == AppTab.TRENDS && initialPageLoaded && !isFinishing && !isDestroyed) {
                     enqueueTrendsReload()
+                } else if (selectedTab == AppTab.RING && !isFinishing && !isDestroyed) {
+                    enqueueRingBatteryReload()
                 }
             }
         }
@@ -576,6 +583,7 @@ class MainActivity : ComponentActivity() {
                 requestedDayIso = null
                 lastGoodRingBattery = null
                 latestRingBattery = null
+                latestLastSyncedText = null
             }
             lastLoadedDataGeneration = latest.dataGeneration
             lastTodaySyncFingerprint = syncUiFingerprint(latest)
@@ -683,7 +691,13 @@ class MainActivity : ComponentActivity() {
                 dayChanged = dayChanged
             )
         ) {
-            TodayStateLogic.ClockChangeAction.IGNORE -> return
+            TodayStateLogic.ClockChangeAction.IGNORE -> {
+                // Leftover #5: Even if Today's first read failed (`initialPageLoaded == false`),
+                // keep already-loaded Trends and Ring battery/Synced header fresh on clock ticks
+                // without ever triggering a Today reload.
+                refreshTrendsAndRingIfTodayUnloaded(inFlight)
+                return
+            }
             TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES -> {
                 if (dayChanged) {
                     requestedDayIso = null
@@ -715,6 +729,8 @@ class MainActivity : ComponentActivity() {
                 heldNeedMinutes = null
                 lastObservedTimeZoneId = tzId
                 lastObservedDayIso = wallToday
+                // Leftover #5: Refresh Trends / Ring header after a failed Today start.
+                refreshTrendsAndRingIfTodayUnloaded(inFlight)
             }
             TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD -> {
                 if (dayChanged) {
@@ -732,15 +748,58 @@ class MainActivity : ComponentActivity() {
                 if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING || syncStatusState?.lastSync != null) {
+                    enqueueRingBatteryReload()
+                    RaavuSyncHost.refreshStatus(
+                        use24HourClock = resolveUse24HourClock(),
+                        localeId = TodayTestOverrides.currentLocaleId(),
+                        timeZoneId = tzId
+                    )
+                }
             }
             TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
                 // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
                 // while refreshing timestamps and any new readings (Point 4 / C3).
                 enqueueTodayReload()
-                if (selectedTab == AppTab.TRENDS) {
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING) {
+                    enqueueRingBatteryReload()
+                    RaavuSyncHost.refreshStatus(
+                        use24HourClock = resolveUse24HourClock(),
+                        localeId = TodayTestOverrides.currentLocaleId(),
+                        timeZoneId = tzId
+                    )
+                }
             }
+        }
+    }
+
+    private fun refreshTrendsAndRingIfTodayUnloaded(startupInFlight: Boolean) {
+        if (TodayStateLogic.shouldRefreshTrendsOnClockWhenTodayUnloaded(
+                startupInFlight = startupInFlight,
+                initialPageLoaded = initialPageLoaded,
+                onTrendsOrHasSnapshot = selectedTab == AppTab.TRENDS || trendsSnapshotState != null
+            )
+        ) {
+            enqueueTrendsReload()
+        }
+        if (TodayStateLogic.shouldRefreshRingOnClockWhenTodayUnloaded(
+                startupInFlight = startupInFlight,
+                initialPageLoaded = initialPageLoaded,
+                onRingOrHasSyncOrBattery = selectedTab == AppTab.RING ||
+                    lastGoodRingBattery != null ||
+                    latestRingBattery != null ||
+                    syncStatusState?.lastSync != null
+            )
+        ) {
+            enqueueRingBatteryReload()
+            RaavuSyncHost.refreshStatus(
+                use24HourClock = resolveUse24HourClock(),
+                localeId = TodayTestOverrides.currentLocaleId(),
+                timeZoneId = TodayTestOverrides.currentTimeZoneId()
+            )
         }
     }
 
@@ -926,6 +985,7 @@ class MainActivity : ComponentActivity() {
                     requestedDayIso = null
                     lastGoodRingBattery = null
                     latestRingBattery = null
+                    latestLastSyncedText = null
                 }
                 lastLoadedDataGeneration = status.dataGeneration
                 lastTodaySyncFingerprint = fingerprint
@@ -935,11 +995,14 @@ class MainActivity : ComponentActivity() {
                     lastTrendsSyncFingerprint = fingerprint
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING) {
+                    enqueueRingBatteryReload()
+                }
             }
         } else {
-            // Round 2 Small #4: Even when Today's first read failed (`initialPageLoaded == false`),
-            // a sync that updates or finishes must still reload Trends without touching Today's
-            // failed-start state or Today's reconciliation markers.
+            // Round 2 Small #4 & Leftover #5: Even when Today's first read failed
+            // (`initialPageLoaded == false`), a sync that updates or finishes must still reload
+            // Trends and Ring battery without touching Today's failed-start state.
             val trendsSyncChanged =
                 status.dataGeneration != lastTrendsLoadedDataGeneration ||
                     switchedToRealDb ||
@@ -957,10 +1020,22 @@ class MainActivity : ComponentActivity() {
                     sampleClockUnixSeconds = null
                     lastGoodRingBattery = null
                     latestRingBattery = null
+                    latestLastSyncedText = null
                 }
                 lastTrendsLoadedDataGeneration = status.dataGeneration
                 lastTrendsSyncFingerprint = fingerprint
                 enqueueTrendsReload()
+            }
+            if (selectedTab == AppTab.RING && trendsSyncChanged) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    isSampleDatabase = false
+                    sampleClockUnixSeconds = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                    latestLastSyncedText = null
+                }
+                enqueueRingBatteryReload()
             }
         }
     }
@@ -1081,6 +1156,9 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val rawSnap = result.data
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
+                // retained on a read error so Ring's header updates past midnight.
+                rawSnap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (TodayStateLogic.shouldRetainReadablePageOnReadError(todaySnapshotState, rawSnap)) {
                     pendingDaySwitch = false
                     staleReadWarningState = rawSnap.syncProblemText
@@ -1291,6 +1369,7 @@ class MainActivity : ComponentActivity() {
             onSyncClicked()
         }
         enqueueTodayReload()
+        enqueueRingBatteryReload()
         if (trendsSnapshotState != null) {
             enqueueTrendsReload()
         }
@@ -1364,6 +1443,9 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
+                // retained on busy or cannot_open_data so Ring's header updates past midnight.
+                snap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (TodayStateLogic.shouldRetainReadableTrendsOnBusy(trendsSnapshotState, snap)) {
                     // Round 2 Small #3: StoreError.busy must not replace a readable Trends page.
                     return
@@ -1391,6 +1473,48 @@ class MainActivity : ComponentActivity() {
                     trendsLoadErrorState = result.error
                 } else {
                     trendsStaleWarningState = "Couldn't read your ring data just now. Pull down to try again."
+                }
+            }
+        }
+    }
+
+    private fun enqueueRingBatteryReload() {
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val nowSec = effectiveNowUnixSeconds()
+        val use24h = resolveUse24HourClock()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val storageDir = filesDir.absolutePath
+        val seq = synchronized(reloadLock) {
+            ringBatteryRequestSeq += 1L
+            ringBatteryRequestSeq
+        }
+        val client = engineClient
+        worker.execute {
+            val result = client.ringBattery(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                timeZoneId = tzId,
+                nowUnixSeconds = nowSec,
+                use24HourClock = use24h,
+                localeId = localeId
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    val isLatest = synchronized(reloadLock) { seq == ringBatteryRequestSeq }
+                    if (isLatest && result is EngineResult.Success) {
+                        val batt = result.data
+                        latestLastSyncedText = batt.lastSyncedText
+                        lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                            currentLastGood = lastGoodRingBattery,
+                            incomingEmptyState = if (batt.fromDatabase) null else "cannot_open_data",
+                            incomingBattery = batt
+                        )
+                        latestRingBattery = batt
+                    }
+                    if (syncStatusState?.isSyncing != true) {
+                        isRefreshingRing = false
+                    }
                 }
             }
         }

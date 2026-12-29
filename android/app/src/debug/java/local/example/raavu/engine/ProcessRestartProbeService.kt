@@ -141,7 +141,7 @@ class ProcessRestartProbeService : Service() {
 
             val stateFile = File(storageDir, "raavu-sync-state.json")
             val stateJson = if (stateFile.isFile) stateFile.readText() else ""
-            val statusJson = NativeEngine.nativeSyncStatus() ?: ""
+            val statusJson = NativeEngine.nativeSyncStatus(tz, true, "en-US") ?: ""
             val scoresJson = NativeEngine.nativeDayScores(dbFile.absolutePath, "", tz) ?: ""
 
             Bundle().apply {
@@ -182,7 +182,7 @@ class ProcessRestartProbeService : Service() {
 
             val stateFile = File(storageDir, "raavu-sync-state.json")
             val stateJson = if (stateFile.isFile) stateFile.readText() else ""
-            val statusJson = NativeEngine.nativeSyncStatus() ?: ""
+            val statusJson = NativeEngine.nativeSyncStatus(tz, true, "en-US") ?: ""
             val scoresJson = NativeEngine.nativeDayScores(dbFile.absolutePath, "", tz) ?: ""
 
             Bundle().apply {

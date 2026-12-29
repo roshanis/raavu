@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.text.format.DateFormat
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineJsonParser
 import local.example.raavu.engine.EngineResult
@@ -18,6 +19,7 @@ import local.example.raavu.engine.NativeEngineClient
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SyncModeSupport
 import local.example.raavu.engine.SyncStatus
+import local.example.raavu.engine.TodayTestOverrides
 import java.io.File
 import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArraySet
@@ -237,11 +239,15 @@ object RaavuSyncHost {
             currentDbPath = dbFile.absolutePath
         }
 
+        val use24h = TodayTestOverrides.use24HourClockOverride ?: DateFormat.is24HourFormat(ctx)
+        val localeId = TodayTestOverrides.currentLocaleId()
         val configured = engineClient.configureSync(
             storageDir = storageDir.absolutePath,
             dbPath = dbFile.absolutePath,
             radioHost = host,
-            timeZoneId = TimeZone.getDefault().id
+            timeZoneId = TodayTestOverrides.currentTimeZoneId(),
+            use24HourClock = use24h,
+            localeId = localeId
         )
         return applyConfigureResult(myConfigGen, configured)
     }
@@ -291,8 +297,28 @@ object RaavuSyncHost {
     fun syncDatabasePath(context: Context): String =
         currentDbPath ?: SampleDataSupport.syncDatabaseFile(context.applicationContext).absolutePath
 
-    fun refreshStatus(onResult: ((EngineResult<SyncStatus>) -> Unit)? = null) {
-        runAction({ engineClient.syncStatus() }, onResult)
+    fun refreshStatus(
+        use24HourClock: Boolean? = null,
+        localeId: String? = null,
+        timeZoneId: String? = null,
+        onResult: ((EngineResult<SyncStatus>) -> Unit)? = null
+    ) {
+        val ctx = appContext
+        val resolved24h = use24HourClock
+            ?: TodayTestOverrides.use24HourClockOverride
+            ?: (ctx?.let { DateFormat.is24HourFormat(it) } ?: false)
+        val resolvedLocale = localeId ?: TodayTestOverrides.currentLocaleId()
+        val resolvedTz = timeZoneId ?: TodayTestOverrides.currentTimeZoneId()
+        runAction(
+            {
+                engineClient.syncStatus(
+                    timeZoneId = resolvedTz,
+                    use24HourClock = resolved24h,
+                    localeId = resolvedLocale
+                )
+            },
+            onResult
+        )
     }
 
     fun startSearch(onResult: ((EngineResult<SyncStatus>) -> Unit)? = null) {

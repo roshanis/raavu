@@ -87,7 +87,8 @@ data class RingBatteryInfo(
     val projectionLine: String?,
     val warn: Boolean,
     val chargeSoonLabel: String,
-    val lastSyncedText: String = "Not synced from this phone yet"
+    val lastSyncedText: String = "Not synced from this phone yet",
+    val fromDatabase: Boolean = true
 )
 
 data class SyncCandidate(
@@ -290,6 +291,9 @@ object EngineJsonParser {
         )
     }
 
+    fun parseRingBatteryEnvelope(rawJson: String): EngineResult<RingBatteryInfo> =
+        parseEnvelope(rawJson, ::parseRingBattery)
+
     internal fun parseRingBattery(obj: JSONObject): RingBatteryInfo = RingBatteryInfo(
         hasReadings = obj.getBoolean("hasReadings"),
         emptyMessage = obj.getString("emptyMessage"),
@@ -306,7 +310,8 @@ object EngineJsonParser {
         projectionLine = optionalString(obj, "projectionLine"),
         warn = obj.getBoolean("warn"),
         chargeSoonLabel = obj.getString("chargeSoonLabel"),
-        lastSyncedText = obj.optString("lastSyncedText", "Not synced from this phone yet")
+        lastSyncedText = obj.optString("lastSyncedText", "Not synced from this phone yet"),
+        fromDatabase = obj.optBoolean("fromDatabase", true)
     )
 
     fun parseRuntimeProbe(rawJson: String): EngineResult<RuntimeProbe> = parseEnvelope(rawJson) { data ->

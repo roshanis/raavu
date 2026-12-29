@@ -107,6 +107,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var dbHasReadings = false
     private var dataGeneration = 0
     private var lastTimeZone: TimeZone
+    private var lastUse24HourClock: Bool
+    private var lastLocale: Locale
 
     #if DEBUG
     private var pretendRingEnabled = false
@@ -124,6 +126,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         searchDuration: Duration = .seconds(8),
         systemHoldDelay: Duration = .seconds(5),
         bondedScanWindow: Duration = .seconds(3),
+        use24HourClock: Bool = false,
+        locale: Locale = AndroidWording.resolveLocale(""),
         now: @escaping @Sendable () -> Date = { Date() },
         onStateChanged: (@Sendable (SyncStatusSnapshot) -> Void)? = nil
     ) throws {
@@ -134,6 +138,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         self.searchDuration = searchDuration
         self.nowProvider = now
         self.lastTimeZone = timeZone
+        self.lastUse24HourClock = use24HourClock
+        self.lastLocale = locale
         self.onStateChanged = onStateChanged
 
         let box = self.bindingTagBox
@@ -642,8 +648,58 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
     }
 
-    public func statusSnapshot() -> SyncStatusSnapshot {
-        lock.withLock { buildSnapshotLocked() }
+    public func statusSnapshot(
+        timeZone: TimeZone? = nil,
+        use24HourClock: Bool? = nil,
+        locale: Locale? = nil
+    ) -> SyncStatusSnapshot {
+        lock.withLock {
+            if let timeZone { lastTimeZone = timeZone }
+            if let use24HourClock { lastUse24HourClock = use24HourClock }
+            if let locale { lastLocale = locale }
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func readBatteryOverviewSync(
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?
+    ) throws -> BatteryOverview {
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class ResultBox: @unchecked Sendable {
+            var result: Result<BatteryOverview, Error>?
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try await store.readBatteryOverview(
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince
+                )
+                box.result = .success(data)
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let data): return data
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
+        }
     }
 
     internal var currentOpGeneration: Int64 {
@@ -1546,10 +1602,12 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
         let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
         let lastSyncedText = TodayPageBuilder.formatLock.withLock {
-            AndroidWording.lastSyncedHeaderText(
+            ClockText.style = lastUse24HourClock ? .hours24 : .hours12
+            return AndroidWording.lastSyncedHeaderText(
                 s.lastSync?.atUnixSeconds,
                 now: nowProvider(),
-                timeZone: lastTimeZone
+                timeZone: lastTimeZone,
+                locale: lastLocale
             )
         }
         let hasAnyMustBeAlone = rows.contains(where: { $0.mustBeAlone })

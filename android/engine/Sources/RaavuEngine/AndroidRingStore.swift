@@ -202,6 +202,17 @@ public actor AndroidRingStore {
         inFlightStepsReadAt = nil
     }
 
+    public func readBatteryOverview(
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?
+    ) throws -> BatteryOverview {
+        let store = try readHistory()
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        return try store.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
+    }
+
     /// Reads all history inputs needed to render one day on Today, using the concurrent WAL
     /// snapshot reader whenever a sync is in flight so the UI stays responsive without seeing
     /// half-committed replies (mirrors `PhoneRingStore.dashboardIndex` + `PhoneRingStore.dayPage`).

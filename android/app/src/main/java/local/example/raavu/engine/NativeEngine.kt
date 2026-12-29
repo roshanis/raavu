@@ -96,7 +96,7 @@ object NativeEngine {
     const val HELD_NEED_NONE = -2
     const val LOGGING_PREF_UNCHANGED = -1
 
-    // Exact 18 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    // Exact 19 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
     external fun nativeTodayPage(
@@ -126,6 +126,14 @@ object NativeEngine {
         isSampleData: Boolean
     ): String?
     external fun nativeMarkWeekSeen(storageDir: String, weekEnd: String): String?
+    external fun nativeRingBattery(
+        storageDir: String,
+        dbPath: String,
+        timeZoneId: String,
+        nowUnixSeconds: Long,
+        use24HourClock: Boolean,
+        localeId: String
+    ): String?
     external fun nativeSetLoggingPreferences(
         hrIntervalMinutes: Int,
         spo2State: Int,
@@ -136,9 +144,15 @@ object NativeEngine {
         storageDir: String,
         dbPath: String,
         timeZoneId: String,
+        use24HourClock: Boolean,
+        localeId: String,
         radioHost: RadioBridgeHost
     ): String?
-    external fun nativeSyncStatus(): String?
+    external fun nativeSyncStatus(
+        timeZoneId: String,
+        use24HourClock: Boolean,
+        localeId: String
+    ): String?
     external fun nativeStartSearch(timeZoneId: String): String?
     external fun nativeChooseRing(peripheralId: String, confirmed: Boolean, timeZoneId: String): String?
     external fun nativeCancelChoosing(): String?
@@ -253,6 +267,27 @@ class NativeEngineClient {
         parse = TrendsJsonParser::parseMarkWeekSeen
     )
 
+    fun ringBattery(
+        storageDir: String,
+        dbPath: String,
+        timeZoneId: String = TimeZone.getDefault().id,
+        nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
+        use24HourClock: Boolean = true,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+    ): EngineResult<RingBatteryInfo> = callNative(
+        invoke = {
+            NativeEngine.nativeRingBattery(
+                storageDir,
+                dbPath,
+                timeZoneId,
+                nowUnixSeconds,
+                use24HourClock,
+                localeId
+            )
+        },
+        parse = EngineJsonParser::parseRingBatteryEnvelope
+    )
+
     fun setLoggingPreferences(
         hrIntervalMinutes: Int? = null,
         spo2Enabled: Boolean? = null,
@@ -284,14 +319,29 @@ class NativeEngineClient {
         storageDir: String,
         dbPath: String,
         radioHost: RadioBridgeHost,
-        timeZoneId: String = TimeZone.getDefault().id
+        timeZoneId: String = TimeZone.getDefault().id,
+        use24HourClock: Boolean = false,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
     ): EngineResult<SyncStatus> = callNative(
-        invoke = { NativeEngine.nativeConfigureSync(storageDir, dbPath, timeZoneId, radioHost) },
+        invoke = {
+            NativeEngine.nativeConfigureSync(
+                storageDir,
+                dbPath,
+                timeZoneId,
+                use24HourClock,
+                localeId,
+                radioHost
+            )
+        },
         parse = EngineJsonParser::parseSyncStatus
     )
 
-    fun syncStatus(): EngineResult<SyncStatus> = callNative(
-        invoke = { NativeEngine.nativeSyncStatus() },
+    fun syncStatus(
+        timeZoneId: String = TimeZone.getDefault().id,
+        use24HourClock: Boolean = false,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+    ): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeSyncStatus(timeZoneId, use24HourClock, localeId) },
         parse = EngineJsonParser::parseSyncStatus
     )
 

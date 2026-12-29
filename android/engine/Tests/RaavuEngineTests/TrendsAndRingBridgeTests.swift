@@ -1319,6 +1319,77 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         )
         #endif
     }
+
+    // MARK: - 10. Leftovers #5, #8, #9: SyncStatus 12h/24h + locale and nativeRingBattery direct fetch
+
+    func testSyncStatusAndDirectRingBatteryRespect12hAnd24hClockBeforeAnyPageLoads() throws {
+        #if DEBUG
+        let dbPath = tempDir.appendingPathComponent("sample-ring-battery-clock.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        // Last sync at 2026-11-16 14:05 America/Chicago (2:05 PM in 12h, 14:05 in 24h).
+        let syncSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 14, minute: 5, timeZoneID: "America/Chicago")
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 15, minute: 0, timeZoneID: "America/Chicago")
+        let stateStore = try AndroidStateStore(storageDir: tempDir.path)
+        try stateStore.update { s in
+            s.lastSync = StoredLastSync(
+                atUnixSeconds: Double(syncSec),
+                battery: 88,
+                batteryAtUnixSeconds: Double(syncSec),
+                rows: 42
+            )
+        }
+
+        // Leftover #9: Fresh controller configured with use24HourClock=false MUST format
+        // statusSnapshot().lastSyncedText in 12-hour style BEFORE any Today/Trends page is ever built!
+        let radio = DummyIdleRadio()
+        let ctrl = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: radio,
+            use24HourClock: false,
+            locale: AndroidWording.resolveLocale("en-US"),
+            now: { Date(timeIntervalSince1970: TimeInterval(nowSec)) }
+        )
+        let status12 = ctrl.statusSnapshot()
+        XCTAssertTrue(
+            status12.lastSyncedText.contains("2:05") && status12.lastSyncedText.uppercased().contains("PM"),
+            "12-hour controller must format SyncStatus.lastSyncedText in 12h before any page loads: \(status12.lastSyncedText)"
+        )
+        let status24 = ctrl.statusSnapshot(use24HourClock: true)
+        XCTAssertTrue(
+            status24.lastSyncedText.contains("14:05"),
+            "24-hour statusSnapshot refresh must switch to 14:05: \(status24.lastSyncedText)"
+        )
+
+        // Leftovers #5 & #8: Direct RingBatteryBuilder.fetch reads DB battery (fromDatabase=true)
+        // and falls back to fromDatabase=false when DB cannot be opened, while keeping 12h/24h accurate.
+        let batt12 = try XCTUnwrap(RingBatteryBuilder.fetch(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: false,
+            localeID: "en-US"
+        ).data)
+        XCTAssertTrue(batt12.hasReadings)
+        XCTAssertTrue(batt12.fromDatabase)
+        XCTAssertTrue(batt12.lastSyncedText.contains("2:05"), "Direct ringBattery fetch must format 12h: \(batt12.lastSyncedText)")
+
+        let missingDb = tempDir.appendingPathComponent("missing-dir/no.db").path
+        let fallbackBatt = try XCTUnwrap(RingBatteryBuilder.fetch(
+            storageDir: tempDir.path,
+            dbPath: missingDb,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: true,
+            localeID: "en-US"
+        ).data)
+        XCTAssertFalse(fallbackBatt.fromDatabase, "Unreadable DB fallback must mark fromDatabase=false (Leftover #8)")
+        XCTAssertTrue(fallbackBatt.lastSyncedText.contains("14:05"), "Fallback still carries fresh Synced timestamp")
+        #endif
+    }
 }
 
 private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Sendable {

@@ -432,6 +432,10 @@ object TodayStateLogic {
         )
     }
 
+    /**
+     * Retains a readable Trends page on screen when a subsequent read fails with
+     * `cannot_open_data` ONLY when its range and calendar day match the request (Leftover #6).
+     */
     fun shouldRetainReadableTrendsOnReadError(
         existing: TrendsPageSnapshot?,
         incoming: TrendsPageSnapshot
@@ -439,7 +443,9 @@ object TodayStateLogic {
         existing != null &&
             existing.emptyState == null &&
             existing.hasData &&
-            incoming.emptyState == "cannot_open_data"
+            incoming.emptyState == "cannot_open_data" &&
+            existing.rangeDays == incoming.rangeDays &&
+            existing.todayIso == incoming.todayIso
 
     /**
      * Keeps a readable Trends page on screen when a concurrent sync causes `StoreError.busy`
@@ -458,20 +464,23 @@ object TodayStateLogic {
             existing.todayIso == incoming.todayIso
 
     /**
-     * Picks the battery header for Ring from the newest Today/Trends result: uses
+     * Picks the battery header for Ring from the newest Today/Trends/Ring result: uses
      * `lastGoodBattery` first (so newer Trends beats older Today and transient busy/failed reads
-     * never hide good battery readings), merges the freshest `lastSyncedText`, and when
-     * `lastGoodBattery` is cleared by a genuine empty answer (`latestBattery` with
-     * `hasReadings == false`), returns that empty answer so an older page cannot resurrect stale
-     * battery readings (Round 2 Small #2, tightened in Round 3 Small #2).
+     * never hide good battery readings), merges the freshest `lastSyncedText` (including
+     * `latestLastSyncedText` captured even when Today and Trends are both retained on busy/error,
+     * Leftover #7), and when `lastGoodBattery` is cleared by a genuine empty answer (`latestBattery`
+     * with `hasReadings == false`), returns that empty answer so an older page cannot resurrect
+     * stale battery readings (Round 2 Small #2, Round 3 Small #2, Leftover #7).
      */
     fun resolveRingBattery(
         lastGoodBattery: RingBatteryInfo?,
         latestBattery: RingBatteryInfo?,
         todayBattery: RingBatteryInfo?,
-        trendsBattery: RingBatteryInfo?
+        trendsBattery: RingBatteryInfo?,
+        latestLastSyncedText: String? = null
     ): RingBatteryInfo? {
-        val freshestLastSynced = latestBattery?.lastSyncedText
+        val freshestLastSynced = latestLastSyncedText
+            ?: latestBattery?.lastSyncedText
             ?: todayBattery?.lastSyncedText
             ?: trendsBattery?.lastSyncedText
         if (lastGoodBattery != null && lastGoodBattery.hasReadings) {
@@ -482,29 +491,61 @@ object TodayStateLogic {
             }
         }
         if (latestBattery != null) {
-            return latestBattery
+            return if (freshestLastSynced != null && freshestLastSynced != latestBattery.lastSyncedText) {
+                latestBattery.copy(lastSyncedText = freshestLastSynced)
+            } else {
+                latestBattery
+            }
         }
-        return todayBattery ?: trendsBattery
+        val fallback = todayBattery ?: trendsBattery
+        return if (fallback != null && freshestLastSynced != null && freshestLastSynced != fallback.lastSyncedText) {
+            fallback.copy(lastSyncedText = freshestLastSynced)
+        } else {
+            fallback
+        }
     }
 
     /**
-     * Updates `lastGoodRingBattery` when a Today or Trends snapshot arrives:
-     * - Snapshots with `hasReadings == true` become the new last good battery.
-     * - Transient/error snapshots (`first_sync_running`, `cannot_open_data`, `newer_version`)
-     *   preserve the prior `lastGoodBattery`.
-     * - Genuine non-error snapshots with no battery readings clear `lastGoodBattery`.
+     * Updates `lastGoodRingBattery` when a Today, Trends, or Ring battery snapshot arrives:
+     * - Transient/error snapshots (`first_sync_running`, `cannot_open_data`, `newer_version`) or
+     *   non-database fallbacks (`fromDatabase == false`, Leftover #8) NEVER replace an existing
+     *   database-backed `currentLastGood` (preserving Drain and Time left), only populating if
+     *   `currentLastGood` is still null and `incomingBattery` has readings.
+     * - Database-backed snapshots with `hasReadings == true` become the new last good battery.
+     * - Genuine non-error database-backed snapshots with no battery readings clear `lastGoodBattery`.
      */
     fun updateLastGoodRingBattery(
         currentLastGood: RingBatteryInfo?,
         incomingEmptyState: String?,
         incomingBattery: RingBatteryInfo?
     ): RingBatteryInfo? {
-        if (incomingBattery?.hasReadings == true) return incomingBattery
         val isTransientOrError = incomingEmptyState == "first_sync_running" ||
             incomingEmptyState == "cannot_open_data" ||
-            incomingEmptyState == "newer_version"
-        return if (isTransientOrError) currentLastGood else null
+            incomingEmptyState == "newer_version" ||
+            (incomingBattery != null && !incomingBattery.fromDatabase)
+        if (isTransientOrError) {
+            return currentLastGood ?: incomingBattery?.takeIf { it.hasReadings }
+        }
+        if (incomingBattery?.hasReadings == true) return incomingBattery
+        return null
     }
+
+    /**
+     * Decides whether a clock/zone/day broadcast or tick should refresh Trends or Ring even when
+     * Today's first read failed (`initialPageLoaded == false`, Leftover #5). Never bypasses Today's
+     * failed-start guard; only refreshes already-open or visible Trends / Ring surfaces.
+     */
+    fun shouldRefreshTrendsOnClockWhenTodayUnloaded(
+        startupInFlight: Boolean,
+        initialPageLoaded: Boolean,
+        onTrendsOrHasSnapshot: Boolean
+    ): Boolean = !startupInFlight && !initialPageLoaded && onTrendsOrHasSnapshot
+
+    fun shouldRefreshRingOnClockWhenTodayUnloaded(
+        startupInFlight: Boolean,
+        initialPageLoaded: Boolean,
+        onRingOrHasSyncOrBattery: Boolean
+    ): Boolean = !startupInFlight && !initialPageLoaded && onRingOrHasSyncOrBattery
 
     /**
      * Decides whether a `SyncStatus` change should trigger a Trends reload (Round 2 Small #4).

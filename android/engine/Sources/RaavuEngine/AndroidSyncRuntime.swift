@@ -13,6 +13,8 @@ public enum AndroidSyncRuntime {
         storageDir: String,
         dbPath: String,
         timeZoneID: String,
+        use24HourClock: Bool = false,
+        localeID: String = "",
         radio: any AndroidRadioTransport,
         onStateChanged: (@Sendable (String) -> Void)?
     ) -> String {
@@ -20,6 +22,8 @@ public enum AndroidSyncRuntime {
             storageDir: storageDir,
             dbPath: dbPath,
             timeZoneID: timeZoneID,
+            use24HourClock: use24HourClock,
+            localeID: localeID,
             radio: radio,
             onStateChanged: onStateChanged,
             beforeInstall: nil
@@ -30,6 +34,8 @@ public enum AndroidSyncRuntime {
         storageDir: String,
         dbPath: String,
         timeZoneID: String,
+        use24HourClock: Bool = false,
+        localeID: String = "",
         radio: any AndroidRadioTransport,
         onStateChanged: (@Sendable (String) -> Void)?,
         beforeInstall: (() -> Void)?
@@ -74,6 +80,8 @@ public enum AndroidSyncRuntime {
                 dbPath: trimmedDB,
                 timeZone: zone,
                 radio: radio,
+                use24HourClock: use24HourClock,
+                locale: AndroidWording.resolveLocale(localeID),
                 onStateChanged: stateCallback
             )
             beforeInstall?()
@@ -254,11 +262,42 @@ public enum AndroidSyncRuntime {
         )
     }
 
-    public static func syncStatusJSON() -> String {
+    public static func ringBatteryJSON(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeID: String = ""
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = RingBatteryBuilder.fetch(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            localeID: localeID,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func syncStatusJSON(
+        timeZoneID: String? = nil,
+        use24HourClock: Bool? = nil,
+        localeID: String? = nil
+    ) -> String {
         guard let controller = lock.withLock({ activeController }) else {
             return notConfiguredJSON()
         }
-        return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
+        let zone = timeZoneID.flatMap { $0.isEmpty ? nil : EngineBridge.resolveTimeZone($0) }
+        let loc = localeID.flatMap { $0.isEmpty ? nil : AndroidWording.resolveLocale($0) }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(
+                controller.statusSnapshot(timeZone: zone, use24HourClock: use24HourClock, locale: loc)
+            )
+        )
     }
 
     public static func startSearchJSON(timeZoneID: String) -> String {

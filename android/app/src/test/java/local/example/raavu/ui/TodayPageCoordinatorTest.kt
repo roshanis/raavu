@@ -1015,4 +1015,149 @@ class TodayPageCoordinatorTest {
             )
         )
     }
+
+    @Test
+    fun cannotOpenDataTrendsRetentionRequiresMatchingRangeAndCalendarDay() {
+        // Leftover #6: cannot_open_data retains a readable Trends page ONLY for the same range and day.
+        val readable7d = local.example.raavu.engine.TrendsPageSnapshot(
+            snapshotGeneration = 20L,
+            emptyState = null,
+            emptyTitle = null,
+            emptyMessage = null,
+            emptyDetail = null,
+            emptySpinning = false,
+            todayIso = "2026-11-16",
+            rangeDays = 7,
+            hasData = true,
+            headerTitle = "Trends",
+            headerSubtitle = "The last 7 days with data",
+            showUpdating = false,
+            syncProblemText = null,
+            weekReview = null,
+            dayLabels = listOf("16 Nov"),
+            scores = null,
+            recovery = emptyList(),
+            stress = null,
+            steps = null,
+            weekendSleep = null,
+            dataCoverage = null,
+            ringBattery = null,
+            explainers = emptyMap(),
+            footerLines = emptyList()
+        )
+        val errSame = readable7d.copy(
+            snapshotGeneration = 21L,
+            emptyState = "cannot_open_data",
+            hasData = false
+        )
+        assertTrue(TodayStateLogic.shouldRetainReadableTrendsOnReadError(readable7d, errSame))
+        assertFalse(
+            "30-day cannot_open_data must not retain stale 7-day Trends",
+            TodayStateLogic.shouldRetainReadableTrendsOnReadError(readable7d, errSame.copy(rangeDays = 30))
+        )
+        assertFalse(
+            "Next-day cannot_open_data must not retain yesterday's Trends",
+            TodayStateLogic.shouldRetainReadableTrendsOnReadError(readable7d, errSame.copy(todayIso = "2026-11-17"))
+        )
+    }
+
+    @Test
+    fun transientFallbackBatteryWithLastSyncLevelNeverReplacesDbDrainAndMidnightSyncedStillUpdates() {
+        // Leftovers #7 and #8:
+        // 1. A DB-backed battery has Drain + Time left; a transient/busy fallback from buildEmpty
+        //    with lastSync.battery (hasReadings=true, fromDatabase=false, Drain="—") must NOT
+        //    overwrite currentLastGood.
+        // 2. When both Today and Trends are retained past midnight, latestLastSyncedText still
+        //    updates Ring's "Synced" header to "Synced yesterday 23:58".
+        val dbBattery = local.example.raavu.engine.RingBatteryInfo(
+            hasReadings = true,
+            emptyMessage = "",
+            levelLabel = "Level at 23:58",
+            levelValue = "84",
+            levelUnit = "%",
+            batterySymbol = "battery.75percent",
+            drainLabel = "Drain",
+            drainValue = "0.5",
+            drainUnit = "%/h",
+            timeLeftLabel = "Time left",
+            timeLeftValue = "5",
+            timeLeftUnit = "days",
+            projectionLine = "About 5 days left",
+            warn = false,
+            chargeSoonLabel = "Charge soon",
+            lastSyncedText = "Synced 23:58",
+            fromDatabase = true
+        )
+        val fallbackBusyBattery = dbBattery.copy(
+            drainValue = "—",
+            drainUnit = "",
+            timeLeftValue = "—",
+            timeLeftUnit = "",
+            projectionLine = "Sync a couple of times over a few hours to estimate battery life.",
+            lastSyncedText = "Synced yesterday 23:58",
+            fromDatabase = false
+        )
+
+        val kept = TodayStateLogic.updateLastGoodRingBattery(
+            currentLastGood = dbBattery,
+            incomingEmptyState = "first_sync_running",
+            incomingBattery = fallbackBusyBattery
+        )
+        assertEquals("0.5", kept?.drainValue)
+        assertEquals("5", kept?.timeLeftValue)
+
+        // When currentLastGood is null, fallback with hasReadings=true is still allowed as initial fallback.
+        val initialFallback = TodayStateLogic.updateLastGoodRingBattery(
+            currentLastGood = null,
+            incomingEmptyState = "cannot_open_data",
+            incomingBattery = fallbackBusyBattery
+        )
+        assertEquals("84", initialFallback?.levelValue)
+
+        // Leftover #7: latestLastSyncedText overrides older retained page timestamps.
+        val resolved = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = kept,
+            latestBattery = dbBattery,
+            todayBattery = dbBattery,
+            trendsBattery = dbBattery,
+            latestLastSyncedText = "Synced yesterday 23:58"
+        )
+        assertEquals("Synced yesterday 23:58", resolved?.lastSyncedText)
+        assertEquals("0.5", resolved?.drainValue)
+        assertEquals("5", resolved?.timeLeftValue)
+    }
+
+    @Test
+    fun clockChangeAfterFailedTodayStartRefreshesTrendsAndRingWithoutTouchingToday() {
+        // Leftover #5: when Today failed to load (`initialPageLoaded == false`), clock changes
+        // still allow refreshing loaded Trends and Ring once startup is not in flight.
+        assertTrue(
+            TodayStateLogic.shouldRefreshTrendsOnClockWhenTodayUnloaded(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                onTrendsOrHasSnapshot = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldRefreshTrendsOnClockWhenTodayUnloaded(
+                startupInFlight = true,
+                initialPageLoaded = false,
+                onTrendsOrHasSnapshot = true
+            )
+        )
+        assertTrue(
+            TodayStateLogic.shouldRefreshRingOnClockWhenTodayUnloaded(
+                startupInFlight = false,
+                initialPageLoaded = false,
+                onRingOrHasSyncOrBattery = true
+            )
+        )
+        assertFalse(
+            TodayStateLogic.shouldRefreshRingOnClockWhenTodayUnloaded(
+                startupInFlight = false,
+                initialPageLoaded = true,
+                onRingOrHasSyncOrBattery = true
+            )
+        )
+    }
 }

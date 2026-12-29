@@ -93,8 +93,34 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.turnOnLoggingJSON(timeZoneID: timeZoneID)
     }
 
-    public static func syncStatus() -> String {
-        AndroidSyncRuntime.syncStatusJSON()
+    public static func ringBattery(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeID: String = ""
+    ) -> String {
+        AndroidSyncRuntime.ringBatteryJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            localeID: localeID
+        )
+    }
+
+    public static func syncStatus(
+        timeZoneID: String? = nil,
+        use24HourClock: Bool? = nil,
+        localeID: String? = nil
+    ) -> String {
+        AndroidSyncRuntime.syncStatusJSON(
+            timeZoneID: timeZoneID,
+            use24HourClock: use24HourClock,
+            localeID: localeID
+        )
     }
 
     public static func startSearch(timeZoneID: String) -> String {
@@ -347,6 +373,42 @@ public enum JNIBridgeCore {
             nowUnixSeconds, momentNowUnixSeconds, heldNeedMinutes, holdEmptyNeed,
             use24HourClock, useImperialUnits, alwaysOpen, loc, isSampleData
         ))
+    }
+
+    public static func handleRingBattery(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        timeZoneId: OpaquePointer?,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeId: OpaquePointer? = nil,
+        dispatch: (String, String, String, Int64, Bool, String) -> String = EngineJNIDispatch.ringBattery
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let zone = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, db, zone, nowUnixSeconds, use24HourClock, loc))
+    }
+
+    public static func handleSyncStatus(
+        env: JNIBridgeEnv,
+        timeZoneId: OpaquePointer?,
+        use24HourClock: Bool,
+        localeId: OpaquePointer?,
+        dispatch: (String?, Bool?, String?) -> String = EngineJNIDispatch.syncStatus
+    ) -> OpaquePointer? {
+        guard let zone = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
+            return nil
+        }
+        return makeString(
+            in: env,
+            string: dispatch(zone.isEmpty ? nil : zone, use24HourClock, loc.isEmpty ? nil : loc)
+        )
     }
 
     public static func handleToggleCardFold(
@@ -749,6 +811,29 @@ public func raavu_nativeToggleCardFold(
     ).map { UnsafeMutableRawPointer($0) }
 }
 
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeRingBattery")
+public func raavu_nativeRingBattery(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    timeZoneId: jstring?,
+    nowUnixSeconds: jlong,
+    use24HourClock: jboolean,
+    localeId: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleRingBattery(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        nowUnixSeconds: Int64(nowUnixSeconds),
+        use24HourClock: use24HourClock != 0,
+        localeId: localeId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync")
 public func raavu_nativeConfigureSync(
     env: UnsafeMutablePointer<JNIEnv?>?,
@@ -756,12 +841,15 @@ public func raavu_nativeConfigureSync(
     storageDir: jstring?,
     dbPath: jstring?,
     timeZoneId: jstring?,
+    use24HourClock: jboolean,
+    localeId: jstring?,
     radioHost: jobject?
 ) -> jstring? {
     guard let env, let bridgeEnv = makeBridgeEnv(env) else { return nil }
     guard let storage = JNIBridgeCore.readString(from: bridgeEnv, jstr: storageDir.map { OpaquePointer($0) }),
           let db = JNIBridgeCore.readString(from: bridgeEnv, jstr: dbPath.map { OpaquePointer($0) }),
-          let zone = JNIBridgeCore.readString(from: bridgeEnv, jstr: timeZoneId.map { OpaquePointer($0) }) else {
+          let zone = JNIBridgeCore.readString(from: bridgeEnv, jstr: timeZoneId.map { OpaquePointer($0) }),
+          let loc = JNIBridgeCore.readString(from: bridgeEnv, jstr: localeId.map { OpaquePointer($0) }) else {
         return nil
     }
     guard let radioHost, let transport = JNIRadioTransport(env: env, host: radioHost) else {
@@ -772,6 +860,8 @@ public func raavu_nativeConfigureSync(
         storageDir: storage,
         dbPath: db,
         timeZoneID: zone,
+        use24HourClock: use24HourClock != 0,
+        localeID: loc,
         radio: transport,
         onStateChanged: { [weak transport] statusJSON in
             transport?.notifyStateChanged(statusJSON)
@@ -783,11 +873,18 @@ public func raavu_nativeConfigureSync(
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus")
 public func raavu_nativeSyncStatus(
     env: UnsafeMutablePointer<JNIEnv?>?,
-    clazz: jclass?
+    clazz: jclass?,
+    timeZoneId: jstring?,
+    use24HourClock: jboolean,
+    localeId: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
-    return JNIBridgeCore.handleNoArg(env: bridgeEnv, dispatch: EngineJNIDispatch.syncStatus)
-        .map { UnsafeMutableRawPointer($0) }
+    return JNIBridgeCore.handleSyncStatus(
+        env: bridgeEnv,
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        use24HourClock: use24HourClock != 0,
+        localeId: localeId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
 }
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeStartSearch")

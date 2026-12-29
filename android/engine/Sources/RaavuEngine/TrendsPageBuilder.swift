@@ -15,7 +15,8 @@ public enum RingBatteryBuilder {
         lastSync: StoredLastSync?,
         now: Date,
         timeZone: TimeZone,
-        locale: Locale = .current
+        locale: Locale = .current,
+        fromDatabase: Bool = true
     ) -> RingBatteryPayload {
         let syncAt = lastSync.map { Date(timeIntervalSince1970: $0.atUnixSeconds) }
         let syncBatteryAt = lastSync?.batteryAtUnixSeconds.map { Date(timeIntervalSince1970: $0) }
@@ -78,7 +79,8 @@ public enum RingBatteryBuilder {
             projectionLine: projectionLine,
             warn: !noReadings && battery.projection.warn,
             chargeSoonLabel: "Charge soon",
-            lastSyncedText: lastSyncedText
+            lastSyncedText: lastSyncedText,
+            fromDatabase: fromDatabase
         )
     }
 
@@ -94,7 +96,93 @@ public enum RingBatteryBuilder {
             lastPercent: nil,
             projection: BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil, warn: false)
         )
-        return build(battery: empty, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+        return build(battery: empty, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale, fromDatabase: false)
+    }
+
+    /// Reads Ring's battery overview and formats `"Synced …"` in the requested 12h/24h & locale
+    /// directly, so opening Ring or reacting to a clock/zone change works even when Today's first
+    /// read failed (`initialPageLoaded == false`) or no Trends page exists yet (Leftovers #5 & #9).
+    public static func fetch(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeID: String = "",
+        liveController: AndroidSyncController? = nil
+    ) -> EngineEnvelope<RingBatteryPayload> {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage or database path is empty.")
+        }
+        guard let timeZone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        }
+
+        let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
+        let locale = AndroidWording.resolveLocale(localeID)
+        let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
+
+        let lastSync: StoredLastSync?
+        let batterySince: WallMinute?
+        let stateNewer: Bool
+        if useLive, let liveController {
+            let ctx = liveController.trendsSyncContext()
+            lastSync = ctx.lastSync
+            batterySince = ctx.batterySince
+            stateNewer = (ctx.stateErrorCode == "newer_format")
+        } else {
+            do {
+                let store = try AndroidStateStore(storageDir: trimmedStorage)
+                lastSync = store.state.lastSync
+                batterySince = store.state.batterySinceISO.flatMap(WallMinute.init(iso:))
+                stateNewer = false
+            } catch AndroidStateStoreError.newerVersion {
+                lastSync = nil
+                batterySince = nil
+                stateNewer = true
+            } catch {
+                lastSync = nil
+                batterySince = nil
+                stateNewer = false
+            }
+        }
+
+        if stateNewer {
+            return .success(TodayPageBuilder.formatLock.withLock {
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+            })
+        }
+
+        do {
+            let overview: BatteryOverview
+            if useLive, let liveController {
+                overview = try liveController.readBatteryOverviewSync(
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince
+                )
+            } else {
+                let history = try RingHistory(path: trimmedDB)
+                let minute = WallMinute(instant: now, timeZone: timeZone)
+                    ?? AndroidRingStore.phoneNow(at: now, timeZone: timeZone).wall.minute
+                overview = try history.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
+            }
+            return .success(TodayPageBuilder.formatLock.withLock {
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                return build(battery: overview, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale, fromDatabase: true)
+            })
+        } catch {
+            return .success(TodayPageBuilder.formatLock.withLock {
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+            })
+        }
     }
 
     private static func whenLine(_ iso: String, now: Date, timeZone: TimeZone, locale: Locale) -> String? {
