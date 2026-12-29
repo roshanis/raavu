@@ -8,6 +8,8 @@ import RingDiaryCore
 final class DashboardModel: ObservableObject {
     /// The day list, trends and battery card; nil until the first read.
     @Published private(set) var index: DashboardIndex?
+    /// The phone's data that `index` was read from.
+    @Published private(set) var indexData = PageData()
     /// The chosen day, "2026-11-16".
     @Published private(set) var selected: String?
     /// The cards for the chosen day; nil while it is read.
@@ -46,6 +48,7 @@ final class DashboardModel: ObservableObject {
         if let newest { data = newest }
         guard let store else { return }
         loadTask?.cancel()
+        let asked = data
         loadTask = Task {
             do {
                 let fresh = try await store.dashboardIndex(now: Date())
@@ -55,6 +58,7 @@ final class DashboardModel: ObservableObject {
                 let day = request.reread(selected: selected, shownToday: index?.today, freshToday: fresh.today,
                                          in: fresh.days)
                 index = fresh
+                indexData = asked
                 show(day, store: store, force: true)
             } catch PhoneRingStore.StoreError.busy {
                 guard !Task.isCancelled else { return }

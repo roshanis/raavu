@@ -185,9 +185,9 @@ struct TrendsScreen: View {
     @ViewBuilder func content(_ index: DashboardIndex) -> some View {
         let shown = sampleLowActivity(Array(index.trends.suffix(range)))
         // Today is still in progress until its steps were read at or after 21:00 (the same rule as the
-        // score's band on Today): judged by the time of the read, not the clock now.
+        // score's band on Today): judged by the time of the read that these days come from, not the clock now.
         let todayInProgress = DashboardWording.activityInProgress(day: index.today, today: index.today,
-                                                                  stepsReadAt: ring.stepsAsOf)
+                                                                  stepsReadAt: dash.indexData.stepsAsOf)
         let activityInProgress = shown.last?.iso == index.today && shown.last?.activity != nil && todayInProgress
         // Today's steps are "so far" by the same rule (steps can come without a score).
         let stepsInProgress = shown.last?.iso == index.today && todayInProgress

@@ -630,6 +630,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     assert ("let day = request.reread(selected: selected, shownToday: index?.today, freshToday: fresh.today,\n"
             "                                         in: fresh.days)\n"
             "                index = fresh\n"
+            "                indexData = asked\n"
             "                show(day, store: store, force: true)\n") in dash
     assert "show(request.tapped(day, today: index?.today, in: days), store: store)" in dash
     assert ("    func choose(_ day: String?, store: PhoneRingStore?) {\n"

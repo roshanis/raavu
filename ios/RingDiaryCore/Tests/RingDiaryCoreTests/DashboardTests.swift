@@ -69,6 +69,27 @@ final class DashboardWordingTests: XCTestCase {
         XCTAssertTrue(DashboardWording.calibrating(nights: 9).hasPrefix("Calibrating: 3 of 3"))
     }
 
+    /// A sync says at 21:05 that it read the steps, a moment before the page has them. Until then the page is the one of 18:00, and
+    /// its Activity still in progress.
+    func testAPageIsFinalOnlyByTheReadItComesFrom() throws {
+        let today = "2026-11-16", clock = Calendar(identifier: .gregorian)
+        func read(_ hour: Int, _ minute: Int, day: Int = 16) throws -> Date {
+            try XCTUnwrap(clock.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute)))
+        }
+        func label(_ data: PageData, _ score: Int) -> DashboardWording.ScoreLabel {
+            DashboardWording.scoreBand(score, inProgress: DashboardWording.activityInProgress(day: today, today: today,
+                                                                                              stepsReadAt: data.stepsAsOf))
+        }
+        let before = PageData(version: 1, stepsReadAt: try read(18, 0)), after = PageData(version: 2, stepsReadAt: try read(21, 5))
+        XCTAssertEqual(before.stepsAsOf, "2026-11-16T18:00")
+        XCTAssertEqual(label(before, 55), DashboardWording.ScoreLabel(text: "In progress", muted: true))
+        XCTAssertEqual(label(after, 90), DashboardWording.scoreBand(90))
+        XCTAssertFalse(label(after, 90).muted)
+        XCTAssertNil(PageData().stepsAsOf)
+        XCTAssertTrue(label(PageData(), 55).muted)
+        XCTAssertTrue(label(PageData(stepsReadAt: try read(22, 10, day: 15)), 55).muted, "yesterday's last read")
+    }
+
     func testTodayIsFinalOnlyOnceItsStepsWereReadAfter21() {
         let today = "2026-11-16"
         func inProgress(_ read: String?) -> Bool {
