@@ -33,7 +33,7 @@ public struct Water: Sendable {
     /// `places`: what the number is made of, from its middle (`SwarmPlace.drawn`). `width`: the picture's.
     public init(places: [SwarmPlace], width: Double, count: Int = 1_500, seed: UInt64 = 7) {
         var random = Seeded(state: seed)
-        self.width = max(120, width)
+        self.width = max(120, Swarm.side(width))
         strokes = places.isEmpty ? [] : (0..<max(0, count)).map { i in
             let band = Int(random.next(0, 11))
             return Stroke(tint: band % 3 == 1 ? 1 : i % 6 == 0 ? 2 : 0, place: .one(of: places, for: i),

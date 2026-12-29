@@ -1,4 +1,3 @@
-import Combine
 import RingDiaryCore
 import SwiftUI
 
@@ -20,14 +19,14 @@ struct FlockView: View {
     @State private var drawn = Drawn()
     @State private var goes = false
     @State private var done = false
-    @State private var inSight = true
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var fresh = true
+    @State private var inSight = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appCovered) private var appCovered
 
     var body: some View {
-        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: lowPower,
+        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow,
                                   seen: inSight && scenePhase == .active && !appCovered, done: done)
         // Still pictures show what the birds are on their way to.
         let gathering = motion == .still ? gathers : goes
@@ -42,12 +41,13 @@ struct FlockView: View {
                 Self.draw(flock.birds, colors: colors, on: canvas, size: size)
             }
         }
-        .onScrollVisibilityChange(threshold: 0.05) { inSight = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
+        .onSight(ofShare: 0.05) { inSight = $0 }
         .task(id: gathers) {
-            done = false
+            // A shape that stands is only drawn once: it was there when the screen opened, or the screen comes back to it.
+            let stands = gathers && (fresh ? fliesFirst <= 0 : goes && done)
+            fresh = false
+            done = stands
+            if stands { return goes = true }
             guard gathers else { return goes = false }
             if !goes, fliesFirst > 0 {
                 try? await Task.sleep(for: .seconds(fliesFirst))
@@ -96,6 +96,7 @@ struct FlockView: View {
 
         func flock(at date: Date, motion: Flock.Motion, gathering: Bool, new: () -> Flock) -> Flock {
             var now = flock ?? new()
+            flock = nil   // the only copy, so that no bird is copied
             switch motion {
             case .flying: now.fly(last.map { date.timeIntervalSince($0) } ?? 0, gathering: gathering)
             case .held: break
@@ -108,5 +109,30 @@ struct FlockView: View {
 
         /// The shape as it stands from now on, also after the app was away on the way there.
         func finish() { flock?.settle(gathered: true) }
+    }
+}
+
+/// Low Power Mode, watched: a view that reads it is drawn again when it is turned on or off.
+@MainActor @Observable final class PowerMode {
+    static let shared = PowerMode()
+    private(set) var isLow = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PowerMode.shared.isLow = ProcessInfo.processInfo.isLowPowerModeEnabled }
+        }
+    }
+}
+
+extension View {
+    /// Tells whether at least this share of the view's height is inside its scroll view, first of all when it has its place.
+    /// Outside of any scroll view it is always seen.
+    func onSight(ofShare share: Double, _ tell: @escaping (Bool) -> Void) -> some View {
+        onGeometryChange(for: Bool.self) { view in
+            guard let window = view.bounds(of: .scrollView(axis: .vertical)) else { return true }
+            let frame = view.frame(in: .scrollView(axis: .vertical))
+            let seen = frame.intersection(CGRect(origin: .zero, size: window.size))
+            return !seen.isNull && seen.height > 0 && seen.height >= share * frame.height
+        } action: { tell($0) }
     }
 }

@@ -188,10 +188,13 @@ def test_the_starlings_follow_the_rule_and_never_take_the_words_room():
 
 def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
     view = (APP / "FlockView.swift").read_text(encoding="utf-8")
-    assert "Flock.motion(reduceMotion: reduceMotion, lowPower: lowPower," in view
+    assert "Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow," in view
     assert "seen: inSight && scenePhase == .active && !appCovered, done: done)" in view
+    # A shape that stands already when the screen opens is drawn once.
+    assert "let stands = gathers && (fresh ? fliesFirst <= 0 : goes && done)" in view
+    assert view.index("done = stands") < view.index("if stands { return goes = true }") < view.index("Task.sleep(")
     assert "paused: motion != .flying)" in view and "minimumInterval: 1.0 / 30" in view
-    assert ".onScrollVisibilityChange(" in view and ".NSProcessInfoPowerStateDidChange" in view
+    assert ".onSight(ofShare: 0.05) { inSight = $0 }" in view and ".NSProcessInfoPowerStateDidChange" in view
     assert ".accessibilityHidden(true)" in view and ".allowsHitTesting(false)" in view
 
 

@@ -46,7 +46,8 @@ public enum StepBirds {
             allowed && inSight && complete && CheckInFirst.noted(day, was: playedDay) != playedDay
         }
 
-        /// Whether a flight that started on `playedDay` goes on. It ends at once when the page turns to another day,
+        /// Whether a flight that started on `playedDay` goes on. Scrolled away or covered it is only not drawn (`SwarmView`),
+        /// and its time runs on. It ends at once when the page turns to another day,
         /// a sync brings advice to take it easy or a target that the steps aren't well past, or Reduce Motion or
         /// Low Power Mode is turned on.
         public func goesOn(playedDay: String) -> Bool { allowed && day == playedDay }

@@ -94,11 +94,21 @@ private struct AppCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PageInFrontKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     /// App lock's cover or the deletion's screen is in front of the whole app.
     var appCovered: Bool {
         get { self[AppCoveredKey.self] }
         set { self[AppCoveredKey.self] = newValue }
+    }
+
+    /// Nothing is in front of this page: no other tab, page or sheet. What moves on a page (`SwarmView`) isn't drawn behind one.
+    var pageInFront: Bool {
+        get { self[PageInFrontKey.self] }
+        set { self[PageInFrontKey.self] = newValue }
     }
 
     /// The units on screen, worked out in one place (RingDiaryApp) and handed to every screen and sheet, so a

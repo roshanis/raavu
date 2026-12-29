@@ -42,7 +42,7 @@ struct MainTabs: View {
             TodayView(dash: dash, showExperiments: $showExperiments, inFront: tab == .today && !showingNews)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
-            TrendsScreen(dash: dash)
+            TrendsScreen(dash: dash, inFront: tab == .trends && !showingNews)
                 .tabItem { Label("Trends", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(AppTab.trends)
             RingScreen(dash: dash)
@@ -371,6 +371,7 @@ struct TodayView: View {
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)
                     .privacyCover(privacyMode)
+                    .environment(\.pageInFront, nothingInFront)
                     .contentShape(Rectangle())
                     .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
                         // A drag that moved a chart's crosshair is not a swipe.
@@ -545,11 +546,16 @@ struct TodayView: View {
 
     /// What flies into the first thing on today's page at this time of day (`Arrival`). `known`: its number is there. Nil
     /// without a moment, so on a past day, in Privacy mode and while the check-in waits (`todayMoment`), and in sample mode.
+    /// Its day comes from the clock that the moment comes from, not from the one that goes on every minute.
     private func arrival(_ moment: TodayMoment.Moment?, at part: TodayMoment.Moment, known: Bool, reading: Bool = false,
-                         day: String) -> Arrival.Moment? {
+                         page: DayPage) -> Arrival.Moment? {
         guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
+        let held = DashboardDates.fixedNow ?? momentClock
+        guard let clockDay = DashboardDates.wallDay(held),
+              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),
+                                    wakeMinute: ring.wakeMinute) else { return nil }
         return Arrival.Moment(day: day, part: moment, known: known, reading: reading,
-                              moves: !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled,
+                              moves: !reduceMotion && !PowerMode.shared.isLow,
                               inSight: nothingInFront && scenePhase == .active && !appCovered)
     }
 
@@ -592,8 +598,7 @@ struct TodayView: View {
             } else if nightPage {
                 NightPageCard(wakeMinute: ring.wakeMinute,
                               batteryLine: tonightBattery(minute: minute, now: now),
-                              arrival: arrival(moment, at: .night, known: true,
-                                               day: evening(page, today: today, minute: minute, now: now)),
+                              arrival: arrival(moment, at: .night, known: true, page: page),
                               onShow: { nightNumbersDay = page.iso })
             } else {
             if moment == .night {
@@ -634,7 +639,7 @@ struct TodayView: View {
                           minuteOfDay: isToday ? DashboardDates.nowMinute(DashboardDates.fixedNow ?? context.date) : nil,
                           daySteps: page.steps,
                           arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: ring.isSyncing,
-                                           day: page.iso))
+                                           page: page))
                 if TodayMoment.heroFolds(moment) {
                     MorningFoldButton(open: $morningOpen)
                 }
@@ -742,10 +747,10 @@ struct TodayView: View {
                 .id("tags")
             case .stepsNow:
                 StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute,
-                             arrival: arrival(moment, at: .day, known: stepsKnown, day: page.iso))
+                             arrival: arrival(moment, at: .day, known: stepsKnown, page: page))
             case .yourDay:
                 YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted,
-                            arrival: arrival(moment, at: .evening, known: stepsKnown, day: page.iso))
+                            arrival: arrival(moment, at: .evening, known: stepsKnown, page: page))
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
                     TonightCard(line: line, wakeMinute: ring.wakeMinute,

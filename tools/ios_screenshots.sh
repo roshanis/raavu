@@ -118,14 +118,16 @@ moment_shots() {
   fi
   for pair in morning=8:15 day=14:10 evening=20:30 night=3:00; do
     bar_clock "${pair#*=}"
+    local held seconds
     case "${pair%%=*}" in
-      day) DEMO_DB="$DATA/sample-moment-day.db" ;;
-      evening) DEMO_DB="$DATA/sample-moment-evening.db" ;;
-      *) DEMO_DB="$DATA/sample-ring.db" ;;
+      morning) DEMO_DB="$DATA/sample-ring.db"; seconds=3.2 ;;
+      day) DEMO_DB="$DATA/sample-moment-day.db"; seconds=3.4 ;;
+      evening) DEMO_DB="$DATA/sample-moment-evening.db"; seconds=3.8 ;;
+      *) DEMO_DB="$DATA/sample-ring.db"; seconds=12 ;;
     esac
     shot "15-moment-${pair%%=*}-$1" "moment-${pair%%=*}"
     # What flies into its first number (Arrival), held still a while after it began.
-    for held in ${ARRIVALS:-$(case "${pair%%=*}" in morning) echo 3.2 ;; day) echo 3.4 ;; evening) echo 3.8 ;; *) echo 12 ;; esac)}; do
+    for held in ${ARRIVALS:-$seconds}; do
       shot "15b-arrival-${pair%%=*}-$held-$1" "moment-${pair%%=*}" -demo.arrival "$held"
     done
   done

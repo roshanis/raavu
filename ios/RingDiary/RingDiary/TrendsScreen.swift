@@ -10,6 +10,8 @@ struct TrendsScreen: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
+    /// This tab is the one in front, with no sheet over it.
+    var inFront = true
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
@@ -69,6 +71,7 @@ struct TrendsScreen: View {
                             .pickerStyle(.segmented)
                             content(index)
                                 .privacyCover(privacyMode)
+                                .environment(\.pageInFront, inFront && !showDreams && !showExperiments)
                         } else if ring.syncProblem == .dataFromNewerVersion {
                             // The banner above already says why and what to do; nothing loads, so no card.
                             EmptyView()

@@ -47,7 +47,7 @@ def test_the_line_and_its_starlings_once_a_day():
     assert "@AppStorage(StepBirds.playedDayKey) private var birdsDay" in card
     assert "the last day starlings rose from the Activity card's step bar" in (REPO / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert ".onScrollVisibilityChange(threshold: 0.9) { lineInSight = $0 }" in line
-    assert "moves: !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled," in card
+    assert "moves: !reduceMotion && !PowerMode.shared.isLow," in card
     assert "inSight: lineInSight && scenePhase == .active && !appCovered, complete: birdsMayStart)" in card
     steps = card[card.index(".onChange(of: birdsMoment, initial: true)"):card.index("private var isWellPast")]
     order = ["if !now.goesOn(playedDay: birdsDay), birdsHeldAt == nil { birds = nil }", ".task(id: birdsMoment) {",

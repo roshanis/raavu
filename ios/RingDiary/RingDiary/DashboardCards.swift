@@ -1689,7 +1689,7 @@ struct ActivityCard: View {
     /// What `StepBirds` decides on, read again with every change of the card.
     private var birdsMoment: StepBirds.Moment {
         StepBirds.Moment(day: page.iso, isToday: isToday, wellPast: isWellPast,
-                         moves: !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled,
+                         moves: !reduceMotion && !PowerMode.shared.isLow,
                          inSight: lineInSight && scenePhase == .active && !appCovered, complete: birdsMayStart)
     }
 

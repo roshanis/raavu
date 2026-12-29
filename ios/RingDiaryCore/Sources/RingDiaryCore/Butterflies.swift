@@ -68,7 +68,7 @@ public struct Butterflies: Sendable {
     /// `places`: what the number is made of, from its middle (`SwarmPlace.drawn`). `width`: the picture's.
     public init(places: [SwarmPlace], width: Double, count: Int = 340, large: Int = 64, seed: UInt64 = 7) {
         var random = Seeded(state: seed)
-        let width = min(1_200, max(120, width))
+        let width = min(1_200, max(120, Swarm.side(width)))
         self.width = width
         all = places.isEmpty ? [] : (0..<max(0, count)).map { i in
             let up = random.next(-1, 1), around = random.next(0, 2 * .pi), level = (1 - up * up).squareRoot()

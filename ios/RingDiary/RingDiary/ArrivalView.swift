@@ -124,7 +124,7 @@ final class SwarmFlight {
 
     func draw(at date: Date, on canvas: GraphicsContext, size: CGSize) {
         if !held {
-            if let last { advance(max(0, date.timeIntervalSince(last))) }
+            if let last { Arrival.pieces(of: date.timeIntervalSince(last)).forEach(advance) }
             last = date
         }
         var canvas = canvas
@@ -283,14 +283,28 @@ final class SwarmFlight {
 }
 
 /// Draws a flight, 30 pictures a second at most, and 60 of butterflies: the others are streaks along their way, but a
-/// wing is a shape, and a shape shows every jump. It takes no tap, and VoiceOver has what it flies into.
+/// wing is a shape, and a shape shows every jump. Nothing is drawn while nobody sees it, with Reduce Motion or in Low Power
+/// Mode. It takes no tap, and VoiceOver has what it flies into.
 struct SwarmView: View {
     let flight: SwarmFlight
+    @State private var inSight = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
+    @Environment(\.pageInFront) private var pageInFront
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: flight.gap, paused: flight.held)) { context in
-            Canvas { canvas, size in flight.draw(at: context.date, on: canvas, size: size) }
+        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow,
+                                  seen: inSight && pageInFront && scenePhase == .active && !appCovered, done: false)
+        ZStack {
+            Color.clear
+            if flight.held || motion == .flying {
+                TimelineView(.animation(minimumInterval: flight.gap, paused: flight.held)) { context in
+                    Canvas { canvas, size in flight.draw(at: context.date, on: canvas, size: size) }
+                }
+            }
         }
+        .onSight(ofShare: 0.05) { inSight = $0 }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -302,39 +316,42 @@ struct SwarmView: View {
 /// settings (`Arrival.playedKey`).
 @MainActor @Observable final class Arriving {
     fileprivate(set) var flight: SwarmFlight?
-    @ObservationIgnored fileprivate var start: Arrival.Moment?
-    fileprivate var landed = false
+    /// When the number shows, and what comes next.
+    fileprivate var landing = Landing()
+    /// Whether the number is in sight on its page, nil until it has its place there: one that is out of sight doesn't use up
+    /// its turn.
+    fileprivate var seen: Bool?
 
+    /// Nothing is noted for a held picture.
     fileprivate var played: String {
-        get { UserDefaults.standard.string(forKey: Arrival.playedKey) ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: Arrival.playedKey) }
+        get { ArrivalSample.heldAt == nil ? UserDefaults.standard.string(forKey: Arrival.playedKey) ?? "" : "" }
+        set { if ArrivalSample.heldAt == nil { UserDefaults.standard.set(newValue, forKey: Arrival.playedKey) } }
     }
 
     /// The number (at night the moon) isn't there yet. `moment` is what `Arrival` decides on; nil when nothing flies here.
-    func hides(_ moment: Arrival.Moment?) -> Bool {
-        guard let moment else { return false }
-        return flight == nil ? moment.waits(played: played) : !landed
-    }
+    func hides(_ moment: Arrival.Moment?) -> Bool { landing.hides(moment, seen: seen, played: played) }
 
     /// A tap: the number is there right away.
     func finish(_ moment: Arrival.Moment?) {
         guard let moment, hides(moment) else { return }
         played = moment.stamp
-        withAnimation(.easeOut(duration: 0.2)) {
-            landed = true
-            end()
-        }
+        withAnimation(.easeOut(duration: 0.2)) { end() }
     }
 
-    fileprivate func begin(_ moment: Arrival.Moment) {
-        landed = false
-        start = moment
-        flight = .arriving(Arrival(moment.part))
+    fileprivate func sees(_ moment: Arrival.Moment?, number: String?, ready: Bool) -> Landing.Orders {
+        withAnimation(.easeOut(duration: 0.3)) {
+            var next = landing
+            let orders = next.sees(moment, number: number, ready: ready, played: played)
+            if next != landing { landing = next }
+            if orders.end { flight = nil }
+            if orders.begin, let moment { flight = .arriving(Arrival(moment.part)) }
+            return orders
+        }
     }
 
     fileprivate func end() {
         flight = nil
-        start = nil
+        landing.end()
     }
 }
 
@@ -350,27 +367,29 @@ private struct ArrivesModifier: ViewModifier {
     let moment: Arrival.Moment?
     let arriving: Arriving
     let number: String?
-    @State private var inSight = true
     /// The room for the number: the card without its padding.
     @State private var room: CGFloat = 0
 
     private struct Step: Equatable {
         let moment: Arrival.Moment?
-        let measured: Bool
+        let number: String?
+        let ready: Bool
     }
 
-    private var now: Arrival.Moment? {
+    private var step: Step {
         var now = moment
-        now?.inSight = inSight && moment?.inSight == true
-        return now
+        now?.inSight = arriving.seen == true && moment?.inSight == true
+        return Step(moment: now, number: number, ready: arriving.seen != nil && room > 0)
     }
 
     func body(content: Content) -> some View {
-        content
+        let step = step
+        return content
             .opacity(arriving.hides(moment) ? 0 : 1)
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-            .onScrollVisibilityChange(threshold: 0.6) { inSight = $0 }
+            // A quarter of its line is air above the digits: as soon as any of the number can be seen, they come.
+            .onSight(ofShare: 0.25) { arriving.seen = $0 }
             .overlay {
                 if let flight = arriving.flight {
                     SwarmView(flight: flight)
@@ -381,37 +400,28 @@ private struct ArrivesModifier: ViewModifier {
             }
             // Behind the words above and below it.
             .zIndex(-1)
-            .task(id: Step(moment: now, measured: room > 0)) { await play() }
-            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
-                if ProcessInfo.processInfo.isLowPowerModeEnabled { arriving.end() }
-            }
+            .task(id: step) { await play(step) }
     }
 
-    /// Again with every change of the moment: it goes on from where it is.
-    private func play() async {
-        guard let now, let moment else { return arriving.end() }
-        let held = ArrivalSample.heldAt
-        if let start = arriving.start {
-            guard now.goesOn(since: start) else { return arriving.end() }
-        } else {
-            guard held != nil || now.starts(played: arriving.played) else { return }
-            arriving.begin(now)
-        }
-        guard now.known, room > 0, let flight = arriving.flight else { return }
-        let arrival = Arrival(now.part)
-        if flight.aimedAt == nil {
-            let places = number.map { Self.places(of: $0, room: room) } ?? []
+    /// Again with every change of the moment, the number or its place: what flies goes on from where it is, or is over.
+    private func play(_ now: Step) async {
+        let orders = arriving.sees(now.moment, number: now.number, ready: now.ready)
+        guard let moment = now.moment, let flight = arriving.flight else { return }
+        let arrival = Arrival(moment.part)
+        if orders.aim {
+            let places = now.number.map { Self.places(of: $0, room: room) } ?? []
             // A number that can't be drawn into a picture stands there at once.
-            if number != nil, places.isEmpty { return arriving.finish(moment) }
+            if now.number != nil, places.isEmpty { return arriving.finish(moment) }
             flight.aim(at: places, arrival: arrival, width: room + 2 * Space.xl)
-            if held == nil { arriving.played = now.stamp }
+            arriving.played = moment.stamp
         }
-        if let held {
+        guard flight.aimedAt != nil else { return }
+        if let held = ArrivalSample.heldAt {
             if !flight.held { flight.hold(at: held) }
             return
         }
         guard await Self.wait(until: arrival.lands, since: flight) else { return }
-        withAnimation(.easeIn(duration: 0.7)) { arriving.landed = true }
+        withAnimation(.easeIn(duration: 0.7)) { arriving.landing.land() }
         guard await Self.wait(until: arrival.seconds, since: flight) else { return }
         arriving.end()
     }
@@ -472,6 +482,7 @@ struct NightBirds: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appCovered) private var appCovered
+    @Environment(\.pageInFront) private var pageInFront
     @Environment(\.redactionReasons) private var redactionReasons
 
     private struct Step: Equatable {
@@ -483,18 +494,18 @@ struct NightBirds: View {
         GeometryReader { box in
             let canvas = CGSize(width: box.size.width, height: 150)
             // Not in Privacy mode: where they land is the score.
-            let seen = inSight && scenePhase == .active && !appCovered && !reduceMotion && !redactionReasons.contains(.placeholder)
-                && box.size.width > 0
+            let seen = inSight && pageInFront && scenePhase == .active && !appCovered && !reduceMotion
+                && !PowerMode.shared.isLow && !redactionReasons.contains(.placeholder) && box.size.width > 0
             ZStack {
                 if flying, seen, let flight { SwarmView(flight: flight) }
             }
             .frame(width: canvas.width, height: canvas.height)
             .position(x: box.size.width / 2, y: box.size.height / 2)
             .task(id: Step(range: range, seen: seen)) {
-                guard seen, flown != range, !ProcessInfo.processInfo.isLowPowerModeEnabled, let plot else { return flying = false }
+                guard seen, flown != range, let plot else { return flying = false }
                 let middle = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
                 let nights = places(box[plot]).map { SwarmPlace(x: $0.x - middle.x, y: $0.y - middle.y) }
-                guard !nights.isEmpty else { return }
+                guard !nights.isEmpty else { return flying = false }
                 flown = range
                 flight = .nights(nights, canvas: canvas, after: flight)
                 flying = true
@@ -502,7 +513,7 @@ struct NightBirds: View {
                 if !Task.isCancelled { flying = false }
             }
         }
-        .onScrollVisibilityChange(threshold: 0.5) { inSight = $0 }
+        .onSight(ofShare: 0.5) { inSight = $0 }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

@@ -64,6 +64,167 @@ final class ArrivalTests: XCTestCase {
         }
     }
 
+    // MARK: what the view does with it
+
+    /// One number on the page, as `ArrivesModifier` follows it: every change of the moment or the number, and the clock.
+    private struct Page {
+        var played = ""
+        var landing = Landing()
+        /// What each flight was sent into.
+        var into: [String?] = []
+        private(set) var hidden = false
+        private var seen: Bool?
+
+        /// `seen`: whether the number is in sight on the page, nil until it has its place there.
+        mutating func shows(_ moment: Arrival.Moment?, _ number: String?, seen: Bool? = true) {
+            self.seen = seen
+            var now = moment
+            now?.inSight = seen == true && moment?.inSight == true
+            let orders = landing.sees(now, number: number, ready: seen != nil, played: played)
+            if orders.aim, let moment {
+                into.append(number)
+                played = moment.stamp
+            }
+            hidden = landing.hides(moment, seen: seen, played: played)
+        }
+
+        mutating func lands(_ moment: Arrival.Moment) {
+            landing.land()
+            hidden = landing.hides(moment, seen: seen, played: played)
+        }
+    }
+
+    func testTheNumberShowsOnceTheyHaveLandedAndNeverAgainWaits() {
+        var page = Page()
+        page.shows(moment(), "1,240")
+        XCTAssertTrue(page.hidden && page.landing.flies)
+        page.lands(moment())
+        XCTAssertTrue(!page.hidden && page.landing.flies, "the last ones melt away beside the number")
+        page.landing.end()
+        page.shows(moment(), "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        XCTAssertEqual(page.into, ["1,240"])
+    }
+
+    /// They would settle in a count that isn't there any more.
+    func testASyncThatBringsAnotherNumberShowsItAtOnce() {
+        var page = Page()
+        page.shows(moment(), "1,240")
+        page.shows(moment(), "5,789")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        page.shows(moment(), "5,802")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        XCTAssertEqual(page.into, ["1,240"], "once per part of the day")
+
+        // In the morning they are in the air before there is a number, and fly into the first one.
+        var morning = Page()
+        let reading = moment("2026-12-29", .morning, known: false, reading: true)
+        morning.shows(reading, "–")
+        XCTAssertTrue(morning.hidden && morning.landing.flies)
+        morning.shows(moment("2026-12-29", .morning, reading: true), "71")
+        XCTAssertTrue(morning.hidden)
+        morning.shows(moment("2026-12-29", .morning), "71")
+        XCTAssertTrue(morning.hidden && morning.landing.flies, "the end of the sync alone changes nothing")
+        morning.shows(moment("2026-12-29", .morning), "89")
+        XCTAssertFalse(morning.hidden || morning.landing.flies)
+        XCTAssertEqual(morning.into, ["71"])
+    }
+
+    /// A sync that ends without a score, Low Power Mode, another tab, a tap, Privacy mode: nothing stays hidden.
+    func testEveryWayOutShowsTheNumber() {
+        let ways: [Arrival.Moment?] = [nil, moment(moves: false), moment(known: false), moment(inSight: false)]
+        for way in ways {
+            var page = Page()
+            page.shows(moment(), "1,240")
+            page.shows(way, "1,240")
+            XCTAssertFalse(page.hidden || page.landing.flies, "\(String(describing: way))")
+            page.shows(moment(), "1,240")
+            XCTAssertFalse(page.hidden || page.landing.flies, "and on the way back")
+        }
+        var morning = Page()
+        morning.shows(moment("2026-12-29", .morning, known: false, reading: true), "–")
+        morning.shows(moment("2026-12-29", .morning, known: false), "–")
+        XCTAssertFalse(morning.hidden || morning.landing.flies, "no score")
+        XCTAssertEqual(morning.played, "", "so the birds have their turn once there is one")
+    }
+
+    /// Below the fold, or before the number has its place on the screen, the day's one turn isn't used up. And nothing is
+    /// blank with nothing in the air: under a number that is out of sight its words can be in sight.
+    func testOutOfSightItKeepsItsTurnAndHoldsNothingBack() {
+        var page = Page()
+        page.shows(moment(), "1,240", seen: nil)
+        XCTAssertTrue(page.hidden, "not for one picture before they come")
+        XCTAssertFalse(page.landing.flies)
+        page.shows(moment(), "1,240", seen: false)
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        page.shows(moment(inSight: false), "1,240", seen: true)
+        XCTAssertFalse(page.landing.flies, "behind a sheet or App lock's cover")
+        XCTAssertEqual(page.played, "")
+        page.shows(moment(), "1,240")
+        XCTAssertTrue(page.hidden && page.landing.flies)
+        XCTAssertEqual(page.into, ["1,240"])
+        page.shows(moment(), "1,240", seen: false)
+        XCTAssertFalse(page.hidden || page.landing.flies, "scrolled away, it is over")
+
+        // Scrolled past while last night is read: the score's words are there with the score.
+        var morning = Page()
+        let reading = moment("2026-12-29", .morning, known: false, reading: true)
+        morning.shows(reading, "–")
+        morning.shows(reading, "–", seen: false)
+        morning.shows(moment("2026-12-29", .morning), "71", seen: false)
+        XCTAssertFalse(morning.hidden || morning.landing.flies)
+        XCTAssertEqual(morning.played, "")
+    }
+
+    /// The same card goes on to the next day or the next part: the old flight ends and the new one starts in one go.
+    func testANewDayOnTheSameCardHasItsOwn() {
+        for next in [moment("2026-12-30"), moment("2026-12-29", .evening)] {
+            var page = Page()
+            page.shows(moment(), "1,240")
+            let orders = page.landing.sees(next, number: "87", ready: true, played: page.played)
+            XCTAssertEqual(orders, Landing.Orders(end: true, begin: true, aim: true))
+            XCTAssertTrue(page.landing.hides(next, seen: true, played: next.stamp))
+        }
+    }
+
+    /// Wake-up time 10:00 and nine hours of sleep: at 01:00 the page still says "This evening".
+    func testAnEveningAfterMidnightBelongsToTheDayBefore() {
+        func day(_ clockDay: String, _ minute: Int, page: String? = nil) -> String? {
+            Arrival.day(page: page ?? clockDay, clockDay: clockDay, minuteOfDay: minute, wakeMinute: 600)
+        }
+        XCTAssertEqual(TodayMoment.moment(minuteOfDay: 60, wakeMinute: 600, needMinutes: 540), .evening)
+        let parts: [(String, Int)] = [("2026-12-28", 19 * 60), ("2026-12-29", 60), ("2026-12-29", 120), ("2026-12-29", 610),
+                                      ("2026-12-29", 700), ("2026-12-29", 19 * 60)]
+        var page = Page(), flew: [Int] = []
+        for (i, (clockDay, minute)) in parts.enumerated() {
+            guard let part = TodayMoment.moment(minuteOfDay: minute, wakeMinute: 600, needMinutes: 540),
+                  let day = day(clockDay, minute) else { return XCTFail("\(clockDay) \(minute)") }
+            let before = page.into.count
+            page.landing.end()
+            page.shows(Arrival.Moment(day: day, part: part, known: true, moves: true, inSight: true), "1,240")
+            if page.into.count > before { flew.append(i) }
+        }
+        XCTAssertEqual(flew, [0, 2, 3, 4, 5], "all but the second look at the same evening")
+        // A night page left open keeps the clock it was opened with, and so its day.
+        XCTAssertEqual(day("2026-12-29", 599), "2026-12-28")
+        XCTAssertNil(day("2026-12-28", 1_439, page: "2026-12-29"), "the page has turned, and its clock has not been read yet")
+    }
+
+    /// The number shows by the clock, so whatever lands has to be there after a picture that came late, too.
+    func testTheyMakeUpForAPictureThatCameLate() {
+        XCTAssertEqual(Arrival.pieces(of: 0.02), [0.02])
+        XCTAssertEqual(Arrival.pieces(of: 1.5), [Double](repeating: 0.25, count: 6))
+        XCTAssertEqual(Arrival.pieces(of: 0.6).reduce(0, +), 0.6, accuracy: 1e-9)
+        for gap in [0, -3, Double.nan, .infinity, -.infinity] { XCTAssertTrue(Arrival.pieces(of: gap).isEmpty, "\(gap)") }
+        XCTAssertLessThanOrEqual(Arrival.pieces(of: 86_400).reduce(0, +), 6)
+        var water = Water(places: places, width: 350), swarm = Butterflies(places: places, width: 350)
+        for gap in [2.0, 1.5, 1.5] + [Double](repeating: 1.0 / 30, count: 3) {
+            Arrival.pieces(of: gap).forEach { water.flow($0); swarm.fly($0) }
+        }
+        XCTAssertTrue(water.strokes.allSatisfy { $0.strength == 0 }, "gone when the number shows")
+        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 330)
+    }
+
     // MARK: the swarms
 
     private func distance(_ x: Double, _ y: Double) -> Double { places.map { hypot($0.x - x, $0.y - y) }.min() ?? .infinity }
@@ -187,7 +348,11 @@ final class ArrivalTests: XCTestCase {
             XCTAssertLessThan(hypot(f.x, f.y), 78, "in the moon")
             XCTAssertGreaterThan(hypot(f.x - 0.42 * 70, f.y + 0.2 * 70), 56, "and it is a thin one")
         }
-        fly(to: 25, from: 11)
+        for second in 11..<18 {
+            fly(to: Double(second + 1), from: Double(second))
+            XCTAssertTrue(swarm.all.allSatisfy { (0...1).contains($0.light) }, "\(second)")
+        }
+        fly(to: 25, from: 18)
         let left = swarm.all.filter { $0.light > 0 }.count
         XCTAssert((100...620).contains(left), "one by one: \(left)")
         fly(to: Fireflies.seconds + 0.5, from: 25)
@@ -208,7 +373,19 @@ final class ArrivalTests: XCTestCase {
         }
         XCTAssertTrue(one.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && abs($0.x) < 700 })
         XCTAssertTrue(water.strokes.allSatisfy { $0.x.isFinite && $0.y.isFinite })
-        XCTAssertTrue(lights.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && (0...1.01).contains($0.light) })
+        XCTAssertTrue(lights.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && (0...1).contains($0.light) })
+        for side in [0, -5, Double.nan, .infinity, -.infinity] {
+            var one = Butterflies(places: places, width: side), water = Water(places: places, width: side)
+            var lights = Fireflies(width: side, height: side, moon: side)
+            for _ in 0..<30 {
+                one.fly(0.1)
+                water.flow(0.1)
+                lights.fly(0.1)
+            }
+            XCTAssertTrue(one.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.tilt.isFinite }, "\(side)")
+            XCTAssertTrue(water.strokes.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.dx.isFinite }, "\(side)")
+            XCTAssertTrue(lights.all.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.light.isFinite }, "\(side)")
+        }
         XCTAssertTrue(Butterflies(places: [], width: 350).all.isEmpty)
         XCTAssertTrue(Water(places: [], width: 350).strokes.isEmpty)
     }

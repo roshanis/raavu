@@ -34,7 +34,7 @@ public struct Fireflies: Sendable {
     /// `width` and `height`: the picture's, in points. `moon`: half the moon's height.
     public init(width: Double, height: Double, moon: Double, count: Int = 720, seed: UInt64 = 7) {
         var random = Seeded(state: seed)
-        let width = max(0, width), height = max(0, height)
+        let width = Swarm.side(width), height = Swarm.side(height), moon = Swarm.side(moon)
         (self.width, self.height) = (width, height)
         all = (0..<max(0, count)).map { i in
             Firefly(x: random.next(-0.47, 0.47) * width, y: random.next(0.28, 0.47) * height, bright: i < Self.bright,
@@ -88,6 +88,6 @@ public struct Fireflies: Sendable {
         let pulse = Swarm.eased(phase < 0.25 ? phase / 0.25 : 1 - (phase - 0.25) / 0.75)
         let awake = Swarm.eased((t - f.wake) / 1.5)
         let on = 1 - Swarm.eased((t - flies - gathers - stays - f.out * fades * 0.85) / (fades * 0.15))
-        f.light = awake * on * ((0.22 + 0.78 * pulse) * (1 - 0.25 * near) + 0.3 * near)
+        f.light = min(1, awake * on * ((0.22 + 0.78 * pulse) * (1 - 0.25 * near) + 0.3 * near))
     }
 }

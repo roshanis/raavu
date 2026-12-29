@@ -61,6 +61,9 @@ enum Swarm {
         }
     }
 
+    /// The side of a picture, also of one that has no size yet, or none that is a number.
+    static func side(_ x: Double) -> Double { x.isFinite ? min(4_000, max(0, x)) : 0 }
+
     static func within(_ x: Double) -> Double { min(1, max(0, x)) }
 
     /// 0 to 1 with a soft start and end.

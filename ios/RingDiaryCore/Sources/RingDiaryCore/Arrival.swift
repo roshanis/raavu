@@ -38,9 +38,27 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// The last one that played ("2026-12-29 2"), in the app's settings. No list of days, and no count.
     public static let playedKey = "display.arrival-played"
 
+    /// The day an arrival belongs to, at one moment of the clock: after midnight and until the wake-up time still the evening
+    /// before, as for the tags. The page and the moment on it (`TodayMoment`) hold the same clock, so a night page that stays
+    /// open past the wake-up time keeps its day. Nil while the page is another day's than the clock's.
+    public static func day(page: String, clockDay: String, minuteOfDay: Int, wakeMinute: Int) -> String? {
+        guard page == clockDay else { return nil }
+        return TagComparison.tagDay(page: page, today: clockDay, minuteOfDay: minuteOfDay, wakeMinute: wakeMinute).day
+    }
+
+    /// The time since the last picture, cut so that every swarm flies all of it (`Swarm.longestGap`): the number shows by the
+    /// clock, so after a picture that came late they have to be where the clock says. A longer time than it takes them to
+    /// land is not made up for.
+    public static func pieces(of gap: Double) -> [Double] {
+        guard gap.isFinite, gap > 0 else { return [] }
+        let gap = min(gap, 6), whole = Int(gap / Swarm.longestGap)
+        let rest = gap - Double(whole) * Swarm.longestGap
+        return [Double](repeating: Swarm.longestGap, count: whole) + (rest > 1e-9 ? [rest] : [])
+    }
+
     /// What a page shows, and whether anyone sees it.
     public struct Moment: Equatable, Sendable {
-        /// The page's day, "2026-12-29". At night the day the evening belongs to, also after midnight.
+        /// The day it belongs to, "2026-12-29" (`Arrival.day`).
         public var day: String
         public var part: TodayMoment.Moment
         /// The number is known. Always so on the night page, which has none.
@@ -67,7 +85,7 @@ public enum Arrival: String, CaseIterable, Sendable {
         /// The number stays away until they have landed: from the page's first picture on, also while something is still in
         /// front of it. Never when nothing would play.
         public func waits(played: String) -> Bool {
-            guard moves, !day.isEmpty, known || (reading && part == .morning) else { return false }
+            guard moves, !day.isEmpty, hasReason else { return false }
             let last = played.split(separator: " ")
             guard last.count == 2, let before = Int(last[1]) else { return true }
             // A day that comes again after a flight west has had its own (`CheckInFirst.noted`).
@@ -79,7 +97,10 @@ public enum Arrival: String, CaseIterable, Sendable {
 
         /// Whether one that is in the air goes on. Out of sight it is over at once: whoever comes back sees the number.
         public func goesOn(since start: Moment) -> Bool {
-            moves && inSight && day == start.day && part == start.part && (known || reading)
+            moves && inSight && day == start.day && part == start.part && hasReason
         }
+
+        /// A number to fly into, or in the morning one that is on its way.
+        private var hasReason: Bool { known || (reading && part == .morning) }
     }
 }
