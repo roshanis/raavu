@@ -1172,4 +1172,51 @@ class SettingsAndPrivacyUnitTest {
             SettingsPersistence.resetForTest()
         }
     }
+
+    @Test
+    fun formatPrivacyActivationFailureMessageSaysNotSavedOnlyOnce() {
+        val newer = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "Your settings were saved by a newer version of Raavu (version 99), so that change wasn't saved."
+        )
+        assertEquals(
+            "Your settings were saved by a newer version of Raavu (version 99), so Privacy mode couldn't be saved.",
+            newer
+        )
+        assertFalse(newer.contains("that change wasn't saved", ignoreCase = true))
+
+        val damaged = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "Earlier settings couldn't be read, so that change wasn't saved. Start with fresh settings first."
+        )
+        assertEquals(
+            "Earlier settings couldn't be read, so Privacy mode couldn't be saved. Start with fresh settings first.",
+            damaged
+        )
+        assertFalse(damaged.contains("that change wasn't saved", ignoreCase = true))
+
+        val unreadable = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "Raavu couldn't open its settings file, so that change wasn't saved."
+        )
+        assertEquals(
+            "Raavu couldn't open its settings file, so Privacy mode couldn't be saved.",
+            unreadable
+        )
+
+        val noRoom = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "Raavu couldn't keep a copy of the earlier settings file, so nothing was changed."
+        )
+        assertEquals(
+            "Raavu couldn't keep a copy of the earlier settings file, so Privacy mode couldn't be saved.",
+            noRoom
+        )
+
+        val fallback = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "That change couldn't be saved. Try again."
+        )
+        assertEquals("Privacy mode couldn't be saved. Try again.", fallback)
+
+        val plainReason = SettingsPersistence.formatPrivacyActivationFailureMessage(
+            "Earlier settings couldn't be read."
+        )
+        assertEquals("Privacy mode couldn't be saved. Earlier settings couldn't be read.", plainReason)
+    }
 }

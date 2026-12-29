@@ -551,12 +551,8 @@ object SettingsPersistence {
                         val rawMessage = result.error.message.trim().ifBlank {
                             "That change couldn't be saved. Try again."
                         }
-                        // Point 10: After a failed Privacy change, the bar explicitly states that
-                        // Privacy mode couldn't be saved.
-                        val displayMsg = if (effectiveKind == ChangeKind.PRIVACY_ON &&
-                            !rawMessage.contains("Privacy mode", ignoreCase = true)
-                        ) {
-                            "Privacy mode couldn't be saved. $rawMessage"
+                        val displayMsg = if (effectiveKind == ChangeKind.PRIVACY_ON) {
+                            formatPrivacyActivationFailureMessage(rawMessage)
                         } else {
                             rawMessage
                         }
@@ -629,6 +625,29 @@ object SettingsPersistence {
             }
         }
         return mySeq
+    }
+
+    /**
+     * Ensures a failed Privacy-mode activation clearly names Privacy mode once without duplicating
+     * "couldn't be saved" alongside "so that change wasn't saved" (4a leftover #1).
+     */
+    internal fun formatPrivacyActivationFailureMessage(rawMessage: String): String {
+        val trimmed = rawMessage.trim()
+        if (trimmed.isEmpty()) return "Privacy mode couldn't be saved. Try again."
+        if (trimmed.contains("Privacy mode", ignoreCase = true)) return trimmed
+        val changeNotSaved = Regex("that change wasn't saved", RegexOption.IGNORE_CASE)
+        if (changeNotSaved.containsMatchIn(trimmed)) {
+            return changeNotSaved.replaceFirst(trimmed, "Privacy mode couldn't be saved")
+        }
+        val changeCouldNotSave = Regex("that change couldn't be saved", RegexOption.IGNORE_CASE)
+        if (changeCouldNotSave.containsMatchIn(trimmed)) {
+            return changeCouldNotSave.replaceFirst(trimmed, "Privacy mode couldn't be saved")
+        }
+        val nothingChanged = Regex("so nothing was changed", RegexOption.IGNORE_CASE)
+        if (nothingChanged.containsMatchIn(trimmed)) {
+            return nothingChanged.replaceFirst(trimmed, "so Privacy mode couldn't be saved")
+        }
+        return "Privacy mode couldn't be saved. $trimmed"
     }
 
     private fun snapshotLocked(): PersistenceSnapshot = PersistenceSnapshot(

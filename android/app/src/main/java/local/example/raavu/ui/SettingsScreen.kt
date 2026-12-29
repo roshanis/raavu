@@ -696,7 +696,7 @@ private fun SettingsPickerRow(
             .padding(vertical = RaavuSpace.xs)
             .semantics(mergeDescendants = true) {}
             .testTag(tag),
-        verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+        verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs, Alignment.CenterVertically)
     ) {
         if (stacked) {
             Text(
@@ -773,7 +773,7 @@ private fun SettingsSwitchRow(
                 stateDescription = if (checked) "On" else "Off"
             }
             .testTag(tag),
-        verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
+        verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs, Alignment.CenterVertically)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
