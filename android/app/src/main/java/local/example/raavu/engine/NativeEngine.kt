@@ -2,6 +2,9 @@ package local.example.raavu.engine
 
 import android.system.ErrnoException
 import android.system.Os
+import local.example.raavu.backup.BackupFolderCallbacks
+import local.example.raavu.backup.BackupSealerCallbacks
+import local.example.raavu.backup.DeleteAllCallbacks
 import local.example.raavu.ble.RadioBridgeHost
 import java.io.File
 import java.util.Locale
@@ -96,7 +99,7 @@ object NativeEngine {
     const val HELD_NEED_NONE = -2
     const val LOGGING_PREF_UNCHANGED = -1
 
-    // Exact 23 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    // Exact 30 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
     external fun nativeTodayPage(
@@ -141,7 +144,8 @@ object NativeEngine {
         buildNumber: String,
         use24HourClock: Boolean,
         phoneUseImperial: Boolean,
-        localeId: String
+        localeId: String,
+        timeZoneId: String
     ): String?
     external fun nativeUpdateSettings(storageDir: String, patchJson: String): String?
     external fun nativeSleepTimeChoices(
@@ -192,6 +196,44 @@ object NativeEngine {
         receivedAtUnixMs: Long,
         utcOffsetSeconds: Int
     ): Boolean
+    external fun nativeCheckBackupFolder(
+        storageDir: String,
+        dbPath: String,
+        folderUri: String,
+        folderName: String,
+        timeZoneId: String,
+        folderHost: BackupFolderCallbacks
+    ): String?
+    external fun nativeStopBackups(storageDir: String): String?
+    external fun nativeRunBackup(
+        storageDir: String,
+        dbPath: String,
+        timeZoneId: String,
+        use24HourClock: Boolean,
+        localeId: String,
+        keyBytes: ByteArray,
+        saltBytes: ByteArray,
+        rounds: Int,
+        folderHost: BackupFolderCallbacks,
+        sealerHost: BackupSealerCallbacks
+    ): String?
+    external fun nativeInspectBackupFile(path: String): String?
+    external fun nativeRestoreBackup(
+        storageDir: String,
+        dbPath: String,
+        sourcePath: String,
+        timeZoneId: String,
+        keyBytes: ByteArray?,
+        sealerHost: BackupSealerCallbacks?
+    ): String?
+    external fun nativeDeleteAllStatus(storageDir: String, dbPath: String): String?
+    external fun nativeDeleteAllAction(
+        storageDir: String,
+        dbPath: String,
+        cacheDir: String,
+        action: String,
+        callbacksHost: DeleteAllCallbacks
+    ): String?
 }
 
 /**
@@ -321,7 +363,8 @@ class NativeEngineClient {
         buildNumber: String,
         use24HourClock: Boolean = true,
         phoneUseImperial: Boolean = false,
-        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
+        timeZoneId: String = TimeZone.getDefault().id
     ): EngineResult<SettingsSnapshot> = callNative(
         invoke = {
             NativeEngine.nativeSettingsSnapshot(
@@ -330,10 +373,95 @@ class NativeEngineClient {
                 buildNumber,
                 use24HourClock,
                 phoneUseImperial,
-                localeId
+                localeId,
+                timeZoneId
             )
         },
         parse = SettingsJsonParser::parseSettingsSnapshot
+    )
+
+    fun checkBackupFolder(
+        storageDir: String,
+        dbPath: String,
+        folderUri: String,
+        folderName: String,
+        timeZoneId: String = TimeZone.getDefault().id,
+        folderHost: BackupFolderCallbacks
+    ): EngineResult<BackupFolderCheckResult> = callNative(
+        invoke = {
+            NativeEngine.nativeCheckBackupFolder(
+                storageDir, dbPath, folderUri, folderName, timeZoneId, folderHost
+            )
+        },
+        parse = SettingsJsonParser::parseBackupFolderCheck
+    )
+
+    fun stopBackups(storageDir: String): EngineResult<BackupStopResult> = callNative(
+        invoke = { NativeEngine.nativeStopBackups(storageDir) },
+        parse = SettingsJsonParser::parseBackupStop
+    )
+
+    fun runBackup(
+        storageDir: String,
+        dbPath: String,
+        timeZoneId: String = TimeZone.getDefault().id,
+        use24HourClock: Boolean = true,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
+        keyBytes: ByteArray,
+        saltBytes: ByteArray,
+        rounds: Int,
+        folderHost: BackupFolderCallbacks,
+        sealerHost: BackupSealerCallbacks
+    ): EngineResult<BackupRunResult> = callNative(
+        invoke = {
+            NativeEngine.nativeRunBackup(
+                storageDir, dbPath, timeZoneId, use24HourClock, localeId,
+                keyBytes, saltBytes, rounds, folderHost, sealerHost
+            )
+        },
+        parse = SettingsJsonParser::parseBackupRun
+    )
+
+    fun inspectBackupFile(path: String): EngineResult<BackupInspectionResult> = callNative(
+        invoke = { NativeEngine.nativeInspectBackupFile(path) },
+        parse = SettingsJsonParser::parseBackupInspection
+    )
+
+    fun restoreBackup(
+        storageDir: String,
+        dbPath: String,
+        sourcePath: String,
+        timeZoneId: String = TimeZone.getDefault().id,
+        keyBytes: ByteArray?,
+        sealerHost: BackupSealerCallbacks?
+    ): EngineResult<RestoreResult> = callNative(
+        invoke = {
+            NativeEngine.nativeRestoreBackup(
+                storageDir, dbPath, sourcePath, timeZoneId, keyBytes, sealerHost
+            )
+        },
+        parse = SettingsJsonParser::parseRestoreResult
+    )
+
+    fun deleteAllStatus(
+        storageDir: String,
+        dbPath: String
+    ): EngineResult<DeleteAllStatusInfo> = callNative(
+        invoke = { NativeEngine.nativeDeleteAllStatus(storageDir, dbPath) },
+        parse = SettingsJsonParser::parseDeleteAllStatus
+    )
+
+    fun deleteAllAction(
+        storageDir: String,
+        dbPath: String,
+        cacheDir: String,
+        action: String,
+        callbacks: DeleteAllCallbacks
+    ): EngineResult<DeleteAllStatusInfo> = callNative(
+        invoke = {
+            NativeEngine.nativeDeleteAllAction(storageDir, dbPath, cacheDir, action, callbacks)
+        },
+        parse = SettingsJsonParser::parseDeleteAllStatus
     )
 
     fun updateSettings(

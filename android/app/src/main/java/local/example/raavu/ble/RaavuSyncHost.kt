@@ -508,6 +508,15 @@ object RaavuSyncHost {
         )
     }
 
+    fun clearCachedStatusForErase() {
+        synchronized(statusLock) {
+            latestStatus = null
+            highWaterRevision = -1L
+            initialized = false
+            currentDbPath = null
+        }
+    }
+
     internal fun clearCachedStatusForTest() {
         synchronized(statusLock) {
             latestStatus = null

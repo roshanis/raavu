@@ -47,10 +47,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.FeatureItem
 import local.example.raavu.engine.PrivacyCoverInfo
 import local.example.raavu.engine.PrivacyCoverReason
+import local.example.raavu.engine.RestoreResult
 import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SleepTimeChoicesInfo
 import local.example.raavu.engine.SyncStatus
@@ -206,9 +208,38 @@ fun RaavuApp(
     onSaveSleepTimes: (String, String) -> Unit = { _, _ -> },
     onUseRingsSleepTimes: () -> Unit = {},
     onDismissSleepTimes: () -> Unit = {},
+    deleteAllStatus: DeleteAllStatusInfo? = null,
+    isDeviceSecure: Boolean = true,
+    showDeleteAllPage: Boolean = false,
+    onSetShowDeleteAllPage: (Boolean) -> Unit = {},
+    onStartDeleteAll: () -> Unit = {},
+    onRetryDeleteAll: () -> Unit = {},
+    backupBusy: Boolean = false,
+    backupProblem: String? = null,
+    backupLastTextOverride: String? = null,
+    restoreBusy: Boolean = false,
+    restoreResult: RestoreResult? = null,
+    onChooseBackupFolder: () -> Unit = {},
+    onBackUpNow: () -> Unit = {},
+    onStopBackups: () -> Unit = {},
+    onPickRestoreFile: () -> Unit = {},
+    showBackupPasswordCreate: Boolean = false,
+    backupPasswordCreateError: String? = null,
+    onSubmitNewBackupPassword: (CharArray) -> Unit = {},
+    onDismissBackupPasswordCreate: () -> Unit = {},
+    showBackupPasswordReenter: Boolean = false,
+    backupPasswordReenterError: String? = null,
+    onSubmitReenterBackupPassword: (CharArray) -> Unit = {},
+    onChooseNewBackupPasswordInstead: () -> Unit = {},
+    onDismissBackupPasswordReenter: () -> Unit = {},
+    showRestorePassword: Boolean = false,
+    restorePasswordError: String? = null,
+    onSubmitRestorePassword: (CharArray) -> Unit = {},
+    onDismissRestorePassword: () -> Unit = {},
     forceDarkOverride: Boolean? = null
 ) {
-    val showingSetup = settingsSnapshot?.setup?.isShown == true
+    val deleteAllHidesApp = deleteAllStatus?.hidesApp == true
+    val showingSetup = !deleteAllHidesApp && settingsSnapshot?.setup?.isShown == true
     val effectivePrivacy = privacyModeActive || settingsSnapshot?.privacyMode == true
     val effectivePrivacyReason = if (settingsSaveErrorPrivacyFailed) {
         PrivacyCoverReason.SAVE_FAILED
@@ -216,7 +247,8 @@ fun RaavuApp(
         privacyCoverReason
     }
     val resolvedPrivacyCover = resolvePrivacyCover(effectivePrivacyReason, settingsSnapshot)
-    val showingNightPage = !showingSetup &&
+    val showingNightPage = !deleteAllHidesApp &&
+        !showingSetup &&
         !showSettingsScreen &&
         !effectivePrivacy &&
         selectedTab == AppTab.TODAY &&
@@ -240,6 +272,14 @@ fun RaavuApp(
 
     RaavuTheme(forceDark = if (showingNightPage) true else forceDarkOverride) {
         val colors = LocalRaavuColors.current
+        if (deleteAllStatus != null && deleteAllStatus.hidesApp) {
+            DeleteAllBlockingScreen(
+                status = deleteAllStatus,
+                isResumed = isActivityResumed,
+                onRetry = onRetryDeleteAll
+            )
+            return@RaavuTheme
+        }
         val pageBg = if (showingNightPage) colors.nightGround else colors.page
 
         Column(
@@ -313,7 +353,35 @@ fun RaavuApp(
                         onSetHideCalories = onSetHideCalories,
                         onSetPrivacyMode = onSetPrivacyMode,
                         showFeatureList = showFeatureListScreen,
-                        onSetShowFeatureList = onSetShowFeatureListScreen
+                        onSetShowFeatureList = onSetShowFeatureListScreen,
+                        showDeleteAllPage = showDeleteAllPage,
+                        onSetShowDeleteAllPage = onSetShowDeleteAllPage,
+                        deleteAllStatus = deleteAllStatus,
+                        isDeviceSecure = isDeviceSecure,
+                        onStartDeleteAll = onStartDeleteAll,
+                        syncBusy = syncStatus?.isSyncing == true || syncStatus?.isFinding == true,
+                        backupBusy = backupBusy,
+                        backupProblem = backupProblem,
+                        backupLastTextOverride = backupLastTextOverride,
+                        restoreBusy = restoreBusy,
+                        restoreResult = restoreResult,
+                        onChooseBackupFolder = onChooseBackupFolder,
+                        onBackUpNow = onBackUpNow,
+                        onStopBackups = onStopBackups,
+                        onPickRestoreFile = onPickRestoreFile,
+                        showBackupPasswordCreate = showBackupPasswordCreate,
+                        backupPasswordCreateError = backupPasswordCreateError,
+                        onSubmitNewBackupPassword = onSubmitNewBackupPassword,
+                        onDismissBackupPasswordCreate = onDismissBackupPasswordCreate,
+                        showBackupPasswordReenter = showBackupPasswordReenter,
+                        backupPasswordReenterError = backupPasswordReenterError,
+                        onSubmitReenterBackupPassword = onSubmitReenterBackupPassword,
+                        onChooseNewBackupPasswordInstead = onChooseNewBackupPasswordInstead,
+                        onDismissBackupPasswordReenter = onDismissBackupPasswordReenter,
+                        showRestorePassword = showRestorePassword,
+                        restorePasswordError = restorePasswordError,
+                        onSubmitRestorePassword = onSubmitRestorePassword,
+                        onDismissRestorePassword = onDismissRestorePassword
                     )
                 } else {
                     // Android back gesture from Ring/Trends returns smoothly to Today.

@@ -1,0 +1,697 @@
+package local.example.raavu.backup
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+/**
+ * JNI callback contract bound by `EngineJNI.swift` (`JNIBackupFolderAccess`).
+ * Every method name and signature must match `EngineJNI.swift` exactly.
+ */
+interface BackupFolderCallbacks {
+    fun listJson(): String?
+    fun readMarkerStatus(): Int
+    fun readMarkerBytes(): ByteArray?
+    fun create(name: String, contents: ByteArray): String?
+    fun copyLocalFile(localPath: String, destName: String): String?
+    fun rename(fromName: String, toName: String): String?
+    fun replace(targetName: String, fromName: String, expectedDigest: String): String?
+    fun sizeOf(name: String): Long
+    fun digestOf(name: String): String?
+
+    companion object {
+        const val MARKER_ABSENT = 0
+        const val MARKER_NOT_DOWNLOADED = 1
+        const val MARKER_BYTES = 2
+        const val MARKER_NAME = "roshi-ring-backups.json"
+        const val MAX_MARKER_BYTES = 64 * 1024
+        const val ERROR_FILE_CHANGED = "file_changed"
+    }
+}
+
+/**
+ * JNI callback contract bound by `EngineJNI.swift` (`JNIBackupSealer`).
+ */
+interface BackupSealerCallbacks {
+    fun seal(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray?
+    fun open(sealed: ByteArray, key: ByteArray, aad: ByteArray): ByteArray?
+}
+
+/**
+ * JNI callback contract bound by `EngineJNI.swift` (`JNIDeleteAllHost`).
+ */
+interface DeleteAllCallbacks {
+    fun confirmDeviceLock(): Boolean
+    fun erasePlatformData(): Boolean
+    fun onStateChanged(statusJson: String)
+}
+
+/**
+ * Platform JCA AES-256-GCM sealer backing Swift `BackupLock.lock` / `BackupLock.unlock`.
+ */
+class JcaBackupSealerCallbacks : BackupSealerCallbacks {
+    override fun seal(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? =
+        try {
+            BackupCrypto.sealAesGcm(plain, key, aad)
+        } catch (_: Throwable) {
+            null
+        }
+
+    override fun open(sealed: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? =
+        try {
+            BackupCrypto.openAesGcm(sealed, key, aad)
+        } catch (_: Throwable) {
+            null
+        }
+}
+
+/**
+ * Android Storage Access Framework (`DocumentsContract`) implementation of `PhoneBackupFolderAccess`.
+ *
+ * Safety rules:
+ * - Zero storage permissions required; operates strictly within the persisted SAF tree URI.
+ * - Uses MIME `"application/octet-stream"` on `createDocument` and verifies the resulting
+ *   `COLUMN_DISPLAY_NAME` matches `requestedName` verbatim (removing a misnamed entry we just
+ *   created and returning an error if a provider silently appended an extension).
+ * - Never overwrites an existing file in `create`, `copyLocalFile`, or `rename`.
+ * - `replace(targetName, fromName, expectedDigest)` re-verifies `targetName`'s SHA-256 under a
+ *   process lock, stages `targetName` to a hidden free name, renames the already-verified `fromName`
+ *   to `targetName` (rolling back on failure), and only afterwards deletes the staged old copy.
+ */
+class SafBackupFolderBridge(
+    private val context: Context,
+    private val treeUri: Uri
+) : BackupFolderCallbacks {
+    private val resolver: ContentResolver = context.contentResolver
+    private val opLock = Any()
+
+    private data class ChildEntry(
+        val documentId: String,
+        val uri: Uri,
+        val name: String,
+        val mimeType: String,
+        val size: Long?
+    ) {
+        val isDirectory: Boolean get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+    }
+
+    private fun rootDocId(): String = DocumentsContract.getTreeDocumentId(treeUri)
+
+    private fun rootDocUri(): Uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId())
+
+    private fun queryChildren(): List<ChildEntry>? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId())
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        return try {
+            val out = ArrayList<ChildEntry>()
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    if (docId.isNullOrEmpty() || name.isNullOrEmpty()) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        val raw = cursor.getLong(sizeIdx)
+                        if (raw >= 0L) raw else null
+                    } else {
+                        null
+                    }
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    out.add(ChildEntry(docId, docUri, name, mime, size))
+                }
+            } ?: return null
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun findChild(name: String): ChildEntry? = queryChildren()?.firstOrNull { it.name == name }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun listJson(): String? = synchronized(opLock) {
+        val children = queryChildren() ?: return null
+        val arr = JSONArray()
+        for (entry in children) {
+            val obj = JSONObject().put("name", entry.name)
+            if (!entry.isDirectory && entry.size != null) {
+                obj.put("bytes", entry.size)
+            } else {
+                obj.put("bytes", JSONObject.NULL)
+            }
+            arr.put(obj)
+        }
+        arr.toString()
+    }
+
+    override fun readMarkerStatus(): Int = synchronized(opLock) {
+        val entry = findChild(BackupFolderCallbacks.MARKER_NAME)
+            ?: return BackupFolderCallbacks.MARKER_ABSENT
+        if (entry.isDirectory) return BackupFolderCallbacks.MARKER_BYTES
+        val bytes = readCappedBytes(entry.uri) ?: return BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        if (bytes.isEmpty() && entry.size == null) BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        else BackupFolderCallbacks.MARKER_BYTES
+    }
+
+    override fun readMarkerBytes(): ByteArray? = synchronized(opLock) {
+        val entry = findChild(BackupFolderCallbacks.MARKER_NAME) ?: return null
+        if (entry.isDirectory) return ByteArray(0)
+        readCappedBytes(entry.uri)
+    }
+
+    private fun readCappedBytes(uri: Uri): ByteArray? {
+        return try {
+            resolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > BackupFolderCallbacks.MAX_MARKER_BYTES) {
+                        // Far larger than any Raavu marker: treat as another install's marker.
+                        return ByteArray(0)
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun create(name: String, contents: ByteArray): String? = synchronized(opLock) {
+        val children = queryChildren() ?: return "list_failed"
+        if (children.any { it.name == name }) return "already_exists"
+        val createdUri = try {
+            DocumentsContract.createDocument(resolver, rootDocUri(), "application/octet-stream", name)
+        } catch (_: Throwable) {
+            null
+        } ?: return "create_failed"
+
+        val actualName = queryDisplayName(createdUri)
+        if (actualName != name) {
+            try {
+                DocumentsContract.deleteDocument(resolver, createdUri)
+            } catch (_: Throwable) {
+            }
+            return "provider_renamed"
+        }
+
+        return try {
+            val out = resolver.openOutputStream(createdUri, "wt")
+                ?: return "open_output_failed"
+            out.use { stream ->
+                stream.write(contents)
+                stream.flush()
+            }
+            null
+        } catch (_: Throwable) {
+            try {
+                DocumentsContract.deleteDocument(resolver, createdUri)
+            } catch (_: Throwable) {
+            }
+            "write_failed"
+        }
+    }
+
+    override fun copyLocalFile(localPath: String, destName: String): String? = synchronized(opLock) {
+        val sourceFile = File(localPath)
+        if (!sourceFile.isFile) return "missing_local_source"
+        val children = queryChildren() ?: return "list_failed"
+        if (children.any { it.name == destName }) return "already_exists"
+
+        val createdUri = try {
+            DocumentsContract.createDocument(resolver, rootDocUri(), "application/octet-stream", destName)
+        } catch (_: Throwable) {
+            null
+        } ?: return "create_failed"
+
+        val actualName = queryDisplayName(createdUri)
+        if (actualName != destName) {
+            try {
+                DocumentsContract.deleteDocument(resolver, createdUri)
+            } catch (_: Throwable) {
+            }
+            return "provider_renamed"
+        }
+
+        return try {
+            val out = resolver.openOutputStream(createdUri, "wt")
+                ?: return "open_output_failed"
+            FileInputStream(sourceFile).use { input ->
+                out.use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            try {
+                DocumentsContract.deleteDocument(resolver, createdUri)
+            } catch (_: Throwable) {
+            }
+            "copy_failed"
+        }
+    }
+
+    override fun rename(fromName: String, toName: String): String? = synchronized(opLock) {
+        val children = queryChildren() ?: return "list_failed"
+        if (children.any { it.name == toName }) return "destination_exists"
+        val src = children.firstOrNull { it.name == fromName } ?: return "source_missing"
+        return try {
+            val renamed = DocumentsContract.renameDocument(resolver, src.uri, toName)
+                ?: return "rename_failed"
+            val actualName = queryDisplayName(renamed)
+            if (actualName != toName) "rename_name_mismatch" else null
+        } catch (_: Throwable) {
+            "rename_failed"
+        }
+    }
+
+    override fun replace(targetName: String, fromName: String, expectedDigest: String): String? =
+        synchronized(opLock) {
+            val children = queryChildren() ?: return "list_failed"
+            val target = children.firstOrNull { it.name == targetName } ?: return "target_missing"
+            val source = children.firstOrNull { it.name == fromName } ?: return "source_missing"
+            val liveDigest = streamDigest(target.uri) ?: return "digest_failed"
+            if (liveDigest != expectedDigest) {
+                return BackupFolderCallbacks.ERROR_FILE_CHANGED
+            }
+            val names = children.mapTo(HashSet()) { it.name }
+            val stagingName = (1..99)
+                .map { ".$targetName.replacing-$it.tmp" }
+                .firstOrNull { it !in names }
+                ?: return "no_staging_name"
+
+            val stagedUri = try {
+                DocumentsContract.renameDocument(resolver, target.uri, stagingName)
+            } catch (_: Throwable) {
+                null
+            } ?: return "stage_rename_failed"
+
+            val swappedUri = try {
+                DocumentsContract.renameDocument(resolver, source.uri, targetName)
+            } catch (_: Throwable) {
+                null
+            }
+            if (swappedUri == null || queryDisplayName(swappedUri) != targetName) {
+                // Roll back the staged original file back to targetName so nothing is lost.
+                try {
+                    DocumentsContract.renameDocument(resolver, stagedUri, targetName)
+                } catch (_: Throwable) {
+                }
+                return "swap_rename_failed"
+            }
+
+            // New verified backup is in place under targetName; remove only the staged old copy.
+            try {
+                DocumentsContract.deleteDocument(resolver, stagedUri)
+            } catch (_: Throwable) {
+            }
+            null
+        }
+
+    override fun sizeOf(name: String): Long = synchronized(opLock) {
+        val entry = findChild(name) ?: return -1L
+        if (entry.isDirectory) return -1L
+        if (entry.size != null) return entry.size
+        try {
+            resolver.openAssetFileDescriptor(entry.uri, "r")?.use { afd ->
+                if (afd.length >= 0L) return afd.length
+            }
+            resolver.openInputStream(entry.uri)?.use { input ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                }
+                total
+            } ?: -1L
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
+
+    override fun digestOf(name: String): String? = synchronized(opLock) {
+        val entry = findChild(name) ?: return null
+        if (entry.isDirectory) return null
+        streamDigest(entry.uri)
+    }
+
+    private fun streamDigest(uri: Uri): String? {
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            resolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            } ?: return null
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+/**
+ * Local-directory implementation of [BackupFolderCallbacks] mirroring [SafBackupFolderBridge]'s
+ * exact no-overwrite, digest-verified staging+rollback `replace`, and streaming SHA-256 contract.
+ * Used in JVM unit tests and in Debug-only emulator tests (`file://` test folders).
+ */
+class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCallbacks {
+    private val opLock = Any()
+
+    private fun child(name: String): File {
+        require(!name.contains('/') && !name.contains('\\') && name != "." && name != "..") {
+            "Invalid backup child name."
+        }
+        return File(directory, name)
+    }
+
+    override fun listJson(): String? = synchronized(opLock) {
+        if (!directory.isDirectory) return null
+        val files = directory.listFiles() ?: return null
+        val arr = JSONArray()
+        for (f in files) {
+            val obj = JSONObject().put("name", f.name)
+            if (f.isFile) {
+                obj.put("bytes", f.length())
+            } else {
+                obj.put("bytes", JSONObject.NULL)
+            }
+            arr.put(obj)
+        }
+        arr.toString()
+    }
+
+    override fun readMarkerStatus(): Int = synchronized(opLock) {
+        val f = child(BackupFolderCallbacks.MARKER_NAME)
+        if (!f.exists()) BackupFolderCallbacks.MARKER_ABSENT
+        else if (!f.canRead()) BackupFolderCallbacks.MARKER_NOT_DOWNLOADED
+        else BackupFolderCallbacks.MARKER_BYTES
+    }
+
+    override fun readMarkerBytes(): ByteArray? = synchronized(opLock) {
+        val f = child(BackupFolderCallbacks.MARKER_NAME)
+        if (!f.exists()) return null
+        if (f.isDirectory) return ByteArray(0)
+        try {
+            if (f.length() > BackupFolderCallbacks.MAX_MARKER_BYTES) return ByteArray(0)
+            f.readBytes()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun create(name: String, contents: ByteArray): String? = synchronized(opLock) {
+        val f = child(name)
+        if (f.exists()) return "already_exists"
+        return try {
+            if (!f.createNewFile()) return "already_exists"
+            FileOutputStream(f).use {
+                it.write(contents)
+                it.fd.sync()
+            }
+            null
+        } catch (_: Throwable) {
+            f.delete()
+            "write_failed"
+        }
+    }
+
+    override fun copyLocalFile(localPath: String, destName: String): String? = synchronized(opLock) {
+        val src = File(localPath)
+        if (!src.isFile) return "missing_local_source"
+        val dst = child(destName)
+        if (dst.exists()) return "already_exists"
+        return try {
+            if (!dst.createNewFile()) return "already_exists"
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.fd.sync()
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            dst.delete()
+            "copy_failed"
+        }
+    }
+
+    override fun rename(fromName: String, toName: String): String? = synchronized(opLock) {
+        val src = child(fromName)
+        val dst = child(toName)
+        if (!src.exists()) return "source_missing"
+        if (dst.exists()) return "destination_exists"
+        return if (src.renameTo(dst)) null else "rename_failed"
+    }
+
+    override fun replace(targetName: String, fromName: String, expectedDigest: String): String? =
+        synchronized(opLock) {
+            val target = child(targetName)
+            val src = child(fromName)
+            if (!target.isFile) return "target_missing"
+            if (!src.isFile) return "source_missing"
+            val liveDigest = streamDigest(target) ?: return "digest_failed"
+            if (liveDigest != expectedDigest) {
+                return BackupFolderCallbacks.ERROR_FILE_CHANGED
+            }
+            val staging = (1..99)
+                .map { child(".$targetName.replacing-$it.tmp") }
+                .firstOrNull { !it.exists() }
+                ?: return "no_staging_name"
+            if (!target.renameTo(staging)) return "stage_rename_failed"
+            if (!src.renameTo(target)) {
+                staging.renameTo(target)
+                return "swap_rename_failed"
+            }
+            staging.delete()
+            null
+        }
+
+    override fun sizeOf(name: String): Long = synchronized(opLock) {
+        val f = child(name)
+        if (f.isFile) f.length() else -1L
+    }
+
+    override fun digestOf(name: String): String? = synchronized(opLock) {
+        val f = child(name)
+        if (!f.isFile) return null
+        streamDigest(f)
+    }
+
+    private fun streamDigest(file: File): String? {
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+/**
+ * Helpers for staging picked restore files safely into `cacheDir`, querying SAF folder display
+ * names, and releasing persisted SAF URI permissions during Delete all my data (D8).
+ */
+object RestoreFileStaging {
+    const val MAX_STAGED_RESTORE_BYTES: Long = 4L * 1024L * 1024L * 1024L + 64L * 1024L * 1024L
+
+    data class StagedFile(
+        val workDir: File,
+        val file: File
+    ) {
+        fun cleanup() {
+            workDir.deleteRecursively()
+        }
+    }
+
+    sealed class StageOutcome {
+        data class Ready(val staged: StagedFile) : StageOutcome()
+        object TooLarge : StageOutcome()
+        object Failed : StageOutcome()
+    }
+
+    fun folderBridgeForUri(context: Context, uriString: String, allowLocalFileUri: Boolean): BackupFolderCallbacks? {
+        val uri = Uri.parse(uriString)
+        return when (uri.scheme) {
+            "content" -> SafBackupFolderBridge(context, uri)
+            "file" -> if (allowLocalFileUri) {
+                uri.path?.let { LocalDirBackupFolderBridge(File(it)) }
+            } else {
+                null
+            }
+            else -> null
+        }
+    }
+
+    fun folderDisplayName(context: Context, treeUri: Uri): String {
+        if (treeUri.scheme == "file") {
+            return treeUri.path?.let { File(it).name }?.takeIf { it.isNotBlank() } ?: "Backups"
+        }
+        return try {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: treeUri.lastPathComponentFallback()
+    }
+
+    private fun Uri.lastPathComponentFallback(): String {
+        val raw = lastPathSegment ?: return "Backups"
+        return raw.substringAfterLast(':').substringAfterLast('/').ifBlank { "Backups" }
+    }
+
+    /**
+     * Copies a picked backup document URI into a private temp directory under `cacheDir` without
+     * ever modifying the source file.
+     */
+    fun copyPickedBackupToTemp(context: Context, uri: Uri): StageOutcome {
+        val workDir = File(context.cacheDir, "phone-restore-${UUID.randomUUID()}")
+        if (!workDir.mkdirs()) return StageOutcome.Failed
+        val displayName = sanitizeFileName(queryPickedFileName(context, uri))
+        val target = File(workDir, displayName)
+        return try {
+            val input = if (uri.scheme == "file") {
+                val src = uri.path?.let(::File) ?: return cleanupAndFail(workDir)
+                if (!src.isFile) return cleanupAndFail(workDir)
+                FileInputStream(src)
+            } else {
+                context.contentResolver.openInputStream(uri) ?: return cleanupAndFail(workDir)
+            }
+            var total = 0L
+            input.use { stream ->
+                FileOutputStream(target).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_STAGED_RESTORE_BYTES) {
+                            workDir.deleteRecursively()
+                            return StageOutcome.TooLarge
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+            StageOutcome.Ready(StagedFile(workDir = workDir, file = target))
+        } catch (_: Throwable) {
+            cleanupAndFail(workDir)
+        }
+    }
+
+    private fun cleanupAndFail(workDir: File): StageOutcome {
+        workDir.deleteRecursively()
+        return StageOutcome.Failed
+    }
+
+    private fun queryPickedFileName(context: Context, uri: Uri): String {
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).name } ?: "backup.db.gz"
+        }
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: "backup.db.gz"
+    }
+
+    private fun sanitizeFileName(raw: String?): String {
+        val base = raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
+        if (base.isNullOrEmpty() || base == "." || base == "..") return "backup.db.gz"
+        return base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    }
+
+    /**
+     * Releases every persisted SAF URI grant held by this app during Delete all my data (D8).
+     * Never deletes or modifies any files inside those folders!
+     */
+    fun releaseAllPersistedTreePermissions(context: Context) {
+        val resolver = context.contentResolver
+        val grants = try {
+            resolver.persistedUriPermissions
+        } catch (_: Throwable) {
+            return
+        }
+        for (perm in grants) {
+            val flags = (if (perm.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (perm.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            if (flags != 0) {
+                try {
+                    resolver.releasePersistableUriPermission(perm.uri, flags)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+}

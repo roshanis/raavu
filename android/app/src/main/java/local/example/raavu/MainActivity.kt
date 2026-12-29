@@ -11,15 +11,25 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.DateFormat
+import android.util.Base64
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import local.example.raavu.backup.BackupCrypto
+import local.example.raavu.backup.BackupKeyStore
+import local.example.raavu.backup.DeleteAllHost
+import local.example.raavu.backup.DeviceLockPrompt
+import local.example.raavu.backup.JcaBackupSealerCallbacks
+import local.example.raavu.backup.RestoreFileStaging
 import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.BackupInspectionResult
 import local.example.raavu.engine.DayScores
+import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
@@ -27,6 +37,7 @@ import local.example.raavu.engine.FeatureItem
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
 import local.example.raavu.engine.PrivacyCoverReason
+import local.example.raavu.engine.RestoreResult
 import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SettingsSnapshot
@@ -100,6 +111,9 @@ class MainActivity : ComponentActivity() {
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "raavu-today-worker").apply { isDaemon = true }
+    }
+    private val backupWorker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-backup-worker").apply { isDaemon = true }
     }
     private val coordinator = TodayPageCoordinator()
     private val trendsCoordinator = TrendsPageCoordinator()
@@ -196,6 +210,53 @@ class MainActivity : ComponentActivity() {
     private var lastSettingsSyncRevision: Long = -1L
     private var syncChangedDuringStartup: Boolean = false
     private var featureNewsCheckedOnLaunch: Boolean = false
+
+    // Part 4b: Your backups, Restore, and Delete all my data state.
+    private var deleteAllStatusState by mutableStateOf<DeleteAllStatusInfo?>(null)
+    private var showDeleteAllPage by mutableStateOf(false)
+    private var isDeviceSecureState by mutableStateOf(true)
+    private var backupBusy by mutableStateOf(false)
+    private var backupProblem by mutableStateOf<String?>(null)
+    private var backupLastTextOverride by mutableStateOf<String?>(null)
+    private var restoreBusy by mutableStateOf(false)
+    private var restoreResult by mutableStateOf<RestoreResult?>(null)
+    private var showBackupPasswordCreate by mutableStateOf(false)
+    private var backupPasswordCreateError by mutableStateOf<String?>(null)
+    private var showBackupPasswordReenter by mutableStateOf(false)
+    private var backupPasswordReenterError by mutableStateOf<String?>(null)
+    private var showRestorePassword by mutableStateOf(false)
+    private var restorePasswordError by mutableStateOf<String?>(null)
+    private var pendingBackupFolderUri: String? = null
+    private var pendingRestoreStaged: RestoreFileStaging.StagedFile? = null
+    private var pendingRestoreInspection: BackupInspectionResult? = null
+    private var wasHidingForDeleteAll: Boolean = false
+
+    private val anyPasswordDialogOpen: Boolean
+        get() = showBackupPasswordCreate || showBackupPasswordReenter || showRestorePassword
+
+    private val backupFolderPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            handlePickedBackupFolder(uri)
+        }
+    }
+
+    private val restoreFilePicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            handlePickedRestoreFile(uri)
+        }
+    }
+
+    private val deleteAllListener: (DeleteAllStatusInfo) -> Unit = { status ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                applyDeleteAllStatus(status)
+            }
+        }
+    }
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
@@ -312,11 +373,21 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         TodayTestOverrides.onBeforeRestoreStateCallback?.invoke()
 
+        // Promise D8: Check DeleteAllMark / DeleteAllFlow synchronously BEFORE opening any
+        // database, sync controller, or settings file. When `hidesApp` is true, render only
+        // DeleteAllBlockingScreen and start nothing else until deletion finishes cleanly.
+        isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
+        val launchDbPath = TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext)
+        val initialDeleteStatus = DeleteAllHost.checkStatusSync(this, filesDir, launchDbPath)
+        deleteAllStatusState = initialDeleteStatus
+        wasHidingForDeleteAll = initialDeleteStatus.hidesApp
+        DeleteAllHost.addListener(deleteAllListener)
+
         // Promise P2 (Frame 1) & Round 3 Point 1: SettingsPersistence is the single source of truth
         // while the process lives. Restore from savedInstanceState ONLY when its processId differs
         // from this process (real process death), then arm FLAG_SECURE and recents protection
         // BEFORE setContent.
-        if (savedInstanceState != null) {
+        if (!initialDeleteStatus.hidesApp && savedInstanceState != null) {
             val savedProcessId = savedInstanceState.getString(STATE_PERSISTENCE_PROCESS_ID)
             if (savedProcessId != null && savedProcessId != SettingsPersistence.currentProcessId()) {
                 SettingsPersistence.restoreAfterProcessDeath(
@@ -326,7 +397,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val initialPrivacy = refreshPrivacyProtectionFromDiskAndMemory()
+        val initialPrivacy = if (initialDeleteStatus.hidesApp) {
+            false
+        } else {
+            refreshPrivacyProtectionFromDiskAndMemory()
+        }
         syncFailureStateFromPersistence()
         SettingsPersistence.addListener(settingsPersistenceListener)
         SleepTimesPersistence.addListener(sleepTimesPersistenceListener)
@@ -335,12 +410,13 @@ class MainActivity : ComponentActivity() {
         val nowOnCreate = TodayTestOverrides.currentUnixSeconds()
         val wallTodayOnCreate = wallDayIso(tzIdOnCreate, nowOnCreate)
 
-        if (savedInstanceState != null) {
+        if (!initialDeleteStatus.hidesApp && savedInstanceState != null) {
             val savedTab = savedInstanceState.getString(STATE_TAB)
             selectedTab = AppTab.allTabs.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
             trendsRangeDays = if (savedInstanceState.getInt(STATE_TRENDS_RANGE_DAYS, 7) == 30) 30 else 7
             showSettingsScreen = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS, false)
             showFeatureListScreen = savedInstanceState.getBoolean(STATE_SHOW_FEATURE_LIST, false)
+            showDeleteAllPage = savedInstanceState.getBoolean(STATE_SHOW_DELETE_ALL, false)
             showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
             val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
             if (!initialPrivacy &&
@@ -729,12 +805,63 @@ class MainActivity : ComponentActivity() {
                 onSaveSleepTimes = { startIso, endIso -> saveSleepTimes(startIso, endIso) },
                 onUseRingsSleepTimes = { useRingsSleepTimes() },
                 onDismissSleepTimes = { closeSleepTimesSheet() },
+                deleteAllStatus = deleteAllStatusState,
+                isDeviceSecure = isDeviceSecureState,
+                showDeleteAllPage = showDeleteAllPage,
+                onSetShowDeleteAllPage = { show ->
+                    isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
+                    showDeleteAllPage = show
+                },
+                onStartDeleteAll = { startDeleteAllAction("start") },
+                onRetryDeleteAll = { startDeleteAllAction("retry") },
+                backupBusy = backupBusy,
+                backupProblem = backupProblem,
+                backupLastTextOverride = backupLastTextOverride,
+                restoreBusy = restoreBusy,
+                restoreResult = restoreResult,
+                onChooseBackupFolder = { launchBackupFolderPicker() },
+                onBackUpNow = { triggerBackUpNow() },
+                onStopBackups = { stopBackupsNow() },
+                onPickRestoreFile = { launchRestoreFilePicker() },
+                showBackupPasswordCreate = showBackupPasswordCreate,
+                backupPasswordCreateError = backupPasswordCreateError,
+                onSubmitNewBackupPassword = { chars -> submitNewBackupPassword(chars) },
+                onDismissBackupPasswordCreate = {
+                    showBackupPasswordCreate = false
+                    backupPasswordCreateError = null
+                    pendingBackupFolderUri = null
+                    updateWindowSecurityFlag()
+                },
+                showBackupPasswordReenter = showBackupPasswordReenter,
+                backupPasswordReenterError = backupPasswordReenterError,
+                onSubmitReenterBackupPassword = { chars -> submitReenterBackupPassword(chars) },
+                onChooseNewBackupPasswordInstead = {
+                    showBackupPasswordReenter = false
+                    backupPasswordReenterError = null
+                    showBackupPasswordCreate = true
+                    backupPasswordCreateError = null
+                    updateWindowSecurityFlag()
+                },
+                onDismissBackupPasswordReenter = {
+                    showBackupPasswordReenter = false
+                    backupPasswordReenterError = null
+                    pendingBackupFolderUri = null
+                    updateWindowSecurityFlag()
+                },
+                showRestorePassword = showRestorePassword,
+                restorePasswordError = restorePasswordError,
+                onSubmitRestorePassword = { chars -> submitRestorePassword(chars) },
+                onDismissRestorePassword = { dismissRestorePasswordDialog() },
                 forceDarkOverride = TodayTestOverrides.forceDarkTheme
             )
         }
 
-        val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
-        runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
+        if (initialDeleteStatus.hidesApp) {
+            loadLatch.countDown()
+        } else {
+            val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
+            runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
+        }
     }
 
     /**
@@ -805,7 +932,8 @@ class MainActivity : ComponentActivity() {
                         buildNumber = appBuildNumber,
                         use24HourClock = use24h,
                         phoneUseImperial = useImperial,
-                        localeId = localeId
+                        localeId = localeId,
+                        timeZoneId = TodayTestOverrides.currentTimeZoneId()
                     )
 
                     val resolved = resolveDatabaseAndDay(initialSyncStatus, initSyncError)
@@ -1047,6 +1175,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt(STATE_TRENDS_RANGE_DAYS, trendsRangeDays)
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
         outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
+        outState.putBoolean(STATE_SHOW_DELETE_ALL, showDeleteAllPage)
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
         // Round 3 Point 1: Save SettingsPersistence's live state (waiting OR failed Privacy-ON,
         // open failures list, and per-process ID) instead of what the page happens to show.
@@ -1073,6 +1202,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
     }
 
     override fun onPause() {
@@ -1082,6 +1212,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (deleteAllStatusState?.hidesApp == true) {
+            return
+        }
         val startFormatKey = "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|${TodayTestOverrides.currentTimeZoneId()}"
         RaavuSyncHost.addListener(syncStatusListener, expectedFormatKey = startFormatKey)
         registerClockReceiver()
@@ -1129,10 +1262,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterClockReceiver()
+        DeleteAllHost.removeListener(deleteAllListener)
         SettingsPersistence.removeListener(settingsPersistenceListener)
         SleepTimesPersistence.removeListener(sleepTimesPersistenceListener)
+        pendingRestoreStaged?.cleanup()
+        pendingRestoreStaged = null
+        pendingRestoreInspection = null
         // Graceful shutdown for read workers; fold, settings & sleep-times writes run on process-scoped executors.
         worker.shutdown()
+        backupWorker.shutdown()
         super.onDestroy()
     }
 
@@ -1322,6 +1460,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_TRENDS_RANGE_DAYS = "raavu.trendsRangeDays"
         private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
         private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
+        private const val STATE_SHOW_DELETE_ALL = "raavu.showDeleteAll"
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
         private const val STATE_PERSISTENCE_PROCESS_ID = "raavu.persistenceProcessId"
         private const val STATE_PERSISTENCE_PRIVACY_UNSETTLED = "raavu.persistencePrivacyUnsettled"
@@ -2092,14 +2231,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyPrivacyWindowProtection(enabled: Boolean) {
-        if (enabled) {
+        val secure = enabled || anyPasswordDialogOpen
+        if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(!enabled)
+            setRecentsScreenshotEnabled(!secure)
         }
+    }
+
+    private fun updateWindowSecurityFlag() {
+        applyPrivacyWindowProtection(privacyModeActive)
     }
 
     private fun dismissSensitiveSheetsForPrivacy() {
@@ -2137,7 +2281,8 @@ class MainActivity : ComponentActivity() {
                 buildNumber = buildNumber,
                 use24HourClock = use24h,
                 phoneUseImperial = useImperial,
-                localeId = localeId
+                localeId = localeId,
+                timeZoneId = TodayTestOverrides.currentTimeZoneId()
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -2262,6 +2407,7 @@ class MainActivity : ComponentActivity() {
         patch.put("use24HourClock", use24h)
         patch.put("phoneUseImperial", useImperial)
         patch.put("localeId", localeId)
+        patch.put("timeZoneId", TodayTestOverrides.currentTimeZoneId())
         val patchJson = patch.toString()
         synchronized(reloadLock) {
             settingsRequestSeq += 1L
@@ -2670,6 +2816,703 @@ class MainActivity : ComponentActivity() {
             RaavuSyncHost.cancelChoosing()
         } else {
             RaavuSyncHost.cancelSync()
+        }
+    }
+
+    // MARK: - Part 4b Your backups, Restore & Delete all my data handlers
+
+    private fun currentBackupDbPath(): String =
+        activeDbPath.ifBlank { TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext) }
+
+    private fun applyDeleteAllStatus(status: DeleteAllStatusInfo) {
+        val wasHiding = wasHidingForDeleteAll
+        deleteAllStatusState = status
+        wasHidingForDeleteAll = status.hidesApp
+        if (status.hidesApp) {
+            // Clear UI state while deletion hides the app so nothing stale remains in memory.
+            showSettingsScreen = false
+            showFeatureListScreen = false
+            showDeleteAllPage = false
+            showBackupPasswordCreate = false
+            showBackupPasswordReenter = false
+            showRestorePassword = false
+            dismissSensitiveSheetsForPrivacy()
+            todaySnapshotState = null
+            trendsSnapshotState = null
+            backupProblem = null
+            backupLastTextOverride = null
+            restoreResult = null
+            pendingRestoreStaged?.cleanup()
+            pendingRestoreStaged = null
+            pendingRestoreInspection = null
+            updateWindowSecurityFlag()
+        } else if (wasHiding && status.state == "none") {
+            // A restarted process just finished deleting everything and cleared the erase mark.
+            // Reset UI state and run a clean fresh startup into Setup ("Do you have a ring?").
+            selectedTab = AppTab.TODAY
+            requestedDayIso = null
+            nightNumbersDay = null
+            morningOpen = false
+            todaySnapshotState = null
+            todayLoadErrorState = null
+            trendsSnapshotState = null
+            trendsLoadErrorState = null
+            settingsSnapshotState = null
+            syncStatusState = null
+            syncInitErrorState = null
+            lastGoodRingBattery = null
+            latestRingBattery = null
+            latestLastSyncedText = null
+            syncInitialized = false
+            initialPageLoaded = false
+            coordinator.reset()
+            refreshPrivacyProtectionFromDiskAndMemory()
+            syncFailureStateFromPersistence()
+            val startFormatKey = "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|${TodayTestOverrides.currentTimeZoneId()}"
+            RaavuSyncHost.addListener(syncStatusListener, expectedFormatKey = startFormatKey)
+            registerClockReceiver()
+            runInitialStartup(isRetry = false, preserveHeldMoment = false)
+        }
+    }
+
+    private fun startDeleteAllAction(action: String) {
+        val section = settingsSnapshotState?.deleteAll
+        val unlockTitle = section?.title ?: "Delete all my data"
+        val unlockSubtitle = section?.unlockReason ?: "Confirm that you want to delete all your data in Raavu."
+        DeleteAllHost.performAction(
+            context = applicationContext,
+            activityProvider = { this },
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            action = action,
+            unlockTitle = unlockTitle,
+            unlockSubtitle = unlockSubtitle
+        )
+    }
+
+    private fun launchBackupFolderPicker() {
+        val testUri = TodayTestOverrides.pickedBackupFolderUriOverride?.invoke()
+        if (testUri != null) {
+            handlePickedBackupFolder(testUri)
+            return
+        }
+        backupFolderPicker.launch(null)
+    }
+
+    private fun handlePickedBackupFolder(uri: Uri) {
+        if (deleteAllStatusState?.blocksWork == true || backupBusy) return
+        if (uri.scheme == "content") {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+        }
+        val appCtx = applicationContext
+        val storageDir = filesDir.absolutePath
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        backupBusy = true
+        backupProblem = null
+        backupWorker.execute {
+            val folderName = RestoreFileStaging.folderDisplayName(appCtx, uri)
+            val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, uri.toString(), allowLocal)
+            if (bridge == null) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        backupBusy = false
+                        backupProblem = "Raavu can't reach that folder. Choose the folder again, or make a new one."
+                    }
+                }
+                return@execute
+            }
+            val check = engineClient.checkBackupFolder(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                folderUri = uri.toString(),
+                folderName = folderName,
+                timeZoneId = tzId,
+                folderHost = bridge
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (check) {
+                    is EngineResult.Failure -> {
+                        backupBusy = false
+                        backupProblem = check.error.message
+                    }
+                    is EngineResult.Success -> {
+                        val payload = check.data
+                        if (!payload.accepted) {
+                            backupBusy = false
+                            backupProblem = payload.problemMessage
+                            return@runOnUiThread
+                        }
+                        backupLastTextOverride = null
+                        enqueueSettingsReload()
+                        if (!payload.readyForBackup) {
+                            backupBusy = false
+                            backupProblem = payload.problemMessage
+                            return@runOnUiThread
+                        }
+                        if (!payload.hasRingData) {
+                            backupBusy = false
+                            backupProblem = "There's nothing to back up yet. Back up now works after this phone's first ring sync."
+                            return@runOnUiThread
+                        }
+                        backupBusy = false
+                        startBackupFlow(uri.toString())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerBackUpNow() {
+        val folderUri = settingsSnapshotState?.backups?.folderUri
+        if (folderUri.isNullOrBlank()) return
+        startBackupFlow(folderUri)
+    }
+
+    private fun startBackupFlow(folderUriString: String) {
+        if (deleteAllStatusState?.blocksWork == true || backupBusy || restoreBusy) return
+        val appCtx = applicationContext
+        val storageFile = filesDir
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val use24h = resolveUse24HourClock()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        backupBusy = true
+        backupProblem = null
+        backupWorker.execute {
+            val keyStore = BackupKeyStore()
+            when (keyStore.status(storageFile)) {
+                is BackupKeyStore.KeyStatus.NotSet -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            backupBusy = false
+                            pendingBackupFolderUri = folderUriString
+                            backupPasswordCreateError = null
+                            showBackupPasswordCreate = true
+                            updateWindowSecurityFlag()
+                        }
+                    }
+                    return@execute
+                }
+                is BackupKeyStore.KeyStatus.NeedsPasswordReentry -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            backupBusy = false
+                            pendingBackupFolderUri = folderUriString
+                            backupPasswordReenterError = null
+                            showBackupPasswordReenter = true
+                            updateWindowSecurityFlag()
+                        }
+                    }
+                    return@execute
+                }
+                is BackupKeyStore.KeyStatus.Ready -> {
+                    when (val unwrappedRes = keyStore.unwrapForBackup(storageFile)) {
+                        is BackupKeyStore.UnwrapResult.Success -> {
+                            unwrappedRes.key.use { unwrapped ->
+                                executeBackupWithKey(
+                                    appCtx = appCtx,
+                                    storageDir = storageFile.absolutePath,
+                                    dbPath = dbPath,
+                                    folderUriString = folderUriString,
+                                    tzId = tzId,
+                                    use24h = use24h,
+                                    localeId = localeId,
+                                    allowLocal = allowLocal,
+                                    keyBytes = unwrapped.key,
+                                    saltBytes = unwrapped.salt,
+                                    rounds = unwrapped.rounds
+                                )
+                            }
+                        }
+                        BackupKeyStore.UnwrapResult.NotSet -> {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    backupBusy = false
+                                    pendingBackupFolderUri = folderUriString
+                                    backupPasswordCreateError = null
+                                    showBackupPasswordCreate = true
+                                    updateWindowSecurityFlag()
+                                }
+                            }
+                        }
+                        is BackupKeyStore.UnwrapResult.NeedsPasswordReentry -> {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    backupBusy = false
+                                    pendingBackupFolderUri = folderUriString
+                                    backupPasswordReenterError = null
+                                    showBackupPasswordReenter = true
+                                    updateWindowSecurityFlag()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun executeBackupWithKey(
+        appCtx: Context,
+        storageDir: String,
+        dbPath: String,
+        folderUriString: String,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean,
+        keyBytes: ByteArray,
+        saltBytes: ByteArray,
+        rounds: Int
+    ) {
+        val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, folderUriString, allowLocal)
+        if (bridge == null) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    backupBusy = false
+                    backupProblem = "Raavu can't reach your backups folder. Tap Choose another folder and pick it again."
+                }
+            }
+            return
+        }
+        val res = engineClient.runBackup(
+            storageDir = storageDir,
+            dbPath = dbPath,
+            timeZoneId = tzId,
+            use24HourClock = use24h,
+            localeId = localeId,
+            keyBytes = keyBytes,
+            saltBytes = saltBytes,
+            rounds = rounds,
+            folderHost = bridge,
+            sealerHost = JcaBackupSealerCallbacks()
+        )
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            backupBusy = false
+            when (res) {
+                is EngineResult.Failure -> {
+                    backupProblem = res.error.message
+                }
+                is EngineResult.Success -> {
+                    val data = res.data
+                    if (data.saved) {
+                        backupProblem = null
+                        backupLastTextOverride = data.lastBackupText
+                    } else {
+                        backupProblem = data.problemMessage
+                    }
+                    enqueueSettingsReload()
+                }
+            }
+        }
+    }
+
+    private fun submitNewBackupPassword(passwordChars: CharArray) {
+        val folderUri = pendingBackupFolderUri ?: settingsSnapshotState?.backups?.folderUri
+        if (folderUri.isNullOrBlank()) {
+            passwordChars.fill('\u0000')
+            showBackupPasswordCreate = false
+            updateWindowSecurityFlag()
+            return
+        }
+        val appCtx = applicationContext
+        val storageFile = filesDir
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val use24h = resolveUse24HourClock()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        val saveFailedText = settingsSnapshotState?.backups?.passwordSaveFailed
+            ?: "Raavu couldn't lock the backup key in Android's keystore just now. Nothing was saved. Try again."
+        backupBusy = true
+        backupPasswordCreateError = null
+        backupWorker.execute {
+            val unwrapped = try {
+                BackupKeyStore().setNewPassword(storageFile, passwordChars)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            if (unwrapped == null) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        backupBusy = false
+                        backupPasswordCreateError = saveFailedText
+                    }
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    showBackupPasswordCreate = false
+                    backupPasswordCreateError = null
+                    pendingBackupFolderUri = null
+                    updateWindowSecurityFlag()
+                }
+            }
+            unwrapped.use { key ->
+                executeBackupWithKey(
+                    appCtx = appCtx,
+                    storageDir = storageFile.absolutePath,
+                    dbPath = dbPath,
+                    folderUriString = folderUri,
+                    tzId = tzId,
+                    use24h = use24h,
+                    localeId = localeId,
+                    allowLocal = allowLocal,
+                    keyBytes = key.key,
+                    saltBytes = key.salt,
+                    rounds = key.rounds
+                )
+            }
+        }
+    }
+
+    private fun submitReenterBackupPassword(passwordChars: CharArray) {
+        val folderUri = pendingBackupFolderUri ?: settingsSnapshotState?.backups?.folderUri
+        if (folderUri.isNullOrBlank()) {
+            passwordChars.fill('\u0000')
+            showBackupPasswordReenter = false
+            updateWindowSecurityFlag()
+            return
+        }
+        val appCtx = applicationContext
+        val storageFile = filesDir
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val use24h = resolveUse24HourClock()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        val wrongText = settingsSnapshotState?.backups?.passwordReenterWrong
+            ?: "That password doesn't match the backup password saved earlier. Try again, or choose a new password for future backups."
+        val saveFailedText = settingsSnapshotState?.backups?.passwordSaveFailed
+            ?: "Raavu couldn't lock the backup key in Android's keystore just now. Nothing was saved. Try again."
+        backupBusy = true
+        backupPasswordReenterError = null
+        backupWorker.execute {
+            val outcome = try {
+                BackupKeyStore().reenterExistingPassword(storageFile, passwordChars)
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            when (outcome) {
+                is BackupKeyStore.ReentryResult.Success -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            showBackupPasswordReenter = false
+                            backupPasswordReenterError = null
+                            pendingBackupFolderUri = null
+                            updateWindowSecurityFlag()
+                        }
+                    }
+                    outcome.key.use { key ->
+                        executeBackupWithKey(
+                            appCtx = appCtx,
+                            storageDir = storageFile.absolutePath,
+                            dbPath = dbPath,
+                            folderUriString = folderUri,
+                            tzId = tzId,
+                            use24h = use24h,
+                            localeId = localeId,
+                            allowLocal = allowLocal,
+                            keyBytes = key.key,
+                            saltBytes = key.salt,
+                            rounds = key.rounds
+                        )
+                    }
+                }
+                BackupKeyStore.ReentryResult.WrongPassword -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            backupBusy = false
+                            backupPasswordReenterError = wrongText
+                        }
+                    }
+                }
+                is BackupKeyStore.ReentryResult.Failed -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            backupBusy = false
+                            backupPasswordReenterError = outcome.message.ifBlank { saveFailedText }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopBackupsNow() {
+        if (deleteAllStatusState?.blocksWork == true || backupBusy) return
+        val storageDir = filesDir.absolutePath
+        backupBusy = true
+        backupWorker.execute {
+            val res = engineClient.stopBackups(storageDir)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                backupBusy = false
+                if (res is EngineResult.Success && res.data.stopped) {
+                    backupProblem = null
+                    backupLastTextOverride = null
+                    enqueueSettingsReload()
+                } else if (res is EngineResult.Success && res.data.message != null) {
+                    backupProblem = res.data.message
+                }
+            }
+        }
+    }
+
+    private fun launchRestoreFilePicker() {
+        val testUri = TodayTestOverrides.pickedRestoreFileUriOverride?.invoke()
+        if (testUri != null) {
+            handlePickedRestoreFile(testUri)
+            return
+        }
+        restoreFilePicker.launch(arrayOf("*/*"))
+    }
+
+    private fun handlePickedRestoreFile(uri: Uri) {
+        if (deleteAllStatusState?.blocksWork == true || restoreBusy || backupBusy) return
+        val appCtx = applicationContext
+        val storageDir = filesDir.absolutePath
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val backupsWording = settingsSnapshotState?.backups
+        val unlockTitle = backupsWording?.restoreButtonTitle ?: "Restore from a backup"
+        val unlockReason = backupsWording?.restoreUnlockReason ?: "Confirm that you want to restore a backup into Raavu."
+        val notConfirmedText = backupsWording?.restoreNotConfirmed ?: "Not confirmed, so nothing was changed."
+        val copyFailedText = backupsWording?.restoreCopyFailed ?: "Raavu couldn't read that backup file. Nothing was changed. Try again."
+
+        restoreBusy = true
+        restoreResult = null
+        backupWorker.execute {
+            val confirmed = DeviceLockPrompt.confirmBlocking(
+                activityProvider = { this },
+                context = appCtx,
+                title = unlockTitle,
+                subtitle = unlockReason
+            )
+            if (!confirmed) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        restoreBusy = false
+                        restoreResult = RestoreResult(
+                            restored = false,
+                            alreadyImported = false,
+                            wrongPassword = false,
+                            rowsAdded = 0,
+                            title = notConfirmedText,
+                            lines = emptyList(),
+                            errorCode = "not_confirmed"
+                        )
+                    }
+                }
+                return@execute
+            }
+
+            when (val stagedOutcome = RestoreFileStaging.copyPickedBackupToTemp(appCtx, uri)) {
+                RestoreFileStaging.StageOutcome.TooLarge -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            restoreBusy = false
+                            restoreResult = RestoreResult(
+                                restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                title = "That backup is larger than the 4 GiB import limit. Nothing was changed.",
+                                lines = emptyList(), errorCode = "too_large"
+                            )
+                        }
+                    }
+                    return@execute
+                }
+                RestoreFileStaging.StageOutcome.Failed -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            restoreBusy = false
+                            restoreResult = RestoreResult(
+                                restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                title = copyFailedText, lines = emptyList(), errorCode = "copy_failed"
+                            )
+                        }
+                    }
+                    return@execute
+                }
+                is RestoreFileStaging.StageOutcome.Ready -> {
+                    val staged = stagedOutcome.staged
+                    val inspected = engineClient.inspectBackupFile(staged.file.absolutePath)
+                    if (inspected is EngineResult.Failure) {
+                        staged.cleanup()
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                restoreBusy = false
+                                restoreResult = RestoreResult(
+                                    restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                    title = inspected.error.message, lines = emptyList(), errorCode = inspected.error.code
+                                )
+                            }
+                        }
+                        return@execute
+                    }
+                    val info = (inspected as EngineResult.Success).data
+                    if (info.status == "password_locked") {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) {
+                                staged.cleanup()
+                                return@runOnUiThread
+                            }
+                            pendingRestoreStaged?.cleanup()
+                            pendingRestoreStaged = staged
+                            pendingRestoreInspection = info
+                            restoreBusy = false
+                            restorePasswordError = null
+                            showRestorePassword = true
+                            updateWindowSecurityFlag()
+                        }
+                        return@execute
+                    }
+                    if (info.status != "unlocked") {
+                        staged.cleanup()
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                restoreBusy = false
+                                restoreResult = RestoreResult(
+                                    restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                                    title = info.message ?: copyFailedText,
+                                    lines = emptyList(), errorCode = info.status
+                                )
+                            }
+                        }
+                        return@execute
+                    }
+
+                    // Plain unlocked backup (or non-backup file): delegate directly to Swift importHistory.
+                    val res = engineClient.restoreBackup(
+                        storageDir = storageDir,
+                        dbPath = dbPath,
+                        sourcePath = staged.file.absolutePath,
+                        timeZoneId = tzId,
+                        keyBytes = null,
+                        sealerHost = null
+                    )
+                    staged.cleanup()
+                    finishRestoreOnUi(res)
+                }
+            }
+        }
+    }
+
+    private fun submitRestorePassword(passwordChars: CharArray) {
+        val staged = pendingRestoreStaged
+        val info = pendingRestoreInspection
+        if (staged == null || info == null || info.saltBase64 == null || info.rounds == null) {
+            passwordChars.fill('\u0000')
+            dismissRestorePasswordDialog()
+            return
+        }
+        val storageDir = filesDir.absolutePath
+        val dbPath = currentBackupDbPath()
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        restoreBusy = true
+        restorePasswordError = null
+        backupWorker.execute {
+            val key: ByteArray? = try {
+                val salt = Base64.decode(info.saltBase64, Base64.DEFAULT)
+                BackupCrypto.deriveKey(passwordChars, salt, info.rounds)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                passwordChars.fill('\u0000')
+            }
+            if (key == null) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        restoreBusy = false
+                        restorePasswordError = "That backup file didn't pass its check. Nothing was changed. Try another backup."
+                    }
+                }
+                return@execute
+            }
+            val res = try {
+                engineClient.restoreBackup(
+                    storageDir = storageDir,
+                    dbPath = dbPath,
+                    sourcePath = staged.file.absolutePath,
+                    timeZoneId = tzId,
+                    keyBytes = key,
+                    sealerHost = JcaBackupSealerCallbacks()
+                )
+            } finally {
+                key.fill(0)
+            }
+            if (res is EngineResult.Success && res.data.wrongPassword) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        restoreBusy = false
+                        restorePasswordError = res.data.title
+                    }
+                }
+                return@execute
+            }
+            staged.cleanup()
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    pendingRestoreStaged = null
+                    pendingRestoreInspection = null
+                    showRestorePassword = false
+                    restorePasswordError = null
+                    updateWindowSecurityFlag()
+                }
+            }
+            finishRestoreOnUi(res)
+        }
+    }
+
+    private fun dismissRestorePasswordDialog() {
+        pendingRestoreStaged?.cleanup()
+        pendingRestoreStaged = null
+        pendingRestoreInspection = null
+        showRestorePassword = false
+        restorePasswordError = null
+        updateWindowSecurityFlag()
+    }
+
+    private fun finishRestoreOnUi(res: EngineResult<RestoreResult>) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            restoreBusy = false
+            when (res) {
+                is EngineResult.Failure -> {
+                    restoreResult = RestoreResult(
+                        restored = false, alreadyImported = false, wrongPassword = false, rowsAdded = 0,
+                        title = res.error.message, lines = emptyList(), errorCode = res.error.code
+                    )
+                }
+                is EngineResult.Success -> {
+                    restoreResult = res.data
+                    if (res.data.restored) {
+                        enqueueSettingsReload()
+                        RaavuSyncHost.refreshStatus(
+                            use24HourClock = resolveUse24HourClock(),
+                            localeId = TodayTestOverrides.currentLocaleId(),
+                            timeZoneId = TodayTestOverrides.currentTimeZoneId()
+                        )
+                        enqueueTodayReload()
+                        if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                            enqueueTrendsReload()
+                        }
+                    }
+                }
+            }
         }
     }
 

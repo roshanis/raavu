@@ -282,7 +282,31 @@ class SettingsAndPrivacyUnitTest {
                       "privacyModeTitle": "Privacy", "privacyModeNote": "note", "privacyMode": false,
                       "footer": "footer"
                     },
-                    "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
+                    "backups": {
+                    "title": "Your backups", "hasFolder": false, "folderUri": null, "folderName": null,
+                    "folderLabel": "Folder", "lastBackupLabel": "Last backup", "lastBackupText": "Not yet",
+                    "databaseBytes": 0, "canBackUp": true, "hasRingData": true,
+                    "chooseFolderLabel": "Choose a folder for backups", "chooseAnotherLabel": "Choose another folder",
+                    "backUpNowLabel": "Back up now", "savingLabel": "Saving a backup…", "stopLabel": "Stop backups",
+                    "stopTitle": "Stop backups?", "stopMessage": "Copies stay there.", "stopConfirmLabel": "Stop backups", "stopCancelLabel": "Cancel",
+                    "alertTitle": "Keep backups in a folder?", "alertMessage": "Copies are locked.", "alertChooseLabel": "Choose a folder", "alertCancelLabel": "Cancel",
+                    "footer": "Footer", "passwordCreateTitle": "Choose a backup password", "passwordCreateBody": "Keep it safe.",
+                    "passwordLabel": "Backup password", "passwordConfirmLabel": "Enter the password again",
+                    "passwordSaveButton": "Save password and back up", "passwordTooShort": "Too short.", "passwordMismatch": "Mismatch.", "passwordSaveFailed": "Failed.",
+                    "passwordReenterTitle": "Enter again", "passwordReenterBody": "Reenter.", "passwordReenterButton": "Unlock", "passwordReenterWrong": "Wrong.", "passwordUseNewButton": "New",
+                    "restoreButtonTitle": "Restore from a backup", "restoreWorkingLabel": "Restoring…",
+                    "restoreConfirmTitle": "Restore?", "restoreConfirmMessage": "Adds missing history.", "restoreConfirmChooseLabel": "Choose a backup file", "restoreConfirmCancelLabel": "Cancel",
+                    "restoreUnlockReason": "Confirm restore.", "restoreNoScreenLockNote": "No screen lock.", "restoreNotConfirmed": "Not confirmed.",
+                    "restorePasswordTitle": "Password", "restorePasswordBody": "Enter password.", "restorePasswordButton": "Restore", "restoreCopyFailed": "Copy failed."
+                },
+                "deleteAll": {
+                    "title": "Delete all my data", "intro": "Deletes everything on this phone.",
+                    "staysHeader": "What this doesn't delete", "stays": [],
+                    "buttonLabel": "Delete all my data", "confirmTitle": "Delete all your data?", "confirmMessage": "Can't be undone.",
+                    "confirmButtonLabel": "Delete everything", "cancelLabel": "Cancel",
+                    "unlockReason": "Confirm delete.", "noScreenLockNote": "No screen lock.", "workingLabel": "Deleting…"
+                },
+                "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
                     "setup": {
                       "isShown": false, "step": null, "phase": "ready", "title": "", "promise": "",
                       "notMedical": "", "question": "", "supported": "", "yesLabel": "", "noLabel": "",
@@ -781,6 +805,30 @@ class SettingsAndPrivacyUnitTest {
                   "privacyModeTitle": "Privacy", "privacyModeNote": "note", "privacyMode": true,
                   "footer": "footer"
                 },
+                "backups": {
+                    "title": "Your backups", "hasFolder": false, "folderUri": null, "folderName": null,
+                    "folderLabel": "Folder", "lastBackupLabel": "Last backup", "lastBackupText": "Not yet",
+                    "databaseBytes": 0, "canBackUp": true, "hasRingData": true,
+                    "chooseFolderLabel": "Choose a folder for backups", "chooseAnotherLabel": "Choose another folder",
+                    "backUpNowLabel": "Back up now", "savingLabel": "Saving a backup…", "stopLabel": "Stop backups",
+                    "stopTitle": "Stop backups?", "stopMessage": "Copies stay there.", "stopConfirmLabel": "Stop backups", "stopCancelLabel": "Cancel",
+                    "alertTitle": "Keep backups in a folder?", "alertMessage": "Copies are locked.", "alertChooseLabel": "Choose a folder", "alertCancelLabel": "Cancel",
+                    "footer": "Footer", "passwordCreateTitle": "Choose a backup password", "passwordCreateBody": "Keep it safe.",
+                    "passwordLabel": "Backup password", "passwordConfirmLabel": "Enter the password again",
+                    "passwordSaveButton": "Save password and back up", "passwordTooShort": "Too short.", "passwordMismatch": "Mismatch.", "passwordSaveFailed": "Failed.",
+                    "passwordReenterTitle": "Enter again", "passwordReenterBody": "Reenter.", "passwordReenterButton": "Unlock", "passwordReenterWrong": "Wrong.", "passwordUseNewButton": "New",
+                    "restoreButtonTitle": "Restore from a backup", "restoreWorkingLabel": "Restoring…",
+                    "restoreConfirmTitle": "Restore?", "restoreConfirmMessage": "Adds missing history.", "restoreConfirmChooseLabel": "Choose a backup file", "restoreConfirmCancelLabel": "Cancel",
+                    "restoreUnlockReason": "Confirm restore.", "restoreNoScreenLockNote": "No screen lock.", "restoreNotConfirmed": "Not confirmed.",
+                    "restorePasswordTitle": "Password", "restorePasswordBody": "Enter password.", "restorePasswordButton": "Restore", "restoreCopyFailed": "Copy failed."
+                },
+                "deleteAll": {
+                    "title": "Delete all my data", "intro": "Deletes everything on this phone.",
+                    "staysHeader": "What this doesn't delete", "stays": [],
+                    "buttonLabel": "Delete all my data", "confirmTitle": "Delete all your data?", "confirmMessage": "Can't be undone.",
+                    "confirmButtonLabel": "Delete everything", "cancelLabel": "Cancel",
+                    "unlockReason": "Confirm delete.", "noScreenLockNote": "No screen lock.", "workingLabel": "Deleting…"
+                },
                 "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
                 "setup": {
                   "isShown": false, "step": null, "phase": "ready", "title": "", "promise": "",
@@ -1053,6 +1101,30 @@ class SettingsAndPrivacyUnitTest {
                   "hideCaloriesTitle": "Hide cal", "hideCalories": false,
                   "privacyModeTitle": "Privacy", "privacyModeNote": "note", "privacyMode": false,
                   "footer": "footer"
+                },
+                "backups": {
+                    "title": "Your backups", "hasFolder": false, "folderUri": null, "folderName": null,
+                    "folderLabel": "Folder", "lastBackupLabel": "Last backup", "lastBackupText": "Not yet",
+                    "databaseBytes": 0, "canBackUp": true, "hasRingData": true,
+                    "chooseFolderLabel": "Choose a folder for backups", "chooseAnotherLabel": "Choose another folder",
+                    "backUpNowLabel": "Back up now", "savingLabel": "Saving a backup…", "stopLabel": "Stop backups",
+                    "stopTitle": "Stop backups?", "stopMessage": "Copies stay there.", "stopConfirmLabel": "Stop backups", "stopCancelLabel": "Cancel",
+                    "alertTitle": "Keep backups in a folder?", "alertMessage": "Copies are locked.", "alertChooseLabel": "Choose a folder", "alertCancelLabel": "Cancel",
+                    "footer": "Footer", "passwordCreateTitle": "Choose a backup password", "passwordCreateBody": "Keep it safe.",
+                    "passwordLabel": "Backup password", "passwordConfirmLabel": "Enter the password again",
+                    "passwordSaveButton": "Save password and back up", "passwordTooShort": "Too short.", "passwordMismatch": "Mismatch.", "passwordSaveFailed": "Failed.",
+                    "passwordReenterTitle": "Enter again", "passwordReenterBody": "Reenter.", "passwordReenterButton": "Unlock", "passwordReenterWrong": "Wrong.", "passwordUseNewButton": "New",
+                    "restoreButtonTitle": "Restore from a backup", "restoreWorkingLabel": "Restoring…",
+                    "restoreConfirmTitle": "Restore?", "restoreConfirmMessage": "Adds missing history.", "restoreConfirmChooseLabel": "Choose a backup file", "restoreConfirmCancelLabel": "Cancel",
+                    "restoreUnlockReason": "Confirm restore.", "restoreNoScreenLockNote": "No screen lock.", "restoreNotConfirmed": "Not confirmed.",
+                    "restorePasswordTitle": "Password", "restorePasswordBody": "Enter password.", "restorePasswordButton": "Restore", "restoreCopyFailed": "Copy failed."
+                },
+                "deleteAll": {
+                    "title": "Delete all my data", "intro": "Deletes everything on this phone.",
+                    "staysHeader": "What this doesn't delete", "stays": [],
+                    "buttonLabel": "Delete all my data", "confirmTitle": "Delete all your data?", "confirmMessage": "Can't be undone.",
+                    "confirmButtonLabel": "Delete everything", "cancelLabel": "Cancel",
+                    "unlockReason": "Confirm delete.", "noScreenLockNote": "No screen lock.", "workingLabel": "Deleting…"
                 },
                 "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
                 "setup": {

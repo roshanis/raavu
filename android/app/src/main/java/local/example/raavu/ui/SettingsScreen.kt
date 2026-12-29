@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -58,16 +60,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.FeatureTourInfo
 import local.example.raavu.engine.PrivacyCoverInfo
+import local.example.raavu.engine.RestoreResult
 import local.example.raavu.engine.SettingsOption
 import local.example.raavu.engine.SettingsSnapshot
 
 /**
  * Full-screen Settings page opened from the Ring tab, matching `SettingsPage.swift` in exact
- * `SettingsLayout.Part` order (Mornings, Display, About). Every left-out 0.7.5 or Part 4b
- * section is omitted cleanly with zero dead buttons or pointers.
+ * `SettingsLayout.Part` order (Mornings, Display, Your backups, Delete all my data, About).
+ * Every left-out 0.7.5 section is omitted cleanly with zero dead buttons or pointers.
  */
 @Composable
 fun SettingsScreen(
@@ -88,12 +92,51 @@ fun SettingsScreen(
     onSetPrivacyMode: (Boolean) -> Unit,
     showFeatureList: Boolean = false,
     onSetShowFeatureList: (Boolean) -> Unit = {},
+    showDeleteAllPage: Boolean = false,
+    onSetShowDeleteAllPage: (Boolean) -> Unit = {},
+    deleteAllStatus: DeleteAllStatusInfo? = null,
+    isDeviceSecure: Boolean = true,
+    onStartDeleteAll: () -> Unit = {},
+    syncBusy: Boolean = false,
+    backupBusy: Boolean = false,
+    backupProblem: String? = null,
+    backupLastTextOverride: String? = null,
+    restoreBusy: Boolean = false,
+    restoreResult: RestoreResult? = null,
+    onChooseBackupFolder: () -> Unit = {},
+    onBackUpNow: () -> Unit = {},
+    onStopBackups: () -> Unit = {},
+    onPickRestoreFile: () -> Unit = {},
+    showBackupPasswordCreate: Boolean = false,
+    backupPasswordCreateError: String? = null,
+    onSubmitNewBackupPassword: (CharArray) -> Unit = {},
+    onDismissBackupPasswordCreate: () -> Unit = {},
+    showBackupPasswordReenter: Boolean = false,
+    backupPasswordReenterError: String? = null,
+    onSubmitReenterBackupPassword: (CharArray) -> Unit = {},
+    onChooseNewBackupPasswordInstead: () -> Unit = {},
+    onDismissBackupPasswordReenter: () -> Unit = {},
+    showRestorePassword: Boolean = false,
+    restorePasswordError: String? = null,
+    onSubmitRestorePassword: (CharArray) -> Unit = {},
+    onDismissRestorePassword: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (showFeatureList) {
         FeatureListScreen(
             tour = settings.tour,
             onBack = { onSetShowFeatureList(false) },
+            modifier = modifier
+        )
+        return
+    }
+    if (showDeleteAllPage) {
+        DeleteAllPage(
+            section = settings.deleteAll,
+            status = deleteAllStatus,
+            isDeviceSecure = isDeviceSecure,
+            onStartDelete = onStartDeleteAll,
+            onBack = { onSetShowDeleteAllPage(false) },
             modifier = modifier
         )
         return
@@ -111,6 +154,9 @@ fun SettingsScreen(
 
     var activePicker by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmingReset by rememberSaveable { mutableStateOf(false) }
+    var confirmingBackupFolder by rememberSaveable { mutableStateOf(false) }
+    var confirmingStopBackups by rememberSaveable { mutableStateOf(false) }
+    var confirmingRestore by rememberSaveable { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(settingsSaveErrorOffersReset, errorNamesReset) {
         if (settingsSaveErrorOffersReset || errorNamesReset) {
@@ -315,7 +361,158 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3. About section (SettingsLayout.Part.about)
+                // 3. Your backups section (SettingsLayout.Part.yourBackups)
+                val backups = settings.backups
+                val anyBusy = syncBusy || backupBusy || restoreBusy
+                SettingsSectionBlock(
+                    title = backups.title,
+                    footer = backups.footer
+                ) {
+                    DashCard(modifier = Modifier.testTag("settings_backups_card")) {
+                        if (backups.hasFolder) {
+                            SettingsValueRow(
+                                title = backups.folderLabel,
+                                value = backups.folderName ?: "",
+                                tag = "backup_folder_row"
+                            )
+                            RaavuHairline()
+                            SettingsValueRow(
+                                title = backups.lastBackupLabel,
+                                value = backupLastTextOverride ?: backups.lastBackupText,
+                                tag = "backup_last_row"
+                            )
+                            if (!backupProblem.isNullOrBlank()) {
+                                RaavuHairline()
+                                SettingsProblemLine(
+                                    text = backupProblem,
+                                    tag = "backup_problem_row"
+                                )
+                            }
+                            if (backupBusy) {
+                                RaavuHairline()
+                                SettingsProgressLine(
+                                    text = backups.savingLabel,
+                                    tag = "backup_saving_row"
+                                )
+                            }
+                            RaavuHairline()
+                            SettingsActionRow(
+                                title = backups.backUpNowLabel,
+                                symbol = "square.and.arrow.up",
+                                enabled = !anyBusy && backups.hasRingData && backups.canBackUp,
+                                tag = "backup_now_button",
+                                onClick = onBackUpNow
+                            )
+                            RaavuHairline()
+                            SettingsActionRow(
+                                title = backups.chooseAnotherLabel,
+                                symbol = "folder",
+                                enabled = !backupBusy,
+                                tag = "backup_choose_another_button",
+                                onClick = { confirmingBackupFolder = true }
+                            )
+                            RaavuHairline()
+                            SettingsActionRow(
+                                title = backups.restoreButtonTitle,
+                                symbol = "arrow.counterclockwise",
+                                enabled = !anyBusy,
+                                tag = "backup_restore_button",
+                                onClick = { confirmingRestore = true }
+                            )
+                            if (restoreBusy) {
+                                RaavuHairline()
+                                SettingsProgressLine(
+                                    text = backups.restoreWorkingLabel,
+                                    tag = "restore_working_row"
+                                )
+                            } else if (restoreResult != null) {
+                                RaavuHairline()
+                                RestoreSummaryBlock(
+                                    result = restoreResult,
+                                    tag = "restore_summary_row"
+                                )
+                            }
+                            RaavuHairline()
+                            SettingsActionRow(
+                                title = backups.stopLabel,
+                                symbol = "xmark.circle",
+                                enabled = !backupBusy,
+                                tag = "backup_stop_button",
+                                onClick = { confirmingStopBackups = true }
+                            )
+                        } else {
+                            SettingsActionRow(
+                                title = backups.chooseFolderLabel,
+                                symbol = "folder.badge.plus",
+                                enabled = !backupBusy,
+                                tag = "backup_choose_folder_button",
+                                onClick = { confirmingBackupFolder = true }
+                            )
+                            RaavuHairline()
+                            SettingsActionRow(
+                                title = backups.restoreButtonTitle,
+                                symbol = "arrow.counterclockwise",
+                                enabled = !anyBusy,
+                                tag = "backup_restore_button",
+                                onClick = { confirmingRestore = true }
+                            )
+                            if (restoreBusy) {
+                                RaavuHairline()
+                                SettingsProgressLine(
+                                    text = backups.restoreWorkingLabel,
+                                    tag = "restore_working_row"
+                                )
+                            } else if (restoreResult != null) {
+                                RaavuHairline()
+                                RestoreSummaryBlock(
+                                    result = restoreResult,
+                                    tag = "restore_summary_row"
+                                )
+                            }
+                            if (backupBusy) {
+                                RaavuHairline()
+                                SettingsProgressLine(
+                                    text = backups.savingLabel,
+                                    tag = "backup_saving_row"
+                                )
+                            }
+                            if (!backupProblem.isNullOrBlank()) {
+                                RaavuHairline()
+                                SettingsProblemLine(
+                                    text = backupProblem,
+                                    tag = "backup_problem_row"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Delete all my data section (SettingsLayout.Part.deleteAll)
+                DashCard(modifier = Modifier.testTag("settings_delete_all_card")) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(RaavuRadius.inner))
+                            .clickable(role = Role.Button) { onSetShowDeleteAllPage(true) }
+                            .padding(vertical = RaavuSpace.xs)
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("setting_delete_all"),
+                        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RaavuSymbol(name = "trash", tint = colors.inkPrimary, size = 18.dp)
+                        Text(
+                            text = settings.deleteAll.title,
+                            style = RaavuType.body,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RaavuSymbol(name = "chevron.right", tint = colors.inkSecondary, size = 14.dp)
+                    }
+                }
+
+                // 5. About section (SettingsLayout.Part.about)
                 SettingsSectionBlock(title = settings.about.title) {
                     DashCard(modifier = Modifier.testTag("settings_about_card")) {
                         SettingsValueRow(
@@ -367,6 +564,211 @@ fun SettingsScreen(
                 onResetSettings()
             },
             onDismiss = { confirmingReset = false }
+        )
+    }
+
+    if (confirmingBackupFolder) {
+        val alertScroll = rememberScrollState()
+        AlertDialog(
+            onDismissRequest = { confirmingBackupFolder = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            modifier = Modifier
+                .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.s)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .testTag("backup_folder_alert_dialog"),
+            title = {
+                Text(
+                    text = settings.backups.alertTitle,
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary
+                )
+            },
+            text = {
+                Column(modifier = Modifier.verticalScroll(alertScroll)) {
+                    Text(
+                        text = settings.backups.alertMessage,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingBackupFolder = false
+                        onChooseBackupFolder()
+                    },
+                    modifier = Modifier.testTag("backup_folder_alert_confirm")
+                ) {
+                    Text(
+                        text = settings.backups.alertChooseLabel,
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmingBackupFolder = false },
+                    modifier = Modifier.testTag("backup_folder_alert_cancel")
+                ) {
+                    Text(
+                        text = settings.backups.alertCancelLabel,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    if (confirmingStopBackups) {
+        AlertDialog(
+            onDismissRequest = { confirmingStopBackups = false },
+            containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            modifier = Modifier.testTag("backup_stop_confirm_dialog"),
+            title = {
+                Text(
+                    text = settings.backups.stopTitle,
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = settings.backups.stopMessage,
+                    style = RaavuType.body,
+                    color = colors.inkSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingStopBackups = false
+                        onStopBackups()
+                    },
+                    modifier = Modifier.testTag("backup_stop_confirm_button")
+                ) {
+                    Text(
+                        text = settings.backups.stopConfirmLabel,
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.statusFairInk
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmingStopBackups = false },
+                    modifier = Modifier.testTag("backup_stop_cancel_button")
+                ) {
+                    Text(
+                        text = settings.backups.stopCancelLabel,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    if (confirmingRestore) {
+        val restoreScroll = rememberScrollState()
+        val restoreBody = if (isDeviceSecure) {
+            settings.backups.restoreConfirmMessage
+        } else {
+            "${settings.backups.restoreConfirmMessage}\n\n${settings.backups.restoreNoScreenLockNote}"
+        }
+        AlertDialog(
+            onDismissRequest = { confirmingRestore = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            containerColor = colors.card,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkSecondary,
+            modifier = Modifier
+                .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.s)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .testTag("restore_confirm_dialog"),
+            title = {
+                Text(
+                    text = settings.backups.restoreConfirmTitle,
+                    style = RaavuType.cardTitle,
+                    color = colors.inkPrimary
+                )
+            },
+            text = {
+                Column(modifier = Modifier.verticalScroll(restoreScroll)) {
+                    Text(
+                        text = restoreBody,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingRestore = false
+                        onPickRestoreFile()
+                    },
+                    modifier = Modifier.testTag("restore_confirm_choose_button")
+                ) {
+                    Text(
+                        text = settings.backups.restoreConfirmChooseLabel,
+                        style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmingRestore = false },
+                    modifier = Modifier.testTag("restore_confirm_cancel_button")
+                ) {
+                    Text(
+                        text = settings.backups.restoreConfirmCancelLabel,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+            }
+        )
+    }
+
+    if (showBackupPasswordCreate) {
+        BackupPasswordCreateDialog(
+            backups = settings.backups,
+            busy = backupBusy,
+            errorText = backupPasswordCreateError,
+            onConfirm = onSubmitNewBackupPassword,
+            onDismiss = onDismissBackupPasswordCreate
+        )
+    }
+
+    if (showBackupPasswordReenter) {
+        BackupPasswordReenterDialog(
+            backups = settings.backups,
+            busy = backupBusy,
+            errorText = backupPasswordReenterError,
+            onConfirm = onSubmitReenterBackupPassword,
+            onChooseNewPassword = onChooseNewBackupPasswordInstead,
+            onDismiss = onDismissBackupPasswordReenter
+        )
+    }
+
+    if (showRestorePassword) {
+        RestorePasswordDialog(
+            backups = settings.backups,
+            busy = restoreBusy,
+            errorText = restorePasswordError,
+            onConfirm = onSubmitRestorePassword,
+            onDismiss = onDismissRestorePassword
         )
     }
 
@@ -928,4 +1330,117 @@ private fun SettingsOptionDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    symbol: String,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalRaavuColors.current
+    val tint = if (enabled) colors.inkPrimary else colors.inkSecondary.copy(alpha = 0.5f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(RaavuRadius.inner))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = RaavuSpace.xs)
+            .semantics(mergeDescendants = true) {}
+            .testTag(tag),
+        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RaavuSymbol(name = symbol, tint = tint, size = 18.dp)
+        Text(
+            text = title,
+            style = RaavuType.body,
+            color = tint,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun SettingsProblemLine(
+    text: String,
+    tag: String
+) {
+    val colors = LocalRaavuColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = RaavuSpace.xs)
+            .semantics(mergeDescendants = true) {}
+            .testTag(tag),
+        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
+        verticalAlignment = Alignment.Top
+    ) {
+        RaavuSymbol(name = "exclamationmark.triangle", tint = colors.inkSecondary, size = 16.dp)
+        Text(
+            text = text,
+            style = RaavuType.footnote,
+            color = colors.inkSecondary,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun SettingsProgressLine(
+    text: String,
+    tag: String
+) {
+    val colors = LocalRaavuColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = RaavuSpace.xs)
+            .testTag(tag),
+        horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = colors.inkSecondary
+        )
+        Text(
+            text = text,
+            style = RaavuType.body,
+            color = colors.inkSecondary
+        )
+    }
+}
+
+@Composable
+private fun RestoreSummaryBlock(
+    result: RestoreResult,
+    tag: String
+) {
+    val colors = LocalRaavuColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = RaavuSpace.xs)
+            .semantics(mergeDescendants = true) {}
+            .testTag(tag),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = result.title,
+            style = RaavuType.footnote.copy(fontWeight = FontWeight.Medium),
+            color = colors.inkSecondary
+        )
+        for (line in result.lines) {
+            Text(
+                text = line,
+                style = RaavuType.footnote,
+                color = colors.inkSecondary
+            )
+        }
+    }
 }

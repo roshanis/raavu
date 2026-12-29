@@ -62,6 +62,127 @@ data class SettingsDisplaySection(
     val footer: String
 )
 
+data class SettingsBackupsSection(
+    val title: String,
+    val hasFolder: Boolean,
+    val folderUri: String?,
+    val folderName: String?,
+    val folderLabel: String,
+    val lastBackupLabel: String,
+    val lastBackupText: String,
+    val databaseBytes: Long,
+    val canBackUp: Boolean,
+    val hasRingData: Boolean,
+    val chooseFolderLabel: String,
+    val chooseAnotherLabel: String,
+    val backUpNowLabel: String,
+    val savingLabel: String,
+    val stopLabel: String,
+    val stopTitle: String,
+    val stopMessage: String,
+    val stopConfirmLabel: String,
+    val stopCancelLabel: String,
+    val alertTitle: String,
+    val alertMessage: String,
+    val alertChooseLabel: String,
+    val alertCancelLabel: String,
+    val footer: String,
+    val passwordCreateTitle: String,
+    val passwordCreateBody: String,
+    val passwordLabel: String,
+    val passwordConfirmLabel: String,
+    val passwordSaveButton: String,
+    val passwordTooShort: String,
+    val passwordMismatch: String,
+    val passwordSaveFailed: String,
+    val passwordReenterTitle: String,
+    val passwordReenterBody: String,
+    val passwordReenterButton: String,
+    val passwordReenterWrong: String,
+    val passwordUseNewButton: String,
+    val restoreButtonTitle: String,
+    val restoreWorkingLabel: String,
+    val restoreConfirmTitle: String,
+    val restoreConfirmMessage: String,
+    val restoreConfirmChooseLabel: String,
+    val restoreConfirmCancelLabel: String,
+    val restoreUnlockReason: String,
+    val restoreNoScreenLockNote: String,
+    val restoreNotConfirmed: String,
+    val restorePasswordTitle: String,
+    val restorePasswordBody: String,
+    val restorePasswordButton: String,
+    val restoreCopyFailed: String
+)
+
+data class SettingsDeleteAllSection(
+    val title: String,
+    val intro: String,
+    val staysHeader: String,
+    val stays: List<String>,
+    val buttonLabel: String,
+    val confirmTitle: String,
+    val confirmMessage: String,
+    val confirmButtonLabel: String,
+    val cancelLabel: String,
+    val unlockReason: String,
+    val noScreenLockNote: String,
+    val workingLabel: String
+)
+
+data class BackupFolderCheckResult(
+    val accepted: Boolean,
+    val folderName: String?,
+    val problemCode: String?,
+    val problemMessage: String?,
+    val readyForBackup: Boolean,
+    val hasRingData: Boolean
+)
+
+data class BackupStopResult(
+    val stopped: Boolean,
+    val message: String?
+)
+
+data class BackupRunResult(
+    val saved: Boolean,
+    val skippedUnchanged: Boolean,
+    val replacedOwnCopy: Boolean,
+    val setAsideName: String?,
+    val lastBackupText: String,
+    val problemCode: String?,
+    val problemMessage: String?
+)
+
+data class BackupInspectionResult(
+    val status: String,
+    val saltBase64: String?,
+    val rounds: Int?,
+    val keyIdHex: String?,
+    val message: String?
+)
+
+data class RestoreResult(
+    val restored: Boolean,
+    val alreadyImported: Boolean,
+    val wrongPassword: Boolean,
+    val rowsAdded: Int,
+    val title: String,
+    val lines: List<String>,
+    val errorCode: String?
+)
+
+data class DeleteAllStatusInfo(
+    val state: String,
+    val blocksWork: Boolean,
+    val hidesApp: Boolean,
+    val title: String,
+    val body: String,
+    val message: String?,
+    val tryAgainLabel: String,
+    val leftParts: List<String>
+)
+
 data class SettingsAboutSection(
     val title: String,
     val versionLabel: String,
@@ -198,6 +319,8 @@ data class SettingsSnapshot(
     val tourSeen: Boolean,
     val mornings: SettingsMorningsSection,
     val display: SettingsDisplaySection,
+    val backups: SettingsBackupsSection,
+    val deleteAll: SettingsDeleteAllSection,
     val about: SettingsAboutSection,
     val setup: SetupStateInfo,
     val exampleMorning: ExampleMorningInfo,
@@ -695,6 +818,76 @@ object SettingsJsonParser {
             paragraphs = stringList(aObj.optJSONArray("paragraphs"))
         )
 
+        val bObj = d.getJSONObject("backups")
+        val backups = SettingsBackupsSection(
+            title = bObj.getString("title"),
+            hasFolder = bObj.getBoolean("hasFolder"),
+            folderUri = optStr(bObj, "folderUri"),
+            folderName = optStr(bObj, "folderName"),
+            folderLabel = bObj.getString("folderLabel"),
+            lastBackupLabel = bObj.getString("lastBackupLabel"),
+            lastBackupText = bObj.getString("lastBackupText"),
+            databaseBytes = bObj.getLong("databaseBytes"),
+            canBackUp = bObj.getBoolean("canBackUp"),
+            hasRingData = bObj.getBoolean("hasRingData"),
+            chooseFolderLabel = bObj.getString("chooseFolderLabel"),
+            chooseAnotherLabel = bObj.getString("chooseAnotherLabel"),
+            backUpNowLabel = bObj.getString("backUpNowLabel"),
+            savingLabel = bObj.getString("savingLabel"),
+            stopLabel = bObj.getString("stopLabel"),
+            stopTitle = bObj.getString("stopTitle"),
+            stopMessage = bObj.getString("stopMessage"),
+            stopConfirmLabel = bObj.getString("stopConfirmLabel"),
+            stopCancelLabel = bObj.getString("stopCancelLabel"),
+            alertTitle = bObj.getString("alertTitle"),
+            alertMessage = bObj.getString("alertMessage"),
+            alertChooseLabel = bObj.getString("alertChooseLabel"),
+            alertCancelLabel = bObj.getString("alertCancelLabel"),
+            footer = bObj.getString("footer"),
+            passwordCreateTitle = bObj.getString("passwordCreateTitle"),
+            passwordCreateBody = bObj.getString("passwordCreateBody"),
+            passwordLabel = bObj.getString("passwordLabel"),
+            passwordConfirmLabel = bObj.getString("passwordConfirmLabel"),
+            passwordSaveButton = bObj.getString("passwordSaveButton"),
+            passwordTooShort = bObj.getString("passwordTooShort"),
+            passwordMismatch = bObj.getString("passwordMismatch"),
+            passwordSaveFailed = bObj.getString("passwordSaveFailed"),
+            passwordReenterTitle = bObj.getString("passwordReenterTitle"),
+            passwordReenterBody = bObj.getString("passwordReenterBody"),
+            passwordReenterButton = bObj.getString("passwordReenterButton"),
+            passwordReenterWrong = bObj.getString("passwordReenterWrong"),
+            passwordUseNewButton = bObj.getString("passwordUseNewButton"),
+            restoreButtonTitle = bObj.getString("restoreButtonTitle"),
+            restoreWorkingLabel = bObj.getString("restoreWorkingLabel"),
+            restoreConfirmTitle = bObj.getString("restoreConfirmTitle"),
+            restoreConfirmMessage = bObj.getString("restoreConfirmMessage"),
+            restoreConfirmChooseLabel = bObj.getString("restoreConfirmChooseLabel"),
+            restoreConfirmCancelLabel = bObj.getString("restoreConfirmCancelLabel"),
+            restoreUnlockReason = bObj.getString("restoreUnlockReason"),
+            restoreNoScreenLockNote = bObj.getString("restoreNoScreenLockNote"),
+            restoreNotConfirmed = bObj.getString("restoreNotConfirmed"),
+            restorePasswordTitle = bObj.getString("restorePasswordTitle"),
+            restorePasswordBody = bObj.getString("restorePasswordBody"),
+            restorePasswordButton = bObj.getString("restorePasswordButton"),
+            restoreCopyFailed = bObj.getString("restoreCopyFailed")
+        )
+
+        val delObj = d.getJSONObject("deleteAll")
+        val deleteAll = SettingsDeleteAllSection(
+            title = delObj.getString("title"),
+            intro = delObj.getString("intro"),
+            staysHeader = delObj.getString("staysHeader"),
+            stays = stringList(delObj.optJSONArray("stays")),
+            buttonLabel = delObj.getString("buttonLabel"),
+            confirmTitle = delObj.getString("confirmTitle"),
+            confirmMessage = delObj.getString("confirmMessage"),
+            confirmButtonLabel = delObj.getString("confirmButtonLabel"),
+            cancelLabel = delObj.getString("cancelLabel"),
+            unlockReason = delObj.getString("unlockReason"),
+            noScreenLockNote = delObj.getString("noScreenLockNote"),
+            workingLabel = delObj.getString("workingLabel")
+        )
+
         val sObj = d.getJSONObject("setup")
         val setup = SetupStateInfo(
             isShown = sObj.getBoolean("isShown"),
@@ -812,6 +1005,8 @@ object SettingsJsonParser {
             tourSeen = d.getBoolean("tourSeen"),
             mornings = mornings,
             display = display,
+            backups = backups,
+            deleteAll = deleteAll,
             about = about,
             setup = setup,
             exampleMorning = example,
@@ -829,6 +1024,77 @@ object SettingsJsonParser {
                 saved = d.getBoolean("saved"),
                 errorMessage = optStr(d, "errorMessage"),
                 refreshedChoices = optObj(d, "refreshedChoices")?.let(::parseSleepTimeChoicesObject)
+            )
+        }
+
+    fun parseBackupFolderCheck(rawJson: String): EngineResult<BackupFolderCheckResult> =
+        parseEnvelope(rawJson) { d ->
+            BackupFolderCheckResult(
+                accepted = d.getBoolean("accepted"),
+                folderName = optStr(d, "folderName"),
+                problemCode = optStr(d, "problemCode"),
+                problemMessage = optStr(d, "problemMessage"),
+                readyForBackup = d.getBoolean("readyForBackup"),
+                hasRingData = d.getBoolean("hasRingData")
+            )
+        }
+
+    fun parseBackupStop(rawJson: String): EngineResult<BackupStopResult> =
+        parseEnvelope(rawJson) { d ->
+            BackupStopResult(
+                stopped = d.getBoolean("stopped"),
+                message = optStr(d, "message")
+            )
+        }
+
+    fun parseBackupRun(rawJson: String): EngineResult<BackupRunResult> =
+        parseEnvelope(rawJson) { d ->
+            BackupRunResult(
+                saved = d.getBoolean("saved"),
+                skippedUnchanged = d.getBoolean("skippedUnchanged"),
+                replacedOwnCopy = d.getBoolean("replacedOwnCopy"),
+                setAsideName = optStr(d, "setAsideName"),
+                lastBackupText = d.getString("lastBackupText"),
+                problemCode = optStr(d, "problemCode"),
+                problemMessage = optStr(d, "problemMessage")
+            )
+        }
+
+    fun parseBackupInspection(rawJson: String): EngineResult<BackupInspectionResult> =
+        parseEnvelope(rawJson) { d ->
+            BackupInspectionResult(
+                status = d.getString("status"),
+                saltBase64 = optStr(d, "saltBase64"),
+                rounds = optInt(d, "rounds"),
+                keyIdHex = optStr(d, "keyIdHex"),
+                message = optStr(d, "message")
+            )
+        }
+
+    fun parseRestoreResult(rawJson: String): EngineResult<RestoreResult> =
+        parseEnvelope(rawJson) { d ->
+            RestoreResult(
+                restored = d.getBoolean("restored"),
+                alreadyImported = d.getBoolean("alreadyImported"),
+                wrongPassword = d.getBoolean("wrongPassword"),
+                rowsAdded = d.getInt("rowsAdded"),
+                title = d.getString("title"),
+                lines = stringList(d.optJSONArray("lines")),
+                errorCode = optStr(d, "errorCode")
+            )
+        }
+
+    fun parseDeleteAllStatus(rawJson: String): EngineResult<DeleteAllStatusInfo> =
+        parseEnvelope(rawJson) { d ->
+            DeleteAllStatusInfo(
+                state = d.getString("state"),
+                blocksWork = d.getBoolean("blocksWork"),
+                hidesApp = d.getBoolean("hidesApp"),
+                title = d.getString("title"),
+                body = d.getString("body"),
+                message = optStr(d, "message"),
+                tryAgainLabel = d.getString("tryAgainLabel"),
+                leftParts = stringList(d.optJSONArray("leftParts"))
             )
         }
 

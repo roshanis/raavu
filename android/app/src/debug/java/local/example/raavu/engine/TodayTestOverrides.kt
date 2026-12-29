@@ -62,6 +62,21 @@ object TodayTestOverrides {
     @Volatile
     var onBeforeRestoreStateCallback: (() -> Unit)? = null
 
+    @Volatile
+    var deviceSecureOverride: Boolean? = null
+
+    @Volatile
+    var deviceLockPromptOverride: ((title: String, subtitle: String) -> Boolean)? = null
+
+    @Volatile
+    var allowLocalBackupFileUris: Boolean = false
+
+    @Volatile
+    var pickedBackupFolderUriOverride: (() -> android.net.Uri?)? = null
+
+    @Volatile
+    var pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null
+
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
         failTempDirOnce = false
@@ -105,5 +120,10 @@ object TodayTestOverrides {
         failTodayPageOnce = false
         onStartupBeforeUiCallback = null
         onBeforeRestoreStateCallback = null
+        deviceSecureOverride = null
+        deviceLockPromptOverride = null
+        allowLocalBackupFileUris = false
+        pickedBackupFolderUriOverride = null
+        pickedRestoreFileUriOverride = null
     }
 }

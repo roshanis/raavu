@@ -74,7 +74,7 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact 23 JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 30 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
         "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
@@ -98,17 +98,26 @@ public final class ReleaseArtifactVerifier {
         "Java_local_example_raavu_engine_NativeEngine_nativeCancelSync",
         "Java_local_example_raavu_engine_NativeEngine_nativeForgetRing",
         "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioEvent",
-        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket"
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCheckBackupFolder",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStopBackups",
+        "Java_local_example_raavu_engine_NativeEngine_nativeRunBackup",
+        "Java_local_example_raavu_engine_NativeEngine_nativeInspectBackupFile",
+        "Java_local_example_raavu_engine_NativeEngine_nativeRestoreBackup",
+        "Java_local_example_raavu_engine_NativeEngine_nativeDeleteAllStatus",
+        "Java_local_example_raavu_engine_NativeEngine_nativeDeleteAllAction"
     );
 
     // Debug-only symbols/classes/strings that must never ship in Release .so exports or .dex.
     public static final List<String> FORBIDDEN_DEBUG_TOKENS = List.of(
         "DebugNativeEngine",
+        "DebugDeleteStepHook",
         "ProcessRestartProbeService",
         "nativeSeedSampleDatabase",
         "nativeProbeRuntime",
         "nativeSetPretendRingMode",
         "nativeResetPretendRing",
+        "nativeSetDeleteAllStepHook",
         "PretendRingLink",
         "FakeRing",
         "pretend-ring",

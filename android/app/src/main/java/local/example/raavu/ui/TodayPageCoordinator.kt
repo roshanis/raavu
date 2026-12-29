@@ -785,6 +785,12 @@ object SleepTimesPersistence {
         }
     }
 
+    fun clearAllForErase() {
+        synchronized(lock) {
+            latestCompletedOutcome = null
+        }
+    }
+
     internal fun resetForTest() {
         awaitPending()
         synchronized(lock) {

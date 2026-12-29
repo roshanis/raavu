@@ -21,6 +21,11 @@ object TodayTestOverrides {
     const val sleepTimesWriteDelayMs: Long = 0L
     val onStartupBeforeUiCallback: (() -> Unit)? = null
     val onBeforeRestoreStateCallback: (() -> Unit)? = null
+    val deviceSecureOverride: Boolean? = null
+    val deviceLockPromptOverride: ((title: String, subtitle: String) -> Boolean)? = null
+    const val allowLocalBackupFileUris: Boolean = false
+    val pickedBackupFolderUriOverride: (() -> android.net.Uri?)? = null
+    val pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
 
