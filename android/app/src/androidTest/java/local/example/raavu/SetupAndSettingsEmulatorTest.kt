@@ -3821,4 +3821,121 @@ class SetupAndSettingsEmulatorTest {
             TodayTestOverrides.onStartupBeforeUiCallback = null
         }
     }
+
+    @Test
+    fun settingsReloadAfterFailedPrivacyOffPageReadsKeepsReadErrorsOnTodayAndTrends() {
+        // Codex comment 8192414414: With Privacy off on disk and old covered pages still cached,
+        // returning from the background queues Today & Trends reloads before the settings reload.
+        // When both page reads fail and the settings reload then succeeds, applySettingsResult must
+        // NOT clear todayLoadErrorState / trendsLoadErrorState and send either tab back to loading.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        assertTrue(
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"privacyMode":true,"appVersion":"0.7.5","buildNumber":"1","use24HourClock":false,"phoneUseImperial":false,"localeId":"en-US"}"""
+            ) is EngineResult.Success
+        )
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // 1. Cache covered Today and covered Trends pages while Privacy is ON.
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var cached = false
+                scenario.onActivity { act ->
+                    cached = act.lastTodaySnapshot?.emptyState == "privacy_mode" &&
+                        act.lastTrendsSnapshot?.emptyState == "privacy_mode" &&
+                        act.lastSettingsSnapshot?.privacyMode == true
+                }
+                cached
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // 2. Background the Activity, turn Privacy OFF on disk, and force page reads to fail
+            //    with an invalid timezone while settings reload still succeeds.
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            File(context.filesDir, "raavu-settings.json").writeText(
+                """{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"setupStep":"done"}"""
+            )
+            File(context.filesDir, "raavu-privacy-on").delete()
+            TodayTestOverrides.timeZoneIdOverride = "Not/A_Real_Zone"
+
+            // 3. Return from background: onStart() enqueues Today + Trends reads BEFORE
+            //    enqueueSettingsReload() on the serial worker, so settings reload finishes AFTER
+            //    both page reads fail.
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            composeRule.waitUntil(15_000L) {
+                var settingsLoaded = false
+                scenario.onActivity { act ->
+                    settingsLoaded = act.lastSettingsSnapshot?.privacyMode == false
+                }
+                settingsLoaded
+            }
+            composeRule.waitForIdle()
+
+            // Today MUST still show the read error (never cleared back to loading skeleton!).
+            composeRule.onNodeWithTag("today_load_error").assertIsDisplayed()
+            assertTrue(
+                "Settings reload after failed Today read must not revert Today to loading",
+                composeRule.onAllNodesWithTag("today_loading_skeleton").fetchSemanticsNodes().isEmpty()
+            )
+            assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+
+            // Repeat background-return while ALREADY on Trends (flipping hideStress in the file so
+            // we can prove the second settings reload finished AFTER the failed Trends read!).
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("trends_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            File(context.filesDir, "raavu-settings.json").writeText(
+                """{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"hideStress":true,"setupStep":"done"}"""
+            )
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            composeRule.waitUntil(15_000L) {
+                var secondSettingsLoaded = false
+                scenario.onActivity { act ->
+                    secondSettingsLoaded = act.lastSettingsSnapshot?.hideStress == true &&
+                        act.lastSettingsSnapshot?.privacyMode == false
+                }
+                secondSettingsLoaded
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("trends_load_error").assertIsDisplayed()
+            assertTrue(
+                "Settings reload after failed Trends read must not revert Trends to loading",
+                composeRule.onAllNodesWithTag("today_loading_skeleton").fetchSemanticsNodes().isEmpty()
+            )
+            assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+
+            // 4. Return to Today (still invalid tz -> still shows read error), then restore valid
+            //    timezone and pull-to-refresh -> both tabs recover cleanly.
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+            composeRule.onNodeWithTag("today_list").performTouchInput { swipeDown() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
 }

@@ -937,10 +937,27 @@ class SettingsAndPrivacyUnitTest {
             PrivacyCoverInfo().detail,
             resolvePrivacyCover(PrivacyCoverReason.ENABLED, healthySnap).detail
         )
-        // - SAVING keeps the usual Privacy-on text.
+        // - SAVING keeps the usual Privacy-on text when editable settings are loaded, and stays
+        //   neutral (never pointing to a disabled switch) when settings are missing, damaged,
+        //   unreadable, or from a newer version.
         assertEquals(
             PrivacyCoverInfo().detail,
+            resolvePrivacyCover(PrivacyCoverReason.SAVING, healthySnap).detail
+        )
+        assertEquals(
+            "Privacy mode is on, so your readings are hidden.",
             resolvePrivacyCover(PrivacyCoverReason.SAVING, damagedSnap).detail
+        )
+        assertEquals(
+            "Privacy mode is on, so your readings are hidden.",
+            resolvePrivacyCover(PrivacyCoverReason.SAVING, newerVersionSnap).detail
+        )
+        assertEquals(
+            "Privacy mode is on, so your readings are hidden.",
+            resolvePrivacyCover(PrivacyCoverReason.SAVING, null).detail
+        )
+        assertFalse(
+            resolvePrivacyCover(PrivacyCoverReason.SAVING, damagedSnap).detail.contains("Ring tab > Settings > Display")
         )
 
         // SAVE_FAILED always explains saving failed.

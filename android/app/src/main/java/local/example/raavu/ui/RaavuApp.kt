@@ -100,7 +100,12 @@ internal fun resolvePrivacyCover(
             detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
             symbol = "eye.slash"
         )
-    PrivacyCoverReason.SAVING -> PrivacyCoverInfo()
+    PrivacyCoverReason.SAVING -> when {
+        settingsSnapshot == null ||
+            settingsSnapshot.settingsProblemCode != null ||
+            !settingsSnapshot.canSaveSettings -> PRIVACY_ON_PENDING_COVER
+        else -> PrivacyCoverInfo()
+    }
     PrivacyCoverReason.ENABLED -> when {
         settingsSnapshot == null ||
             settingsSnapshot.settingsProblemCode == "privacy_marker_only" ||

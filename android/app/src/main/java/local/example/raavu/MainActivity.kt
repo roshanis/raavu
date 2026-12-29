@@ -1737,6 +1737,12 @@ class MainActivity : ComponentActivity() {
             syncingAtEnqueue = syncStatusState?.isSyncing == true,
             dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
+        // Clear an old read error only when a new Today request begins (Codex comment 8192414414),
+        // never from an unrelated settings reload finishing after a failed page read.
+        if (!privacyModeActive && todaySnapshotState?.emptyState == "privacy_mode") {
+            todayLoadErrorState = null
+            staleReadWarningState = null
+        }
 
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
@@ -1822,14 +1828,16 @@ class MainActivity : ComponentActivity() {
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
                 // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
                 // applying Today; if disk already says Privacy is off, drop a stale privacy_mode
-                // read so it cannot re-cover the screen.
+                // read so it cannot re-cover the screen, while still taking its fresher "Synced"
+                // text and clearing pendingDaySwitch so Today does not stay dimmed.
                 val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
+                // dropped (stale privacy_mode) or retained on a read error so Ring's header updates.
+                rawSnap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (!coveredNow && rawSnap.emptyState == "privacy_mode") {
+                    pendingDaySwitch = false
                     return false
                 }
-                // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
-                // retained on a read error so Ring's header updates past midnight.
-                rawSnap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (TodayStateLogic.shouldRetainReadablePageOnReadError(todaySnapshotState, rawSnap)) {
                     pendingDaySwitch = false
                     staleReadWarningState = rawSnap.syncProblemText
@@ -2064,6 +2072,12 @@ class MainActivity : ComponentActivity() {
             localeId = TodayTestOverrides.currentLocaleId(),
             isSampleData = isSampleDatabase
         )
+        // Clear an old read error only when a new Trends request begins (Codex comment 8192414414),
+        // never from an unrelated settings reload finishing after a failed page read.
+        if (!privacyModeActive && trendsSnapshotState?.emptyState == "privacy_mode") {
+            trendsLoadErrorState = null
+            trendsStaleWarningState = null
+        }
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
             pendingTrendsReload = params
@@ -2120,14 +2134,14 @@ class MainActivity : ComponentActivity() {
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
                 // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
                 // applying Trends; if disk already says Privacy is off, drop a stale privacy_mode
-                // read so it cannot re-cover the screen.
+                // read so it cannot re-cover the screen, while still capturing its "Synced" text.
                 val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
+                // dropped or retained on busy/cannot_open_data so Ring's header updates past midnight.
+                snap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (!coveredNow && snap.emptyState == "privacy_mode") {
                     return
                 }
-                // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
-                // retained on busy or cannot_open_data so Ring's header updates past midnight.
-                snap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
                 if (TodayStateLogic.shouldRetainReadableTrendsOnBusy(trendsSnapshotState, snap)) {
                     // Round 2 Small #3: StoreError.busy must not replace a readable Trends page.
                     return
@@ -2507,15 +2521,6 @@ class MainActivity : ComponentActivity() {
                 applyPrivacyWindowProtection(effectivePrivacy)
                 if (effectivePrivacy) {
                     dismissSensitiveSheetsForPrivacy()
-                } else {
-                    if (todaySnapshotState?.emptyState == "privacy_mode") {
-                        todayLoadErrorState = null
-                        staleReadWarningState = null
-                    }
-                    if (trendsSnapshotState?.emptyState == "privacy_mode") {
-                        trendsLoadErrorState = null
-                        trendsStaleWarningState = null
-                    }
                 }
                 if (restoredFeatureNewsIds.isNotEmpty()) {
                     val idsToRestore = restoredFeatureNewsIds

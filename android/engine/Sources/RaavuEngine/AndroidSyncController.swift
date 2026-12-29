@@ -75,6 +75,9 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var confirming: RingCandidate?
     private var choiceMessage: String?
     private var message: String?
+    /// Last wake-up minute read from `raavu-settings.json` outside `lock`, reused by
+    /// `buildSnapshotLocked()` so mid-sync progress ticks never perform disk I/O under `lock`.
+    private var cachedSettingsWakeMinute: Int?
     private final class BindingTagBox: @unchecked Sendable {
         #if DEBUG
         private let lock = NSLock()
@@ -181,6 +184,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             recoveredSettings = nil
         }
         if let s = recoveredSettings {
+            self.cachedSettingsWakeMinute = s.wakeMinute
             if self.stateStore.state.wakeMinute != s.wakeMinute {
                 do {
                     _ = try self.stateStore.update { $0.wakeMinute = s.wakeMinute }
@@ -688,7 +692,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         use24HourClock: Bool? = nil,
         locale: Locale? = nil
     ) -> SyncStatusSnapshot {
-        lock.withLock {
+        let liveWake = readSettingsWakeMinute()
+        return lock.withLock {
+            cachedSettingsWakeMinute = liveWake
             if let timeZone { lastTimeZone = timeZone }
             if let use24HourClock { lastUse24HourClock = use24HourClock }
             if let locale { lastLocale = locale }
@@ -879,13 +885,19 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { dataGeneration }
     }
 
-    /// Effective wake-up time used by sync: always read live from `raavu-settings.json` when
-    /// readable (Round 3 Point 4 & Note B), falling back to `stateStore.state.wakeMinute`.
+    /// Effective wake-up time used by sync: always read live from `raavu-settings.json` (outside
+    /// `lock`, Round 3 Point 4 & Note B), falling back to `stateStore.state.wakeMinute`.
     public var effectiveWakeMinute: Int {
-        lock.withLock { effectiveWakeMinuteLocked() }
+        let liveWake = readSettingsWakeMinute()
+        return lock.withLock {
+            cachedSettingsWakeMinute = liveWake
+            return liveWake ?? stateStore.state.wakeMinute
+        }
     }
 
-    private func settingsWakeMinuteLocked() -> Int? {
+    /// Reads the live wake-up time from `raavu-settings.json`. Must be called OUTSIDE `lock` so
+    /// snapshots and sync progress ticks never perform file I/O or JSON parsing while holding `lock`.
+    private func readSettingsWakeMinute() -> Int? {
         switch AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false) {
         case .loaded(let s):
             return s.wakeMinute
@@ -896,13 +908,11 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
     }
 
-    private func effectiveWakeMinuteLocked() -> Int {
-        settingsWakeMinuteLocked() ?? stateStore.state.wakeMinute
-    }
-
     /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
-        lock.withLock {
+        let liveWake = readSettingsWakeMinute()
+        return lock.withLock {
+            cachedSettingsWakeMinute = liveWake
             let s = stateStore.state
             return TodayPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
@@ -914,7 +924,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
                 clockSent: stateStore.clockPolicy().lastSetDay != nil,
-                wakeMinute: effectiveWakeMinuteLocked(),
+                wakeMinute: liveWake ?? s.wakeMinute,
                 openCards: s.openCards,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
                 dataGeneration: dataGeneration
@@ -1045,6 +1055,7 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
         let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
         let outcome: (snap: SyncStatusSnapshot?, thrown: Error?) = lock.withLock {
+            cachedSettingsWakeMinute = clamped
             let changed = stateStore.state.wakeMinute != clamped
             if changed {
                 do {
@@ -1207,9 +1218,11 @@ public final class AndroidSyncController: @unchecked Sendable {
         // sync) decision atomically under `lock` so Cancel can never slip between them (Point 5).
         openStoreIfNeeded()
         let radioState = isPretend ? nil : radio.queryState()
+        let liveSettingsWake = readSettingsWakeMinute()
         let wall = AndroidRingStore.phoneNow(at: nowProvider(), timeZone: timeZone).wall
 
         let decision: KeepReachedDecision = lock.withLock {
+            cachedSettingsWakeMinute = liveSettingsWake
             guard opGeneration == gen, !activeOpCancelled, !Task.isCancelled else {
                 trialPins.drop()
                 isFinding = false
@@ -1359,7 +1372,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let startedAt = nowProvider()
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
-        let policy = AutoSyncPolicy.forWake(effectiveWakeMinuteLocked(), calendar: cal)
+        let policy = AutoSyncPolicy.forWake(cachedSettingsWakeMinute ?? state.wakeMinute, calendar: cal)
         let openedEarly = onOpening && !stepsOnly && SmartWakeSync.isInEarlyWakeWindow(policy: policy, now: startedAt)
         let scope = policy.scope(state.syncLog, now: startedAt)
         let engineScope: SyncScope = stepsOnly
@@ -1508,7 +1521,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         timeZone: TimeZone
     ) -> (started: Bool, snapshot: SyncStatusSnapshot) {
         openStoreIfNeeded()
+        let liveSettingsWake = readSettingsWakeMinute()
         let (started, initialSnap): (Bool, SyncStatusSnapshot) = lock.withLock {
+            cachedSettingsWakeMinute = liveSettingsWake
             guard let launch = prepareSyncLaunchLocked(
                 stepsOnly: stepsOnly,
                 userActive: userActive,
@@ -1590,7 +1605,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         requestedLoggingPrefs: RingLoggingPreferences
     ) async {
         let hasDataNow = await store.hasReadings()
+        let liveSettingsWake = readSettingsWakeMinute()
         let finalSnap = lock.withLock { () -> SyncStatusSnapshot in
+            cachedSettingsWakeMinute = liveSettingsWake
             if opGeneration == gen {
                 activeTask = nil
                 activeOpCancelled = false
@@ -1606,7 +1623,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
 
             guard let result else {
-                if let liveWake = settingsWakeMinuteLocked(), stateStore.state.wakeMinute != liveWake {
+                if let liveWake = liveSettingsWake, stateStore.state.wakeMinute != liveWake {
                     syncProblem = .interrupted
                     customProblemText = Self.wakeSyncStartupProblemText
                 }
@@ -1631,7 +1648,6 @@ public final class AndroidSyncController: @unchecked Sendable {
                 nightsRead: result.nightsRead
             )
 
-            let liveSettingsWake = settingsWakeMinuteLocked()
             var stateSaveFailed = false
             do {
                 _ = try stateStore.update { s in
@@ -1960,8 +1976,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         #else
         let pretendOn = false
         #endif
-        let liveSettingsWake = settingsWakeMinuteLocked()
-        let wakeCopyMatches = liveSettingsWake.map { s.wakeMinute == $0 } ?? false
+        let wakeCopyMatches = cachedSettingsWakeMinute.map { s.wakeMinute == $0 } ?? false
         return SyncStatusSnapshot(
             revision: Self.nextRevision(),
             hasRing: s.pinnedRing != nil,
