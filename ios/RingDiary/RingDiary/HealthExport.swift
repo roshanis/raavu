@@ -11,8 +11,8 @@ import UIKit
 /// asked with `UIApplication.shared.applicationState` and `isProtectedDataAvailable`). The app asks iOS for
 /// no background time for it, and the writer refuses to call Health once the app has left the screen or the
 /// phone has locked, and checks the main and per-kind switches before each save and delete
-/// (`ForegroundOnlyWriter`). Health is
-/// never read.
+/// (`ForegroundOnlyWriter`). Nothing here reads Health: the Apple Watch's workouts are read in
+/// HealthKitWorkouts.swift.
 ///
 /// One job at a time (`HealthWorkQueue`): while a run or a removal is in progress, no other starts. The
 /// triggers that came meanwhile are kept; when the run has ended and its report is stored, they are asked
