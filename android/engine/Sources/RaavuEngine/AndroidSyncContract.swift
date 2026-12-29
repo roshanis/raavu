@@ -301,6 +301,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var loggingIntervalChoices: [LoggingIntervalOption]
     public var loggingSettingsNote: String
     public var footerText: String
+    public var wakeCopyMatchesSettings: Bool
 
     public init(
         revision: Int64 = 0,
@@ -352,7 +353,8 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
             )
         },
         loggingSettingsNote: String = AndroidWording.loggingSettingsNote,
-        footerText: String = AndroidWording.ringFooter
+        footerText: String = AndroidWording.ringFooter,
+        wakeCopyMatchesSettings: Bool = true
     ) {
         self.revision = revision
         self.hasRing = hasRing
@@ -398,5 +400,6 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         self.loggingIntervalChoices = loggingIntervalChoices
         self.loggingSettingsNote = loggingSettingsNote
         self.footerText = footerText
+        self.wakeCopyMatchesSettings = wakeCopyMatchesSettings
     }
 }

@@ -905,20 +905,27 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
         let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
-        let snap: SyncStatusSnapshot? = try lock.withLock {
+        let outcome: (snap: SyncStatusSnapshot?, thrown: Error?) = lock.withLock {
             let changed = stateStore.state.wakeMinute != clamped
             if changed {
-                _ = try stateStore.update { $0.wakeMinute = clamped }
+                do {
+                    _ = try stateStore.update { $0.wakeMinute = clamped }
+                } catch {
+                    // Publish wakeCopyMatchesSettings = false before throwing so cached status
+                    // cannot later look repaired on rotation or same-process reopen.
+                    return (buildSnapshotLocked(), error)
+                }
             }
             let clearedStartupProblem = (customProblemText == Self.wakeSyncStartupProblemText)
             if clearedStartupProblem {
                 syncProblem = nil
                 customProblemText = nil
             }
-            guard changed || clearedStartupProblem else { return nil }
-            return buildSnapshotLocked()
+            guard changed || clearedStartupProblem else { return (nil, nil) }
+            return (buildSnapshotLocked(), nil)
         }
-        if let snap { notify(snap) }
+        if let snap = outcome.snap { notify(snap) }
+        if let err = outcome.thrown { throw err }
     }
 
     public func setOwnSleepNeedFromSettings(_ minutes: Int?) {
@@ -1808,6 +1815,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         #else
         let pretendOn = false
         #endif
+        let liveSettingsWake = settingsWakeMinuteLocked()
+        let wakeCopyMatches = liveSettingsWake.map { s.wakeMinute == $0 } ?? false
         return SyncStatusSnapshot(
             revision: Self.nextRevision(),
             hasRing: s.pinnedRing != nil,
@@ -1852,7 +1861,8 @@ public final class AndroidSyncController: @unchecked Sendable {
             loggingIntervalDescription: RingLoggingPreferences.intervalDescription(prefs.hrIntervalMinutes),
             loggingIntervalChoices: choices,
             loggingSettingsNote: AndroidWording.loggingSettingsNote,
-            footerText: AndroidWording.ringFooter
+            footerText: AndroidWording.ringFooter,
+            wakeCopyMatchesSettings: wakeCopyMatches
         )
     }
 

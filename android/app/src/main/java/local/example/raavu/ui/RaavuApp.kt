@@ -69,10 +69,16 @@ enum class AppTab(val label: String, val symbol: String, val tag: String) {
     }
 }
 
+private val PRIVACY_ON_PENDING_COVER = PrivacyCoverInfo(
+    title = "Readings hidden",
+    detail = "Privacy mode is on, so your readings are hidden.",
+    symbol = "eye.slash"
+)
+
 /**
  * Selects the PrivacyCover text from the current disk/persistence reason first, then the Settings
- * snapshot's text when it matches that file problem, and never lets an older page's cached cover
- * override the current reason (Round 4 Point 3).
+ * snapshot's text when it matches a file problem or disables editing, and never points to the
+ * Privacy switch unless editable settings have loaded (Round 4 Point 3 & Round 5 Point 3).
  */
 internal fun resolvePrivacyCover(
     reason: PrivacyCoverReason,
@@ -92,8 +98,16 @@ internal fun resolvePrivacyCover(
             detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
             symbol = "eye.slash"
         )
-    PrivacyCoverReason.SAVING,
-    PrivacyCoverReason.ENABLED -> PrivacyCoverInfo()
+    PrivacyCoverReason.SAVING -> PrivacyCoverInfo()
+    PrivacyCoverReason.ENABLED -> when {
+        settingsSnapshot == null ||
+            settingsSnapshot.settingsProblemCode == "privacy_marker_only" ||
+            settingsSnapshot.settingsProblemCode == "unreadable" ->
+            PRIVACY_ON_PENDING_COVER
+        settingsSnapshot.settingsProblemCode != null || !settingsSnapshot.canSaveSettings ->
+            settingsSnapshot.privacyCover
+        else -> PrivacyCoverInfo()
+    }
     PrivacyCoverReason.NONE ->
         settingsSnapshot?.privacyCover ?: PrivacyCoverInfo()
 }
@@ -389,8 +403,12 @@ fun RaavuApp(
                                 .fillMaxSize()
                                 .padding(innerPadding)
                         ) {
+                            val staleMissingOrUnreadableSnapshot =
+                                effectivePrivacyReason == PrivacyCoverReason.ENABLED &&
+                                    (settingsSnapshot?.settingsProblemCode == "privacy_marker_only" ||
+                                        settingsSnapshot?.settingsProblemCode == "unreadable")
                             val openPrivacySettingsAction: (() -> Unit)? =
-                                if (settingsSnapshot?.settingsProblemCode != null ||
+                                if ((settingsSnapshot?.settingsProblemCode != null && !staleMissingOrUnreadableSnapshot) ||
                                     settingsSaveErrorOffersReset ||
                                     effectivePrivacyReason == PrivacyCoverReason.FILE_UNREADABLE
                                 ) {
@@ -404,7 +422,7 @@ fun RaavuApp(
                             when (selectedTab) {
                                 AppTab.TODAY -> {
                                     TodayScreen(
-                                        snapshot = todaySnapshot,
+                                        snapshot = todaySnapshot?.takeUnless { !effectivePrivacy && it.emptyState == "privacy_mode" },
                                         loadError = todayLoadError,
                                         staleReadWarning = staleReadWarning,
                                         liveSyncStatus = syncStatus,
@@ -429,7 +447,7 @@ fun RaavuApp(
                                 }
                                 AppTab.TRENDS -> {
                                     TrendsScreen(
-                                        snapshot = trendsSnapshot,
+                                        snapshot = trendsSnapshot?.takeUnless { !effectivePrivacy && it.emptyState == "privacy_mode" },
                                         loadError = trendsLoadError,
                                         staleReadWarning = trendsStaleReadWarning,
                                         liveSyncStatus = syncStatus,

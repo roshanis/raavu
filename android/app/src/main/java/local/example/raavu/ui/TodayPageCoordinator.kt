@@ -337,6 +337,16 @@ object SettingsPersistence {
     }
 
     /**
+     * Clears only open failures whose error code is `wake_sync_save_failed` once sync confirms
+     * its persisted copy of the wake-up time matches the chosen setting (Round 5 Point 1).
+     */
+    fun clearWakeSyncSaveFailure(): Boolean {
+        return synchronized(lock) {
+            openFailures.removeAll { it.code == "wake_sync_save_failed" }
+        }
+    }
+
+    /**
      * Restores `SettingsPersistence` from `savedInstanceState` ONLY after a real process end
      * (`savedProcessId != currentProcessId()`). Reconciles any unsettled Privacy-ON request
      * against `raavu-settings.json` on disk:

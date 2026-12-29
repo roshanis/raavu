@@ -95,7 +95,8 @@ fun TrendsScreen(
     }
     var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val isPrivacyCovered = privacyModeActive || snapshot?.emptyState == "privacy_mode"
+    val isPrivacyCovered = privacyModeActive
+    val stalePrivacyPage = !isPrivacyCovered && snapshot?.emptyState == "privacy_mode"
 
     fun reveal(action: () -> Unit) {
         if (onCanReveal()) action()
@@ -257,7 +258,7 @@ fun TrendsScreen(
                         }
                     }
 
-                    if (snapshot == null && loadError != null) {
+                    if ((snapshot == null || stalePrivacyPage) && loadError != null) {
                         item(key = "trends_load_error") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayEmptyStateCard(
@@ -269,7 +270,7 @@ fun TrendsScreen(
                                 )
                             }
                         }
-                    } else if (snapshot == null) {
+                    } else if (snapshot == null || stalePrivacyPage) {
                         item(key = "trends_loading") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayLoadingSkeleton(

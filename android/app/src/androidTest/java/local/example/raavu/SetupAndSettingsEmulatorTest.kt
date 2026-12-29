@@ -23,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -2784,7 +2786,14 @@ class SetupAndSettingsEmulatorTest {
                     val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
                     assertTrue("FLAG_SECURE must be armed from Frame 1", hasSecure)
                 }
-                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                // Round 5 Point 3: Before settings load, show only the neutral cover without
+                // mentioning turning off the switch (and NEVER "couldn't be read" or "Open Settings").
+                composeRule.onNodeWithText("Privacy mode is on, so your readings are hidden.", substring = false)
+                    .assertIsDisplayed()
+                assertTrue(
+                    "Before settings load, cover must NOT mention turning off the switch",
+                    composeRule.onAllNodesWithText("Turn it off", substring = true).fetchSemanticsNodes().isEmpty()
+                )
                 assertTrue(
                     "Healthy Privacy-ON file must NEVER show 'couldn't be read' during first load",
                     composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty()
@@ -2794,16 +2803,19 @@ class SetupAndSettingsEmulatorTest {
                     composeRule.onAllNodesWithTag("privacy_cover_open_settings_button").fetchSemanticsNodes().isEmpty()
                 )
 
-                // Release first load -> settingsSnapshot loads cleanly, still "Privacy mode is on."
+                // Release first load -> editable schema-1 settings loaded, now shows full Turn-it-off guidance!
                 allowFinishStartup.countDown()
                 composeRule.waitUntil(15_000L) {
                     var loaded = false
                     scenario.onActivity { act ->
-                        loaded = act.lastSettingsSnapshot?.privacyMode == true
+                        loaded = act.lastSettingsSnapshot?.privacyMode == true &&
+                            act.lastSettingsSnapshot?.canSaveSettings == true
                     }
-                    loaded
+                    loaded && composeRule.onAllNodesWithText("Turn it off", substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
                 }
                 composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                composeRule.onNodeWithText("Turn it off", substring = true).assertIsDisplayed()
                 assertTrue(
                     composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty()
                 )
@@ -3223,10 +3235,17 @@ class SetupAndSettingsEmulatorTest {
             try {
                 composeRule.onNodeWithTag("tab_trends").performClick()
                 composeRule.waitForIdle()
-                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                // While settings reload for the newly repaired file is still queued behind the
+                // held Trends read, show only the neutral Privacy-on text (never the old missing-file
+                // cover, and never "Turn it off" until editable settings load).
+                composeRule.onNodeWithText("Privacy mode is on, so your readings are hidden.", substring = false)
+                    .assertIsDisplayed()
                 assertTrue(
                     "Old missing-file cover must NOT win after file is repaired with Privacy ON",
                     composeRule.onAllNodesWithText("Your settings file is missing", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    composeRule.onAllNodesWithText("Turn it off", substring = true).fetchSemanticsNodes().isEmpty()
                 )
             } finally {
                 releaseGateB.countDown()
@@ -3432,6 +3451,371 @@ class SetupAndSettingsEmulatorTest {
                 val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
                 assertTrue("Opening a Trends explainer on broken settings must arm FLAG_SECURE", hasSecure)
             }
+        }
+    }
+
+    @Test
+    fun wakeSyncErrorBarClearsAutomaticallyAfterRepairSyncWhileKeepingUnrelatedFailure() {
+        // Round 5 Point 1 (Codex 1): Leaving the wake-up sync error bar open, restoring access to
+        // raavu-sync-state.json, and syncing must clear ONLY wake_sync_save_failed without a tap,
+        // while keeping any second unrelated open failure in the bar.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 15, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        RaavuSyncHost.resetAndReconfigure(context)
+        RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        var worksId: String? = null
+        val foundLatch = java.util.concurrent.CountDownLatch(1)
+        val findListener: (local.example.raavu.engine.SyncStatus) -> Unit = { st ->
+            val found = st.candidates.firstOrNull {
+                it.displayName.contains("R09", ignoreCase = true) &&
+                    !it.displayName.contains("No answer", ignoreCase = true) &&
+                    !it.displayName.contains("Stops", ignoreCase = true)
+            } ?: st.candidates.firstOrNull()
+            if (!st.isFinding && found != null) {
+                worksId = found.peripheralId
+                foundLatch.countDown()
+            }
+        }
+        RaavuSyncHost.addListener(findListener)
+        try {
+            RaavuSyncHost.startSearch()
+            assertTrue("Pretend ring search timed out", foundLatch.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            RaavuSyncHost.removeListener(findListener)
+        }
+        val syncedLatch = java.util.concurrent.CountDownLatch(1)
+        val saveListener: (local.example.raavu.engine.SyncStatus) -> Unit = { st ->
+            if (st.hasRing && !st.isSyncing && st.hasData) {
+                syncedLatch.countDown()
+            }
+        }
+        RaavuSyncHost.addListener(saveListener)
+        try {
+            RaavuSyncHost.chooseRing(requireNotNull(worksId), confirmed = true)
+            assertTrue("Pretend ring first sync timed out", syncedLatch.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            RaavuSyncHost.removeListener(saveListener)
+        }
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val syncStateFile = File(context.filesDir, "raavu-sync-state.json")
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        assertTrue(syncStateFile.isFile)
+        assertEquals(450, JSONObject(syncStateFile.readText()).getInt("wakeMinute"))
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Part A: Fail sync-state copy write on wake-up edit, leave the bar OPEN (no Dismiss!),
+            // unblock raavu-sync-state.json, and sync -> bar must clear on its own!
+            assertTrue(syncStateFile.delete())
+            assertTrue(syncStateFile.mkdir())
+            composeRule.onNodeWithTag("setting_wake_time").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_540").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_540").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("will try again at the next sync.", substring = true).assertIsDisplayed()
+            assertEquals(540, JSONObject(settingsFile.readText()).getInt("wakeMinute"))
+
+            // Leave banner open, return to Ring, unblock sync state, and sync.
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("btn_sync").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+            assertTrue(syncStateFile.delete())
+            val revBeforeA = RaavuSyncHost.latestStatus?.revision ?: -1L
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && st.revision > revBeforeA && !st.isSyncing && syncStateFile.isFile
+            }
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals(540, JSONObject(syncStateFile.readText()).getInt("wakeMinute"))
+
+            // Part B: Same with a second, unrelated open failure -> repair sync clears ONLY the
+            // wake-up failure and keeps the unrelated failure visible!
+            composeRule.onNodeWithTag("ring_settings_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(syncStateFile.delete())
+            assertTrue(syncStateFile.mkdir())
+            composeRule.onNodeWithTag("setting_wake_time").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_390").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_390").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithText("will try again at the next sync.", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            val saved390Bytes = settingsFile.readText()
+            assertEquals(390, JSONObject(saved390Bytes).getInt("wakeMinute"))
+
+            // Add an unrelated open failure (Hide stress edit fails against a schema-99 file), then
+            // restore the valid wake=390 settings file and unblock sync state.
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":99,"privacyMode":false}""")
+            composeRule.onNodeWithTag("setting_hide_stress").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithText("newer version", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText(saved390Bytes)
+            assertTrue(syncStateFile.delete())
+
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("btn_sync").fetchSemanticsNodes().isNotEmpty()
+            }
+            val revBeforeB = RaavuSyncHost.latestStatus?.revision ?: -1L
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && st.revision > revBeforeB && !st.isSyncing && syncStateFile.isFile
+            }
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithText("will try again at the next sync.", substring = true)
+                    .fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
+            composeRule.onNodeWithText("newer version", substring = true).assertIsDisplayed()
+            assertEquals(390, JSONObject(syncStateFile.readText()).getInt("wakeMinute"))
+        }
+    }
+
+    @Test
+    fun turningPrivacyOffShowsLoadingThenReadErrorOnBothTodayAndTrends() {
+        // Round 5 Point 2 (Codex 2): With covered Today and Trends pages cached, turning Privacy
+        // mode OFF must NEVER keep showing "Privacy mode is on": while the refresh is slow both
+        // pages show loading with readings hidden, and if the refresh fails both show the usual
+        // read error with pull-to-refresh to retry.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        assertTrue(
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"privacyMode":true,"appVersion":"0.7.5","buildNumber":"1","use24HourClock":false,"phoneUseImperial":false,"localeId":"en-US"}"""
+            ) is EngineResult.Success
+        )
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // Cache BOTH covered Today and covered Trends pages.
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty() &&
+                    scenario.let { s ->
+                        var cached = false
+                        s.onActivity { act -> cached = act.lastTrendsSnapshot?.emptyState == "privacy_mode" }
+                        cached
+                    }
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Hold Today and Trends reloads behind SleepTimesPersistence.awaitPending(), and make
+            // the subsequent reads fail cleanly via invalid timezone (real EngineResult.Failure).
+            val gateStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseGate = java.util.concurrent.CountDownLatch(1)
+            SleepTimesPersistence.submitCorrection(dayIso = "1999-01-01", resetToRing = false) {
+                gateStarted.countDown()
+                releaseGate.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                EngineResult.Success(
+                    local.example.raavu.engine.SleepTimeCorrectionResult(
+                        saved = false,
+                        errorMessage = null,
+                        refreshedChoices = null
+                    )
+                )
+            }
+            assertTrue(gateStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            TodayTestOverrides.timeZoneIdOverride = "Not/A_Real_Zone"
+            try {
+                composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+                composeRule.waitUntil(15_000L) {
+                    var off = false
+                    scenario.onActivity { act -> off = act.lastSettingsSnapshot?.privacyMode == false }
+                    off
+                }
+                composeRule.onNodeWithTag("settings_back_button").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+                }
+
+                // 1. Slow read on Today: loading state shown, NO Privacy cover, NO readings!
+                composeRule.onNodeWithTag("tab_today").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("today_loading_skeleton").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("today_loading_skeleton").assertIsDisplayed()
+                assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+                assertTrue(composeRule.onAllNodesWithText("Privacy mode is on", substring = true).fetchSemanticsNodes().isEmpty())
+                assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+
+                // 2. Slow read on Trends: loading state shown, NO Privacy cover, NO readings!
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("today_loading_skeleton").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("today_loading_skeleton").assertIsDisplayed()
+                assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+                assertTrue(composeRule.onAllNodesWithText("Privacy mode is on", substring = true).fetchSemanticsNodes().isEmpty())
+                assertTrue(composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty())
+            } finally {
+                releaseGate.countDown()
+            }
+
+            // 3. Failed read on Trends: usual read error shown, NO Privacy cover, NO readings!
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Pull down to try again", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Privacy mode is on", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty())
+
+            // 4. Failed read on Today: usual read error shown, NO Privacy cover, NO readings!
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_load_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Pull down to try again", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Privacy mode is on", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+
+            // 5. Pull-to-refresh recovers both pages once reads succeed again.
+            TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+            composeRule.onNodeWithTag("today_list").performTouchInput { swipeDown() }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun newerVersionFileWithPrivacyOnNeverPointsToDisabledSwitchColdStartAndLoaded() {
+        // Round 5 Point 3 (Codex 3): An intact newer-version settings file with privacyMode: true
+        // must say only "Privacy mode is on, so your readings are hidden." at cold start before
+        // settings load, and after loading must show Swift's newer-version guidance (Update Raavu /
+        // start with fresh settings) — NEVER pointing to the disabled Privacy switch.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        File(context.filesDir, "raavu-settings.json").writeText(
+            """{"kind":"raavu-android-settings","schema":2,"privacyMode":true,"setupStep":"done"}"""
+        )
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        val startupReached = java.util.concurrent.CountDownLatch(1)
+        val allowFinishStartup = java.util.concurrent.CountDownLatch(1)
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            startupReached.countDown()
+            allowFinishStartup.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                assertTrue("Startup worker should reach callback", startupReached.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                scenario.onActivity { act ->
+                    assertNull("Expected settingsSnapshot to still be null before first load finishes", act.lastSettingsSnapshot)
+                    val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                    assertTrue("FLAG_SECURE must be armed from Frame 1", hasSecure)
+                }
+                // Before settings load: neutral cover without mentioning turning the switch off.
+                composeRule.onNodeWithText("Privacy mode is on, so your readings are hidden.", substring = false)
+                    .assertIsDisplayed()
+                assertTrue(
+                    "Cold start before settings load must NOT point to the Privacy switch",
+                    composeRule.onAllNodesWithText("Turn it off", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    composeRule.onAllNodesWithTag("privacy_cover_open_settings_button").fetchSemanticsNodes().isEmpty()
+                )
+
+                // After settings load: show newer-version guidance and "Open Settings", still never "Turn it off"!
+                allowFinishStartup.countDown()
+                composeRule.waitUntil(15_000L) {
+                    var loaded = false
+                    scenario.onActivity { act ->
+                        loaded = act.lastSettingsSnapshot?.settingsProblemCode == "newer_version"
+                    }
+                    loaded && composeRule.onAllNodesWithText("Update Raavu", substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Update Raavu", substring = true).assertIsDisplayed()
+                composeRule.onNodeWithTag("privacy_cover_open_settings_button").assertIsDisplayed()
+                assertTrue(
+                    "Loaded newer-version cover must NEVER direct user to the disabled switch",
+                    composeRule.onAllNodesWithText("Turn it off", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+
+                // Trends must show the same newer-version guidance.
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithText("Update Raavu", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue(
+                    composeRule.onAllNodesWithText("Turn it off", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                // Tapping Open Settings confirms the Privacy switch really is disabled and Reset is offered.
+                composeRule.onNodeWithTag("privacy_cover_open_settings_button").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed()
+                composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().assertIsNotEnabled()
+            }
+        } finally {
+            allowFinishStartup.countDown()
+            TodayTestOverrides.onStartupBeforeUiCallback = null
         }
     }
 }

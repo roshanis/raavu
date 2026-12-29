@@ -1461,6 +1461,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertEqual(ctrlD.effectiveWakeMinute, 540, "Sync controller must still adopt raavu-settings.json's 09:00 wake-up time")
         XCTAssertEqual(ctrlD.todaySyncContext().wakeMinute, 540, "todaySyncContext must report authoritative 09:00 wake-up time")
         let statusD = ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertFalse(statusD.wakeCopyMatchesSettings, "Mismatched sync copy must report wakeCopyMatchesSettings = false")
         XCTAssertTrue(
             statusD.syncProblemText?.contains("will try again at the next sync.") == true,
             "Continuing sync-state write failure must surface instead of being hidden by try?: \(statusD.syncProblemText ?? "nil")"
@@ -1470,7 +1471,9 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dirD.path)
         try ctrlD.setWakeMinuteFromSettings(540)
         XCTAssertEqual(ctrlD.stateStore.state.wakeMinute, 540)
-        XCTAssertNil(ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US")).syncProblemText)
+        let statusDRepaired = ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNil(statusDRepaired.syncProblemText)
+        XCTAssertTrue(statusDRepaired.wakeCopyMatchesSettings)
 
         // Case E (Round 3 Point 4 live edit failure): When setWakeMinuteFromSettings fails to write
         // raavu-sync-state.json during a live wakeMinute change, the live controller STILL adopts
@@ -1565,6 +1568,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         _ = ctrlF.startSync(timeZone: tz)
         await ctrlF.waitForIdle()
         let statusWhileStillBlocked = ctrlF.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertFalse(statusWhileStillBlocked.wakeCopyMatchesSettings, "Still-blocked copy must keep wakeCopyMatchesSettings = false")
         XCTAssertTrue(
             statusWhileStillBlocked.syncProblemText?.contains("will try again at the next sync.") == true,
             "Sync finishing with a still-blocked sync-state file must keep the write error visible: \(statusWhileStillBlocked.syncProblemText ?? "nil")"
@@ -1577,8 +1581,10 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         try FileManager.default.removeItem(at: syncURLF)
         _ = ctrlF.startSync(timeZone: tz)
         await ctrlF.waitForIdle()
+        let statusAfterRepair = ctrlF.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertTrue(statusAfterRepair.wakeCopyMatchesSettings, "Repaired sync copy must report wakeCopyMatchesSettings = true")
         XCTAssertNil(
-            ctrlF.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US")).syncProblemText,
+            statusAfterRepair.syncProblemText,
             "Write succeeded on second sync so the wake-sync error message must clear"
         )
         XCTAssertEqual(

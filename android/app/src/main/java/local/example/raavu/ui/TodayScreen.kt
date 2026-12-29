@@ -104,7 +104,8 @@ fun TodayScreen(
     var activeComparisonTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var lastScrubMs by remember { mutableLongStateOf(0L) }
 
-    val isPrivacyCovered = privacyModeActive || snapshot?.emptyState == "privacy_mode"
+    val isPrivacyCovered = privacyModeActive
+    val stalePrivacyPage = !isPrivacyCovered && snapshot?.emptyState == "privacy_mode"
 
     fun reveal(action: () -> Unit) {
         if (onCanReveal()) action()
@@ -303,7 +304,7 @@ fun TodayScreen(
                                 }
                             }
                         }
-                    } else if (snapshot == null && loadError != null) {
+                    } else if ((snapshot == null || stalePrivacyPage) && loadError != null) {
                         // Point 8: First read failed -> plain "couldn't read" page with footer, never stuck loading.
                         item(key = "first_read_error") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -332,7 +333,7 @@ fun TodayScreen(
                                 }
                             }
                         }
-                    } else if (snapshot == null) {
+                    } else if (snapshot == null || stalePrivacyPage) {
                         item(key = "loading") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayLoadingSkeleton(message = "Reading your ring data…")

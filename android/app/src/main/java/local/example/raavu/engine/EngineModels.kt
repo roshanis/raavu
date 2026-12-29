@@ -148,7 +148,8 @@ data class SyncStatus(
     val loggingIntervalDescription: String = "",
     val loggingIntervalChoices: List<LoggingIntervalOption> = emptyList(),
     val loggingSettingsNote: String = "",
-    val footerText: String = ""
+    val footerText: String = "",
+    val wakeCopyMatchesSettings: Boolean = true
 )
 
 /**
@@ -287,7 +288,8 @@ object EngineJsonParser {
             loggingIntervalDescription = data.optString("loggingIntervalDescription", ""),
             loggingIntervalChoices = intervalChoices,
             loggingSettingsNote = data.optString("loggingSettingsNote", ""),
-            footerText = data.optString("footerText", "")
+            footerText = data.optString("footerText", ""),
+            wakeCopyMatchesSettings = data.optBoolean("wakeCopyMatchesSettings", true)
         )
     }
 

@@ -831,6 +831,25 @@ class SettingsAndPrivacyUnitTest {
             )
         )
 
+        val newerVersionSnap = damagedSnap.copy(
+            settingsProblemCode = "newer_version",
+            canSaveSettings = false,
+            privacyCover = PrivacyCoverInfo(
+                title = "Readings hidden",
+                detail = "Privacy mode is on in settings saved by a newer version of Raavu. Update Raavu, or open Ring tab > Settings to start with fresh settings.",
+                symbol = "eye.slash"
+            )
+        )
+        val missingMarkerSnap = damagedSnap.copy(
+            settingsProblemCode = "privacy_marker_only",
+            canSaveSettings = true,
+            privacyCover = PrivacyCoverInfo(
+                title = "Readings hidden",
+                detail = "Your settings file is missing while Privacy mode was on, so Raavu is keeping your readings hidden to be safe.",
+                symbol = "eye.slash"
+            )
+        )
+
         // Direction A: FILE_UNREADABLE uses settings' file-problem text when present, and falls back
         // to "couldn't be read" when settings still says "Privacy mode is on" or has no problem.
         assertEquals(
@@ -844,12 +863,33 @@ class SettingsAndPrivacyUnitTest {
             resolvePrivacyCover(PrivacyCoverReason.FILE_UNREADABLE, partialSnap).detail.contains("couldn't be read")
         )
 
-        // Direction B: ENABLED and SAVING ALWAYS return the usual "Privacy mode is on." text even
-        // when settingsSnapshot still holds a stale file-missing cover!
+        // Round 5 Point 3 (Codex 3) + Direction B:
+        // - ENABLED before settings load (null) or while holding a stale missing/unreadable snapshot
+        //   says ONLY "Privacy mode is on, so your readings are hidden." (never points to the switch).
         assertEquals(
-            PrivacyCoverInfo().detail,
+            "Privacy mode is on, so your readings are hidden.",
+            resolvePrivacyCover(PrivacyCoverReason.ENABLED, null).detail
+        )
+        assertEquals(
+            "Privacy mode is on, so your readings are hidden.",
+            resolvePrivacyCover(PrivacyCoverReason.ENABLED, missingMarkerSnap).detail
+        )
+        // - ENABLED with newer_version or damaged/read-only settings uses Settings' own text
+        //   (update Raavu or start fresh), NEVER pointing to a disabled switch!
+        assertEquals(
+            newerVersionSnap.privacyCover.detail,
+            resolvePrivacyCover(PrivacyCoverReason.ENABLED, newerVersionSnap).detail
+        )
+        assertEquals(
+            damagedSnap.privacyCover.detail,
             resolvePrivacyCover(PrivacyCoverReason.ENABLED, damagedSnap).detail
         )
+        // - ENABLED with healthy editable settings shows the full turn-it-off guidance.
+        assertEquals(
+            PrivacyCoverInfo().detail,
+            resolvePrivacyCover(PrivacyCoverReason.ENABLED, healthySnap).detail
+        )
+        // - SAVING keeps the usual Privacy-on text.
         assertEquals(
             PrivacyCoverInfo().detail,
             resolvePrivacyCover(PrivacyCoverReason.SAVING, damagedSnap).detail
@@ -859,6 +899,65 @@ class SettingsAndPrivacyUnitTest {
         assertTrue(
             resolvePrivacyCover(PrivacyCoverReason.SAVE_FAILED, healthySnap).detail.contains("couldn't be saved")
         )
+    }
+
+    @Test
+    fun clearWakeSyncSaveFailureRemovesOnlyWakeSyncCodeAndKeepsUnrelatedFailures() {
+        SettingsPersistence.resetForTest()
+        val dir = tempFolder.newFolder("wake-sync-clear")
+        try {
+            // Seed wake_sync_save_failed alongside an unrelated failure.
+            SettingsPersistence.restoreAfterProcessDeath(
+                storageDir = dir,
+                privacyUnsettled = false,
+                failuresJson = SettingsPersistence.encodeFailuresJson(
+                    listOf(
+                        SettingsPersistence.OpenFailure(
+                            kind = SettingsPersistence.ChangeKind.WAKE_TIME,
+                            code = "wake_sync_save_failed",
+                            message = "Wake-up time will try again at the next sync.",
+                            offersReset = false,
+                            seq = 1L
+                        ),
+                        SettingsPersistence.OpenFailure(
+                            kind = SettingsPersistence.ChangeKind.HIDE_STRESS,
+                            code = "settings_save_failed",
+                            message = "Hide stress couldn't be saved.",
+                            offersReset = false,
+                            seq = 2L
+                        )
+                    )
+                )
+            )
+            assertEquals(2, SettingsPersistence.currentState().openFailures.size)
+            assertTrue(SettingsPersistence.clearWakeSyncSaveFailure())
+            val remaining = SettingsPersistence.currentState().openFailures
+            assertEquals(1, remaining.size)
+            assertEquals(SettingsPersistence.ChangeKind.HIDE_STRESS, remaining[0].kind)
+            assertEquals("settings_save_failed", remaining[0].code)
+            assertFalse("Second clear with no wake_sync_save_failed left returns false", SettingsPersistence.clearWakeSyncSaveFailure())
+
+            // A WAKE_TIME failure with a DIFFERENT code must NOT be removed!
+            SettingsPersistence.restoreAfterProcessDeath(
+                storageDir = dir,
+                privacyUnsettled = false,
+                failuresJson = SettingsPersistence.encodeFailuresJson(
+                    listOf(
+                        SettingsPersistence.OpenFailure(
+                            kind = SettingsPersistence.ChangeKind.WAKE_TIME,
+                            code = "settings_save_failed",
+                            message = "Wake-up settings write failed.",
+                            offersReset = false,
+                            seq = 3L
+                        )
+                    )
+                )
+            )
+            assertFalse(SettingsPersistence.clearWakeSyncSaveFailure())
+            assertEquals(2, SettingsPersistence.currentState().openFailures.size)
+        } finally {
+            SettingsPersistence.resetForTest()
+        }
     }
 
     @Test

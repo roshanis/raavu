@@ -1464,6 +1464,13 @@ class MainActivity : ComponentActivity() {
         lastSyncStatus = status
         syncStatusState = status
 
+        if (status.wakeCopyMatchesSettings &&
+            RaavuSyncHost.latestStatus?.wakeCopyMatchesSettings != false &&
+            SettingsPersistence.clearWakeSyncSaveFailure()
+        ) {
+            syncFailureStateFromPersistence()
+        }
+
         if (!status.isSyncing && isRefreshingToday) {
             isRefreshingToday = false
         }
@@ -1674,15 +1681,12 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val rawSnap = result.data
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
-                // Round 4 Point 1: Re-check disk + persistence protection before applying Today
-                // (and when the engine itself returned privacy_mode) so an open sleep editor closes
-                // and FLAG_SECURE arms immediately.
+                // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
+                // applying Today; if disk already says Privacy is off, drop a stale privacy_mode
+                // read so it cannot re-cover the screen.
                 val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
                 if (!coveredNow && rawSnap.emptyState == "privacy_mode") {
-                    privacyCoverReasonState = PrivacyCoverReason.ENABLED
-                    privacyModeActive = true
-                    applyPrivacyWindowProtection(true)
-                    dismissSensitiveSheetsForPrivacy()
+                    return false
                 }
                 // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
                 // retained on a read error so Ring's header updates past midnight.
@@ -1758,7 +1762,7 @@ class MainActivity : ComponentActivity() {
                 if (!coordinator.shouldApplyError(requestId)) return false
                 pendingDaySwitch = false
                 lastError = result.error
-                if (todaySnapshotState == null) {
+                if (todaySnapshotState == null || todaySnapshotState?.emptyState == "privacy_mode") {
                     todayLoadErrorState = result.error
                 }
                 return false
@@ -1975,14 +1979,12 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
-                // Round 4 Point 1: Re-check disk + persistence protection before applying Trends
-                // (and when the engine itself returned privacy_mode).
+                // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
+                // applying Trends; if disk already says Privacy is off, drop a stale privacy_mode
+                // read so it cannot re-cover the screen.
                 val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
                 if (!coveredNow && snap.emptyState == "privacy_mode") {
-                    privacyCoverReasonState = PrivacyCoverReason.ENABLED
-                    privacyModeActive = true
-                    applyPrivacyWindowProtection(true)
-                    dismissSensitiveSheetsForPrivacy()
+                    return
                 }
                 // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
                 // retained on busy or cannot_open_data so Ring's header updates past midnight.
@@ -2010,8 +2012,9 @@ class MainActivity : ComponentActivity() {
             }
             is EngineResult.Failure -> {
                 if (!trendsCoordinator.shouldApplyError(requestId)) return
-                if (trendsSnapshotState == null) {
+                if (trendsSnapshotState == null || trendsSnapshotState?.emptyState == "privacy_mode") {
                     trendsLoadErrorState = result.error
+                    trendsStaleWarningState = null
                 } else {
                     trendsStaleWarningState = "Couldn't read your ring data just now. Pull down to try again."
                 }
@@ -2358,6 +2361,15 @@ class MainActivity : ComponentActivity() {
                 applyPrivacyWindowProtection(effectivePrivacy)
                 if (effectivePrivacy) {
                     dismissSensitiveSheetsForPrivacy()
+                } else {
+                    if (todaySnapshotState?.emptyState == "privacy_mode") {
+                        todayLoadErrorState = null
+                        staleReadWarningState = null
+                    }
+                    if (trendsSnapshotState?.emptyState == "privacy_mode") {
+                        trendsLoadErrorState = null
+                        trendsStaleWarningState = null
+                    }
                 }
                 if (restoredFeatureNewsIds.isNotEmpty()) {
                     val idsToRestore = restoredFeatureNewsIds
