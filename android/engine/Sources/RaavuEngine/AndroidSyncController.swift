@@ -1056,6 +1056,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                     rereadNight: false,
                     isPretend: launch.isPretend,
                     loggingAsked: launch.loggingAsked,
+                    writeProfile: launch.writeProfile,
                     requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
@@ -1089,6 +1090,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                     rereadNight: rereadNight,
                     isPretend: launch.isPretend,
                     loggingAsked: launch.loggingAsked,
+                    writeProfile: launch.writeProfile,
                     requestedLoggingPrefs: launch.requestedLoggingPrefs
                 )
                 return
@@ -1121,6 +1123,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 rereadNight: rereadNight,
                 isPretend: launch.isPretend,
                 loggingAsked: launch.loggingAsked,
+                writeProfile: launch.writeProfile,
                 requestedLoggingPrefs: launch.requestedLoggingPrefs
             )
         }
@@ -1228,6 +1231,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         rereadNight: Bool,
         isPretend: Bool,
         loggingAsked: Bool,
+        writeProfile: SettingsProfile?,
         requestedLoggingPrefs: RingLoggingPreferences
     ) async {
         let hasDataNow = await store.hasReadings()
@@ -1297,6 +1301,16 @@ public final class AndroidSyncController: @unchecked Sendable {
                 }
                 if !result.settings.isEmpty {
                     let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
+                    let summaryForResult: () -> String = {
+                        if let writeProfile {
+                            return Self.loggingWords(
+                                for: writeProfile,
+                                reported: result.settings,
+                                drift: result.settingsDrift
+                            )
+                        }
+                        return Self.loggingWords(result.settings)
+                    }
                     if prefsChangedDuringSync {
                         // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
                         // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
@@ -1304,9 +1318,16 @@ public final class AndroidSyncController: @unchecked Sendable {
                         // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
                         // `loggingIsOn = false` so Apply stays offered and the next whole sync
                         // sends `s.loggingPrefs`.
-                        let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
-                        if requestedProfile.unconfirmed(by: result.settings).isEmpty {
-                            s.loggingSummary = Self.loggingWords(result.settings)
+                        // Round 4: When this sync was given a `writeProfile`, always build the
+                        // summary per setting of `writeProfile` (confirmed values + "<Setting> not
+                        // confirmed" for drift/missing) instead of keeping an outdated summary.
+                        if writeProfile != nil {
+                            s.loggingSummary = summaryForResult()
+                        } else {
+                            let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                            if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                                s.loggingSummary = Self.loggingWords(result.settings)
+                            }
                         }
                         s.loggingIsOn = false
                         s.loggingUnread = false
@@ -1316,7 +1337,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                         known.take(result.settings, for: desired)
                         let isOn = known.confirmed == true
                         if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                            s.loggingSummary = Self.loggingWords(result.settings)
+                            s.loggingSummary = summaryForResult()
                         }
                         s.loggingIsOn = isOn
                         s.loggingUnread = known.unread
@@ -1630,15 +1651,52 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     public static func loggingWords(_ settings: [RingSetting]) -> String {
-        settings.map { setting -> String in
-            switch setting {
-            case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
-            case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
-            case .stress(let on): return "Stress " + (on ? "on" : "off")
-            case .hrv(let on): return "HRV " + (on ? "on" : "off")
-            case .temperature(let on): return "Temperature " + (on ? "on" : "off")
+        settings.map(Self.loggingWord(for:)).joined(separator: " · ")
+    }
+
+    /// Formats the "Overnight logging" summary for a sync that was given `writeProfile`: each
+    /// setting of `writeProfile` confirmed by `reported` (and absent from `drift`) shows its
+    /// confirmed wording; any setting in `drift`, missing from `reported`, or unconfirmed shows
+    /// "<Feature> not confirmed" so neither a refusal nor a lost read-back hides confirmed edits
+    /// or surfaces stale pre-write values.
+    public static func loggingWords(
+        for writeProfile: SettingsProfile,
+        reported: [RingSetting],
+        drift: [RingSetting]
+    ) -> String {
+        let driftKinds = Set(drift.map(\.kind))
+        var reportedByKind: [SettingKind: RingSetting] = [:]
+        for setting in reported {
+            reportedByKind[setting.kind] = setting
+        }
+        return writeProfile.settings.map { wanted in
+            if !driftKinds.contains(wanted.kind),
+               let actual = reportedByKind[wanted.kind],
+               actual == wanted {
+                return loggingWord(for: actual)
             }
+            return notConfirmedWord(for: wanted.kind)
         }.joined(separator: " · ")
+    }
+
+    private static func loggingWord(for setting: RingSetting) -> String {
+        switch setting {
+        case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
+        case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
+        case .stress(let on): return "Stress " + (on ? "on" : "off")
+        case .hrv(let on): return "HRV " + (on ? "on" : "off")
+        case .temperature(let on): return "Temperature " + (on ? "on" : "off")
+        }
+    }
+
+    private static func notConfirmedWord(for kind: SettingKind) -> String {
+        switch kind {
+        case .heartRate: return "Heart rate not confirmed"
+        case .spo2: return "SpO2 not confirmed"
+        case .stress: return "Stress not confirmed"
+        case .hrv: return "HRV not confirmed"
+        case .temperature: return "Temperature not confirmed"
+        }
     }
 
     public static func problemAndCustomText(for result: SyncResult) -> (SyncProblem?, String?) {
