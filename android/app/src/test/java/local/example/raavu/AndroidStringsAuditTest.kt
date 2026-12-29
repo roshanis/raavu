@@ -28,8 +28,6 @@ class AndroidStringsAuditTest {
             Regex("""\bAsk Raavu\b""", RegexOption.IGNORE_CASE),
             Regex("""\bDoctor report\b""", RegexOption.IGNORE_CASE)
         )
-
-        private val STRING_LITERAL_REGEX = Regex(""""((?:\\.|[^"\\])*)"""")
     }
 
     private fun mainSrcDir(): File {
@@ -39,58 +37,83 @@ class AndroidStringsAuditTest {
         return dir
     }
 
-    private fun stripKotlinComments(source: String): String {
-        val out = StringBuilder(source.length)
+    /**
+     * Iterative Kotlin string-literal extractor (regular `"..."` and raw `"""..."""`) that skips
+     * line comments, block comments, and character literals (`'"'`, `'\\'`, etc.) without using
+     * recursive regex alternation (`Pattern.java` stack overflow on Linux JVMs).
+     */
+    internal fun extractKotlinStringLiterals(source: String): List<String> {
+        val literals = mutableListOf<String>()
         var i = 0
-        var inString = false
-        var inLineComment = false
-        var inBlockComment = false
-        while (i < source.length) {
+        val n = source.length
+        while (i < n) {
             val c = source[i]
-            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            val next = if (i + 1 < n) source[i + 1] else '\u0000'
             when {
-                inLineComment -> {
-                    if (c == '\n') {
-                        inLineComment = false
-                        out.append('\n')
+                c == '/' && next == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                }
+                c == '/' && next == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (i + 1 < n && source[i] == '/' && source[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (i + 1 < n && source[i] == '*' && source[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            i++
+                        }
                     }
+                }
+                c == '\'' -> {
                     i++
-                }
-                inBlockComment -> {
-                    if (c == '*' && next == '/') {
-                        inBlockComment = false
-                        i += 2
-                    } else {
-                        if (c == '\n') out.append('\n')
-                        i++
+                    while (i < n) {
+                        if (source[i] == '\\' && i + 1 < n) {
+                            i += 2
+                        } else if (source[i] == '\'') {
+                            i++
+                            break
+                        } else {
+                            i++
+                        }
                     }
                 }
-                inString -> {
-                    out.append(c)
-                    if (c == '\\' && i + 1 < source.length) {
-                        out.append(next)
-                        i += 2
-                    } else {
-                        if (c == '"') inString = false
+                c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                    i += 3
+                    val start = i
+                    while (i + 2 < n && !(source[i] == '"' && source[i + 1] == '"' && source[i + 2] == '"')) {
                         i++
                     }
+                    val end = if (i + 2 < n) i else n
+                    literals.add(source.substring(start, end))
+                    i = if (i + 2 < n) i + 3 else n
                 }
-                else -> {
-                    if (c == '/' && next == '/') {
-                        inLineComment = true
-                        i += 2
-                    } else if (c == '/' && next == '*') {
-                        inBlockComment = true
-                        i += 2
-                    } else {
-                        if (c == '"') inString = true
-                        out.append(c)
-                        i++
+                c == '"' -> {
+                    i++
+                    val sb = StringBuilder()
+                    while (i < n) {
+                        val ch = source[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            sb.append(ch).append(source[i + 1])
+                            i += 2
+                        } else if (ch == '"') {
+                            i++
+                            break
+                        } else {
+                            sb.append(ch)
+                            i++
+                        }
                     }
+                    literals.add(sb.toString())
                 }
+                else -> i++
             }
         }
-        return out.toString()
+        return literals
     }
 
     @Test
@@ -103,9 +126,7 @@ class AndroidStringsAuditTest {
             .forEach { file ->
                 val rel = file.relativeTo(root).path
                 if (file.extension == "kt") {
-                    val stripped = stripKotlinComments(file.readText())
-                    for (match in STRING_LITERAL_REGEX.findAll(stripped)) {
-                        val literal = match.groupValues[1]
+                    for (literal in extractKotlinStringLiterals(file.readText())) {
                         for (pattern in FORBIDDEN_TERMS) {
                             if (pattern.containsMatchIn(literal)) {
                                 violations.add("$rel matched ${pattern.pattern} in \"$literal\"")
@@ -127,5 +148,24 @@ class AndroidStringsAuditTest {
                 violations.joinToString("\n"),
             violations.isEmpty()
         )
+    }
+
+    @Test
+    fun extractorHandlesCharLiteralsRawStringsAndLongFilesWithoutStackOverflow() {
+        val sample = buildString {
+            append("val q = '\"'\n")
+            append("val esc = '\\\\'\n")
+            append("// comment with iPhone\n")
+            append("/* nested /* iOS */ comment */\n")
+            append("val a = \"hello \\\"world\\\"\"\n")
+            append("val b = \"\"\"raw line\nwith value\"\"\"\n")
+            repeat(5_000) { append("val x$it = '\"'\n") }
+            append("val tail = \"done\"\n")
+        }
+        val literals = extractKotlinStringLiterals(sample)
+        assertTrue(literals.contains("hello \\\"world\\\""))
+        assertTrue(literals.contains("raw line\nwith value"))
+        assertTrue(literals.contains("done"))
+        assertTrue("Comments must be excluded", literals.none { it.contains("iPhone") || it.contains("iOS") })
     }
 }
