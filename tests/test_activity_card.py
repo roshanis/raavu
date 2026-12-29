@@ -98,6 +98,23 @@ def test_the_starlings_wait_for_the_whole_sync_and_for_someone_to_see_them():
     assert ".environment(\\.appCovered, deletion.blocksWork || lock.cover != .none)" in start
 
 
+def test_in_progress_goes_by_the_read_that_the_score_comes_from():
+    """A sync at 21:05 says that it read the steps a moment before the new score is there. The score of 18:00 stays "In progress"
+    until then, on Today and on Trends (testAPageIsFinalOnlyByTheReadItComesFrom)."""
+    app = CARDS.parent
+    for name, own in (("TodayView", "day: page.iso, today: today, stepsReadAt: dash.pageData.stepsAsOf)"),
+                      ("TrendsScreen", "day: index.today, today: index.today, stepsReadAt: dash.indexData.stepsAsOf)")):
+        code = " ".join((app / f"{name}.swift").read_text(encoding="utf-8").split())
+        assert code.count("DashboardWording.activityInProgress(") == 1 and "DashboardWording.activityInProgress(" + own in code, name
+    # The ring's newest read has no such word for a view to take by mistake.
+    assert not [f.name for f in app.glob("*.swift") if "ring.stepsAsOf" in f.read_text(encoding="utf-8")]
+    # What the days were read from is set before the read, as for the page, and shown together with them.
+    dash = (app / "DashboardModel.swift").read_text(encoding="utf-8")
+    reload = dash[dash.index("func reload(store: PhoneRingStore?"):dash.index("func loadWeek(store:")]
+    read = reload.index("await store.dashboardIndex(")
+    assert reload.index("let asked = data") < read < reload.index("index = fresh\n                indexData = asked\n")
+
+
 def test_what_flies_takes_no_tap_and_makes_no_sound():
     view = (CARDS.parent / "ArrivalView.swift").read_text(encoding="utf-8")
     drawn = view[view.index("struct SwarmView: View"):view.index("@MainActor @Observable final class Arriving")]

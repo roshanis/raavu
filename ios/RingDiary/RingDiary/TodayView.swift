@@ -588,11 +588,11 @@ struct TodayView: View {
                                live: Bool = true) -> some View {
         let isToday = page.iso == today
         // Today's Activity is "In progress" until its steps were read at or after 21:00 (the time of the
-        // read, not the clock now: a 19:35 snapshot seen at 22:30 is not the whole day). Trends uses the
-        // same rule.
+        // read, not the clock now: a 19:35 snapshot seen at 22:30 is not the whole day). The page's own read:
+        // a sync's newer one says nothing about the score that is still here. Trends uses the same rule.
         let activityLabel = DashboardWording.scoreBand(
             page.activity.score,
-            inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: ring.stepsAsOf))
+            inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: dash.pageData.stepsAsOf))
         // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day. From then on the cards
         // show a number, also a 0, and something can fly into it.
         let stepsAsOf = todaysStepsReadAt(page, today: today)

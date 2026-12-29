@@ -1690,10 +1690,6 @@ final class RingSyncModel: ObservableObject {
         policy.lastNightSynced(log, now: now, nightEnd: night.end)
     }
 
-    /// `stepsReadAt` as a wall-clock minute ("2026-11-16T07:42"), the same clock as the dashboard's
-    /// "today": what `DashboardWording.activityInProgress` judges.
-    var stepsAsOf: String? { stepsReadAt.map { WallClock.isoMinute($0) } }
-
     /// What Today shows: this phone's own data, or the page for nothing yet.
     var source: TodaySource { phoneHasData ? .ring : .none }
 
