@@ -1766,6 +1766,29 @@ fun LastNightSectionCard(
                     RaavuSymbol(name = "moon.zzz", tint = colors.inkSecondary, size = 20.dp)
                     Text(text = lastNight.emptyNightMessage, style = RaavuType.body, color = colors.inkSecondary, modifier = Modifier.weight(1f))
                 }
+                if (!lastNight.correctedLine.isNullOrBlank()) {
+                    Text(
+                        text = lastNight.correctedLine,
+                        style = RaavuType.footnote,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.testTag("corrected_sleep_notice")
+                    )
+                }
+                if (lastNight.canCorrectSleepTimes && onCorrectSleepTimes != null) {
+                    TextButton(
+                        onClick = onCorrectSleepTimes,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = RaavuSpace.xs),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("correct_sleep_times_button")
+                    ) {
+                        Text(
+                            text = lastNight.correctSleepTimesLabel,
+                            style = RaavuType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.readinessInk
+                        )
+                    }
+                }
             }
         }
 

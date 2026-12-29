@@ -452,13 +452,25 @@ class SetupAndSettingsEmulatorTest {
                     JSONObject(f.readText()).optJSONArray("seenFeatures")?.length()?.let { it >= 9 } == true
             }
 
-            // Recreate -> sheet must NOT appear again.
+            // Round 1 Point 20: Rotating the phone while "New in Raavu" is open MUST keep the sheet
+            // open even though seenFeatures was already persisted to disk!
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("New in Raavu").assertIsDisplayed()
+
+            // Dismiss with "Done", then recreate -> sheet must NOT appear again.
+            composeRule.onNodeWithTag("feature_news_done_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
+            }
             scenario.recreate()
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(
-                "New in Raavu sheet must not repeat once seen",
+                "New in Raavu sheet must not repeat once dismissed and seen",
                 composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
             )
         }
@@ -1107,6 +1119,91 @@ class SetupAndSettingsEmulatorTest {
                 }
                 restored && composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty()
             }
+        }
+    }
+
+    @Test
+    fun correctedNightWithoutStagesShowsCorrectSleepTimesAndCanResetToRingsTimes() {
+        // Round 1 Point 21: A corrected night without any stages must still show "Correct the sleep
+        // times" in LastNightSectionCard so the user can open SleepTimesModalSheet and tap
+        // "Use the ring's times" to clear the correction.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        // Remove all sleep_stages for SAMPLE_DAY while keeping its sleep_sessions row intact.
+        var sessionEndIso = ""
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.rawQuery(
+                "SELECT end FROM sleep_sessions WHERE wake_day = ? ORDER BY start DESC LIMIT 1",
+                arrayOf(SAMPLE_DAY)
+            ).use { c ->
+                assertTrue("Expected seeded sleep_sessions row for $SAMPLE_DAY", c.moveToFirst())
+                sessionEndIso = c.getString(0)
+            }
+            db.execSQL(
+                "DELETE FROM sleep_stages WHERE session IN (SELECT start FROM sleep_sessions WHERE wake_day = ?)",
+                arrayOf(SAMPLE_DAY)
+            )
+        }
+        assertTrue("Expected ISO minute end for seeded night", sessionEndIso.length >= 16)
+
+        // Write a sleep-times.json correction for SAMPLE_DAY beside the DB.
+        val sleepTimesFile = File(dbFile.parentFile, "sleep-times.json")
+        sleepTimesFile.writeText(
+            """{"kind":"raavu-sleep-times","nights":{"$SAMPLE_DAY":{"start":"2026-11-16T00:30"}},"schema":1}"""
+        )
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_list").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
+            if (composeRule.onAllNodesWithText("No sleep recorded for this night.", substring = true)
+                    .fetchSemanticsNodes().isEmpty()
+            ) {
+                composeRule.onNodeWithTag("today_slot_night").performClick()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithText("No sleep recorded for this night.", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Button MUST appear in the no-stages branch because the night is corrected!
+            composeRule.onNodeWithTag("correct_sleep_times_button")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+
+            // Sheet opens and offers "Use the ring's times" to undo the correction.
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_use_rings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("sleep_times_use_rings_button").performScrollTo().performClick()
+
+            composeRule.waitUntil(15_000L) {
+                var cleared = false
+                scenario.onActivity { act ->
+                    val ln = act.lastTodaySnapshot?.lastNight
+                    cleared = ln != null && !ln.isCorrected && !ln.canCorrectSleepTimes
+                }
+                cleared && composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty()
+            }
+            assertFalse(
+                "sleep-times.json must no longer hold $SAMPLE_DAY after 'Use the ring's times'",
+                sleepTimesFile.readText().contains(SAMPLE_DAY)
+            )
+            assertTrue(
+                "Correct the sleep times button must vanish once uncorrected night has no stages",
+                composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isEmpty()
+            )
         }
     }
 

@@ -190,6 +190,8 @@ public enum AndroidWording {
     public static let setupKeepClose =
         "Keep your ring close to this phone. This takes a few seconds."
 
+    public static let setupAllowNearbyDevicesTitle = "Allow Nearby devices first"
+
     public static let setupAllowBluetoothHow =
         "Allow Nearby devices for Raavu in Android Settings > Apps > Raavu > Permissions."
 

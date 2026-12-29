@@ -399,7 +399,7 @@ public enum AndroidSettingsBuilder {
                 return FirstSetup.savedTitle(firstSync)
             }
             if refusedReady {
-                return FirstSetup.allowBluetooth
+                return AndroidWording.setupAllowNearbyDevicesTitle
             }
             return ringPhase.title
         }()
@@ -532,7 +532,7 @@ public enum AndroidSettingsBuilder {
                 onlyYours: FirstSetup.onlyYours,
                 keepClose: AndroidWording.setupKeepClose,
                 searchButtonLabel: ringPhase.search,
-                allowBluetoothTitle: FirstSetup.allowBluetooth,
+                allowBluetoothTitle: AndroidWording.setupAllowNearbyDevicesTitle,
                 allowBluetoothHow: AndroidWording.setupAllowBluetoothHow,
                 openSettingsLabel: AndroidWording.setupOpenSettings,
                 bluetoothRefused: btRefusedOnChoice,

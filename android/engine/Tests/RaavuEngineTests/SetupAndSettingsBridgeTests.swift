@@ -511,11 +511,60 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
 
     // MARK: - 7. Bridge-wide Android wording audit across EVERY surfaced payload (72 iPhone/iOS occurrences)
 
-    func testAllBridgePayloadsContainZeroForbiddenIPhoneOrIOSWording() throws {
+    private final class AuditMockRadio: AndroidRadioTransport, @unchecked Sendable {
+        let bluetoothOn: Bool
+        let permissionsGranted: Bool
+        let heldDevices: [RadioHeldDevice]
+        let failConnectError: String?
+        var onScanStart: ((Int64) -> Void)?
+
+        init(
+            bluetoothOn: Bool = true,
+            permissionsGranted: Bool = true,
+            heldDevices: [RadioHeldDevice] = [],
+            failConnectError: String? = nil
+        ) {
+            self.bluetoothOn = bluetoothOn
+            self.permissionsGranted = permissionsGranted
+            self.heldDevices = heldDevices
+            self.failConnectError = failConnectError
+        }
+
+        func queryState() -> RadioStateSnapshot {
+            RadioStateSnapshot(
+                bluetoothSupported: true,
+                bluetoothOn: bluetoothOn,
+                scanPermissionGranted: permissionsGranted,
+                connectPermissionGranted: permissionsGranted,
+                phoneBindingTag: "test-4a-binding-tag",
+                heldDevices: heldDevices
+            )
+        }
+
+        func startScan(scanID: Int64) -> String? {
+            if !permissionsGranted { return "permission_denied" }
+            if !bluetoothOn { return "bluetooth_off" }
+            onScanStart?(scanID)
+            return nil
+        }
+
+        func stopScan(scanID: Int64) {}
+        func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? { failConnectError }
+        func discover(connGen: Int64, timeoutMs: Int64) -> String? { nil }
+        func write(connGen: Int64, opID: Int64, characteristicUUID: String, writeKind: WriteKind, bytes: [UInt8], timeoutMs: Int64) -> String? { nil }
+        func disconnect(connGen: Int64) {}
+    }
+
+    func testAllBridgePayloadsContainZeroForbiddenIPhoneOrIOSWording() async throws {
         #if DEBUG
         let dbPath = tempDir.appendingPathComponent("sample-wording-audit.db").path
         XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
         let morningSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 9, minute: 0, timeZoneID: "America/Chicago")
+        let tz = TimeZone(identifier: "America/Chicago")!
+        let encoder = JSONEncoder()
+        func encodeJSON<T: Encodable>(_ value: T) throws -> String {
+            String(decoding: try encoder.encode(value), as: UTF8.self)
+        }
 
         var payloads: [(String, String)] = []
         payloads.append(("settingsSnapshot", AndroidSyncRuntime.settingsSnapshotJSON(
@@ -548,7 +597,124 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             localeID: "en-US", isSampleData: false, installedBuild: "1"
         )))
 
-        // Also check every SyncProblem text through both AndroidWording.syncProblemText and setupProblemText.
+        // Round 1 Point 22: Also audit live SyncStatusSnapshot payloads across every user-visible
+        // state (`tapYourRingText`, `choiceMessage`, `confirmMessage`, `nothingFoundText`,
+        // `candidates`, `sameNamesNote`, `connectingMessage`, `footerText`, logging wording, etc.).
+        let syncDir = tempDir.appendingPathComponent("sync-wording-audit", isDirectory: true)
+        try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        let syncDB = syncDir.appendingPathComponent("ring.db").path
+
+        // 1. Idle + permission-denied SyncStatus + refused Setup snapshot.
+        let deniedRadio = AuditMockRadio(bluetoothOn: true, permissionsGranted: false)
+        let deniedController = try AndroidSyncController(
+            storageDir: syncDir.path, dbPath: syncDB, timeZone: tz,
+            radio: deniedRadio, searchDuration: .milliseconds(25), bondedScanWindow: .milliseconds(20)
+        )
+        let idleStatus = deniedController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertFalse(idleStatus.tapYourRingText.isEmpty)
+        XCTAssertFalse(idleStatus.footerText.isEmpty)
+        payloads.append(("syncStatus.idle", try encodeJSON(idleStatus)))
+
+        _ = AndroidSettingsBuilder.applyUpdate(
+            storageDir: syncDir.path, patchJSON: #"{"action":"start_with_ring"}"#, liveController: deniedController
+        )
+        _ = deniedController.startSearch(timeZone: tz)
+        await deniedController.waitForIdle()
+        let deniedStatus = deniedController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNotNil(deniedStatus.choiceMessage)
+        payloads.append(("syncStatus.permissionDenied", try encodeJSON(deniedStatus)))
+        let refusedSettings = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: syncDir.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, localeID: "en-US", liveController: deniedController
+        ).data)
+        payloads.append(("settingsSnapshot.setupRefused", try encodeJSON(refusedSettings)))
+
+        // 2. Bluetooth off search -> choiceMessage.
+        let btOffRadio = AuditMockRadio(bluetoothOn: false, permissionsGranted: true)
+        let btOffController = try AndroidSyncController(
+            storageDir: syncDir.path, dbPath: syncDB, timeZone: tz,
+            radio: btOffRadio, searchDuration: .milliseconds(25), bondedScanWindow: .milliseconds(20)
+        )
+        _ = btOffController.startSearch(timeZone: tz)
+        await btOffController.waitForIdle()
+        let btOffStatus = btOffController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNotNil(btOffStatus.choiceMessage)
+        payloads.append(("syncStatus.bluetoothOff", try encodeJSON(btOffStatus)))
+
+        // 3. Nothing found search -> nothingFoundText.
+        let emptyRadio = AuditMockRadio(bluetoothOn: true, permissionsGranted: true)
+        let emptyController = try AndroidSyncController(
+            storageDir: syncDir.path, dbPath: syncDB, timeZone: tz,
+            radio: emptyRadio, searchDuration: .milliseconds(25), bondedScanWindow: .milliseconds(20)
+        )
+        _ = emptyController.startSearch(timeZone: tz)
+        await emptyController.waitForIdle()
+        let nothingFoundStatus = emptyController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNotNil(nothingFoundStatus.nothingFoundText)
+        payloads.append(("syncStatus.nothingFound", try encodeJSON(nothingFoundStatus)))
+
+        // 4. Candidates (paired, duplicate names -> sameNamesNote + looksTheSameNote, unknown model)
+        //    + confirmOtherRing (`confirmTitle`, `confirmMessage`, `confirmActionLabel`)
+        //    + failed tryout (`choiceMessage`).
+        let savedID = UUID()
+        let otherPairedID = UUID()
+        let dupID1 = UUID()
+        let dupID2 = UUID()
+        let candStateStore = try AndroidStateStore(storageDir: syncDir.path)
+        try candStateStore.savePinnedRing(
+            RingPin(address: RingAddress(text: "00:FF:00:FF:00:FF")!, peripheralID: savedID),
+            phoneBindingTag: "test-4a-binding-tag",
+            ringName: "COLMI R09"
+        )
+        let candRadio = AuditMockRadio(
+            bluetoothOn: true,
+            permissionsGranted: true,
+            heldDevices: [
+                RadioHeldDevice(peripheralID: otherPairedID, name: "COLMI R09", isConnected: false, isBonded: true),
+            ],
+            failConnectError: "connect_failed"
+        )
+        let candController = try AndroidSyncController(
+            storageDir: syncDir.path, dbPath: syncDB, timeZone: tz,
+            radio: candRadio, searchDuration: .milliseconds(40), bondedScanWindow: .milliseconds(25)
+        )
+        candRadio.onScanStart = { [weak candController] (scanID: Int64) in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) {
+                candController?.handleRadioEvent(.scanResult(
+                    scanID: scanID, peripheralID: otherPairedID, name: "COLMI R09", rssi: -50,
+                    manufacturerData: [0x34, 0x12, 0xFE, 0xE7, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0x00]
+                ))
+                candController?.handleRadioEvent(.scanResult(
+                    scanID: scanID, peripheralID: dupID1, name: "R09_DUP", rssi: -55,
+                    manufacturerData: [0x34, 0x12, 0xFE, 0xE7, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00]
+                ))
+                candController?.handleRadioEvent(.scanResult(
+                    scanID: scanID, peripheralID: dupID2, name: "R09_DUP", rssi: -58,
+                    manufacturerData: [0x34, 0x12, 0xFE, 0xE7, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF]
+                ))
+            }
+        }
+        _ = candController.startSearch(timeZone: tz)
+        await candController.waitForIdle()
+        let foundStatus = candController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNotNil(foundStatus.sameNamesNote)
+        XCTAssertTrue(foundStatus.candidates.contains { $0.subtitle?.contains("Paired to this phone") == true })
+        payloads.append(("syncStatus.candidates", try encodeJSON(foundStatus)))
+
+        let confirmStatus = candController.chooseRing(peripheralID: otherPairedID, confirmed: false, timeZone: tz)
+        XCTAssertNotNil(confirmStatus.confirmTitle)
+        XCTAssertNotNil(confirmStatus.confirmMessage)
+        XCTAssertNotNil(confirmStatus.confirmActionLabel)
+        payloads.append(("syncStatus.confirmOtherRing", try encodeJSON(confirmStatus)))
+
+        _ = candController.chooseRing(peripheralID: otherPairedID, confirmed: true, timeZone: tz)
+        await candController.waitForIdle()
+        let tryoutFailStatus = candController.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertNotNil(tryoutFailStatus.choiceMessage)
+        payloads.append(("syncStatus.tryoutFailed", try encodeJSON(tryoutFailStatus)))
+
+        // Also check every SyncProblem text through both AndroidWording.syncProblemText and setupProblemText,
+        // plus remaining SyncStatus helper sentences.
         let allProblems: [SyncProblem] = [
             .bluetoothOff, .bluetoothNotAllowed, .anotherRingPaired, .ringNotRecognised,
             .noRingChosen, .notFound, .partial, .interrupted, .cannotOpenData, .dataFromNewerVersion
@@ -557,6 +723,14 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             if let t = AndroidWording.syncProblemText(for: p) { payloads.append(("syncProblem.\(p)", t)) }
             if let t = AndroidWording.setupProblemText(p) { payloads.append(("setupProblem.\(p)", t)) }
         }
+        payloads.append(("connectingMessage", RingWording.connecting(to: "R09")))
+        payloads.append(("severalRingsMatch", RingWording.severalRingsMatch(["R09 A", "R09 B"])))
+        if let notRead = RingWording.settingsNotRead(after: nil) {
+            payloads.append(("settingsNotRead", notRead))
+        }
+        payloads.append(("loggingApplied", AndroidWording.loggingAppliedMessage(for: .standard)))
+        payloads.append(("loggingAppliedPending", AndroidWording.loggingAppliedWithPendingChangesMessage(for: .standard)))
+        payloads.append(("setupAllowNearbyDevicesTitle", AndroidWording.setupAllowNearbyDevicesTitle))
         payloads.append(("scoreRevisionCaption", AndroidWording.scoreRevisionCaption(previousRecordedAt: "07:00", updatedAt: "08:30")))
         payloads.append(("wakeNote", AndroidWording.wakeNote(wakeMinute: 450)))
 
@@ -924,7 +1098,10 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             liveController: controller
         ).data)
         XCTAssertTrue(refusedSnap.setup.bluetoothRefused)
-        XCTAssertEqual(refusedSnap.setup.title, FirstSetup.allowBluetooth)
+        XCTAssertEqual(refusedSnap.setup.title, AndroidWording.setupAllowNearbyDevicesTitle)
+        XCTAssertEqual(refusedSnap.setup.title, "Allow Nearby devices first")
+        XCTAssertEqual(refusedSnap.setup.allowBluetoothTitle, "Allow Nearby devices first")
+        XCTAssertFalse(refusedSnap.setup.title.localizedCaseInsensitiveContains("Bluetooth"))
 
         // User grants Nearby devices in Android Settings (Bluetooth stayed on — NO adapter event fires!).
         radio.granted = true

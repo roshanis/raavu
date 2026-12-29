@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
     private var showExampleMorningSheet by mutableStateOf(false)
     private var showFeatureNewsSheet by mutableStateOf(false)
     private var featureNewsItems by mutableStateOf<List<FeatureItem>>(emptyList())
+    private var restoredFeatureNewsIds: List<String> = emptyList()
     private var isActivityResumed by mutableStateOf(false)
     private var showSleepTimesSheet by mutableStateOf(false)
     private var sleepTimesDayIso by mutableStateOf<String?>(null)
@@ -318,6 +319,14 @@ class MainActivity : ComponentActivity() {
             showSettingsScreen = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS, false)
             showFeatureListScreen = savedInstanceState.getBoolean(STATE_SHOW_FEATURE_LIST, false)
             showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
+            val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
+            if (!initialPrivacy &&
+                savedInstanceState.getBoolean(STATE_SHOW_FEATURE_NEWS, false) &&
+                savedFeatureNewsIds.isNotEmpty()
+            ) {
+                restoredFeatureNewsIds = savedFeatureNewsIds
+                featureNewsCheckedOnLaunch = true
+            }
             pendingPermissionAction = parsePendingPermissionAction(
                 savedInstanceState.getString(STATE_PENDING_PERMISSION_ACTION)
             )
@@ -593,6 +602,7 @@ class MainActivity : ComponentActivity() {
                 onDismissFeatureNewsSheet = {
                     showFeatureNewsSheet = false
                     featureNewsItems = emptyList()
+                    restoredFeatureNewsIds = emptyList()
                 },
                 showSleepTimesSheet = showSleepTimesSheet,
                 sleepTimeChoices = sleepTimeChoicesState,
@@ -927,6 +937,14 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
         outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
+        val activeNewsIds = if (featureNewsItems.isNotEmpty()) {
+            featureNewsItems.map { it.id }
+        } else {
+            restoredFeatureNewsIds
+        }
+        val keepNewsOpen = (showFeatureNewsSheet || restoredFeatureNewsIds.isNotEmpty()) && activeNewsIds.isNotEmpty()
+        outState.putBoolean(STATE_SHOW_FEATURE_NEWS, keepNewsOpen)
+        outState.putStringArrayList(STATE_FEATURE_NEWS_IDS, ArrayList(activeNewsIds))
         outState.putBoolean(STATE_SHOW_SLEEP_TIMES, showSleepTimesSheet)
         outState.putString(STATE_SLEEP_TIMES_DAY, sleepTimesDayIso)
         outState.putString(STATE_SLEEP_TIMES_PICKED_START, sleepTimesPickedStartIso)
@@ -1181,6 +1199,8 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
         private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
+        private const val STATE_SHOW_FEATURE_NEWS = "raavu.showFeatureNews"
+        private const val STATE_FEATURE_NEWS_IDS = "raavu.featureNewsIds"
         private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
         private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
         private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
@@ -1939,6 +1959,7 @@ class MainActivity : ComponentActivity() {
         showExampleMorningSheet = false
         showFeatureNewsSheet = false
         featureNewsItems = emptyList()
+        restoredFeatureNewsIds = emptyList()
     }
 
     private fun enqueueSettingsReload() {
@@ -2053,7 +2074,19 @@ class MainActivity : ComponentActivity() {
                 if (effectivePrivacy) {
                     dismissSensitiveSheetsForPrivacy()
                 }
-                if (fromInitialLaunch && !featureNewsCheckedOnLaunch) {
+                if (restoredFeatureNewsIds.isNotEmpty()) {
+                    val idsToRestore = restoredFeatureNewsIds
+                    restoredFeatureNewsIds = emptyList()
+                    featureNewsCheckedOnLaunch = true
+                    if (!snap.setup.isShown && !effectivePrivacy && snap.settingsProblemCode == null) {
+                        val byId = snap.tour.pages.flatMap { it.features }.associateBy { it.id }
+                        val resolved = idsToRestore.mapNotNull { byId[it] }
+                        if (resolved.isNotEmpty()) {
+                            featureNewsItems = resolved
+                            showFeatureNewsSheet = true
+                        }
+                    }
+                } else if (fromInitialLaunch && !featureNewsCheckedOnLaunch) {
                     featureNewsCheckedOnLaunch = true
                     if (!snap.setup.isShown &&
                         !effectivePrivacy &&

@@ -1474,7 +1474,9 @@ fun FeatureNewsModalSheet(
                 )
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("feature_news_done_button")
                 ) {
                     Text(
                         text = "Done",
