@@ -1,0 +1,728 @@
+import Foundation
+import RingDiaryCore
+import RingKit
+import RingStore
+import RingSync
+import RingTime
+import XCTest
+@testable import RaavuEngine
+@testable import RaavuEngineJNI
+
+final class BackupAndDeleteBridgeTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("raavu-4b-bridge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        AndroidSyncRuntime.resetForTests()
+    }
+
+    override func tearDownWithError() throws {
+        AndroidSyncRuntime.resetForTests()
+        #if canImport(Darwin)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { AndroidDeleteAllRuntime.resetForTests() }
+        } else {
+            let sem = DispatchSemaphore(value: 0)
+            Task.detached {
+                await MainActor.run { AndroidDeleteAllRuntime.resetForTests() }
+                sem.signal()
+            }
+            sem.wait()
+        }
+        #else
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached {
+            await MainActor.run { AndroidDeleteAllRuntime.resetForTests() }
+            sem.signal()
+        }
+        sem.wait()
+        #endif
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Local-directory `PhoneBackupFolderAccess` implementation mirroring `SafBackupFolderBridge`'s
+    /// staging/rollback/no-overwrite semantics for host Swift tests.
+    private final class TestFolderAccess: PhoneBackupFolderAccess {
+        let dir: URL
+        var forceBadDigestOnNextTemp = false
+        var tamperTargetBeforeReplace: String?
+
+        init(_ dir: URL) throws {
+            self.dir = dir
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        private func url(_ name: String) -> URL { dir.appendingPathComponent(name, isDirectory: false) }
+
+        func list() throws -> [ListedBackup] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            return names.map { name in
+                let path = url(name).path
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
+                      let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                      let sz = attrs[.size] as? NSNumber else {
+                    return ListedBackup(name: name, bytes: nil)
+                }
+                return ListedBackup(name: name, bytes: sz.int64Value)
+            }
+        }
+
+        func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead {
+            guard listed.contains(PhoneBackupFolder.markerName) else { return .absent }
+            guard let data = try? Data(contentsOf: url(PhoneBackupFolder.markerName)) else { return .notDownloaded }
+            return .bytes(data)
+        }
+
+        func create(_ name: String, contents: Data) throws {
+            let target = url(name)
+            guard !FileManager.default.fileExists(atPath: target.path) else {
+                throw AndroidBackupFolderError.failed("exists")
+            }
+            try contents.write(to: target, options: .withoutOverwriting)
+        }
+
+        func copy(localFile path: String, to name: String) throws {
+            let target = url(name)
+            guard !FileManager.default.fileExists(atPath: target.path) else {
+                throw AndroidBackupFolderError.failed("exists")
+            }
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: target)
+        }
+
+        func rename(_ from: String, to: String) throws {
+            let src = url(from)
+            let dst = url(to)
+            guard !FileManager.default.fileExists(atPath: dst.path) else {
+                throw AndroidBackupFolderError.failed("exists")
+            }
+            try FileManager.default.moveItem(at: src, to: dst)
+        }
+
+        func replace(_ name: String, with from: String, expecting digest: String) throws {
+            let dst = url(name)
+            let src = url(from)
+            if let tamper = tamperTargetBeforeReplace, tamper == name {
+                tamperTargetBeforeReplace = nil
+                try Data("tampered-in-between".utf8).write(to: dst, options: .atomic)
+            }
+            guard try PhoneBackupSave.fileDigest(at: dst) == digest else {
+                throw PhoneBackupFileChanged()
+            }
+            let staging = url(".\(name).replacing-\(UUID().uuidString).tmp")
+            try FileManager.default.moveItem(at: dst, to: staging)
+            do {
+                try FileManager.default.moveItem(at: src, to: dst)
+            } catch {
+                try? FileManager.default.moveItem(at: staging, to: dst)
+                throw error
+            }
+            try? FileManager.default.removeItem(at: staging)
+        }
+
+        func size(of name: String) throws -> Int64 {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url(name).path)
+            guard let sz = attrs[.size] as? NSNumber else { throw AndroidBackupFolderError.failed("size") }
+            return sz.int64Value
+        }
+
+        func digest(of name: String) throws -> String {
+            if forceBadDigestOnNextTemp && name.hasSuffix(".tmp") {
+                forceBadDigestOnNextTemp = false
+                return String(repeating: "0", count: 64)
+            }
+            return try PhoneBackupSave.fileDigest(at: url(name))
+        }
+    }
+
+    private func makeTestSealer() -> any BackupSealer {
+        #if canImport(CryptoKit)
+        return AESGCMBackupSealer()
+        #else
+        // Authenticated reversible test sealer for Linux/Android swift-test hosts (real Android
+        // builds use JCA AES-256-GCM via BackupCrypto.kt, verified against NIST vectors).
+        return CallbackBackupSealer(
+            seal: { plain, key, aad in
+                var nonce = [UInt8](repeating: 0, count: 12)
+                for i in 0..<12 { nonce[i] = UInt8.random(in: 0...255) }
+                let k = [UInt8](key)
+                let p = [UInt8](plain)
+                var cipher = [UInt8](repeating: 0, count: p.count)
+                for i in 0..<p.count {
+                    cipher[i] = p[i] ^ k[i % k.count] ^ nonce[i % 12]
+                }
+                let tag = Self.simpleMac(key: key, aad: aad, nonce: Data(nonce), cipher: Data(cipher))
+                return Data(nonce) + Data(cipher) + tag
+            },
+            open: { sealed, key, aad in
+                guard sealed.count >= 28 else { throw BackupLockError.damaged }
+                let nonce = sealed.prefix(12)
+                let tag = sealed.suffix(16)
+                let cipher = sealed.dropFirst(12).dropLast(16)
+                let expected = Self.simpleMac(key: key, aad: aad, nonce: Data(nonce), cipher: Data(cipher))
+                guard expected == Data(tag) else { throw BackupLockError.damaged }
+                let k = [UInt8](key)
+                let n = [UInt8](nonce)
+                let c = [UInt8](cipher)
+                var plain = [UInt8](repeating: 0, count: c.count)
+                for i in 0..<c.count {
+                    plain[i] = c[i] ^ k[i % k.count] ^ n[i % 12]
+                }
+                return Data(plain)
+            }
+        )
+        #endif
+    }
+
+    private static func simpleMac(key: Data, aad: Data, nonce: Data, cipher: Data) -> Data {
+        var acc = [UInt8](repeating: 0x5A, count: 16)
+        for (idx, b) in (key + aad + nonce + cipher).enumerated() {
+            acc[idx % 16] = acc[idx % 16] &+ b &+ UInt8(idx & 0xFF)
+            acc[(idx + 5) % 16] ^= b
+        }
+        return Data(acc)
+    }
+
+    private final class DummyRadio: AndroidRadioTransport {
+        func queryState() -> RadioStateSnapshot {
+            RadioStateSnapshot(
+                bluetoothSupported: true, bluetoothOn: true,
+                scanPermissionGranted: true, connectPermissionGranted: true,
+                phoneBindingTag: "test-binding-4b", phoneIdentityError: nil, heldDevices: []
+            )
+        }
+        func startScan(scanID: Int64) -> String? { nil }
+        func stopScan(scanID: Int64) {}
+        func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? { nil }
+        func discover(connGen: Int64, timeoutMs: Int64) -> String? { nil }
+        func write(connGen: Int64, opID: Int64, characteristicUUID: String, writeKind: WriteKind, bytes: [UInt8], timeoutMs: Int64) -> String? { nil }
+        func disconnect(connGen: Int64) {}
+    }
+
+    private func seedDB(at path: String, throughDay: String = "2026-11-16") throws {
+        #if DEBUG
+        let url = URL(fileURLWithPath: path)
+        if url.lastPathComponent.hasPrefix("sample-") && url.lastPathComponent.hasSuffix(".db") {
+            let res = SampleDatabase.seed(atPath: path, throughDay: throughDay)
+            XCTAssertTrue(res.ok, "Failed to seed sample DB: \(String(describing: res.error))")
+        } else {
+            let tmpSample = url.deletingLastPathComponent()
+                .appendingPathComponent("sample-seed-\(UUID().uuidString).db")
+            defer {
+                for suffix in ["", "-wal", "-shm", "-journal"] {
+                    try? FileManager.default.removeItem(atPath: tmpSample.path + suffix)
+                }
+            }
+            let res = SampleDatabase.seed(atPath: tmpSample.path, throughDay: throughDay)
+            XCTAssertTrue(res.ok, "Failed to seed sample DB: \(String(describing: res.error))")
+            try FileManager.default.moveItem(at: tmpSample, to: url)
+        }
+        #else
+        let db = try RingDatabase(path: path)
+        let ts = WallMinute(iso: "\(throughDay)T08:00")!
+        try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: ts, value: 62)])
+        #endif
+    }
+
+    private func fixedDate(_ iso: String) -> Date {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: iso)!
+    }
+
+    // MARK: - 1. Folder selection rules
+
+    func testCheckBackupFolderAcceptsEmptyRefusesMacAndOtherOwnerAndKeepsTodayTaken() throws {
+        let storage = tempDir.appendingPathComponent("storage", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath)
+
+        // Mac folder (today.json) -> refused, folder NOT kept.
+        let macFolder = try TestFolderAccess(tempDir.appendingPathComponent("mac-folder", isDirectory: true))
+        try macFolder.create("today.json", contents: Data("{}".utf8))
+        let macRes = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/mac", folderName: "MacBackups",
+            timeZoneID: "America/Chicago", now: fixedDate("2026-11-16T15:00:00Z"),
+            folderAccess: macFolder
+        )
+        XCTAssertEqual(macRes.data?.accepted, false)
+        XCTAssertEqual(macRes.data?.problemCode, "mac_folder")
+        XCTAssertFalse(AndroidBackupStore.read(storageDir: storage.path).hasFolder)
+
+        // Other owner's folder -> refused, folder NOT kept.
+        let otherFolder = try TestFolderAccess(tempDir.appendingPathComponent("other-folder", isDirectory: true))
+        try otherFolder.create(
+            PhoneBackupFolder.markerName,
+            contents: PhoneBackupFolder.markerData(owner: "different-install", folder: "f1")
+        )
+        let otherRes = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/other", folderName: "OtherBackups",
+            timeZoneID: "America/Chicago", now: fixedDate("2026-11-16T15:00:00Z"),
+            folderAccess: otherFolder
+        )
+        XCTAssertEqual(otherRes.data?.accepted, false)
+        XCTAssertEqual(otherRes.data?.problemCode, "other_owner")
+        XCTAssertFalse(AndroidBackupStore.read(storageDir: storage.path).hasFolder)
+
+        // Empty folder -> accepted and persisted.
+        let cleanFolder = try TestFolderAccess(tempDir.appendingPathComponent("clean-folder", isDirectory: true))
+        let okRes = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/clean", folderName: "Raavu Backups",
+            timeZoneID: "America/Chicago", now: fixedDate("2026-11-16T15:00:00Z"),
+            folderAccess: cleanFolder
+        )
+        XCTAssertEqual(okRes.data?.accepted, true)
+        XCTAssertEqual(okRes.data?.readyForBackup, true)
+        XCTAssertEqual(okRes.data?.hasRingData, true)
+        XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).folderName, "Raavu Backups")
+
+        // Stop backups forgets folder URI/name while preserving owner.
+        let ownerBefore = AndroidBackupStore.read(storageDir: storage.path).owner
+        let stopped = AndroidBackupRuntime.stopBackups(storageDir: storage.path)
+        XCTAssertEqual(stopped.data?.stopped, true)
+        XCTAssertFalse(AndroidBackupStore.read(storageDir: storage.path).hasFolder)
+        XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).owner, ownerBefore)
+    }
+
+    // MARK: - 2. Password-locked backup (key kind 2), D3 read-back, unchanged skip & set-aside
+
+    func testRunBackupWritesKeyKind2VerifiesD3SkipsUnchangedAndSetsAsideTamperedOwnCopy() throws {
+        let storage = tempDir.appendingPathComponent("backup-run", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath)
+
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data((0..<32).map { UInt8(($0 * 7 + 13) & 0xFF) })
+        let salt = Data((0..<16).map { UInt8(($0 * 11 + 3) & 0xFF) })
+        let now = fixedDate("2026-11-16T15:30:00Z")
+
+        let sel = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/folder", folderName: "Raavu Backups",
+            timeZoneID: "America/Chicago", now: now, folderAccess: folder
+        )
+        XCTAssertEqual(sel.data?.accepted, true)
+
+        // D3: Corrupt read-back digest on temp file must fail cleanly without creating today's file.
+        folder.forceBadDigestOnNextTemp = true
+        let failedD3 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: false, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(failedD3.data?.saved, false)
+        XCTAssertEqual(failedD3.data?.problemCode, "not_saved")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path))
+
+        // Real backup succeeds, writes key kind 2 header with salt & rounds, and cleans temp dir (D5).
+        let run1 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(run1.data?.saved, true)
+        XCTAssertEqual(run1.data?.skippedUnchanged, false)
+        XCTAssertEqual(run1.data?.lastBackupText, "Today 09:30")
+
+        let backupFileURL = folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz")
+        let lockedBytes = try Data(contentsOf: backupFileURL)
+        let header = try BackupLockHeader.read(lockedBytes)
+        XCTAssertEqual(header.kind, .password)
+        XCTAssertEqual(header.salt, salt)
+        XCTAssertEqual(header.rounds, 600_000)
+        XCTAssertEqual(header.keyID, BackupLock.keyID(key))
+
+        // Second run with unchanged DB skips writing a duplicate copy.
+        let run2 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now.addingTimeInterval(60),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(run2.data?.saved, true)
+        XCTAssertEqual(run2.data?.skippedUnchanged, true)
+
+        // Add one reading to DB, then tamper the existing file right during replace -> must set aside!
+        let db = try RingDatabase(path: dbPath)
+        try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:05")!, value: 74)])
+        folder.tamperTargetBeforeReplace = "ring-phone-2026-11-16.db.gz"
+        let run3 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now.addingTimeInterval(120),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(run3.data?.saved, true)
+        XCTAssertEqual(run3.data?.setAsideName, "ring-phone-2026-11-16.set-aside-1.db.gz")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz").path))
+    }
+
+    // MARK: - 3. Inspect & Restore (wrong password, damaged, iPhone kind 1, newer version, rounds cap, new phone)
+
+    func testInspectAndRestoreHandlesEveryErrorCaseAndNewPhoneHasNoRing() throws {
+        let srcDir = tempDir.appendingPathComponent("src-phone", isDirectory: true)
+        let dstDir = tempDir.appendingPathComponent("new-phone", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+        let srcDB = srcDir.appendingPathComponent("ring.db").path
+        let dstDB = dstDir.appendingPathComponent("ring.db").path
+        try seedDB(at: srcDB)
+
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("shared-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data((0..<32).map { UInt8(($0 * 5 + 19) & 0xFF) })
+        let wrongKey = Data((0..<32).map { UInt8(($0 * 5 + 20) & 0xFF) })
+        let salt = Data((0..<16).map { UInt8(($0 * 3 + 9) & 0xFF) })
+        let now = fixedDate("2026-11-16T16:00:00Z")
+
+        _ = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: srcDir.path, dbPath: srcDB,
+            folderUri: "content://test/shared", folderName: "Backups",
+            timeZoneID: "America/Chicago", now: now, folderAccess: folder
+        )
+        let backed = AndroidBackupRuntime.runBackup(
+            storageDir: srcDir.path, dbPath: srcDB,
+            timeZoneID: "America/Chicago", use24HourClock: false, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(backed.data?.saved, true)
+        let backupPath = folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path
+
+        // Inspect valid password backup.
+        let inspected = AndroidBackupRuntime.inspectBackupFile(atPath: backupPath)
+        XCTAssertEqual(inspected.data?.status, "password_locked")
+        XCTAssertEqual(inspected.data?.rounds, 600_000)
+        XCTAssertEqual(inspected.data?.saltBase64, salt.base64EncodedString())
+
+        // Wrong password -> wrongPassword == true, destination DB untouched.
+        let wrongRes = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: backupPath,
+            timeZoneID: "America/Chicago", keyBytes: wrongKey, now: now, sealer: sealer
+        )
+        XCTAssertEqual(wrongRes.data?.restored, false)
+        XCTAssertEqual(wrongRes.data?.wrongPassword, true)
+        XCTAssertEqual(wrongRes.data?.errorCode, "wrong_password")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dstDB))
+
+        // Tampered ciphertext with right password -> damaged, destination DB untouched.
+        let tamperedPath = tempDir.appendingPathComponent("tampered.db.gz").path
+        var tampered = try Data(contentsOf: URL(fileURLWithPath: backupPath))
+        tampered[tampered.count - 1] ^= 0xFF
+        try tampered.write(to: URL(fileURLWithPath: tamperedPath))
+        let damagedRes = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: tamperedPath,
+            timeZoneID: "America/Chicago", keyBytes: key, now: now, sealer: sealer
+        )
+        XCTAssertEqual(damagedRes.data?.restored, false)
+        XCTAssertEqual(damagedRes.data?.errorCode, "damaged")
+        XCTAssertEqual(damagedRes.data?.title, AndroidWording.restoreDamaged)
+
+        // iPhone key-kind-1 backup -> explicit iPhone message.
+        let iphonePath = tempDir.appendingPathComponent("iphone-kind1.db.gz").path
+        let iphoneLocked = try BackupLock.lock(Data("payload".utf8), key: key, kind: .appKey, sealer: sealer)
+        try iphoneLocked.write(to: URL(fileURLWithPath: iphonePath))
+        let iphoneInspect = AndroidBackupRuntime.inspectBackupFile(atPath: iphonePath)
+        XCTAssertEqual(iphoneInspect.data?.status, "iphone_key_locked")
+        XCTAssertEqual(iphoneInspect.data?.message, AndroidWording.restoreIPhoneKeyLocked)
+
+        // Newer version header -> newer_version.
+        let newerPath = tempDir.appendingPathComponent("newer.db.gz").path
+        var newerBytes = iphoneLocked
+        newerBytes[4] = 99
+        try newerBytes.write(to: URL(fileURLWithPath: newerPath))
+        XCTAssertEqual(AndroidBackupRuntime.inspectBackupFile(atPath: newerPath).data?.status, "newer_version")
+
+        // Out-of-bounds rounds (0 and 5_000_001) -> rejected immediately as damaged!
+        for badRounds: UInt32 in [0, 5_000_001] {
+            let badPath = tempDir.appendingPathComponent("bad-rounds-\(badRounds).db.gz").path
+            let badHeader = BackupLockHeader(kind: .password, keyID: BackupLock.keyID(key), salt: salt, rounds: badRounds).bytes
+            try (badHeader + Data(repeating: 1, count: 40)).write(to: URL(fileURLWithPath: badPath))
+            XCTAssertEqual(AndroidBackupRuntime.inspectBackupFile(atPath: badPath).data?.status, "damaged")
+        }
+
+        // Non-backup plain text file -> not_a_backup.
+        let textPath = tempDir.appendingPathComponent("notes.txt").path
+        try Data("hello world".utf8).write(to: URL(fileURLWithPath: textPath))
+        let notBackup = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: textPath,
+            timeZoneID: "America/Chicago", keyBytes: nil, now: now, sealer: nil
+        )
+        XCTAssertEqual(notBackup.data?.restored, false)
+        XCTAssertEqual(notBackup.data?.errorCode, "not_a_backup")
+        XCTAssertEqual(notBackup.data?.title, AndroidWording.restoreNotABackup)
+
+        // Valid restore onto a fresh new-phone controller -> adds readings, hasData == true, hasRing == false!
+        let tz = TimeZone(identifier: "America/Chicago")!
+        let dstController = try AndroidSyncController(
+            storageDir: dstDir.path, dbPath: dstDB, timeZone: tz, radio: DummyRadio()
+        )
+        XCTAssertFalse(dstController.statusSnapshot().hasData)
+        XCTAssertFalse(dstController.statusSnapshot().hasRing)
+
+        let okRestore = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: backupPath,
+            timeZoneID: "America/Chicago", keyBytes: key, now: now, sealer: sealer,
+            liveController: dstController
+        )
+        XCTAssertEqual(okRestore.data?.restored, true)
+        XCTAssertEqual(okRestore.data?.alreadyImported, false)
+        XCTAssertGreaterThan(okRestore.data?.rowsAdded ?? 0, 0)
+        XCTAssertTrue(dstController.statusSnapshot().hasData)
+        XCTAssertFalse(dstController.statusSnapshot().hasRing, "Restoring a backup must NOT restore a saved ring")
+
+        // Second restore of same file -> alreadyImported == true, nothing added.
+        let secondRestore = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: backupPath,
+            timeZoneID: "America/Chicago", keyBytes: key, now: now, sealer: sealer,
+            liveController: dstController
+        )
+        XCTAssertEqual(secondRestore.data?.restored, true)
+        XCTAssertEqual(secondRestore.data?.alreadyImported, true)
+        XCTAssertEqual(secondRestore.data?.title, "That backup is already here. Nothing new to add.")
+    }
+
+    // MARK: - 4. Delete all my data (D8) with shared DeleteAllFlow, DataGate & step-by-step restarts
+
+    @MainActor
+    func testDeleteAllFlowHonorsConfirmationFailureRestartAndPreservesBackupFiles() async throws {
+        let storage = tempDir.appendingPathComponent("delete-phone", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath)
+        _ = try AndroidSettingsStore.update(storageDir: storage.path) { $0.privacyMode = true }
+        let backupFolder = try TestFolderAccess(tempDir.appendingPathComponent("external-backups", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data((0..<32).map { UInt8(($0 * 9 + 1) & 0xFF) })
+        let salt = Data((0..<16).map { UInt8(($0 * 4 + 2) & 0xFF) })
+        _ = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/ext", folderName: "ExtBackups",
+            timeZoneID: "America/Chicago", now: fixedDate("2026-11-16T15:00:00Z"),
+            folderAccess: backupFolder
+        )
+        let savedBackup = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: false, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: fixedDate("2026-11-16T15:00:00Z"),
+            folderAccess: backupFolder, sealer: sealer
+        )
+        XCTAssertEqual(savedBackup.data?.saved, true)
+        try Data("{\"schema\":1}".utf8).write(to: storage.appendingPathComponent("raavu-backup-key.json"))
+        try Data("{\"schema\":1}".utf8).write(to: storage.appendingPathComponent(SleepTimes.fileName))
+        try Data("{\"schema\":1}".utf8).write(to: storage.appendingPathComponent("score-revisions.json"))
+        let leftoverTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("phone-backup-delete-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftoverTemp, withIntermediateDirectories: true)
+
+        // Configure live sync controller so `closeData()` closes active SQLite handles cleanly.
+        _ = AndroidSyncRuntime.configure(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            radio: DummyRadio(), onStateChanged: nil
+        )
+
+        // 1. Cancelled screen lock deletes nothing.
+        let cancelled = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { false }, erasePlatformData: { true })
+        )
+        XCTAssertEqual(cancelled.data?.state, "none")
+        XCTAssertEqual(cancelled.data?.message, AndroidWording.deleteAllNotConfirmed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbPath))
+
+        // 2. Confirmed, but platform keystore deletion fails -> `.failed`, mark stays on disk!
+        let failed = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: { false })
+        )
+        XCTAssertEqual(failed.data?.state, "failed")
+        XCTAssertEqual(failed.data?.hidesApp, true)
+        XCTAssertEqual(DeleteAllMark(DeleteAllMark.eraseName, in: storage).presence, .present)
+        // DataGate must block opening DB or saving settings while mark is active.
+        XCTAssertThrowsError(try AndroidSettingsStore.update(storageDir: storage.path) { $0.compactDashboard = true })
+        XCTAssertEqual(TodayPageBuilder.build(
+            storageDir: storage.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
+            nowUnixSeconds: 1_794_841_200, momentNowUnixSeconds: 1_794_841_200,
+            use24HourClock: false, useImperialUnits: false, alwaysOpen: false
+        ).error?.code, "deleting")
+
+        // 3. Retry succeeds in same process -> transitions to `close_raavu` (mark stays until restart!).
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = false
+            func set() { lock.withLock { value = true } }
+            func get() -> Bool { lock.withLock { value } }
+        }
+        let platformErased = FlagBox()
+        let closed = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "retry",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: {
+                platformErased.set()
+                return true
+            })
+        )
+        XCTAssertTrue(platformErased.get())
+        XCTAssertEqual(closed.data?.state, "close_raavu")
+        XCTAssertEqual(closed.data?.hidesApp, true)
+        XCTAssertEqual(DeleteAllMark(DeleteAllMark.eraseName, in: storage).presence, .present)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dbPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("raavu-settings.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("raavu-privacy-on").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("raavu-backups.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("raavu-backup-key.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent(SleepTimes.fileName).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("score-revisions.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leftoverTemp.path))
+
+        // 4. Simulate fresh process restart: `statusAsync` sees mark -> `finishing`, blocks data!
+        AndroidDeleteAllRuntime.resetForTests()
+        let onRestart = AndroidDeleteAllRuntime.statusAsync(storageDir: storage.path, dbPath: dbPath)
+        XCTAssertEqual(onRestart.data?.state, "finishing")
+        XCTAssertEqual(onRestart.data?.hidesApp, true)
+        XCTAssertThrowsError(try AndroidRingStore(dbPath: dbPath))
+
+        // 5. Restarted process runs `retry` -> clears mark and resumes cleanly (`state == "none"`).
+        let finished = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "retry",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { false }, erasePlatformData: { true })
+        )
+        XCTAssertEqual(finished.data?.state, "none")
+        XCTAssertEqual(finished.data?.blocksWork, false)
+        XCTAssertEqual(DeleteAllMark(DeleteAllMark.eraseName, in: storage).presence, .absent)
+
+        // 6. Backup files in the user's chosen folder are untouched and STILL restore with the password!
+        let backupFile = backupFolder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupFile))
+        let restoredAfterDelete = AndroidBackupRuntime.restoreBackup(
+            storageDir: storage.path, dbPath: dbPath, sourcePath: backupFile,
+            timeZoneID: "America/Chicago", keyBytes: key, now: fixedDate("2026-11-16T18:00:00Z"),
+            sealer: sealer
+        )
+        XCTAssertEqual(restoredAfterDelete.data?.restored, true)
+        XCTAssertGreaterThan(restoredAfterDelete.data?.rowsAdded ?? 0, 0)
+    }
+
+    // MARK: - 5. Wording & JNI exception safety for Part 4b
+
+    func testPart4bPayloadsContainZeroForbiddenAppleOrLeftOutWording() throws {
+        let storage = tempDir.appendingPathComponent("wording-4b", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let settingsJSON = AndroidSyncRuntime.settingsSnapshotJSON(
+            storageDir: storage.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false, localeID: "en-US",
+            timeZoneID: "America/Chicago"
+        )
+        let forbidden = ["iPhone", "iOS", "iCloud", "Face ID", "Touch ID", "Files app", "Control Center", "Apple Health", "TestFlight", "widget", "tags", "check-ins", "dreams", "experiments"]
+        for word in forbidden {
+            XCTAssertFalse(settingsJSON.localizedCaseInsensitiveContains(word), "Settings snapshot leaked '\(word)'")
+        }
+        // Check all backup problem texts and delete-all payloads too.
+        for p in PhoneBackupWording.Problem.allCases {
+            let line = AndroidWording.backupProblem(p)
+            for word in ["iPhone", "iOS", "iCloud", "Face ID", "Touch ID", "Files app", "Control Center", "Apple Health"] {
+                XCTAssertFalse(line.localizedCaseInsensitiveContains(word), "Backup problem \(p) leaked '\(word)'")
+            }
+        }
+        for state in [
+            DeleteAllState.none, .unknown, .working, .finishing, .erasing, .closeRaavu,
+            .failed([.ringData, .temporaryCopies, .settings, .mark]),
+        ] {
+            let payload = AndroidDeleteAllRuntime.payload(for: state, message: DeleteAllWording.couldNotStart)
+            let json = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+            for word in ["iPhone", "iOS", "iCloud", "Face ID", "Touch ID", "Files app", "Control Center", "Apple Health"] {
+                XCTAssertFalse(json.localizedCaseInsensitiveContains(word), "DeleteAll state \(state) leaked '\(word)'")
+            }
+        }
+        // Feature tour page 4 now includes shared "backups".
+        XCTAssertTrue(AndroidFeatureTour.all.contains { $0.id == "backups" })
+    }
+
+    func testPart4bJNIHandlersShortCircuitOnPendingException() {
+        var dispatchCalled = false
+        let throwingEnv = JNIBridgeEnv(
+            exceptionCheck: { true },
+            getStringLength: { _ in 0 },
+            getStringChars: { _ in nil },
+            releaseStringChars: { _, _ in },
+            newString: { _, _ in nil }
+        )
+        XCTAssertNil(JNIBridgeCore.handleStopBackups(env: throwingEnv, storageDir: nil, dispatch: { _ in dispatchCalled = true; return "{}" }))
+        XCTAssertNil(JNIBridgeCore.handleInspectBackupFile(env: throwingEnv, path: nil, dispatch: { _ in dispatchCalled = true; return "{}" }))
+        XCTAssertNil(JNIBridgeCore.handleDeleteAllStatus(env: throwingEnv, storageDir: nil, dbPath: nil, dispatch: { _, _ in dispatchCalled = true; return "{}" }))
+        XCTAssertFalse(dispatchCalled)
+    }
+
+    func testAddOnlyRestorePreservesPreExistingRowsAndEraseStepsFireInOrder() async throws {
+        // D2 add-only restore: destination DB has an extra day that must remain intact after restore.
+        let srcDir = tempDir.appendingPathComponent("add-only-src", isDirectory: true)
+        let dstDir = tempDir.appendingPathComponent("add-only-dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+        let srcDB = srcDir.appendingPathComponent("ring.db").path
+        let dstDB = dstDir.appendingPathComponent("ring.db").path
+        try seedDB(at: srcDB, throughDay: "2026-11-16")
+
+        let existingDB = try RingDatabase(path: dstDB)
+        let extraTS = WallMinute(iso: "2026-11-18T09:15")!
+        try existingDB.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: extraTS, value: 88)])
+
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("add-only-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data((0..<32).map { UInt8(($0 + 42) & 0xFF) })
+        let salt = Data((0..<16).map { UInt8(($0 + 7) & 0xFF) })
+        let now = fixedDate("2026-11-16T15:00:00Z")
+        _ = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: srcDir.path, dbPath: srcDB, folderUri: "content://test/add", folderName: "Add",
+            timeZoneID: "America/Chicago", now: now, folderAccess: folder
+        )
+        let backed = AndroidBackupRuntime.runBackup(
+            storageDir: srcDir.path, dbPath: srcDB, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: now,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(backed.data?.saved, true)
+        let backupFile = folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path
+
+        let restored = AndroidBackupRuntime.restoreBackup(
+            storageDir: dstDir.path, dbPath: dstDB, sourcePath: backupFile,
+            timeZoneID: "America/Chicago", keyBytes: key, now: now, sealer: sealer
+        )
+        XCTAssertEqual(restored.data?.restored, true)
+        let kept = try existingDB.series(kind: "hr", start: WallMinute(iso: "2026-11-18T09:00")!, end: WallMinute(iso: "2026-11-18T10:00")!)
+        XCTAssertEqual(kept.first?.value, 88, "Pre-existing rows must never be deleted or overwritten by Restore")
+
+        // Verify all 4 Delete All erase step hooks fire in strict order.
+        #if DEBUG
+        final class StepsBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var steps: [String] = []
+            func append(_ s: String) { lock.withLock { steps.append(s) } }
+            func all() -> [String] { lock.withLock { steps } }
+        }
+        let box = StepsBox()
+        AndroidDeleteAllRuntime.debugOnEraseStep = { box.append($0) }
+        defer { AndroidDeleteAllRuntime.debugOnEraseStep = nil }
+        let res = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: dstDir.path, dbPath: dstDB, action: "start",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: { true })
+        )
+        XCTAssertEqual(res.data?.state, "close_raavu")
+        XCTAssertEqual(box.all(), ["mark_set", "ring_data_deleted", "settings_deleted", "platform_deleted"])
+        #endif
+    }
+}

@@ -158,6 +158,7 @@ public enum EngineBridge {
         defer { dbLock.unlock() }
 
         do {
+            try DataGate.shared.check()
             let history = try RingHistory(path: trimmedPath)
             // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
             history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: trimmedPath)

@@ -1,0 +1,1160 @@
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Android)
+import Android
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import Foundation
+import RingDiaryCore
+import RingKit
+import RingStore
+import RingTime
+
+// MARK: - Temporary copy cleanup (D5)
+
+/// Names and cleanup of temporary backup/restore copies on Android (`cacheDir` / `TMPDIR`),
+/// mirroring `TempCopiesOnDisk` (`ios/RingDiary/RingDiary/PhoneBackupFiles.swift`).
+public enum AndroidBackupTempCopies {
+    public static let backupPrefix = "phone-backup-"
+    public static let restorePrefix = "phone-restore-"
+    public static let importGzipPrefix = "ring-import-gz-"
+
+    public static func isOurs(_ name: String) -> Bool {
+        name.hasPrefix(backupPrefix)
+            || name.hasPrefix(restorePrefix)
+            || name.hasPrefix(importGzipPrefix)
+    }
+
+    public static func removeAtLaunch(in directories: [URL] = [FileManager.default.temporaryDirectory]) {
+        for dir in directories {
+            _ = DeleteAllData.emptyTemporary(dir, isOurs: isOurs)
+        }
+    }
+}
+
+// MARK: - Persisted backup configuration (`raavu-backups.json`)
+
+/// Persisted Android backup metadata (`<storageDir>/raavu-backups.json`, schema 1).
+/// Stores this install's random `owner` UUID, the chosen SAF folder URI & display name, and
+/// shared `RingDiaryCore.PhoneBackupState` (`lastBackupAt`, `lastBackupDay`, `lastFailureAt`,
+/// `chosenAt`, `written`). Never stores any password, key, ring address, or reading.
+public struct AndroidBackupConfig: Codable, Equatable, Sendable {
+    public static let currentSchema = 1
+    public static let kindValue = "raavu-android-backups"
+
+    public var kind: String
+    public var schema: Int
+    public var owner: String
+    public var folderUri: String?
+    public var folderName: String?
+    public var state: PhoneBackupState
+
+    public init(
+        kind: String = AndroidBackupConfig.kindValue,
+        schema: Int = AndroidBackupConfig.currentSchema,
+        owner: String = UUID().uuidString,
+        folderUri: String? = nil,
+        folderName: String? = nil,
+        state: PhoneBackupState = PhoneBackupState()
+    ) {
+        self.kind = kind
+        self.schema = schema
+        self.owner = owner.isEmpty ? UUID().uuidString : owner
+        self.folderUri = folderUri
+        self.folderName = folderName
+        self.state = state
+    }
+
+    public var hasFolder: Bool {
+        guard let uri = folderUri, !uri.isEmpty else { return false }
+        return true
+    }
+
+    public var writtenCopies: [WrittenCopy] {
+        state.written.map {
+            WrittenCopy(
+                folder: $0.folder,
+                day: $0.day,
+                bytes: $0.bytes,
+                contentSHA256: $0.contentSHA256,
+                fileSHA256: $0.fileSHA256,
+                damage: $0.damage
+            )
+        }
+    }
+}
+
+public enum AndroidBackupStore {
+    public static let fileName = "raavu-backups.json"
+    public static let minCreatePasswordRounds: UInt32 = 600_000
+    public static let maxRestorePasswordRounds: UInt32 = 5_000_000
+    public static let maxRestoreFileBytes: Int64 = 4 * 1024 * 1024 * 1024 + 64 * 1024 * 1024
+
+    private static let ioLock = NSLock()
+
+    public static func fileURL(in storageDir: String) -> URL {
+        URL(fileURLWithPath: storageDir, isDirectory: true)
+            .appendingPathComponent(fileName, isDirectory: false)
+    }
+
+    /// Reads `<storageDir>/raavu-backups.json`, returning a fresh default config if missing.
+    /// Does not write to disk on read.
+    public static func read(storageDir: String) -> AndroidBackupConfig {
+        ioLock.withLock {
+            readLocked(storageDir: storageDir)
+        }
+    }
+
+    private static func readLocked(storageDir: String) -> AndroidBackupConfig {
+        let url = fileURL(in: storageDir)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(AndroidBackupConfig.self, from: data),
+              decoded.kind == AndroidBackupConfig.kindValue,
+              decoded.schema == AndroidBackupConfig.currentSchema,
+              !decoded.owner.isEmpty else {
+            return AndroidBackupConfig()
+        }
+        return decoded
+    }
+
+    /// Reads (ensuring a stable persisted `owner`), mutates, and atomically writes `raavu-backups.json`.
+    @discardableResult
+    public static func update(
+        storageDir: String,
+        _ mutate: (inout AndroidBackupConfig) -> Void
+    ) throws -> AndroidBackupConfig {
+        try DataGate.shared.check()
+        return try ioLock.withLock {
+            try DataGate.shared.check()
+            var config = readLocked(storageDir: storageDir)
+            mutate(&config)
+            config.kind = AndroidBackupConfig.kindValue
+            config.schema = AndroidBackupConfig.currentSchema
+            if config.owner.isEmpty {
+                config.owner = UUID().uuidString
+            }
+            try writeAtomic(config, to: fileURL(in: storageDir))
+            return config
+        }
+    }
+
+    private static func writeAtomic(_ config: AndroidBackupConfig, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(config)
+
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var lastErrno: Int32 = EIO
+        var tmpURL: URL?
+        var fd: Int32 = -1
+        for _ in 0..<16 {
+            let candidate = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+            let opened = open(candidate.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            if opened >= 0 {
+                fd = opened
+                tmpURL = candidate
+                break
+            }
+            lastErrno = errno
+            if lastErrno != EEXIST { break }
+        }
+        guard fd >= 0, let tmp = tmpURL else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(lastErrno))
+        }
+        var committed = false
+        defer {
+            if fd >= 0 { close(fd) }
+            if !committed { _ = unlink(tmp.path) }
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = write(fd, base.advanced(by: written), raw.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                written += n
+            }
+        }
+        if fsync(fd) != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        close(fd)
+        fd = -1
+        if rename(tmp.path, url.path) != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        committed = true
+        let dirFD = open(dir.path, O_RDONLY)
+        if dirFD >= 0 {
+            _ = fsync(dirFD)
+            close(dirFD)
+        }
+    }
+}
+
+// MARK: - Folder & Sealer callback adapters (JNI or tests)
+
+public enum AndroidBackupFolderError: Error, Sendable {
+    case failed(String)
+}
+
+/// Callback adapter connecting shared `PhoneBackupSave` to Android SAF (`DocumentsContract`) via JNI
+/// or to any local/in-memory folder implementation in Swift unit tests.
+public final class AndroidBackupFolderBridge: PhoneBackupFolderAccess {
+    public let listFn: () throws -> [ListedBackup]
+    public let readMarkerFn: ([String]) -> PhoneBackupFolder.MarkerRead
+    public let createFn: (String, Data) throws -> Void
+    public let copyFn: (String, String) throws -> Void
+    public let renameFn: (String, String) throws -> Void
+    public let replaceFn: (String, String, String) throws -> Void
+    public let sizeFn: (String) throws -> Int64
+    public let digestFn: (String) throws -> String
+
+    public init(
+        list: @escaping () throws -> [ListedBackup],
+        readMarker: @escaping ([String]) -> PhoneBackupFolder.MarkerRead,
+        create: @escaping (String, Data) throws -> Void,
+        copy: @escaping (String, String) throws -> Void,
+        rename: @escaping (String, String) throws -> Void,
+        replace: @escaping (String, String, String) throws -> Void,
+        size: @escaping (String) throws -> Int64,
+        digest: @escaping (String) throws -> String
+    ) {
+        self.listFn = list
+        self.readMarkerFn = readMarker
+        self.createFn = create
+        self.copyFn = copy
+        self.renameFn = rename
+        self.replaceFn = replace
+        self.sizeFn = size
+        self.digestFn = digest
+    }
+
+    public func list() throws -> [ListedBackup] { try listFn() }
+    public func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { readMarkerFn(listed) }
+    public func create(_ name: String, contents: Data) throws { try createFn(name, contents) }
+    public func copy(localFile path: String, to name: String) throws { try copyFn(path, name) }
+    public func rename(_ from: String, to: String) throws { try renameFn(from, to) }
+    public func replace(_ name: String, with from: String, expecting digest: String) throws {
+        try replaceFn(name, from, digest)
+    }
+    public func size(of name: String) throws -> Int64 { try sizeFn(name) }
+    public func digest(of name: String) throws -> String { try digestFn(name) }
+}
+
+/// `BackupSealer` implementation backed by Kotlin JCA AES-256-GCM (or a test sealer in unit tests).
+public final class CallbackBackupSealer: BackupSealer {
+    private let sealFn: (Data, Data, Data) throws -> Data
+    private let openFn: (Data, Data, Data) throws -> Data
+
+    public init(
+        seal: @escaping (Data, Data, Data) throws -> Data,
+        open: @escaping (Data, Data, Data) throws -> Data
+    ) {
+        self.sealFn = seal
+        self.openFn = open
+    }
+
+    public func seal(_ plain: Data, key: Data, aad: Data) throws -> Data {
+        try sealFn(plain, key, aad)
+    }
+
+    public func open(_ sealed: Data, key: Data, aad: Data) throws -> Data {
+        try openFn(sealed, key, aad)
+    }
+}
+
+// MARK: - Bridge payloads
+
+public struct BackupFolderCheckPayload: Codable, Equatable, Sendable {
+    public let accepted: Bool
+    public let folderName: String?
+    public let problemCode: String?
+    public let problemMessage: String?
+    public let readyForBackup: Bool
+    public let hasRingData: Bool
+}
+
+public struct BackupStopPayload: Codable, Equatable, Sendable {
+    public let stopped: Bool
+    public let message: String?
+}
+
+public struct BackupRunPayload: Codable, Equatable, Sendable {
+    public let saved: Bool
+    public let skippedUnchanged: Bool
+    public let replacedOwnCopy: Bool
+    public let setAsideName: String?
+    public let lastBackupText: String
+    public let problemCode: String?
+    public let problemMessage: String?
+}
+
+public struct BackupInspectionPayload: Codable, Equatable, Sendable {
+    /// One of: `"unlocked"`, `"password_locked"`, `"iphone_key_locked"`, `"newer_version"`,
+    /// `"damaged"`, `"too_large"`, `"cannot_read"`.
+    public let status: String
+    public let saltBase64: String?
+    public let rounds: Int?
+    public let keyIdHex: String?
+    public let message: String?
+}
+
+public struct RestoreResultPayload: Codable, Equatable, Sendable {
+    public let restored: Bool
+    public let alreadyImported: Bool
+    public let wrongPassword: Bool
+    public let rowsAdded: Int
+    public let title: String
+    public let lines: [String]
+    public let errorCode: String?
+}
+
+// MARK: - Runtime orchestration (Backup & Restore)
+
+public enum AndroidBackupRuntime {
+    private static let busyLock = NSLock()
+    private static var busyCount = 0
+
+    public static var isBusy: Bool {
+        busyLock.withLock { busyCount > 0 }
+    }
+
+    private static func tryAcquireBusy() -> Bool {
+        busyLock.withLock {
+            guard busyCount == 0 else { return false }
+            busyCount += 1
+            return true
+        }
+    }
+
+    private static func releaseBusy() {
+        busyLock.withLock {
+            busyCount = max(0, busyCount - 1)
+        }
+    }
+
+    /// Formats a `PhoneBackupProblem` with Android-accurate wording.
+    public static func problemText(_ problem: PhoneBackupProblem, folderInUse: Bool) -> String {
+        let mapped: PhoneBackupWording.Problem
+        switch problem {
+        case .noAccess: mapped = .noAccess
+        case .notReadable: mapped = .notReadable
+        case .macFolder: mapped = .macFolder
+        case .otherOwner: mapped = .otherOwnerLater
+        case .todayTaken: mapped = .todayTaken
+        case .notSaved: mapped = .notSaved
+        }
+        return AndroidWording.backupProblem(folderInUse ? mapped : mapped.forFolderJustPicked)
+    }
+
+    public static func problemCode(_ problem: PhoneBackupProblem) -> String {
+        switch problem {
+        case .noAccess: return "no_access"
+        case .notReadable: return "not_readable"
+        case .macFolder: return "mac_folder"
+        case .otherOwner: return "other_owner"
+        case .todayTaken: return "today_taken"
+        case .notSaved: return "not_saved"
+        }
+    }
+
+    public static func formatLastBackup(
+        _ at: Date?,
+        now: Date,
+        timeZone: TimeZone,
+        use24HourClock: Bool,
+        locale: Locale
+    ) -> String {
+        TodayPageBuilder.formatLock.withLock {
+            let prev = ClockText.style
+            ClockText.style = use24HourClock ? .hours24 : .hours12
+            defer { ClockText.style = prev }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            return PhoneBackupWording.lastBackup(at, now: now, calendar: cal, locale: locale)
+        }
+    }
+
+    /// Checks a newly picked folder using shared `PhoneBackupSave.check` and persists the folder
+    /// choice only when `PhoneBackupProblem.keepsChosenFolder` (or `.success`).
+    public static func checkAndSelectFolder(
+        storageDir: String,
+        dbPath: String,
+        folderUri: String,
+        folderName: String,
+        timeZoneID: String,
+        now: Date = Date(),
+        folderAccess: any PhoneBackupFolderAccess,
+        liveController: AndroidSyncController? = nil
+    ) -> EngineEnvelope<BackupFolderCheckPayload> {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0), !folderUri.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUri = folderUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedUri.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage path or folder URI is empty.")
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        }
+        guard (try? DataGate.shared.check()) != nil else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        guard tryAcquireBusy() else {
+            return .success(BackupFolderCheckPayload(
+                accepted: false,
+                folderName: nil,
+                problemCode: "busy",
+                problemMessage: AndroidWording.backupProblem(.busy),
+                readyForBackup: false,
+                hasRingData: false
+            ))
+        }
+        defer { releaseBusy() }
+
+        // Ensure an owner UUID exists on disk so the check is consistent with future runs.
+        let config: AndroidBackupConfig
+        do {
+            config = try AndroidBackupStore.update(storageDir: trimmedStorage) { _ in }
+        } catch {
+            return .failure(code: "backup_config_error", message: AndroidWording.backupProblem(.notSaved))
+        }
+
+        let today = (WallMinute(instant: now, timeZone: zone)
+            ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute).ringDay
+        let checkResult = PhoneBackupSave.check(
+            folderAccess,
+            owner: config.owner,
+            written: config.writtenCopies,
+            day: today
+        )
+        let cleanName = folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Backups"
+            : folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if case .failure(let problem) = checkResult, !problem.keepsChosenFolder {
+            return .success(BackupFolderCheckPayload(
+                accepted: false,
+                folderName: nil,
+                problemCode: problemCode(problem),
+                problemMessage: problemText(problem, folderInUse: false),
+                readyForBackup: false,
+                hasRingData: false
+            ))
+        }
+
+        do {
+            try AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
+                cfg.folderUri = trimmedUri
+                cfg.folderName = cleanName
+                cfg.state = cfg.state.recordingChosen(at: now)
+            }
+        } catch {
+            return .failure(code: "backup_config_error", message: AndroidWording.backupProblem(.notSaved))
+        }
+
+        let hasData = probeHasRingData(dbPath: dbPath, liveController: liveController)
+        if case .failure(let problem) = checkResult {
+            return .success(BackupFolderCheckPayload(
+                accepted: true,
+                folderName: cleanName,
+                problemCode: problemCode(problem),
+                problemMessage: problemText(problem, folderInUse: true),
+                readyForBackup: false,
+                hasRingData: hasData
+            ))
+        }
+        return .success(BackupFolderCheckPayload(
+            accepted: true,
+            folderName: cleanName,
+            problemCode: nil,
+            problemMessage: nil,
+            readyForBackup: true,
+            hasRingData: hasData
+        ))
+    }
+
+    /// Forgets the chosen folder while keeping `owner` and `written` history intact and leaving all
+    /// backup files in the folder untouched.
+    public static func stopBackups(storageDir: String) -> EngineEnvelope<BackupStopPayload> {
+        guard !storageDir.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage path is empty.")
+        }
+        guard (try? DataGate.shared.check()) != nil else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        guard tryAcquireBusy() else {
+            return .success(BackupStopPayload(stopped: false, message: AndroidWording.backupProblem(.busy)))
+        }
+        defer { releaseBusy() }
+        do {
+            try AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
+                cfg.folderUri = nil
+                cfg.folderName = nil
+            }
+            return .success(BackupStopPayload(stopped: true, message: nil))
+        } catch {
+            return .failure(code: "backup_config_error", message: AndroidWording.backupProblem(.notSaved))
+        }
+    }
+
+    /// Saves one password-locked (key kind 2) backup into the chosen folder, using shared
+    /// `PhoneBackupSave.check`, `RingDatabase.writeBackup`, `BackupLock.lock(..., kind: .password)`,
+    /// and `PhoneBackupSave.save` (with D3 read-back size & SHA-256 verification and D5 temp cleanup).
+    public static func runBackup(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        use24HourClock: Bool,
+        localeID: String,
+        keyBytes: Data,
+        saltBytes: Data,
+        rounds: UInt32,
+        now: Date = Date(),
+        folderAccess: any PhoneBackupFolderAccess,
+        sealer: any BackupSealer,
+        liveController: AndroidSyncController? = nil
+    ) -> EngineEnvelope<BackupRunPayload> {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage or database path is empty.")
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        }
+        guard (try? DataGate.shared.check()) != nil else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        let locale = AndroidWording.resolveLocale(localeID)
+        let initialConfig = AndroidBackupStore.read(storageDir: trimmedStorage)
+        let currentLastText = formatLastBackup(
+            initialConfig.state.lastBackupAt,
+            now: now,
+            timeZone: zone,
+            use24HourClock: use24HourClock,
+            locale: locale
+        )
+
+        guard initialConfig.hasFolder else {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "no_folder",
+                problemMessage: AndroidWording.backupProblem(.noAccess)
+            ))
+        }
+        guard tryAcquireBusy() else {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "busy",
+                problemMessage: AndroidWording.backupProblem(.busy)
+            ))
+        }
+        defer { releaseBusy() }
+
+        let matchingController: AndroidSyncController? = {
+            guard let liveController, liveController.dbPath == trimmedDB else { return nil }
+            return liveController
+        }()
+        if let ctrl = matchingController, ctrl.busyForDataOperations {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "busy",
+                problemMessage: AndroidWording.backupProblem(.busy)
+            ))
+        }
+        if let ctrl = matchingController, let blockedLine = ctrl.backupUnavailableLine() {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "store_unavailable",
+                problemMessage: blockedLine
+            ))
+        }
+        guard probeHasRingData(dbPath: trimmedDB, liveController: matchingController) else {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "no_data",
+                problemMessage: AndroidWording.backupProblem(.noData)
+            ))
+        }
+        guard keyBytes.count == 32,
+              saltBytes.count == 16,
+              rounds >= AndroidBackupStore.minCreatePasswordRounds,
+              rounds <= AndroidBackupStore.maxRestorePasswordRounds else {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "no_key",
+                problemMessage: AndroidWording.backupProblem(.noKey)
+            ))
+        }
+
+        let today = (WallMinute(instant: now, timeZone: zone)
+            ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute).ringDay
+
+        // 1. Check folder BEFORE snapshotting the database.
+        let checkResult = PhoneBackupSave.check(
+            folderAccess,
+            owner: initialConfig.owner,
+            written: initialConfig.writtenCopies,
+            day: today
+        )
+        if case .failure(let problem) = checkResult {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: problemCode(problem),
+                problemMessage: problemText(problem, folderInUse: true)
+            ))
+        }
+
+        // 2. Clean leftover backup temp folders, create a private temp directory removed in defer (D5).
+        _ = DeleteAllData.emptyTemporary(
+            FileManager.default.temporaryDirectory,
+            isOurs: { $0.hasPrefix(AndroidBackupTempCopies.backupPrefix) }
+        )
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(AndroidBackupTempCopies.backupPrefix + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        } catch {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "not_saved",
+                problemMessage: AndroidWording.backupProblem(.notSaved)
+            ))
+        }
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let plainPath = workDir.appendingPathComponent(PhoneBackupName(day: today).fileName, isDirectory: false).path
+        let copy: PhoneBackupCopy
+        do {
+            if let ctrl = matchingController {
+                copy = try ctrl.writeBackupSync(toPath: plainPath)
+            } else {
+                copy = try EngineBridge.dbLock.withLock {
+                    try DataGate.shared.check()
+                    let db = try RingDatabase(path: trimmedDB)
+                    return try db.writeBackup(toPath: plainPath)
+                }
+            }
+        } catch AndroidRingStore.StoreError.busy, PhoneBackupError.storeBusy {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "busy",
+                problemMessage: AndroidWording.backupProblem(.busy)
+            ))
+        } catch {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "not_saved",
+                problemMessage: AndroidWording.backupProblem(.notSaved)
+            ))
+        }
+
+        // 3. Lock the verified gzip snapshot with key kind 2 (password, salt, rounds) via Android crypto.
+        let lockedCopy: PhoneBackupCopy
+        do {
+            let plainURL = URL(fileURLWithPath: copy.path)
+            let plainDigest = try PhoneBackupSave.fileDigest(at: plainURL)
+            let plainData = try Data(contentsOf: plainURL)
+            guard Int64(plainData.count) == copy.bytes,
+                  plainDigest == copy.sha256 else {
+                throw BackupLockError.damaged
+            }
+            let lockedData = try BackupLock.lock(
+                plainData,
+                key: keyBytes,
+                kind: .password,
+                salt: saltBytes,
+                rounds: rounds,
+                sealer: sealer
+            )
+            let lockedPath = copy.path + ".locked"
+            let lockedURL = URL(fileURLWithPath: lockedPath)
+            try lockedData.write(to: lockedURL, options: .atomic)
+            let lockedDigest = try PhoneBackupSave.fileDigest(at: lockedURL)
+            // Remove the unencrypted snapshot immediately before touching the chosen folder.
+            try? FileManager.default.removeItem(atPath: copy.path)
+            lockedCopy = PhoneBackupCopy(
+                path: lockedPath,
+                bytes: Int64(lockedData.count),
+                sha256: lockedDigest,
+                contentSHA256: copy.contentSHA256
+            )
+        } catch {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "no_key",
+                problemMessage: AndroidWording.backupProblem(.noKey)
+            ))
+        }
+
+        // 4. Write locked copy into the chosen folder with full D3 read-back verification.
+        let saveResult = PhoneBackupSave.save(
+            lockedCopy,
+            day: today,
+            into: folderAccess,
+            owner: initialConfig.owner,
+            written: initialConfig.writtenCopies,
+            newFolder: UUID().uuidString,
+            damage: ""
+        )
+        switch saveResult {
+        case .success(let saved):
+            let entry = PhoneBackupState.Copy(
+                folder: saved.written.folder,
+                day: saved.written.day,
+                bytes: saved.written.bytes,
+                contentSHA256: saved.written.contentSHA256,
+                fileSHA256: saved.written.fileSHA256,
+                damage: saved.written.damage
+            )
+            let updatedConfig = try? AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
+                cfg.state = cfg.state.recordingSuccess(at: now, day: saved.written.day, copy: entry)
+            }
+            let newLastText = formatLastBackup(
+                updatedConfig?.state.lastBackupAt ?? now,
+                now: now,
+                timeZone: zone,
+                use24HourClock: use24HourClock,
+                locale: locale
+            )
+            return .success(BackupRunPayload(
+                saved: true,
+                skippedUnchanged: saved.skippedUnchanged,
+                replacedOwnCopy: saved.replacedOwnCopy,
+                setAsideName: saved.setAsideName,
+                lastBackupText: newLastText,
+                problemCode: nil,
+                problemMessage: nil
+            ))
+        case .failure(let problem):
+            recordFailure(storageDir: trimmedStorage, at: now)
+            return .success(BackupRunPayload(
+                saved: false,
+                skippedUnchanged: false,
+                replacedOwnCopy: false,
+                setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: problemCode(problem),
+                problemMessage: problemText(problem, folderInUse: true)
+            ))
+        }
+    }
+
+    /// Inspects a copied backup file BEFORE asking for a password, classifying:
+    /// - `"password_locked"` (key kind 2 with `1 <= rounds <= 5_000_000`)
+    /// - `"iphone_key_locked"` (key kind 1 — Apple Keychain key Android cannot have)
+    /// - `"newer_version"` (unknown header version or unknown key kind)
+    /// - `"damaged"` (starts with `"RRBK"` but truncated, or `rounds` out of range)
+    /// - `"unlocked"` (does not start with `"RRBK"` — plain `.db.gz` or `.db` or non-backup file)
+    public static func inspectBackupFile(atPath path: String) -> EngineEnvelope<BackupInspectionPayload> {
+        guard !path.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(code: "invalid_path", message: "Backup file path is empty.")
+        }
+        var st = stat()
+        guard stat(trimmed, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return .success(BackupInspectionPayload(
+                status: "cannot_read",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: AndroidWording.restoreCopyFailed
+            ))
+        }
+        let size = Int64(st.st_size)
+        if size > AndroidBackupStore.maxRestoreFileBytes {
+            return .success(BackupInspectionPayload(
+                status: "too_large",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: AndroidWording.restoreTooLarge
+            ))
+        }
+        guard let handle = FileHandle(forReadingAtPath: trimmed) else {
+            return .success(BackupInspectionPayload(
+                status: "cannot_read",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: AndroidWording.restoreCopyFailed
+            ))
+        }
+        defer { try? handle.close() }
+        let prefix = (try? handle.read(upToCount: BackupLockHeader.size)) ?? Data()
+        guard BackupLock.isLocked(prefix) else {
+            return .success(BackupInspectionPayload(
+                status: "unlocked",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: nil
+            ))
+        }
+        do {
+            let header = try BackupLockHeader.read(prefix)
+            switch header.kind {
+            case .appKey:
+                return .success(BackupInspectionPayload(
+                    status: "iphone_key_locked",
+                    saltBase64: nil,
+                    rounds: nil,
+                    keyIdHex: nil,
+                    message: AndroidWording.restoreIPhoneKeyLocked
+                ))
+            case .password:
+                guard header.rounds >= 1,
+                      header.rounds <= AndroidBackupStore.maxRestorePasswordRounds,
+                      size > Int64(BackupLockHeader.size + 12 + 16) else {
+                    return .success(BackupInspectionPayload(
+                        status: "damaged",
+                        saltBase64: nil,
+                        rounds: nil,
+                        keyIdHex: nil,
+                        message: AndroidWording.restoreDamaged
+                    ))
+                }
+                let keyIdHex = header.keyID.map { String(format: "%02x", $0) }.joined()
+                return .success(BackupInspectionPayload(
+                    status: "password_locked",
+                    saltBase64: header.salt.base64EncodedString(),
+                    rounds: Int(header.rounds),
+                    keyIdHex: keyIdHex,
+                    message: nil
+                ))
+            }
+        } catch BackupLockError.newerVersion {
+            return .success(BackupInspectionPayload(
+                status: "newer_version",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: AndroidWording.restoreNewerVersion
+            ))
+        } catch {
+            return .success(BackupInspectionPayload(
+                status: "damaged",
+                saltBase64: nil,
+                rounds: nil,
+                keyIdHex: nil,
+                message: AndroidWording.restoreDamaged
+            ))
+        }
+    }
+
+    /// Restores history from a copied backup file (password-locked or plain `.db.gz`/`.db`),
+    /// add-only under `withNoDeletes` (D2, D7), never overwriting existing rows and never restoring
+    /// a saved ring.
+    public static func restoreBackup(
+        storageDir: String,
+        dbPath: String,
+        sourcePath: String,
+        timeZoneID: String,
+        keyBytes: Data?,
+        now: Date = Date(),
+        sealer: (any BackupSealer)?,
+        liveController: AndroidSyncController? = nil
+    ) -> EngineEnvelope<RestoreResultPayload> {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0), !sourcePath.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSource = sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty, !trimmedSource.isEmpty else {
+            return .failure(code: "invalid_path", message: "Path is empty.")
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        }
+        guard (try? DataGate.shared.check()) != nil else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        guard tryAcquireBusy() else {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.backupProblem(.busy), lines: [], errorCode: "busy"
+            ))
+        }
+        defer { releaseBusy() }
+
+        let matchingController: AndroidSyncController? = {
+            guard let liveController, liveController.dbPath == trimmedDB else { return nil }
+            return liveController
+        }()
+        if let ctrl = matchingController, ctrl.busyForDataOperations {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.backupProblem(.busy), lines: [], errorCode: "busy"
+            ))
+        }
+
+        let inspected = inspectBackupFile(atPath: trimmedSource)
+        guard inspected.ok, let info = inspected.data else {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreCopyFailed, lines: [], errorCode: "cannot_read"
+            ))
+        }
+        switch info.status {
+        case "iphone_key_locked":
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreIPhoneKeyLocked, lines: [], errorCode: "iphone_key_locked"
+            ))
+        case "newer_version":
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreNewerVersion, lines: [], errorCode: "newer_version"
+            ))
+        case "damaged":
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreDamaged, lines: [], errorCode: "damaged"
+            ))
+        case "too_large":
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreTooLarge, lines: [], errorCode: "too_large"
+            ))
+        case "cannot_read":
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreCopyFailed, lines: [], errorCode: "cannot_read"
+            ))
+        case "password_locked", "unlocked":
+            break
+        default:
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreFailed, lines: [], errorCode: "restore_failed"
+            ))
+        }
+
+        var unlockedTempDir: URL?
+        defer {
+            if let dir = unlockedTempDir {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        let importPath: String
+        if info.status == "password_locked" {
+            guard let keyBytes, keyBytes.count == 32, let sealer else {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: true, rowsAdded: 0,
+                    title: AndroidWording.restoreWrongPassword, lines: [], errorCode: "wrong_password"
+                ))
+            }
+            let lockedBytes: Data
+            do {
+                lockedBytes = try Data(contentsOf: URL(fileURLWithPath: trimmedSource))
+            } catch {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                    title: AndroidWording.restoreCopyFailed, lines: [], errorCode: "cannot_read"
+                ))
+            }
+            let unlockedBytes: Data
+            do {
+                unlockedBytes = try BackupLock.unlock(lockedBytes, key: keyBytes, sealer: sealer)
+            } catch BackupLockError.wrongKey {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: true, rowsAdded: 0,
+                    title: AndroidWording.restoreWrongPassword, lines: [], errorCode: "wrong_password"
+                ))
+            } catch BackupLockError.newerVersion {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                    title: AndroidWording.restoreNewerVersion, lines: [], errorCode: "newer_version"
+                ))
+            } catch {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                    title: AndroidWording.restoreDamaged, lines: [], errorCode: "damaged"
+                ))
+            }
+            let workDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent(AndroidBackupTempCopies.restorePrefix + UUID().uuidString, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                unlockedTempDir = workDir
+                let isGzip = unlockedBytes.count >= 2 && unlockedBytes[0] == 0x1F && unlockedBytes[1] == 0x8B
+                let outName = isGzip ? "backup.db.gz" : "backup.db"
+                let outURL = workDir.appendingPathComponent(outName, isDirectory: false)
+                try unlockedBytes.write(to: outURL, options: .atomic)
+                importPath = outURL.path
+            } catch {
+                return .success(RestoreResultPayload(
+                    restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                    title: AndroidWording.restoreFailed, lines: [], errorCode: "restore_failed"
+                ))
+            }
+        } else {
+            importPath = trimmedSource
+        }
+
+        do {
+            let outcome: (report: HistoryImportReport, hasReadings: Bool)
+            if let ctrl = matchingController {
+                outcome = try ctrl.importPhoneBackupSync(atPath: importPath, now: now, timeZone: zone)
+            } else {
+                outcome = try EngineBridge.dbLock.withLock {
+                    try DataGate.shared.check()
+                    let db = try RingDatabase(path: trimmedDB)
+                    let minute = WallMinute(instant: now, timeZone: zone)
+                        ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute
+                    let report = try db.importHistory(
+                        fromBackupAt: importPath,
+                        now: minute,
+                        kind: HistoryImport.phoneBackupKind
+                    )
+                    let hasData = (try? db.hasReadings()) ?? false
+                    if hasData, let stateStore = try? AndroidStateStore(storageDir: trimmedStorage) {
+                        _ = try? stateStore.update { $0.phoneHasData = true }
+                    }
+                    return (report, hasData)
+                }
+            }
+            let summary = formatRestoreSummary(outcome.report)
+            return .success(RestoreResultPayload(
+                restored: true,
+                alreadyImported: outcome.report.alreadyImported,
+                wrongPassword: false,
+                rowsAdded: outcome.report.rowsAdded,
+                title: summary.title,
+                lines: summary.lines,
+                errorCode: nil
+            ))
+        } catch AndroidRingStore.StoreError.busy {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.backupProblem(.busy), lines: [], errorCode: "busy"
+            ))
+        } catch AndroidRingStore.StoreError.newerVersion {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: RingWording.dataFromNewerVersion, lines: [], errorCode: "newer_format"
+            ))
+        } catch let importErr as HistoryImportError {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: restoreErrorText(for: importErr),
+                lines: [],
+                errorCode: restoreErrorCode(for: importErr)
+            ))
+        } catch {
+            return .success(RestoreResultPayload(
+                restored: false, alreadyImported: false, wrongPassword: false, rowsAdded: 0,
+                title: AndroidWording.restoreFailed, lines: [], errorCode: "restore_failed"
+            ))
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func recordFailure(storageDir: String, at now: Date) {
+        _ = try? AndroidBackupStore.update(storageDir: storageDir) { cfg in
+            cfg.state = cfg.state.recordingFailure(at: now)
+        }
+    }
+
+    private static func probeHasRingData(dbPath: String, liveController: AndroidSyncController?) -> Bool {
+        if let liveController, liveController.dbPath == dbPath {
+            return liveController.statusSnapshot().hasData
+        }
+        return EngineBridge.dbLock.withLock {
+            guard (try? DataGate.shared.check()) != nil else { return false }
+            var st = stat()
+            guard stat(dbPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+            guard let history = try? RingHistory(path: dbPath) else { return false }
+            return (try? history.hasReadings()) ?? false
+        }
+    }
+
+    /// Mirrors `RingSyncModel.summary(of:from:)` (`ios/RingDiary/RingDiary/RingSyncModel.swift:1895-1910`).
+    public static func formatRestoreSummary(_ report: HistoryImportReport) -> (title: String, lines: [String]) {
+        if report.alreadyImported {
+            return (
+                HistoryImportWording.title(added: "0", alreadyImported: true, from: .phoneBackup),
+                []
+            )
+        }
+        let added = Wording.steps(report.rowsAdded) ?? "\(report.rowsAdded)"
+        var lines: [String] = []
+        for (table, label) in [
+            ("samples", "Readings"),
+            ("sleep_sessions", "Nights"),
+            ("raw_packets", "Raw ring data"),
+            ("sync_runs", "Syncs"),
+            ("battery_log", "Battery readings"),
+        ] {
+            guard let c = report.tables[table], c.source > 0 else { continue }
+            var line = "\(label): \(Wording.steps(c.added) ?? "0") new, \(Wording.steps(c.present) ?? "0") already here"
+            if c.conflicts > 0 {
+                line += ", \(Wording.steps(c.conflicts) ?? "0") kept as they are on this phone"
+            }
+            lines.append(line)
+        }
+        return (
+            HistoryImportWording.title(added: added, alreadyImported: false, from: .phoneBackup),
+            lines
+        )
+    }
+
+    private static func restoreErrorText(for error: HistoryImportError) -> String {
+        switch error {
+        case .notSQLite, .notRingDatabase: return AndroidWording.restoreNotABackup
+        case .damaged: return AndroidWording.restoreDamaged
+        case .tooLarge: return AndroidWording.restoreTooLarge
+        case .cannotRead: return AndroidWording.restoreCopyFailed
+        case .sameDatabase: return AndroidWording.restoreSameDatabase
+        case .newerFormat: return AndroidWording.restoreNewerVersion
+        }
+    }
+
+    private static func restoreErrorCode(for error: HistoryImportError) -> String {
+        switch error {
+        case .notSQLite, .notRingDatabase: return "not_a_backup"
+        case .damaged: return "damaged"
+        case .tooLarge: return "too_large"
+        case .cannotRead: return "cannot_read"
+        case .sameDatabase: return "same_database"
+        case .newerFormat: return "newer_version"
+        }
+    }
+}

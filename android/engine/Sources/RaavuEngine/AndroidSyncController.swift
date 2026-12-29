@@ -284,7 +284,10 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func startSearch(timeZone: TimeZone) -> SyncStatusSnapshot {
         let (setup, initialSnap): ((asked: Int, gen: Int64, link: any RingLink, isPretend: Bool)?, SyncStatusSnapshot) = lock.withLock {
             lastTimeZone = timeZone
-            guard !isFinding, !isSyncing, activeTask == nil else {
+            guard (try? DataGate.shared.check()) != nil,
+                  !AndroidDeleteAllRuntime.blocksWork,
+                  !AndroidBackupRuntime.isBusy,
+                  !isFinding, !isSyncing, activeTask == nil else {
                 return (nil, buildSnapshotLocked())
             }
             opGeneration += 1
@@ -624,7 +627,10 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func forgetRing(timeZone: TimeZone) -> SyncStatusSnapshot {
         let refusedSnap: SyncStatusSnapshot? = lock.withLock {
             lastTimeZone = timeZone
-            if isSyncing || isFinding || activeTask != nil {
+            if (try? DataGate.shared.check()) == nil || AndroidDeleteAllRuntime.blocksWork {
+                return buildSnapshotLocked()
+            }
+            if isSyncing || isFinding || activeTask != nil || AndroidBackupRuntime.isBusy {
                 message = Self.waitForSyncBeforeForgetMessage
                 return buildSnapshotLocked()
             }
@@ -734,6 +740,139 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     internal var currentOpGeneration: Int64 {
         lock.withLock { opGeneration }
+    }
+
+    public var currentTimeZone: TimeZone {
+        lock.withLock { lastTimeZone }
+    }
+
+    public var busyForDataOperations: Bool {
+        lock.withLock { isFinding || isSyncing || connectingTo != nil || activeTask != nil }
+    }
+
+    public func backupUnavailableLine() -> String? {
+        openStoreIfNeeded()
+        return lock.withLock {
+            ringStore == nil ? StoreAvailability.backupBlockedLine(syncProblem) : nil
+        }
+    }
+
+    public func databaseBytesSync() -> Int64 {
+        openStoreIfNeeded()
+        let store = lock.withLock { ringStore }
+        guard let store else { return 0 }
+        final class Box: @unchecked Sendable { var bytes: Int64 = 0 }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            box.bytes = await store.databaseBytes()
+            sem.signal()
+        }
+        sem.wait()
+        return box.bytes
+    }
+
+    public func writeBackupSync(toPath path: String) throws -> PhoneBackupCopy {
+        try DataGate.shared.check()
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class Box: @unchecked Sendable { var result: Result<PhoneBackupCopy, Error>? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                box.result = .success(try await store.writeBackup(toPath: path))
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let copy): return copy
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
+        }
+    }
+
+    public func importPhoneBackupSync(
+        atPath path: String,
+        now: Date,
+        timeZone: TimeZone
+    ) throws -> (report: HistoryImportReport, hasReadings: Bool) {
+        try DataGate.shared.check()
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class Box: @unchecked Sendable { var result: Result<(report: HistoryImportReport, hasReadings: Bool), Error>? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                box.result = .success(try await store.importPhoneBackup(atPath: path, now: now, timeZone: timeZone))
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let outcome):
+            // Mark restored history WITHOUT touching pinnedRing or ringName so a new phone
+            // still has to choose its ring again.
+            let snap = lock.withLock { () -> SyncStatusSnapshot in
+                if outcome.hasReadings {
+                    dbHasReadings = true
+                    _ = try? stateStore.update { $0.phoneHasData = true }
+                }
+                if outcome.report.rowsAdded > 0 || outcome.hasReadings {
+                    dataGeneration += 1
+                }
+                return buildSnapshotLocked()
+            }
+            notify(snap)
+            return outcome
+        case .failure(let err):
+            throw err
+        case nil:
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+    }
+
+    /// Cancels any active operation, waits for it to finish, and closes both SQLite connections
+    /// before `DeleteAllFlow` removes files on disk (Promise D8).
+    public func closeForDeletion() async {
+        _ = cancelSync()
+        let task = lock.withLock { activeTask }
+        await task?.value
+        let store = lock.withLock { () -> AndroidRingStore? in
+            let s = ringStore
+            ringStore = nil
+            dbHasReadings = false
+            isFinding = false
+            isSyncing = false
+            connectingTo = nil
+            confirming = nil
+            candidates = []
+            searched = false
+            return s
+        }
+        await store?.closeForDeletion()
     }
 
     public func currentDataGeneration() -> Int {
@@ -1182,7 +1321,10 @@ public final class AndroidSyncController: @unchecked Sendable {
         radioState: RadioStateSnapshot?
     ) -> SyncLaunchPlan? {
         lastTimeZone = timeZone
-        guard !isSyncing, !isFinding, activeTask == nil else {
+        guard (try? DataGate.shared.check()) != nil,
+              !AndroidDeleteAllRuntime.blocksWork,
+              !AndroidBackupRuntime.isBusy,
+              !isSyncing, !isFinding, activeTask == nil else {
             return nil
         }
         guard let store = ringStore else {
@@ -1624,6 +1766,9 @@ public final class AndroidSyncController: @unchecked Sendable {
     #endif
 
     private func openStoreIfNeeded() {
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return
+        }
         lock.withLock {
             guard ringStore == nil else { return }
             do {

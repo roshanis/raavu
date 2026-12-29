@@ -194,6 +194,11 @@ public final class AndroidStateStore: @unchecked Sendable {
     private var cached: AndroidSyncState
 
     public init(directoryURL: URL, fileName: String = AndroidStateStore.defaultFileName) throws {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidStateStoreError.ioFailed("Data deletion is in progress.")
+        }
         let dirPath = directoryURL.path
         guard !dirPath.utf8.contains(0), !fileName.utf8.contains(0),
               !dirPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -233,7 +238,12 @@ public final class AndroidStateStore: @unchecked Sendable {
     /// If disk persistence fails, the in-memory cached state is NOT modified.
     @discardableResult
     public func update(_ transform: (inout AndroidSyncState) -> Void) throws -> AndroidSyncState {
-        try lock.withLock {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidStateStoreError.ioFailed("Data deletion is in progress.")
+        }
+        return try lock.withLock {
             var next = cached
             transform(&next)
             next.schemaVersion = AndroidSyncState.currentSchemaVersion

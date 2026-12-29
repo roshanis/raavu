@@ -6,7 +6,7 @@ import RingDiaryCore
 /// Mirrors `RingDiaryCore.FeatureTour`'s 4-page structure, reusing shared entries verbatim where
 /// they apply on Android 0.7.5 and omitting every feature left out of Android 0.7.5 (morning
 /// check-in, daily tags, experiments, Ask Raavu, widgets, reminders, dream diary, Apple Health,
-/// App lock, doctor report, all-days export, Ring nearby, setup check, and Part 4b backups).
+/// App lock, doctor report, all-days export, Ring nearby, and setup check).
 public enum AndroidFeatureTour {
     public struct Page: Equatable, Sendable, Identifiable {
         public let title: String
@@ -62,7 +62,7 @@ public enum AndroidFeatureTour {
                 since: "0.7.5"
             ),
         ]),
-        Page(title: "Privacy and your ring", features: [
+        Page(title: "Your data and your ring", features: [
             Feature(
                 id: "privacy",
                 title: "Privacy mode",
@@ -71,6 +71,7 @@ public enum AndroidFeatureTour {
                 symbol: "eye.slash",
                 since: "0.7.5"
             ),
+            shared("backups"),
             Feature(
                 id: "ring-logging",
                 title: "Overnight logging",

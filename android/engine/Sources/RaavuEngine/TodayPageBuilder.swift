@@ -123,6 +123,9 @@ public enum TodayPageBuilder {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
         }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {

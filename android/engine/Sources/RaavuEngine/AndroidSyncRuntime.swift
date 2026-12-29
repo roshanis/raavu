@@ -1,4 +1,6 @@
 import Foundation
+import RingDiaryCore
+import RingStore
 
 /// JSON event decoder and process-level runtime holding the active `AndroidSyncController` for
 /// the JNI bridge (`EngineJNI.swift`), kept in `RaavuEngine` so every JSON entry point is
@@ -63,6 +65,12 @@ public enum AndroidSyncRuntime {
                 EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
             )
         }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<SyncStatusSnapshot>.failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+            )
+        }
+        AndroidBackupTempCopies.removeAtLaunch()
 
         let (previous, myGen) = lock.withLock { () -> (AndroidSyncController?, Int64) in
             runtimeGeneration += 1
@@ -132,6 +140,19 @@ public enum AndroidSyncRuntime {
             return current
         }
         _ = prev?.cancelSync()
+    }
+
+    /// Cancels and closes the active controller matching `storageDir` for Delete all my data (D8).
+    public static func closeForDeletion(storageDir: String) async {
+        let key = normalizedStorageKey(storageDir)
+        let prev: AndroidSyncController? = lock.withLock {
+            runtimeGeneration += 1
+            lastConfiguredDBPaths.removeValue(forKey: key)
+            let current = activeController
+            activeController = nil
+            return current
+        }
+        await prev?.closeForDeletion()
     }
 
     static func activeControllerFor(storageDir: String) -> AndroidSyncController? {
@@ -298,7 +319,8 @@ public enum AndroidSyncRuntime {
         buildNumber: String,
         use24HourClock: Bool,
         phoneUseImperial: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        timeZoneID: String = ""
     ) -> String {
         let (live, fallbackDB) = lock.withLock {
             (activeController, lastConfiguredDBPaths[normalizedStorageKey(storageDir)])
@@ -310,10 +332,112 @@ public enum AndroidSyncRuntime {
             use24HourClock: use24HourClock,
             phoneUseImperial: phoneUseImperial,
             localeID: localeID,
+            timeZoneID: timeZoneID,
             liveController: live,
             fallbackDBPath: fallbackDB
         )
         return EngineBridge.encodeEnvelope(env)
+    }
+
+    // MARK: - Part 4b Backup, Restore & Delete All entry points
+
+    public static func checkBackupFolderJSON(
+        storageDir: String,
+        dbPath: String,
+        folderUri: String,
+        folderName: String,
+        timeZoneID: String,
+        folderAccess: any PhoneBackupFolderAccess
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            folderUri: folderUri,
+            folderName: folderName,
+            timeZoneID: timeZoneID,
+            folderAccess: folderAccess,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func stopBackupsJSON(storageDir: String) -> String {
+        EngineBridge.encodeEnvelope(AndroidBackupRuntime.stopBackups(storageDir: storageDir))
+    }
+
+    public static func runBackupJSON(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        use24HourClock: Bool,
+        localeID: String,
+        keyBytes: Data,
+        saltBytes: Data,
+        rounds: UInt32,
+        folderAccess: any PhoneBackupFolderAccess,
+        sealer: any BackupSealer
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidBackupRuntime.runBackup(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            timeZoneID: timeZoneID,
+            use24HourClock: use24HourClock,
+            localeID: localeID,
+            keyBytes: keyBytes,
+            saltBytes: saltBytes,
+            rounds: rounds,
+            folderAccess: folderAccess,
+            sealer: sealer,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func inspectBackupFileJSON(path: String) -> String {
+        EngineBridge.encodeEnvelope(AndroidBackupRuntime.inspectBackupFile(atPath: path))
+    }
+
+    public static func restoreBackupJSON(
+        storageDir: String,
+        dbPath: String,
+        sourcePath: String,
+        timeZoneID: String,
+        keyBytes: Data?,
+        sealer: (any BackupSealer)?
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidBackupRuntime.restoreBackup(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            sourcePath: sourcePath,
+            timeZoneID: timeZoneID,
+            keyBytes: keyBytes,
+            sealer: sealer,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func deleteAllStatusJSON(storageDir: String, dbPath: String = "") -> String {
+        AndroidDeleteAllRuntime.statusJSON(storageDir: storageDir, dbPath: dbPath)
+    }
+
+    public static func deleteAllActionJSON(
+        storageDir: String,
+        dbPath: String,
+        action: String,
+        extraTempDirs: [URL] = [],
+        callbacks: DeleteAllPlatformCallbacks
+    ) -> String {
+        AndroidDeleteAllRuntime.performActionJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            action: action,
+            extraTempDirs: extraTempDirs,
+            callbacks: callbacks
+        )
     }
 
     public static func updateSettingsJSON(

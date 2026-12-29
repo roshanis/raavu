@@ -161,10 +161,9 @@ public enum AndroidWording {
     public static let setupPromise =
         "See how you slept and get a daily Readiness estimate. No account. No ads. Your scores are worked out on this phone."
 
-    /// Interim 4a wording without a dead link to Part 4b's "Delete all my data" screen.
     public static let setupChooseAnotherNote =
         "What Raavu has read from the ring saved now stays on this phone and counts as yours. If that ring is yours too, that's fine. "
-        + "If it's someone else's, clear Raavu's storage in Android Settings > Apps > Raavu > Storage & cache, then open Raavu again and choose your own ring."
+        + "If it's someone else's, open Ring tab > Settings > Delete all my data first, then choose your own ring."
 
     public static let setupPairedFirst =
         "The first ring is already paired to this phone. Check that it's yours."
@@ -230,9 +229,9 @@ public enum AndroidWording {
         "These apply on this phone only. Your ring data and scores stay the same."
 
     public static let aboutParagraphs: [String] = [
-        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone.",
+        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone itself. If you choose a folder in an online drive for backups, that drive's own app uploads the locked copies.",
         "Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.",
-        "Deleting this app deletes everything stored inside it. Updating Raavu keeps your data.",
+        "Deleting this app deletes everything stored inside it: folder backups save your ring history locked with your backup password, not corrected sleep times or settings. Updating Raavu keeps your data.",
         Wording.notMedical,
     ]
 
@@ -247,5 +246,165 @@ public enum AndroidWording {
 
     public static func scoreRevisionCaption(previousRecordedAt: String, updatedAt: String) -> String {
         "Recorded at \(ClockText.shown(previousRecordedAt)), updated at \(ClockText.shown(updatedAt)). Stored only on this phone."
+    }
+
+    // MARK: - Part 4b Android Backup, Restore & Delete All Wording
+
+    public static let backupSectionHeader = PhoneBackupWording.sectionHeader
+    public static let backupChooseFolder = PhoneBackupWording.chooseFolder
+    public static let backupFooterOff =
+        "Raavu can keep a copy of this phone's ring history in a folder you choose. Each copy is locked on this phone with a backup password you choose before it is written. If you pick a folder in an online drive, that drive's own app uploads the locked copy. Nothing is copied until you choose a folder."
+
+    public static let backupAlertTitle = PhoneBackupWording.alertTitle
+    public static let backupAlertChoose = PhoneBackupWording.alertChoose
+    public static let backupAlertCancel = PhoneBackupWording.alertCancel
+
+    public static func backupAlertMessage(databaseBytes: Int64) -> String {
+        "Raavu will save a copy of this phone's ring history in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(PhoneBackupWording.megabytes(databaseBytes)) MB. Each copy is locked on this phone with your backup password before it is saved. Nobody can recover that password, and without it your backups can't be opened. If you choose a folder in an online drive, that drive's own app uploads the locked copies and may use mobile data for it. Make a new folder that only you use: anyone you share the folder with can see the copies."
+    }
+
+    public static let backupFolderLabel = PhoneBackupWording.folderLabel
+    public static let backupLastBackupLabel = PhoneBackupWording.lastBackupLabel
+    public static let backupNotYet = PhoneBackupWording.notYet
+    public static let backupSaving = PhoneBackupWording.saving
+    public static let backupNow = PhoneBackupWording.backUpNow
+    public static let backupChooseAnother = PhoneBackupWording.chooseAnother
+    public static let backupStop = PhoneBackupWording.stop
+    public static let backupStopTitle = PhoneBackupWording.stopTitle
+    public static let backupStopMessage =
+        "Copies already in the folder stay there. You can delete them in your file manager."
+    public static let backupStopConfirm = PhoneBackupWording.stopConfirm
+    public static let backupStopCancel = PhoneBackupWording.stopCancel
+    public static let backupFooterOn =
+        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy, and only if this phone made it. Raavu never deletes anything in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+
+    // Backup password creation & Keystore recovery wording
+    public static let backupPasswordCreateTitle = "Choose a backup password"
+    public static let backupPasswordCreateBody =
+        "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe."
+    public static let backupPasswordLabel = "Backup password"
+    public static let backupPasswordConfirmLabel = "Enter the password again"
+    public static let backupPasswordSaveButton = "Save password and back up"
+    public static let backupPasswordTooShort = "Use at least 8 characters for your backup password."
+    public static let backupPasswordMismatch = "The two passwords don't match. Enter the same password twice."
+    public static let backupPasswordSaveFailed =
+        "Raavu couldn't lock the backup key in Android's keystore just now. Nothing was saved. Try again."
+
+    public static let backupPasswordReenterTitle = "Enter your backup password again"
+    public static let backupPasswordReenterBody =
+        "Android's keystore no longer has the key that unlocks your saved backup key on this phone. Enter your backup password again so Raavu can keep saving backups."
+    public static let backupPasswordReenterButton = "Unlock and back up"
+    public static let backupPasswordReenterWrong =
+        "That password doesn't match the backup password saved earlier. Try again, or choose a new password for future backups."
+    public static let backupPasswordUseNewButton = "Choose a new password instead"
+
+    // Restore wording
+    public static let restoreButtonTitle = PhoneBackupRestoreWording.buttonTitle
+    public static let restoreWorking = PhoneBackupRestoreWording.restoring
+    public static let restoreConfirmTitle = PhoneBackupRestoreWording.confirmTitle
+    public static let restoreConfirmMessage =
+        "Choose a backup file (its name starts with ring-phone-) to add any ring history this phone doesn't have yet. A locked backup asks for its backup password. Nothing already on this phone is overwritten or deleted, and the backup file isn't changed."
+    public static let restoreConfirmChoose = PhoneBackupRestoreWording.confirmChoose
+    public static let restoreConfirmCancel = PhoneBackupRestoreWording.confirmCancel
+    public static let restoreUnlockReason = "Confirm that you want to restore a backup into Raavu."
+    public static let restoreNoScreenLockNote =
+        "This phone has no screen lock set, so Android won't ask for one."
+    public static let restoreNotConfirmed = "Not confirmed, so nothing was changed."
+    public static let restorePasswordTitle = "Enter the backup password"
+    public static let restorePasswordBody =
+        "Enter the password that locked this backup. Nothing is changed if it doesn't match."
+    public static let restorePasswordButton = "Restore"
+    public static let restoreWrongPassword =
+        "That password didn't open the backup. Nothing was changed. Try again."
+    public static let restoreCopyFailed =
+        "Raavu couldn't read that backup file. Nothing was changed. Try again."
+    public static let restoreNewerVersion = PhoneBackupRestoreWording.newerVersion
+    public static let restoreDamaged = PhoneBackupRestoreWording.damaged
+    public static let restoreTooLarge = PhoneBackupRestoreWording.tooLarge
+    public static let restoreNotABackup = PhoneBackupRestoreWording.notABackup
+    public static let restoreFailed = PhoneBackupRestoreWording.restoreFailed
+    public static let restoreSameDatabase = "That is this phone's own data. Nothing was changed."
+    /// Returned ONLY when a user selects an Apple key-kind-1 backup file during Restore.
+    public static let restoreIPhoneKeyLocked =
+        "That backup was locked on an iPhone with a key Android can't have. Nothing was changed."
+
+    public static func backupProblem(_ problem: PhoneBackupWording.Problem) -> String {
+        switch problem {
+        case .noAccess:
+            return "Raavu can't reach your backups folder. Tap Choose another folder and pick it again."
+        case .noAccessPicked:
+            return "Raavu can't reach that folder. Choose the folder again, or make a new one."
+        case .notSaved:
+            return "The last backup couldn't be saved. Check that storage has space and the folder is still available, then tap Back up now again."
+        case .notReadable:
+            return "Raavu couldn't read this folder yet. Try again in a minute."
+        case .macFolder:
+            return "This is your Mac's backups folder. Make a new folder for this phone's backups and choose that one."
+        case .otherOwnerFirst:
+            return "This folder already holds Raavu backups from another phone or an earlier install, so this phone doesn't save its copies there. Make a new folder for this phone's backups and choose that one."
+        case .otherOwnerLater:
+            return "Another phone or a new install is now saving backups in this folder, so this phone stopped. Choose another folder for this phone."
+        case .todayTaken:
+            return "Today's copy in this folder came from another phone or an earlier install, so it was left as it is. Tap Back up now again tomorrow."
+        case .busy:
+            return "A ring sync or backup task is running. Try again when it's done."
+        case .noData:
+            return "There's nothing to back up yet. Back up now works after this phone's first ring sync."
+        case .noKey:
+            return "Raavu couldn't unlock your backup key on this phone, so nothing was saved. Enter your backup password and try again."
+        case .noEntries:
+            return "The last backup couldn't be saved. Try again."
+        }
+    }
+
+    // Delete all my data (D8) Android wording
+    public static let deleteAllTitle = DeleteAllWording.title
+    public static let deleteAllIntro =
+        "This deletes everything Raavu keeps on this phone: your ring history and scores, corrected sleep times, settings, your saved ring, clock memory, temporary copies, and the keys in Android's keystore that only Raavu uses. It can't be undone."
+    public static let deleteAllStaysHeader = DeleteAllWording.staysHeader
+    public static let deleteAllStays: [String] = [
+        "Your ring's own memory. It holds its last few days, and Raavu reads them again if you set the ring up again.",
+        "Backup files in folders you chose. They stay in that folder and still open with your backup password. Delete them in your file manager if you want them gone.",
+        "The ring's entry in Android Settings > Connected devices, if it is paired there.",
+    ]
+    public static let deleteAllButton = DeleteAllWording.button
+    public static let deleteAllConfirmTitle = DeleteAllWording.confirmTitle
+    public static let deleteAllConfirmMessage =
+        "Everything Raavu keeps on this phone will be deleted. Backup files in folders you chose stay there and still open with your password. This can't be undone."
+    public static let deleteAllConfirmButton = DeleteAllWording.confirmButton
+    public static let deleteAllCancel = DeleteAllWording.cancel
+    public static let deleteAllUnlockReason = DeleteAllWording.unlockReason
+    public static let deleteAllNoScreenLockNote =
+        "This phone has no screen lock set, so Android won't ask for one."
+    public static let deleteAllWorking = DeleteAllWording.working
+    public static let deleteAllBusy = DeleteAllWording.busy
+    public static let deleteAllNotConfirmed = DeleteAllWording.notConfirmed
+    public static let deleteAllCouldNotStart =
+        "Couldn't start deleting. Nothing in Raavu was deleted. Restart your phone and try again."
+    public static let deleteAllUnknownTitle = DeleteAllWording.unknownTitle
+    public static let deleteAllUnknownBody =
+        "Android couldn't say whether a deletion is still unfinished, so Raavu opens nothing and deletes nothing. Try again. If it keeps failing, restart your phone."
+    public static let deleteAllDoneTitle = DeleteAllWording.doneTitle
+    public static let deleteAllDoneBody =
+        "Close Raavu to finish. Open your recent apps list and swipe Raavu away. The next time you open it, it starts like new."
+    public static let deleteAllFinishingTitle = DeleteAllWording.finishingTitle
+    public static let deleteAllFinishingBody =
+        "Finishing deleting your data from this phone. Nothing will open until it's done."
+    public static let deleteAllFailedTitle = DeleteAllWording.failedTitle
+    public static let deleteAllTryAgain = DeleteAllWording.tryAgain
+
+    public static func deleteAllFailedBody(_ left: [DeleteAllData.Left]) -> String {
+        let names = left.map { part -> String in
+            switch part {
+            case .ringData: return "ring data"
+            case .temporaryCopies: return "temporary copies"
+            case .settings: return "settings and keys"
+            case .mark: return "Raavu's note that a deletion was started"
+            case .widget, .notifications, .healthNote: return "app state"
+            }
+        }
+        let unique = Array(NSOrderedSet(array: names)).compactMap { $0 as? String }
+        let what = unique.isEmpty ? "" : " Still here: \(unique.joined(separator: ", "))."
+        return "Raavu couldn't delete everything.\(what) Try again. If it keeps failing, restart your phone."
     }
 }

@@ -608,7 +608,12 @@ public enum AndroidSettingsStore {
         storageDir: String,
         _ mutate: (inout AndroidAppSettings) -> Void
     ) throws -> AndroidAppSettings {
-        try ioLock.withLock {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidSettingsStoreError.ioFailed("Data deletion is in progress.")
+        }
+        return try ioLock.withLock {
             let url = try fileURL(in: storageDir)
             let markerURL = try privacyMarkerURL(in: storageDir)
             let existing = readLocked(storageDir: storageDir, migrateWakeMinute: true)
@@ -667,7 +672,12 @@ public enum AndroidSettingsStore {
         storageDir: String,
         keepSetupCompleted: Bool
     ) throws -> AndroidAppSettings {
-        try ioLock.withLock {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidSettingsStoreError.ioFailed("Data deletion is in progress.")
+        }
+        return try ioLock.withLock {
             let url = try fileURL(in: storageDir)
             let markerURL = try privacyMarkerURL(in: storageDir)
             let existingState = readLocked(storageDir: storageDir, migrateWakeMinute: false)

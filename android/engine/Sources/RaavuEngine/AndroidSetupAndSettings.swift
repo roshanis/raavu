@@ -58,6 +58,74 @@ public struct SettingsDisplaySectionPayload: Codable, Equatable, Sendable {
     public let footer: String
 }
 
+public struct SettingsBackupsSectionPayload: Codable, Equatable, Sendable {
+    public let title: String
+    public let hasFolder: Bool
+    public let folderUri: String?
+    public let folderName: String?
+    public let folderLabel: String
+    public let lastBackupLabel: String
+    public let lastBackupText: String
+    public let databaseBytes: Int64
+    public let canBackUp: Bool
+    public let hasRingData: Bool
+    public let chooseFolderLabel: String
+    public let chooseAnotherLabel: String
+    public let backUpNowLabel: String
+    public let savingLabel: String
+    public let stopLabel: String
+    public let stopTitle: String
+    public let stopMessage: String
+    public let stopConfirmLabel: String
+    public let stopCancelLabel: String
+    public let alertTitle: String
+    public let alertMessage: String
+    public let alertChooseLabel: String
+    public let alertCancelLabel: String
+    public let footer: String
+    public let passwordCreateTitle: String
+    public let passwordCreateBody: String
+    public let passwordLabel: String
+    public let passwordConfirmLabel: String
+    public let passwordSaveButton: String
+    public let passwordTooShort: String
+    public let passwordMismatch: String
+    public let passwordSaveFailed: String
+    public let passwordReenterTitle: String
+    public let passwordReenterBody: String
+    public let passwordReenterButton: String
+    public let passwordReenterWrong: String
+    public let passwordUseNewButton: String
+    public let restoreButtonTitle: String
+    public let restoreWorkingLabel: String
+    public let restoreConfirmTitle: String
+    public let restoreConfirmMessage: String
+    public let restoreConfirmChooseLabel: String
+    public let restoreConfirmCancelLabel: String
+    public let restoreUnlockReason: String
+    public let restoreNoScreenLockNote: String
+    public let restoreNotConfirmed: String
+    public let restorePasswordTitle: String
+    public let restorePasswordBody: String
+    public let restorePasswordButton: String
+    public let restoreCopyFailed: String
+}
+
+public struct SettingsDeleteAllSectionPayload: Codable, Equatable, Sendable {
+    public let title: String
+    public let intro: String
+    public let staysHeader: String
+    public let stays: [String]
+    public let buttonLabel: String
+    public let confirmTitle: String
+    public let confirmMessage: String
+    public let confirmButtonLabel: String
+    public let cancelLabel: String
+    public let unlockReason: String
+    public let noScreenLockNote: String
+    public let workingLabel: String
+}
+
 public struct SettingsAboutSectionPayload: Codable, Equatable, Sendable {
     public let title: String
     public let versionLabel: String
@@ -194,6 +262,8 @@ public struct SettingsSnapshotPayload: Codable, Equatable, Sendable {
     public let tourSeen: Bool
     public let mornings: SettingsMorningsSectionPayload
     public let display: SettingsDisplaySectionPayload
+    public let backups: SettingsBackupsSectionPayload
+    public let deleteAll: SettingsDeleteAllSectionPayload
     public let about: SettingsAboutSectionPayload
     public let setup: SetupStatePayload
     public let exampleMorning: ExampleMorningPayload
@@ -227,6 +297,7 @@ public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
     public var use24HourClock: Bool?
     public var phoneUseImperial: Bool?
     public var localeId: String?
+    public var timeZoneId: String?
 
     public init(
         action: String? = nil,
@@ -246,7 +317,8 @@ public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
         buildNumber: String? = nil,
         use24HourClock: Bool? = nil,
         phoneUseImperial: Bool? = nil,
-        localeId: String? = nil
+        localeId: String? = nil,
+        timeZoneId: String? = nil
     ) {
         self.action = action
         self.keepSetupCompleted = keepSetupCompleted
@@ -266,6 +338,7 @@ public struct SettingsUpdatePatch: Codable, Equatable, Sendable {
         self.use24HourClock = use24HourClock
         self.phoneUseImperial = phoneUseImperial
         self.localeId = localeId
+        self.timeZoneId = timeZoneId
     }
 }
 
@@ -318,6 +391,8 @@ public enum AndroidSettingsBuilder {
         use24HourClock: Bool,
         phoneUseImperial: Bool,
         localeID: String = "",
+        timeZoneID: String = "",
+        now: Date = Date(),
         liveController: AndroidSyncController? = nil,
         fallbackDBPath: String? = nil
     ) -> EngineEnvelope<SettingsSnapshotPayload> {
@@ -505,6 +580,110 @@ public enum AndroidSettingsBuilder {
                 paragraphs: AndroidWording.aboutParagraphs
             )
 
+            let backupConfig = AndroidBackupStore.read(storageDir: trimmedStorage)
+            let resolvedTimeZone: TimeZone = {
+                if !timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let parsed = EngineBridge.resolveTimeZone(timeZoneID) {
+                    return parsed
+                }
+                if let liveController {
+                    return liveController.currentTimeZone
+                }
+                return TimeZone.current
+            }()
+            var backupCal = Calendar(identifier: .gregorian)
+            backupCal.timeZone = resolvedTimeZone
+            let lastBackupText = PhoneBackupWording.lastBackup(
+                backupConfig.state.lastBackupAt,
+                now: now,
+                calendar: backupCal,
+                locale: resolvedLocale
+            )
+            let dbBytes: Int64 = {
+                if let liveController,
+                   liveController.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: trimmedStorage).path {
+                    return liveController.databaseBytesSync()
+                }
+                let path = fallbackDBPath
+                    ?? URL(fileURLWithPath: trimmedStorage, isDirectory: true)
+                        .appendingPathComponent("ring.db", isDirectory: false).path
+                var total: Int64 = 0
+                for p in [path, path + "-wal"] {
+                    var st = stat()
+                    if stat(p, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+                        total += Int64(st.st_size)
+                    }
+                }
+                return total
+            }()
+            let backups = SettingsBackupsSectionPayload(
+                title: AndroidWording.backupSectionHeader,
+                hasFolder: backupConfig.hasFolder,
+                folderUri: backupConfig.folderUri,
+                folderName: backupConfig.folderName,
+                folderLabel: AndroidWording.backupFolderLabel,
+                lastBackupLabel: AndroidWording.backupLastBackupLabel,
+                lastBackupText: lastBackupText,
+                databaseBytes: dbBytes,
+                canBackUp: StoreAvailability.canBackUp(syncProblemEnum),
+                hasRingData: hasData,
+                chooseFolderLabel: AndroidWording.backupChooseFolder,
+                chooseAnotherLabel: AndroidWording.backupChooseAnother,
+                backUpNowLabel: AndroidWording.backupNow,
+                savingLabel: AndroidWording.backupSaving,
+                stopLabel: AndroidWording.backupStop,
+                stopTitle: AndroidWording.backupStopTitle,
+                stopMessage: AndroidWording.backupStopMessage,
+                stopConfirmLabel: AndroidWording.backupStopConfirm,
+                stopCancelLabel: AndroidWording.backupStopCancel,
+                alertTitle: AndroidWording.backupAlertTitle,
+                alertMessage: AndroidWording.backupAlertMessage(databaseBytes: dbBytes),
+                alertChooseLabel: AndroidWording.backupAlertChoose,
+                alertCancelLabel: AndroidWording.backupAlertCancel,
+                footer: backupConfig.hasFolder ? AndroidWording.backupFooterOn : AndroidWording.backupFooterOff,
+                passwordCreateTitle: AndroidWording.backupPasswordCreateTitle,
+                passwordCreateBody: AndroidWording.backupPasswordCreateBody,
+                passwordLabel: AndroidWording.backupPasswordLabel,
+                passwordConfirmLabel: AndroidWording.backupPasswordConfirmLabel,
+                passwordSaveButton: AndroidWording.backupPasswordSaveButton,
+                passwordTooShort: AndroidWording.backupPasswordTooShort,
+                passwordMismatch: AndroidWording.backupPasswordMismatch,
+                passwordSaveFailed: AndroidWording.backupPasswordSaveFailed,
+                passwordReenterTitle: AndroidWording.backupPasswordReenterTitle,
+                passwordReenterBody: AndroidWording.backupPasswordReenterBody,
+                passwordReenterButton: AndroidWording.backupPasswordReenterButton,
+                passwordReenterWrong: AndroidWording.backupPasswordReenterWrong,
+                passwordUseNewButton: AndroidWording.backupPasswordUseNewButton,
+                restoreButtonTitle: AndroidWording.restoreButtonTitle,
+                restoreWorkingLabel: AndroidWording.restoreWorking,
+                restoreConfirmTitle: AndroidWording.restoreConfirmTitle,
+                restoreConfirmMessage: AndroidWording.restoreConfirmMessage,
+                restoreConfirmChooseLabel: AndroidWording.restoreConfirmChoose,
+                restoreConfirmCancelLabel: AndroidWording.restoreConfirmCancel,
+                restoreUnlockReason: AndroidWording.restoreUnlockReason,
+                restoreNoScreenLockNote: AndroidWording.restoreNoScreenLockNote,
+                restoreNotConfirmed: AndroidWording.restoreNotConfirmed,
+                restorePasswordTitle: AndroidWording.restorePasswordTitle,
+                restorePasswordBody: AndroidWording.restorePasswordBody,
+                restorePasswordButton: AndroidWording.restorePasswordButton,
+                restoreCopyFailed: AndroidWording.restoreCopyFailed
+            )
+
+            let deleteAll = SettingsDeleteAllSectionPayload(
+                title: AndroidWording.deleteAllTitle,
+                intro: AndroidWording.deleteAllIntro,
+                staysHeader: AndroidWording.deleteAllStaysHeader,
+                stays: AndroidWording.deleteAllStays,
+                buttonLabel: AndroidWording.deleteAllButton,
+                confirmTitle: AndroidWording.deleteAllConfirmTitle,
+                confirmMessage: AndroidWording.deleteAllConfirmMessage,
+                confirmButtonLabel: AndroidWording.deleteAllConfirmButton,
+                cancelLabel: AndroidWording.deleteAllCancel,
+                unlockReason: AndroidWording.deleteAllUnlockReason,
+                noScreenLockNote: AndroidWording.deleteAllNoScreenLockNote,
+                workingLabel: AndroidWording.deleteAllWorking
+            )
+
             let setup = SetupStatePayload(
                 isShown: isSetupShown,
                 step: setupStep?.rawValue,
@@ -631,6 +810,8 @@ public enum AndroidSettingsBuilder {
                 tourSeen: settings.tourSeen,
                 mornings: mornings,
                 display: display,
+                backups: backups,
+                deleteAll: deleteAll,
                 about: about,
                 setup: setup,
                 exampleMorning: example,
@@ -722,6 +903,7 @@ public enum AndroidSettingsBuilder {
                 use24HourClock: patch.use24HourClock ?? false,
                 phoneUseImperial: patch.phoneUseImperial ?? false,
                 localeID: patch.localeId ?? "",
+                timeZoneID: patch.timeZoneId ?? "",
                 liveController: matchingController,
                 fallbackDBPath: fallbackDBPath
             )
@@ -872,6 +1054,7 @@ public enum AndroidSettingsBuilder {
             use24HourClock: patch.use24HourClock ?? false,
             phoneUseImperial: patch.phoneUseImperial ?? false,
             localeID: patch.localeId ?? "",
+            timeZoneID: patch.timeZoneId ?? "",
             liveController: matchingController,
             fallbackDBPath: fallbackDBPath
         )

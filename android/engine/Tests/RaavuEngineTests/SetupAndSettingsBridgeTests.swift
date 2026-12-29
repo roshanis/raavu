@@ -149,9 +149,10 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             "check-in", "Morning check-in", "Daily tags", "Experiments", "Ask Raavu",
             "Widgets", "Home Screen", "Lock Screen", "Reminders", "Dream diary",
             "Apple Health", "App lock", "Face ID", "Touch ID", "doctor",
-            "All your days", "Ring nearby", "Setup check", "Your backups", "backup",
+            "All your days", "Ring nearby", "Setup check",
             "iPhone", "iOS", "iCloud", "Files app", "Control Center"
         ]
+        XCTAssertTrue(AndroidFeatureTour.all.contains { $0.id == "backups" })
         for page in AndroidFeatureTour.pages {
             for item in page.features {
                 let combined = [page.title, item.title, item.line, item.place].joined(separator: " ")
@@ -759,8 +760,8 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         )
         XCTAssertNil(JNIBridgeCore.handleSettingsSnapshot(
             env: throwingEnv, storageDir: nil, appVersion: nil, buildNumber: nil,
-            use24HourClock: true, phoneUseImperial: false, localeId: nil,
-            dispatch: { _, _, _, _, _, _ in dispatchCalled = true; return "{}" }
+            use24HourClock: true, phoneUseImperial: false, localeId: nil, timeZoneId: nil,
+            dispatch: { _, _, _, _, _, _, _ in dispatchCalled = true; return "{}" }
         ))
         XCTAssertNil(JNIBridgeCore.handleUpdateSettings(
             env: throwingEnv, storageDir: nil, patchJson: nil,

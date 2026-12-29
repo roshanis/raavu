@@ -1,3 +1,10 @@
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Android)
+import Android
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import RingDiaryCore
 import RingGuard
@@ -66,8 +73,9 @@ public actor AndroidRingStore {
 
     private let dbPath: String
     private let sleepTimesURL: URL
-    private let history: RingHistory
-    private let reader: RingHistory?
+    private var history: RingHistory?
+    private var reader: RingHistory?
+    private var closedForDeletion = false
     private var readerHeld = false
     private var syncing = false
     private var inFlightStepsReadAt: Date?
@@ -94,6 +102,7 @@ public actor AndroidRingStore {
     }
 
     public init(dbPath: String) throws {
+        try DataGate.shared.check()
         let history = try RingHistory(path: dbPath)
         let sleepTimesURL = URL(fileURLWithPath: dbPath)
             .deletingLastPathComponent()
@@ -142,7 +151,8 @@ public actor AndroidRingStore {
 
     /// Mirrors `PhoneRingStore.sleepTimeChoices(_:)` (lines 98-102).
     public func sleepTimeChoices(_ iso: String) throws -> SleepTimeChoices? {
-        guard !syncing else { throw StoreError.busy }
+        try DataGate.shared.check()
+        guard !syncing, !closedForDeletion, let history else { throw StoreError.busy }
         reloadSleepTimesIfIdle()
         guard let day = RingDay(iso: iso), var choices = try history.sleepTimeChoices(for: day) else { return nil }
         choices.earlierLost = (sleepTimesProblem != nil)
@@ -151,7 +161,8 @@ public actor AndroidRingStore {
 
     /// Mirrors `PhoneRingStore.correctSleep(_:to:)` (lines 106-120).
     public func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
-        guard !syncing else { throw StoreError.busy }
+        try DataGate.shared.check()
+        guard !syncing, !closedForDeletion, let history else { throw StoreError.busy }
         reloadSleepTimesIfIdle()
         guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else {
             throw SleepTimes.FileError.notReadable
@@ -175,7 +186,7 @@ public actor AndroidRingStore {
     /// Reloads `sleep-times.json` ONLY when idle (never while a sync is running, because `SyncEngine`
     /// reads `history` on its own actor — mirrors `PhoneRingStore` refusing corrections during sync).
     private func reloadSleepTimesIfIdle() {
-        guard !syncing else { return }
+        guard !syncing, !closedForDeletion, let history else { return }
         do {
             let times = try SleepTimes.read(sleepTimesURL)
             if times != currentSleepTimes || sleepTimesProblem != nil {
@@ -216,13 +227,78 @@ public actor AndroidRingStore {
     }
 
     private func readHistory() throws -> RingHistory {
-        guard syncing else { return history }
+        try DataGate.shared.check()
+        guard !closedForDeletion else { throw StoreError.cannotOpen }
+        guard syncing else {
+            guard let history else { throw StoreError.cannotOpen }
+            return history
+        }
         guard readerHeld, let reader else { throw StoreError.busy }
         guard reader.database.connection.inTransaction else {
             readerHeld = false
             throw StoreError.busy
         }
         return reader
+    }
+
+    /// Approximate size of `ring.db` + `-wal` on disk, for the backup folder confirmation alert.
+    public func databaseBytes() -> Int64 {
+        var total: Int64 = 0
+        for path in [dbPath, dbPath + "-wal"] {
+            var st = stat()
+            if stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+                total += Int64(st.st_size)
+            }
+        }
+        return total
+    }
+
+    /// Writes a checked, integrity-verified SQLite online backup (gzipped when `path` ends with `.gz`)
+    /// without mutating this database. Refused while syncing or while `DataGate` is shut.
+    public func writeBackup(toPath path: String) throws -> PhoneBackupCopy {
+        try DataGate.shared.check()
+        guard !syncing else { throw StoreError.busy }
+        guard !closedForDeletion, let history else { throw StoreError.cannotOpen }
+        if let reader, !reader.database.connection.inTransaction {
+            try? history.database.checkpointWAL()
+        }
+        return try history.database.writeBackup(toPath: path)
+    }
+
+    /// Imports history from an already-unlocked backup copy under `withNoDeletes` (D2, D7).
+    /// Refused while syncing or while `DataGate` is shut.
+    public func importPhoneBackup(
+        atPath path: String,
+        now: Date,
+        timeZone: TimeZone
+    ) throws -> (report: HistoryImportReport, hasReadings: Bool) {
+        try DataGate.shared.check()
+        guard !syncing else { throw StoreError.busy }
+        guard !closedForDeletion, let history else { throw StoreError.cannotOpen }
+        let minute = WallMinute(instant: now, timeZone: timeZone)
+            ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
+        let report = try history.database.importHistory(
+            fromBackupAt: path,
+            now: minute,
+            kind: HistoryImport.phoneBackupKind
+        )
+        dataChanged()
+        let hasData = (try? history.hasReadings()) ?? false
+        return (report, hasData)
+    }
+
+    /// Closes both SQLite connections immediately so `DeleteAllFlow` can delete `ring.db` and its
+    /// WAL/SHM files cleanly (Promise D8).
+    public func closeForDeletion() {
+        closedForDeletion = true
+        if readerHeld {
+            reader?.database.connection.endReadSnapshot()
+            readerHeld = false
+        }
+        reader = nil
+        history = nil
+        inFlightStepsReadAt = nil
+        dataChanged()
     }
 
     public func hasReadings() -> Bool {
@@ -551,7 +627,8 @@ public actor AndroidRingStore {
         now: @escaping @Sendable () -> Date = { Date() },
         progress: @escaping @Sendable (SyncProgress) -> Void
     ) async -> SyncResult? {
-        guard !syncing else { return nil }
+        guard (try? DataGate.shared.check()) != nil else { return nil }
+        guard !syncing, !closedForDeletion, let history else { return nil }
         syncing = true
         inFlightStepsReadAt = nil
         defer { syncing = false }
