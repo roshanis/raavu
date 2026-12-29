@@ -153,7 +153,12 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             }
         }
 
-        // Unseen / noted tracking.
+        // Unseen / noted tracking: an existing user upgrading from pre-4a (seen == nil) sees
+        // the 4 new 0.7.5 features once, and noting them clears unseen completely.
+        XCTAssertEqual(
+            AndroidFeatureTour.unseen(seen: nil).map(\.id),
+            ["sleep-times", "sleep-need", "day-order", "privacy"]
+        )
         let noted = AndroidFeatureTour.noted(seen: nil)
         XCTAssertEqual(Set(noted), Set(AndroidFeatureTour.all.map(\.id)))
         XCTAssertTrue(AndroidFeatureTour.unseen(seen: noted).isEmpty)

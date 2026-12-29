@@ -103,8 +103,8 @@ fun BrandMark(
     Canvas(
         modifier = modifier
             .size(size)
-            .clearAndSetSemantics { hideFromAccessibility() }
             .testTag("brand_mark")
+            .clearAndSetSemantics { hideFromAccessibility() }
     ) {
         val px = this.size.minDimension
         val line = px * (8f / 96f)
@@ -1087,8 +1087,8 @@ private fun ExampleScoreItem(
         Row(
             modifier = modifier
                 .fillMaxWidth()
-                .clearAndSetSemantics { contentDescription = spoken }
-                .testTag("example_score_$name"),
+                .testTag("example_score_$name")
+                .clearAndSetSemantics { contentDescription = spoken },
             horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1101,8 +1101,8 @@ private fun ExampleScoreItem(
     } else {
         Column(
             modifier = modifier
-                .clearAndSetSemantics { contentDescription = spoken }
-                .testTag("example_score_$name"),
+                .testTag("example_score_$name")
+                .clearAndSetSemantics { contentDescription = spoken },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
         ) {

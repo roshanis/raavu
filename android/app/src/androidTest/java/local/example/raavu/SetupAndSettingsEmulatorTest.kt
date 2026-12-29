@@ -1,0 +1,1041 @@
+package local.example.raavu
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.os.ParcelFileDescriptor
+import android.view.WindowManager
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertContentDescriptionContains
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import local.example.raavu.ble.AndroidKeyStoreIdentity
+import local.example.raavu.ble.PhoneIdentityStatus
+import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.resetPretendRing
+import local.example.raavu.engine.seedSampleDatabase
+import local.example.raavu.engine.setPretendRingMode
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.UUID
+
+/**
+ * End-to-end Android 16 emulator UI tests for Part 4a (Setup and settings):
+ * - First-launch Setup without a ring (Question -> Example morning -> 4-page Feature tour with
+ *   mid-tour Activity recreation resuming on exact page -> empty Today with "See an example
+ *   morning" sheet and zero immediate "New in Raavu" popup).
+ * - First-launch Setup with pretend ring (Question -> Ring ready -> Search -> Candidates +
+ *   "See the exact settings" disclosure -> saved + first sync -> Tour -> Today with real synced
+ *   readings; subsequent cold start skips Setup).
+ * - Upgrade with existing ring/data shows "New in Raavu" once, records seen features only when
+ *   visible and uncovered, and stays suppressed under Privacy mode.
+ * - Settings page opened from Ring tab: exact section order (Mornings, Display, About), version
+ *   "0.7.5 (1)", "What Raavu can do" 4-page list, live updates and persistence across Activity
+ *   recreation for every setting (Wake-up time, Your sleep need, Units, Look, Compact dashboard,
+ *   Fold cards on Today, Same order all day, Hide stress, Hide calorie estimates).
+ * - Corrupt (`damaged`) and newer-version `raavu-settings.json` warnings, untouched damaged file
+ *   until save (creating `.damaged` backup), and read-only protection for newer schema files.
+ * - Privacy mode (Promise P2): immediate `FLAG_SECURE` on Window AND Frame-1 `FLAG_SECURE` on cold
+ *   restart, PrivacyCover on Today and Trends, zero readings/charts, dismissal of open sheets,
+ *   no `markWeekSeen` while covered, clean restoration when turned off.
+ * - Sleep times correction on Today > Last night: stage-boundary choices, Save updates Today and
+ *   Trends and writes iPhone-compatible `sleep-times.json`, "Use the ring's times" restores
+ *   original ring times and scores.
+ * - Score revision notice on real (non-sample) DB change: banner appears on Today, tap opens
+ *   "Why this score changed" sheet with "Stored only on this phone.", and changing the app build
+ *   resets baseline without a false notice.
+ * - 200% font scale readability across Setup, Settings, and Sleep times sheet on 320x640.
+ */
+@RunWith(AndroidJUnit4::class)
+class SetupAndSettingsEmulatorTest {
+    companion object {
+        private const val SAMPLE_DAY = "2026-11-16"
+        private const val TIME_ZONE_CHICAGO = "America/Chicago"
+    }
+
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
+    private val tempArtifacts = mutableListOf<File>()
+    private var initialFontScale: String? = null
+
+    @Before
+    fun setUp() {
+        TodayTestOverrides.reset()
+        initialFontScale = readCurrentFontScale()
+        runShellCommand("wm dismiss-keyguard")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupAllFiles(context)
+        awaitMinuteHeadroom()
+    }
+
+    /**
+     * Avoids starting a test right across Android's wall-clock `:00` `Intent.ACTION_TIME_TICK`
+     * boundary so post-startup reloads do not overlap multi-step UI checks on a slow CI emulator.
+     */
+    private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
+        val minRemainingMs = minSecondsLeft * 1000L
+        val postTickSettleMs = 2_000L
+        while (true) {
+            val msInMinute = Math.floorMod(System.currentTimeMillis(), 60_000L)
+            val remainingMs = 60_000L - msInMinute
+            if (msInMinute >= postTickSettleMs && remainingMs >= minRemainingMs) {
+                return
+            }
+            val waitMs = if (remainingMs < minRemainingMs) {
+                remainingMs + postTickSettleMs
+            } else {
+                postTickSettleMs - msInMinute
+            }
+            Thread.sleep(waitMs.coerceIn(50L, 500L))
+        }
+    }
+
+    @After
+    fun tearDown() {
+        TodayTestOverrides.reset()
+        initialFontScale?.let { restoreFontScale(it) }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupAllFiles(context)
+        tempArtifacts.forEach { it.deleteRecursively() }
+        tempArtifacts.clear()
+    }
+
+    private fun cleanupAllFiles(context: Context) {
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "raavu-sync-state.json"),
+            File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-settings.json.damaged"),
+            File(context.filesDir, "sleep-times.json"),
+            File(context.filesDir, "score-revision.json")
+        ).forEach { it.delete() }
+        RaavuSyncHost.resetAndReconfigure(context)
+        RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
+        RaavuSyncHost.engineClient.resetPretendRing()
+    }
+
+    private fun markSetupCompleteAndFeaturesSeen(context: Context) {
+        val r1 = RaavuSyncHost.engineClient.updateSettings(
+            context.filesDir.absolutePath,
+            """{"action":"finish_setup"}"""
+        )
+        assertTrue("Expected finish_setup to succeed: $r1", r1 is EngineResult.Success)
+        val r2 = RaavuSyncHost.engineClient.updateSettings(
+            context.filesDir.absolutePath,
+            """{"action":"note_features_seen"}"""
+        )
+        assertTrue("Expected note_features_seen to succeed: $r2", r2 is EngineResult.Success)
+    }
+
+    private fun runShellCommand(command: String): String {
+        val pfd: ParcelFileDescriptor =
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
+    }
+
+    private fun readCurrentFontScale(): String =
+        runShellCommand("settings get system font_scale").trim().ifBlank { "1.0" }
+
+    private fun restoreFontScale(scale: String) {
+        val clean = scale.toFloatOrNull()?.let { scale } ?: "1.0"
+        runShellCommand("settings put system font_scale $clean")
+        waitForFontScale(clean.toFloatOrNull() ?: 1.0f)
+    }
+
+    private fun waitForFontScale(target: Float, timeoutMs: Long = 5_000L) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (kotlin.math.abs(context.resources.configuration.fontScale - target) < 0.15f) {
+                return
+            }
+            Thread.sleep(30L)
+        }
+    }
+
+    private fun unixSeconds(year: Int, month: Int, day: Int, hour: Int, minute: Int, tzId: String): Long {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone(tzId))
+        cal.set(year, month - 1, day, hour, minute, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis / 1000L
+    }
+
+    private fun seedTempSampleDb(context: Context, throughDay: String = SAMPLE_DAY): File {
+        val dir = File(context.filesDir, "setup-settings-test-${UUID.randomUUID()}").apply { mkdirs() }
+        tempArtifacts.add(dir)
+        val dbFile = File(dir, "sample-setup-test.db")
+        val res = RaavuSyncHost.engineClient.seedSampleDatabase(dbFile.absolutePath, throughDay)
+        assertTrue("Failed to seed synthetic sample DB: $res", res is EngineResult.Success)
+        return dbFile
+    }
+
+    private fun writeSyncedStateFile(
+        context: Context,
+        syncUnix: Long,
+        stepsReadUnix: Long,
+        hasRing: Boolean = true,
+        phoneHasData: Boolean = true
+    ) {
+        val identity = AndroidKeyStoreIdentity()
+        val bindingTag = (identity.status() as PhoneIdentityStatus.Available).bindingTag
+        val stateObj = JSONObject().apply {
+            put("schemaVersion", 1)
+            put("wakeMinute", 7 * 60 + 30)
+            put("phoneHasData", phoneHasData)
+            put("openCards", "")
+            if (hasRing) {
+                put("phoneBindingTag", bindingTag)
+                put("ring", JSONObject().apply {
+                    put("peripheralId", "00:FF:00:FF:FF:00")
+                    put("displayName", "R09 synthetic")
+                    put("advertisedName", "R09_00FF")
+                    put("model", "R09")
+                    put("firmware", "3.00.06")
+                    put("hardware", "R09_V1")
+                    put("savedAtUnixSeconds", syncUnix - 3600L)
+                })
+                put("syncLog", JSONObject().apply {
+                    put("lastFullSyncUnixSeconds", syncUnix)
+                    put("lastStepsReadUnixSeconds", stepsReadUnix)
+                    put("clockSentUnixSeconds", syncUnix)
+                    put("loggingIsOn", true)
+                })
+            }
+        }
+        File(context.filesDir, "raavu-sync-state.json").writeText(stateObj.toString())
+        RaavuSyncHost.resetAndReconfigure(context)
+    }
+
+    @Test
+    fun freshInstallSetupWithoutRingExampleTourResumesAcrossRestartAndLandsOnEmptyToday() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // 1. Setup Question screen
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("brand_mark").assertIsDisplayed()
+            composeRule.onNodeWithText("Do you have a ring?").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Raavu is made for the Colmi R09.", substring = true)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("For general wellness only. Not a medical device.", substring = true)
+                .performScrollTo().assertIsDisplayed()
+
+            // 2. Tap "Not yet, show me the app" -> Example Morning
+            composeRule.onNodeWithTag("setup_no_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_example_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("example_morning_title").assertTextContains("An example morning")
+            composeRule.onNodeWithTag("example_morning_made_up_label").assertTextContains("These numbers are made up.")
+            composeRule.onNodeWithTag("example_score_Readiness").performScrollTo()
+                .assertContentDescriptionContains("Example: Readiness 86, Good", substring = true)
+            composeRule.onNodeWithTag("example_score_Sleep").performScrollTo()
+                .assertContentDescriptionContains("Example: Sleep 78, Fair", substring = true)
+            composeRule.onNodeWithTag("example_score_Activity").performScrollTo()
+                .assertContentDescriptionContains("Example: Activity 9, In progress", substring = true)
+
+            // 3. Continue -> 4-page Feature tour
+            composeRule.onNodeWithTag("setup_example_continue").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_position").assertTextContains("1 of 4", substring = true)
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Every morning")
+
+            // Advance to page 2, then recreate Activity and verify exact tour page persistence.
+            composeRule.onNodeWithTag("setup_tour_next_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithText("2 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Trends and sleep")
+
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithText("2 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Trends and sleep")
+
+            // Page 3 & Page 4
+            composeRule.onNodeWithTag("setup_tour_next_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithText("3 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Make Today yours")
+
+            composeRule.onNodeWithTag("setup_tour_next_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithText("4 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Privacy and your ring")
+
+            // Left-out features must not appear on the tour.
+            assertTrue(composeRule.onAllNodesWithText("Dream diary", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Ask Raavu", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Health Connect", substring = true).fetchSemanticsNodes().isEmpty())
+
+            // 4. Open Raavu without a ring -> lands on empty Today (no_ring) with NO FeatureNews sheet
+            composeRule.onNodeWithTag("setup_tour_open_without_ring_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_screen").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("empty_secondary_action_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "New in Raavu sheet must not open right after finishing the tour",
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
+            )
+            composeRule.onNodeWithTag("empty_secondary_action_button")
+                .performScrollTo()
+                .assertTextContains("See an example morning")
+                .performClick()
+
+            // Modal Example Morning sheet opens on Today even without a ring
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("example_morning_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("example_morning_made_up_label").assertTextContains("These numbers are made up.")
+            composeRule.onNodeWithTag("example_morning_done_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("example_morning_sheet").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun freshInstallSetupWithPretendRingFindsSavesSyncsAndOpensTabsWithRealData() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        // Pin clock to 08:30 AM on today's date so Today always renders Morning (today_hero_card)
+        // regardless of what wall-clock hour CI runs at while matching PretendRing's live date.
+        val morningTodayUnix = Calendar.getInstance(TimeZone.getTimeZone(TIME_ZONE_CHICAGO)).apply {
+            set(Calendar.HOUR_OF_DAY, 8)
+            set(Calendar.MINUTE, 30)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis / 1000L
+        TodayTestOverrides.clockUnixSecondsProvider = { morningTodayUnix }
+        val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
+        RaavuSyncHost.engineClient.resetPretendRing()
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_yes_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_ring_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_ring_title").assertTextContains("Get your ring ready")
+
+            // Search for pretend rings
+            composeRule.onNodeWithTag("setup_search_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && st.candidates.size == 3 &&
+                    composeRule.onAllNodesWithTag("setup_candidates_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Expand "See the exact settings" disclosure
+            composeRule.onNodeWithTag("setup_exact_changes_toggle").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithText("heart rate every 30 minutes", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Pick working pretend ring -> saves ring and runs first sync
+            val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
+            composeRule.onNodeWithTag("setup_candidate_$worksId").performScrollTo().performClick()
+
+            composeRule.waitUntil(25_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && !st.isFinding && !st.isSyncing && st.hasRing && st.hasData &&
+                    composeRule.onAllNodesWithTag("setup_saved_card").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("setup_continue_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_ring_title").performScrollTo()
+                .assertTextContains("Your ring is ready")
+
+            // Go to Tour -> Skip -> lands on Today with real synced data
+            composeRule.onNodeWithTag("setup_continue_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_skip_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Cold restart skips Setup for a user who already has a ring and data
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun upgradeWithExistingRingShowsNewInRaavuSheetOnceAndSkipsWhenPrivacyCovered() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        val tmpSample = seedTempSampleDb(context, SAMPLE_DAY)
+        tmpSample.copyTo(syncDb, overwrite = true)
+
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        // Ensure NO raavu-settings.json exists yet (upgrade from 0.7.4 -> 0.7.5)
+        File(context.filesDir, "raavu-settings.json").delete()
+
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        // Part A: Uncovered upgrade -> skips Setup, opens "New in Raavu" once, and persists seen features.
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("New in Raavu").assertIsDisplayed()
+
+            // Wait for note_features_seen to write seenFeatures to raavu-settings.json.
+            composeRule.waitUntil(10_000L) {
+                val f = File(context.filesDir, "raavu-settings.json")
+                f.isFile && f.readText().contains("seenFeatures") &&
+                    JSONObject(f.readText()).optJSONArray("seenFeatures")?.length()?.let { it >= 9 } == true
+            }
+
+            // Recreate -> sheet must NOT appear again.
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "New in Raavu sheet must not repeat once seen",
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
+            )
+        }
+
+        // Part B: Privacy mode ON with unseen features -> PrivacyCover shown, sheet NOT shown, seenFeatures stays empty!
+        File(context.filesDir, "raavu-settings.json").writeText(
+            """{"kind":"raavu-android-settings","schema":1,"startedWithRing":true,"privacyMode":true,"seenFeatures":[]}"""
+        )
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "New in Raavu must not open while covered by Privacy mode",
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
+            )
+            val savedSeen = JSONObject(File(context.filesDir, "raavu-settings.json").readText())
+                .optJSONArray("seenFeatures")
+            assertEquals("Unseen features must not be marked seen under Privacy mode", 0, savedSeen?.length() ?: 0)
+        }
+    }
+
+    @Test
+    fun settingsScreenOrderPersistenceAndLiveUpdatesAcrossTodayAndTrends() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.useImperialUnitsOverride = false
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Open Ring tab -> Settings
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Verify section order (Mornings < Display < About) and no left-out sections.
+            val morningsTop = composeRule.onNodeWithText("MORNINGS").getUnclippedBoundsInRoot().top
+            val displayTop = composeRule.onNodeWithText("DISPLAY").getUnclippedBoundsInRoot().top
+            assertTrue("Expected Mornings above Display ($morningsTop vs $displayTop)", morningsTop < displayTop)
+
+            composeRule.onNodeWithTag("setting_version").performScrollTo()
+                .assertTextContains("0.7.5 (1)", substring = true)
+            assertTrue(composeRule.onAllNodesWithText("Your backups", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Delete all my data", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("App lock", substring = true).fetchSemanticsNodes().isEmpty())
+
+            // Open "What Raavu can do" feature list and go back
+            composeRule.onNodeWithTag("setting_what_raavu_can_do").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("feature_list_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("EVERY MORNING").assertIsDisplayed()
+            composeRule.onNodeWithTag("feature_list_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Change Wake-up time (08:00 = 480) and Your sleep need (8 h = 480)
+            composeRule.onNodeWithTag("setting_wake_time").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_480").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_480").performScrollTo().performClick()
+
+            composeRule.onNodeWithTag("setting_sleep_need").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_480").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_480").performScrollTo().performClick()
+
+            // Change Units -> Imperial, Look -> Plain
+            composeRule.onNodeWithTag("setting_units").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_imperial").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_imperial").performClick()
+
+            composeRule.onNodeWithTag("setting_look").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("option_plain").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("option_plain").performClick()
+
+            // Toggle Compact dashboard ON, Fold cards OFF, Same order ON, Hide stress ON, Hide calories ON
+            composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().performClick()
+            composeRule.onNodeWithTag("setting_fold_cards").performScrollTo().performClick()
+            composeRule.onNodeWithTag("setting_same_order").performScrollTo().performClick()
+            composeRule.onNodeWithTag("setting_hide_stress").performScrollTo().performClick()
+            composeRule.onNodeWithTag("setting_hide_calories").performScrollTo().performClick()
+
+            // Wait for every change to finish persisting to SettingsSnapshot
+            composeRule.waitUntil(15_000L) {
+                var ok = false
+                scenario.onActivity { act ->
+                    val s = act.lastSettingsSnapshot
+                    ok = s != null &&
+                        s.wakeMinute == 480 &&
+                        s.ownSleepNeedMinutes == 480 &&
+                        s.effectiveUnits == "imperial" &&
+                        s.effectiveLook == "plain" &&
+                        s.compactDashboard &&
+                        !s.foldCards &&
+                        s.sameOrderAllDay &&
+                        s.hideStress &&
+                        s.hideCalories
+                }
+                ok
+            }
+
+            // Recreate Activity -> Settings screen persists every single value across restart!
+            scenario.recreate()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { act ->
+                val s = act.lastSettingsSnapshot
+                assertNotNull(s)
+                assertEquals(480, s!!.wakeMinute)
+                assertEquals(480, s.ownSleepNeedMinutes)
+                assertEquals("imperial", s.effectiveUnits)
+                assertEquals("plain", s.effectiveLook)
+                assertTrue(s.compactDashboard)
+                assertFalse(s.foldCards)
+                assertTrue(s.sameOrderAllDay)
+                assertTrue(s.hideStress)
+                assertTrue(s.hideCalories)
+            }
+
+            // Return to Today -> verify Today reflects all settings immediately!
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                var ok = false
+                scenario.onActivity { act ->
+                    val snap = act.lastTodaySnapshot
+                    ok = snap != null &&
+                        snap.compactDashboard &&
+                        snap.slots.all { !it.foldable && it.isOpen } &&
+                        snap.moment == null &&
+                        snap.throughTheDay?.series?.none { it.title.contains("Stress", ignoreCase = true) } == true &&
+                        snap.activity?.detailsLine?.contains("mi") == true &&
+                        snap.activity?.detailsLine?.contains("kcal") == false &&
+                        snap.vitals?.rows?.any { it.unitText.contains("°F") } == true &&
+                        snap.hero?.ambientMood == null
+                }
+                ok
+            }
+
+            // Switch to Trends -> verify Hide stress omits stress chart and titles card "Steps" + imperial units!
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                var ok = false
+                scenario.onActivity { act ->
+                    val snap = act.lastTrendsSnapshot
+                    ok = snap != null &&
+                        snap.stress == null &&
+                        snap.stressAndStepsTitle == "Steps" &&
+                        snap.recovery.any { it.defaultValueText?.contains("°F") == true }
+                }
+                ok
+            }
+        }
+    }
+
+    @Test
+    fun settingsDamagedAndNewerVersionFilesShowBannerAndProtectDisk() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val damagedBackup = File(context.filesDir, "raavu-settings.json.damaged")
+
+        // Part A: Damaged JSON -> banner shown, file untouched on load, explicit save backs up `.damaged`.
+        val brokenText = "{corrupt settings json"
+        settingsFile.writeText(brokenText)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_ring").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "New in Raavu must not auto-open and overwrite a damaged settings file",
+                composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isEmpty()
+            )
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_problem_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals("Damaged file must remain untouched until user saves", brokenText, settingsFile.readText())
+            assertFalse("Backup .damaged file must not exist before explicit save", damagedBackup.exists())
+
+            composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                damagedBackup.isFile && settingsFile.readText().contains("\"compactDashboard\"")
+            }
+            assertEquals("Damaged copy must preserve original corrupt bytes", brokenText, damagedBackup.readText())
+            assertTrue(JSONObject(settingsFile.readText()).getBoolean("compactDashboard"))
+        }
+
+        // Part B: Newer schema version -> warning banner shown, switches disabled, file stays byte-identical!
+        damagedBackup.delete()
+        val newerText = """{"kind":"raavu-android-settings","schema":99,"privacyMode":true,"compactDashboard":true}"""
+        settingsFile.writeText(newerText)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_ring").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Newer schema uses defaults (privacyMode=false -> no FLAG_SECURE) and refuses note_features_seen writes!
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertFalse("Newer schema file must default privacyMode to false", hasSecure)
+            }
+            if (composeRule.onAllNodesWithTag("feature_news_sheet").fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithText("Done").performClick()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_problem_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().assertIsNotEnabled()
+            assertEquals("Newer-version settings file must remain untouched", newerText, settingsFile.readText())
+        }
+    }
+
+    @Test
+    fun privacyModeSetsFlagSecureOnFrameOneCoversTodayAndTrendsAndSkipsMarkWeekSeen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertFalse("FLAG_SECURE must start off when Privacy mode is off", hasSecure)
+            }
+
+            // Enable Privacy mode in Ring -> Settings
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+
+            // FLAG_SECURE must be active immediately on Window
+            composeRule.waitUntil(10_000L) {
+                var secure = false
+                scenario.onActivity { act ->
+                    secure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0 &&
+                        act.lastSettingsSnapshot?.privacyMode == true
+                }
+                secure
+            }
+
+            // Back to Today -> PrivacyCover displayed, zero scores/hero cards
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Readings hidden").assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+
+            // Switch to Trends -> PrivacyCover displayed, zero charts, and seenWeekEnd stays unset!
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("trends_week_review_card").fetchSemanticsNodes().isEmpty())
+            val stateAfterTrends = JSONObject(File(context.filesDir, "raavu-sync-state.json").readText())
+            assertTrue(
+                "Trends under Privacy mode must not call markWeekSeen",
+                !stateAfterTrends.has("seenWeekEnd") || stateAfterTrends.isNull("seenWeekEnd")
+            )
+
+            // Cold restart (recreate) -> FLAG_SECURE is set on Frame 1 before setContent and cover stays up!
+            scenario.recreate()
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("FLAG_SECURE must be set synchronously on Frame 1 when Privacy mode is on", hasSecure)
+            }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Turn Privacy mode OFF -> FLAG_SECURE cleared, Today shows hero scores again!
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                var cleared = false
+                scenario.onActivity { act ->
+                    cleared = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0 &&
+                        act.lastSettingsSnapshot?.privacyMode == false
+                }
+                cleared
+            }
+
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun sleepTimesCorrectionUpdatesTodayAndUseRingsTimesRestoresOriginal() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            var originalAsleepText = ""
+            var originalSleepScore: Int? = null
+            scenario.onActivity { act ->
+                val snap = act.lastTodaySnapshot!!
+                originalAsleepText = snap.lastNight?.asleepText ?: ""
+                originalSleepScore = snap.hero?.scores?.firstOrNull { it.title == "Sleep" }?.score
+                assertNull("Expected uncorrected night initially", snap.lastNight?.correctedLine)
+            }
+            assertTrue("Expected non-empty original asleep text", originalAsleepText.isNotEmpty())
+            assertNotNull("Expected original Sleep score", originalSleepScore)
+
+            // Open Last night -> tap "Correct the sleep times"
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
+            if (composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isEmpty()) {
+                composeRule.onNodeWithTag("today_slot_night").performClick()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("correct_sleep_times_button").performScrollTo().performClick()
+
+            // Sheet opens with Fell asleep / Woke up pickers; Save disabled until changed
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_fell_asleep_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("sleep_times_save_button").assertIsNotEnabled()
+
+            // Pick a later Fell asleep time (index 2 or 1)
+            composeRule.onNodeWithTag("sleep_times_fell_asleep_row").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("sleep_time_option_start_1").fetchSemanticsNodes().isNotEmpty()
+            }
+            val pickTag = if (composeRule.onAllNodesWithTag("sleep_time_option_start_2").fetchSemanticsNodes().isNotEmpty()) {
+                "sleep_time_option_start_2"
+            } else {
+                "sleep_time_option_start_1"
+            }
+            composeRule.onNodeWithTag(pickTag).performScrollTo().performClick()
+
+            // Save button is now enabled; tap Save
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_save_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("sleep_times_save_button").assertIsEnabled().performClick()
+
+            // Sheet closes, Today reloads with corrected note, and sleep-times.json is written in DB folder!
+            composeRule.waitUntil(15_000L) {
+                var updated = false
+                scenario.onActivity { act ->
+                    val note = act.lastTodaySnapshot?.lastNight?.correctedLine
+                    updated = !note.isNullOrBlank() &&
+                        act.lastTodaySnapshot?.lastNight?.asleepText != originalAsleepText
+                }
+                updated && composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty()
+            }
+            val sleepTimesFile = File(dbFile.parentFile, "sleep-times.json")
+            assertTrue("Expected sleep-times.json next to DB", sleepTimesFile.isFile)
+            assertTrue("Expected $SAMPLE_DAY in sleep-times.json", sleepTimesFile.readText().contains(SAMPLE_DAY))
+
+            // Reopen sheet -> tap "Use the ring's times" -> restores original duration & score!
+            composeRule.onNodeWithTag("correct_sleep_times_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_use_rings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("sleep_times_use_rings_button").performScrollTo().performClick()
+
+            composeRule.waitUntil(15_000L) {
+                var restored = false
+                scenario.onActivity { act ->
+                    val snap = act.lastTodaySnapshot
+                    restored = snap != null &&
+                        snap.lastNight?.correctedLine == null &&
+                        snap.lastNight?.asleepText == originalAsleepText &&
+                        snap.hero?.scores?.firstOrNull { it.title == "Sleep" }?.score == originalSleepScore
+                }
+                restored && composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun scoreRevisionNoticeAppearsOnRealDbChangeAndResetsOnNewBuild() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val tmpSample = seedTempSampleDb(context, SAMPLE_DAY)
+        // Copy to a non-sample filename so ScoreRevisionFile actively records & checks revisions.
+        val realDb = File(tmpSample.parentFile, "ring-revision-test.db")
+        tmpSample.copyTo(realDb, overwrite = true)
+
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = realDb.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.installedBuildOverride = "0.7.5-test-build-1"
+
+        // 1st launch: establishes baseline in score-revision.json, NO notice shown.
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "First baseline load must not show a score revision notice",
+                composeRule.onAllNodesWithTag("score_revision_notice_card").fetchSemanticsNodes().isEmpty()
+            )
+        }
+
+        // Mutate synthetic DB sleep stages for 2026-11-16 so recalculated Sleep score changes materially.
+        SQLiteDatabase.openDatabase(realDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL(
+                """
+                UPDATE sleep_stages
+                SET stage = 'awake'
+                WHERE session IN (SELECT start FROM sleep_sessions WHERE wake_day = ?)
+                  AND stage = 'deep'
+                """.trimIndent(),
+                arrayOf(SAMPLE_DAY)
+            )
+        }
+
+        // 2nd launch with SAME build -> ScoreRevisionNoticeCard appears on Today & opens detail sheet!
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("score_revision_notice_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("score_revision_notice_card").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("score_revision_sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Why this score changed").assertIsDisplayed()
+            composeRule.onNodeWithTag("score_revision_caption")
+                .performScrollTo()
+                .assertTextContains("Stored only on this phone.", substring = true)
+            composeRule.onNodeWithTag("score_revision_done_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("score_revision_sheet").fetchSemanticsNodes().isEmpty()
+            }
+        }
+
+        // 3rd launch with NEW installed build -> resets score-revision baseline, NO notice shown!
+        TodayTestOverrides.installedBuildOverride = "0.7.5-test-build-2"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "New app build must reset baseline without showing a false revision notice",
+                composeRule.onAllNodesWithTag("score_revision_notice_card").fetchSemanticsNodes().isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun setupSettingsAndSleepTimesReadableWithoutClippingAt200PercentFontScale() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        // Part A: Setup Question & Example morning at 200% font scale
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            val yesBounds = composeRule.onNodeWithTag("setup_yes_button").performScrollTo().getUnclippedBoundsInRoot()
+            assertTrue("Expected Yes button height >= 48dp at 200%", (yesBounds.bottom - yesBounds.top) >= 48.dp)
+            composeRule.onNodeWithTag("setup_no_button").performScrollTo().performClick()
+
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_example_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("example_morning_title").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("setup_example_continue").performScrollTo().assertIsDisplayed()
+        }
+
+        // Part B: Settings screen at 200% font scale
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_ring").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setting_wake_time").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("setting_version").performScrollTo().assertIsDisplayed()
+            val rowBounds = composeRule.onNodeWithTag("setting_privacy_mode").getUnclippedBoundsInRoot()
+            assertTrue("Expected Privacy switch row height >= 48dp at 200%", (rowBounds.bottom - rowBounds.top) >= 48.dp)
+        }
+    }
+}

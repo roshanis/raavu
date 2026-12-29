@@ -237,6 +237,7 @@ class MainActivity : ComponentActivity() {
     private var lastObservedTimeZoneId: String = ""
     private var lastObservedDayIso: String = ""
     private var lastObservedMoment: String? = null
+    private var lastSyncedStatusFormatKey: String = ""
     private var pendingPermissionAction: PendingAction = PendingAction.NONE
     private var clockReceiverRegistered: Boolean = false
     private var wentToBackground: Boolean = false
@@ -323,6 +324,7 @@ class MainActivity : ComponentActivity() {
 
         lastObservedTimeZoneId = tzIdOnCreate
         lastObservedDayIso = wallTodayOnCreate
+        lastSyncedStatusFormatKey = currentSyncStatusFormatKey(tzIdOnCreate, wallTodayOnCreate)
 
         setContent {
             val isLoadingDifferentDay = pendingDaySwitch && todaySnapshotState != null
@@ -344,11 +346,7 @@ class MainActivity : ComponentActivity() {
                         // Leftovers #5 & #9: Directly refresh Ring battery & 12h/24h "Synced"
                         // header even if Today's first read failed (`initialPageLoaded == false`).
                         enqueueRingBatteryReload()
-                        RaavuSyncHost.refreshStatus(
-                            use24HourClock = resolveUse24HourClock(),
-                            localeId = TodayTestOverrides.currentLocaleId(),
-                            timeZoneId = TodayTestOverrides.currentTimeZoneId()
-                        )
+                        refreshSyncStatusIfFormatChanged()
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -993,11 +991,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (selectedTab == AppTab.RING || syncStatusState?.lastSync != null) {
                     enqueueRingBatteryReload()
-                    RaavuSyncHost.refreshStatus(
-                        use24HourClock = resolveUse24HourClock(),
-                        localeId = TodayTestOverrides.currentLocaleId(),
-                        timeZoneId = tzId
-                    )
+                    refreshSyncStatusIfFormatChanged(tzId, wallToday)
                 }
             }
             TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
@@ -1009,13 +1003,27 @@ class MainActivity : ComponentActivity() {
                 }
                 if (selectedTab == AppTab.RING) {
                     enqueueRingBatteryReload()
-                    RaavuSyncHost.refreshStatus(
-                        use24HourClock = resolveUse24HourClock(),
-                        localeId = TodayTestOverrides.currentLocaleId(),
-                        timeZoneId = tzId
-                    )
+                    refreshSyncStatusIfFormatChanged(tzId, wallToday)
                 }
             }
+        }
+    }
+
+    private fun currentSyncStatusFormatKey(tzId: String, wallToday: String): String =
+        "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|$tzId|$wallToday"
+
+    private fun refreshSyncStatusIfFormatChanged(
+        tzId: String = TodayTestOverrides.currentTimeZoneId(),
+        wallToday: String = wallDayIso(tzId, effectiveNowUnixSeconds())
+    ) {
+        val key = currentSyncStatusFormatKey(tzId, wallToday)
+        if (key != lastSyncedStatusFormatKey) {
+            lastSyncedStatusFormatKey = key
+            RaavuSyncHost.refreshStatus(
+                use24HourClock = resolveUse24HourClock(),
+                localeId = TodayTestOverrides.currentLocaleId(),
+                timeZoneId = tzId
+            )
         }
     }
 
@@ -1038,11 +1046,7 @@ class MainActivity : ComponentActivity() {
             )
         ) {
             enqueueRingBatteryReload()
-            RaavuSyncHost.refreshStatus(
-                use24HourClock = resolveUse24HourClock(),
-                localeId = TodayTestOverrides.currentLocaleId(),
-                timeZoneId = TodayTestOverrides.currentTimeZoneId()
-            )
+            refreshSyncStatusIfFormatChanged()
         }
     }
 
@@ -1911,7 +1915,11 @@ class MainActivity : ComponentActivity() {
                 }
                 if (fromInitialLaunch && !featureNewsCheckedOnLaunch) {
                     featureNewsCheckedOnLaunch = true
-                    if (!snap.setup.isShown && !snap.privacyMode && snap.tour.unseenFeatures.isNotEmpty()) {
+                    if (!snap.setup.isShown &&
+                        !snap.privacyMode &&
+                        snap.settingsProblemCode == null &&
+                        snap.tour.unseenFeatures.isNotEmpty()
+                    ) {
                         featureNewsItems = snap.tour.unseenFeatures
                         showFeatureNewsSheet = true
                     }

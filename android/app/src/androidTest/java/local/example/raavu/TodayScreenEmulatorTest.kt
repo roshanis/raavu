@@ -165,18 +165,31 @@ class TodayScreenEmulatorTest {
         }
     }
 
-    private fun cleanupDefaultSyncFiles(context: Context) {
+    private fun cleanupDefaultSyncFiles(context: Context, markSetupComplete: Boolean = true) {
         val syncDb = SampleDataSupport.syncDatabaseFile(context)
         listOf(
             syncDb,
             File("${syncDb.absolutePath}-wal"),
             File("${syncDb.absolutePath}-shm"),
             File(context.filesDir, "raavu-sync-state.json"),
-            File(context.filesDir, "sleep-times.json")
+            File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-settings.json.damaged"),
+            File(context.filesDir, "sleep-times.json"),
+            File(context.filesDir, "score-revision.json")
         ).forEach { it.delete() }
         RaavuSyncHost.resetAndReconfigure(context)
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
+        if (markSetupComplete) {
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"finish_setup"}"""
+            )
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"note_features_seen"}"""
+            )
+        }
     }
 
     private fun runShellCommand(command: String): String {

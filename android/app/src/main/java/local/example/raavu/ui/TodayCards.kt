@@ -564,8 +564,8 @@ private fun BoxScope.AmbientHeroBackdrop(
     androidx.compose.foundation.Canvas(
         modifier = modifier
             .matchParentSize()
-            .clearAndSetSemantics { hideFromAccessibility() }
             .testTag("ambient_backdrop_$mood")
+            .clearAndSetSemantics { hideFromAccessibility() }
     ) {
         val w = size.width
         val h = size.height

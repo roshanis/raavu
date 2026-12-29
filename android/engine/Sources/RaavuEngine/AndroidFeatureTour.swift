@@ -39,14 +39,16 @@ public enum AndroidFeatureTour {
                 title: "Correct the sleep times",
                 line: "Trim a night the ring began while you were still awake or ended after you got up. What the ring recorded stays stored.",
                 place: "Today > Last night",
-                symbol: "clock"
+                symbol: "clock",
+                since: "0.7.5"
             ),
             Feature(
                 id: "sleep-need",
                 title: "Your sleep need",
                 line: "Keep Automatic or set your own sleep need for Sleep debt and Tonight's bedtime.",
                 place: "Ring tab > Settings > Mornings",
-                symbol: "bed.double"
+                symbol: "bed.double",
+                since: "0.7.5"
             ),
         ]),
         Page(title: "Make Today yours", features: [
@@ -56,7 +58,8 @@ public enum AndroidFeatureTour {
                 title: "Follows your day",
                 line: "Cards reorder for morning, day, evening and night, or stay in the same order all day.",
                 place: "Ring tab > Settings > Display",
-                symbol: "sun.horizon"
+                symbol: "sun.horizon",
+                since: "0.7.5"
             ),
         ]),
         Page(title: "Privacy and your ring", features: [
@@ -65,7 +68,8 @@ public enum AndroidFeatureTour {
                 title: "Privacy mode",
                 line: "Hide your scores and readings on Today and Trends, and block screenshots and app-switcher previews, until you turn it off.",
                 place: "Ring tab > Settings > Display",
-                symbol: "eye.slash"
+                symbol: "eye.slash",
+                since: "0.7.5"
             ),
             Feature(
                 id: "ring-logging",
