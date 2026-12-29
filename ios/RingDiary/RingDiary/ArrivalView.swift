@@ -24,10 +24,12 @@ final class SwarmFlight {
     /// Sample mode only: one moment, held still for a picture.
     private(set) var held = false
 
-    /// The shortest time from one picture to the next, in seconds.
+    /// The shortest time from one picture to the next, in seconds: a little under 1/30 and 1/60, so that no picture misses
+    /// its turn on the screen by a hair and comes one later.
     let gap: Double
+    private static let thirty = 0.03, sixty = 0.015
 
-    private init(_ kind: Kind, aimed: Bool, gap: Double = 1.0 / 30) {
+    private init(_ kind: Kind, aimed: Bool, gap: Double = SwarmFlight.thirty) {
         self.kind = kind
         self.gap = gap
         aimedAt = aimed ? .now : nil
@@ -44,7 +46,7 @@ final class SwarmFlight {
     /// Starlings are in the air at once. The others begin with `aim(at:)`.
     static func arriving(_ arrival: Arrival) -> SwarmFlight {
         guard arrival == .starlings else {
-            return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? 1.0 / 60 : 1.0 / 30)
+            return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty)
         }
         return SwarmFlight(.birds(Flock(count: 1_800, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
     }
@@ -194,7 +196,9 @@ final class SwarmFlight {
     private func draw(_ swarm: Butterflies, on canvas: GraphicsContext) {
         if forms.isEmpty { forms = swarm.all.compactMap(\.wings).map(Self.form) }
         var strokes = [Path](repeating: Path(), count: Self.small.count)
-        var wings = [Path](repeating: Path(), count: Self.inks.count), marks = wings
+        // Left and right wings apart: one is the other's mirror image, so it is drawn the other way round, and where two
+        // such shapes of one path cross, a fill leaves a hole.
+        var wings = [Path](repeating: Path(), count: Self.inks.count * 2), marks = wings
         var large = 0
         for b in swarm.all {
             guard let w = b.wings else {
@@ -211,16 +215,17 @@ final class SwarmFlight {
             for side in w.sideways ? [1.0] : [-1.0, 1.0] {
                 let place = CGAffineTransform(translationX: b.x, y: b.y).rotated(by: b.tilt)
                     .scaledBy(x: side * open * b.scale, y: b.scale)
-                wings[w.color].addPath(form.wing, transform: place)
-                marks[w.color].addPath(form.mark, transform: place)
+                let i = w.color * 2 + (side < 0 ? 0 : 1)
+                wings[i].addPath(form.wing, transform: place)
+                marks[i].addPath(form.mark, transform: place)
             }
         }
         for (i, color) in Self.small.enumerated() {
             canvas.stroke(strokes[i], with: .color(color), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
         }
         for (i, ink) in Self.inks.enumerated() {
-            canvas.fill(wings[i], with: .color(ink.wing))
-            canvas.fill(marks[i], with: .color(ink.mark))
+            for side in [i * 2, i * 2 + 1] { canvas.fill(wings[side], with: .color(ink.wing)) }
+            for side in [i * 2, i * 2 + 1] { canvas.fill(marks[side], with: .color(ink.mark)) }
         }
     }
 

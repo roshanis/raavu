@@ -78,3 +78,11 @@ def test_the_guides_say_what_flies():
         assert word in section, word
     assert "something last flew into the first number on Today" in (HERE / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert (CORE / "Arrival.swift").exists()
+
+
+def test_the_butterflies_are_drawn_whole_and_often_enough():
+    flight = _body(VIEW, "final class SwarmFlight")
+    # Their wings are shapes, not streaks along their way, and at 30 pictures a second shapes jump.
+    assert "gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty)" in flight and "thirty = 0.03, sixty = 0.015" in flight
+    # A left wing is a right one's mirror image: in one path the two leave holes where they cross.
+    assert "let i = w.color * 2 + (side < 0 ? 0 : 1)" in flight
