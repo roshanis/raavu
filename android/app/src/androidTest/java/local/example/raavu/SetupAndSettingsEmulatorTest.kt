@@ -226,7 +226,7 @@ class SetupAndSettingsEmulatorTest {
                 put("ring", JSONObject().apply {
                     put("peripheralId", "00:FF:00:FF:FF:00")
                     put("displayName", "R09 synthetic")
-                    put("advertisedName", "R09_00FF")
+                    put("advertisedName", "R09 synthetic")
                     put("model", "R09")
                     put("firmware", "3.00.06")
                     put("hardware", "R09_V1")

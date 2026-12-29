@@ -154,7 +154,9 @@ public enum RingBatteryBuilder {
 
         if stateNewer {
             return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
                 ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
                 return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
             })
         }
@@ -174,12 +176,16 @@ public enum RingBatteryBuilder {
                 overview = try history.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
             }
             return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
                 ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
                 return build(battery: overview, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale, fromDatabase: true)
             })
         } catch {
             return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
                 ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
                 return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
             })
         }

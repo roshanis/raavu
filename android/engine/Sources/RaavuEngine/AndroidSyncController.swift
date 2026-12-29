@@ -1694,7 +1694,9 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
         let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
         let lastSyncedText = TodayPageBuilder.formatLock.withLock {
+            let previousStyle = ClockText.style
             ClockText.style = lastUse24HourClock ? .hours24 : .hours12
+            defer { ClockText.style = previousStyle }
             return AndroidWording.lastSyncedHeaderText(
                 s.lastSync?.atUnixSeconds,
                 now: nowProvider(),

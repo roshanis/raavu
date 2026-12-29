@@ -396,7 +396,9 @@ public enum AndroidSettingsBuilder {
         let firstSyncProblem = syncStatus?.message ?? AndroidWording.setupProblemText(syncProblemEnum)
 
         let payload = TodayPageBuilder.formatLock.withLock { () -> SettingsSnapshotPayload in
+            let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
+            defer { ClockText.style = previousStyle }
 
             let wakeChoices = AutoSyncPolicy.wakeChoices.map {
                 SettingsOptionPayload(value: "\($0)", label: AutoSyncPolicy.clock($0))
@@ -919,7 +921,9 @@ public enum AndroidSettingsBuilder {
         use24HourClock: Bool
     ) -> SleepTimeChoicesPayload {
         TodayPageBuilder.formatLock.withLock {
+            let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
+            defer { ClockText.style = previousStyle }
             guard let choices else {
                 return SleepTimeChoicesPayload(
                     dayIso: dayISO,
