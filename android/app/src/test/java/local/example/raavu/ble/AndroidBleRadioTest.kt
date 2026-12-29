@@ -16,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -176,6 +177,7 @@ class AndroidBleRadioTest {
         val events = CopyOnWriteArrayList<String>()
         val scanResults = CopyOnWriteArrayList<Triple<Long, String, ByteArray?>>()
         val packets = CopyOnWriteArrayList<Triple<Long, Int, ByteArray>>()
+        val packetTimestamps = CopyOnWriteArrayList<Pair<Long, Int>>()
         var latch: CountDownLatch = CountDownLatch(0)
 
         fun expectEvents(count: Int): CountDownLatch {
@@ -207,8 +209,15 @@ class AndroidBleRadioTest {
         override fun onDiscoveryFailed(connGen: Long, error: String) = record("discoveryFailed:$connGen:$error")
         override fun onUnexpectedBonding(connGen: Long) = record("unexpectedBonding:$connGen")
         override fun onWriteCompleted(connGen: Long, opId: Long, error: String?) = record("writeCompleted:$connGen:$opId:${error ?: "ok"}")
-        override fun onPacket(connGen: Long, channel: Int, bytes: ByteArray) {
+        override fun onPacket(
+            connGen: Long,
+            channel: Int,
+            bytes: ByteArray,
+            receivedAtUnixMs: Long,
+            utcOffsetSeconds: Int
+        ) {
             packets.add(Triple(connGen, channel, bytes))
+            packetTimestamps.add(receivedAtUnixMs to utcOffsetSeconds)
             record("packet:$connGen:$channel:${bytes.size}")
         }
         override fun onDisconnected(connGen: Long, reason: String?) = record("disconnected:$connGen:${reason ?: "clean"}")
@@ -511,12 +520,17 @@ class AndroidBleRadioTest {
         val radio = AndroidBleRadio(platform = platform, identity = identity)
         val emittedEvents = CopyOnWriteArrayList<String>()
         val emittedPackets = CopyOnWriteArrayList<Triple<Long, Int, ByteArray>>()
+        val emittedTimestamps = CopyOnWriteArrayList<Pair<Long, Int>>()
         val lastStateJson = AtomicReference<String>()
         val host = RadioBridgeHost(
             radio = radio,
             onStateJsonChanged = { lastStateJson.set(it) },
             emitEventToNative = { emittedEvents.add(it); true },
-            emitPacketToNative = { gen, ch, bytes -> emittedPackets.add(Triple(gen, ch, bytes)); true }
+            emitPacketToNative = { gen, ch, bytes, tsMs, offsetSec ->
+                emittedPackets.add(Triple(gen, ch, bytes))
+                emittedTimestamps.add(tsMs to offsetSec)
+                true
+            }
         )
         try {
             val stateJson = host.queryStateJson()
@@ -524,9 +538,10 @@ class AndroidBleRadioTest {
             assertTrue(stateJson.contains("\"phoneBindingTag\":"))
             host.onStateChanged("{\"ok\":true}")
             assertEquals("{\"ok\":true}", lastStateJson.get())
-            host.onPacket(9L, AndroidBleRadio.CHANNEL_UART, byteArrayOf(1, 2, 3))
+            host.onPacket(9L, AndroidBleRadio.CHANNEL_UART, byteArrayOf(1, 2, 3), 1_794_895_199_900L, -21_600)
             assertEquals(1, emittedPackets.size)
             assertEquals(9L, emittedPackets[0].first)
+            assertEquals(1_794_895_199_900L to -21_600, emittedTimestamps[0])
         } finally {
             radio.shutdown()
         }
@@ -971,6 +986,56 @@ class AndroidBleRadioTest {
             assertTrue("Expected unexpectedBonding:1 in ${cb.events}", cb.events.contains("unexpectedBonding:1"))
             assertFalse("Deferred CONNECTED must NEVER be reported when early bonding occurred: ${cb.events}", cb.events.contains("connected:1"))
             assertEquals("Discovery must not start after early bonding abort", "not_connected", radio.discover(1L, 5_000L))
+        } finally {
+            radio.shutdown()
+        }
+    }
+
+    @Test
+    fun packetReceiptTimestampIsCapturedBeforeRadioExecutorAcrossMidnight() {
+        val platform = FakePlatformAdapter()
+        val identity = AndroidKeyStoreIdentity(backend = InMemoryKeyBackend())
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        // Controlled clock starts at 2026-11-16 23:59:59.900 UTC-06, then jumps past midnight before executor drains.
+        val beforeMidnightMs = 1_794_895_199_900L
+        val afterMidnightMs = 1_794_895_202_000L
+        val clockRef = AtomicLong(beforeMidnightMs)
+        val radio = AndroidBleRadio(
+            platform = platform,
+            identity = identity,
+            wallClockProvider = { clockRef.get() to -21_600 },
+            radioExecutor = exec
+        )
+        val cb = RecordingCallback()
+        radio.setCallback(cb)
+        try {
+            val dev = FakeDeviceHandle("00:FF:00:FF:FF:00", "R09 midnight", isBonded = true)
+            platform.connected.add(dev)
+            val id = radio.queryState().heldDevices.single().peripheralId
+            val c = cb.expectEvents(1)
+            assertNull(radio.connect(1L, id, 5_000L))
+            val session = dev.sessions.single()
+            session.callbacks.onConnectionStateChange(BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(c.await(3, TimeUnit.SECONDS))
+
+            // Hold radioExecutor busy while the packet arrives at 23:59:59.900.
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            exec.execute {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+
+            val pktLatch = cb.expectEvents(1)
+            val frame = ByteArray(16).apply { this[0] = 0x43.toByte() }
+            session.callbacks.onCharacteristicChanged(AndroidBleRadio.UART_NOTIFY_UUID, frame)
+            // Advance clock past midnight BEFORE releasing the executor queue!
+            clockRef.set(afterMidnightMs)
+            release.countDown()
+
+            assertTrue("Expected packet delivery after releasing executor", pktLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf(beforeMidnightMs to -21_600), cb.packetTimestamps)
         } finally {
             radio.shutdown()
         }

@@ -23,6 +23,7 @@ public final class AndroidSyncController: @unchecked Sendable {
     public let stateStore: AndroidStateStore
     public let dbPath: String
 
+    private let storageDir: String
     private let radio: any AndroidRadioTransport
     private let trialPins: TrialPinStore
     private let realLink: AndroidRingLink
@@ -69,7 +70,6 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var syncProblem: SyncProblem?
     private var customProblemText: String?
     private var activeSyncStartedAt: Date?
-    private var inFlightStepsReadAt: Date?
     private var candidates: [RingCandidate] = []
     private var searched = false
     private var confirming: RingCandidate?
@@ -108,6 +108,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var dbHasReadings = false
     private var dataGeneration = 0
     private var lastTimeZone: TimeZone
+    private var lastUse24HourClock: Bool
+    private var lastLocale: Locale
 
     #if DEBUG
     private var pretendRingEnabled = false
@@ -125,16 +127,21 @@ public final class AndroidSyncController: @unchecked Sendable {
         searchDuration: Duration = .seconds(8),
         systemHoldDelay: Duration = .seconds(5),
         bondedScanWindow: Duration = .seconds(3),
+        use24HourClock: Bool = false,
+        locale: Locale = AndroidWording.resolveLocale(""),
         now: @escaping @Sendable () -> Date = { Date() },
         onStateChanged: (@Sendable (SyncStatusSnapshot) -> Void)? = nil
     ) throws {
         self.stateStore = try AndroidStateStore(storageDir: storageDir)
         self.dbPath = dbPath
+        self.storageDir = storageDir
         self.radio = radio
         self.timeouts = timeouts
         self.searchDuration = searchDuration
         self.nowProvider = now
         self.lastTimeZone = timeZone
+        self.lastUse24HourClock = use24HourClock
+        self.lastLocale = locale
         self.onStateChanged = onStateChanged
 
         let box = self.bindingTagBox
@@ -159,6 +166,33 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
         )
         openStoreIfNeeded()
+        // Round 3 Point 4 & Note (B): `raavu-settings.json` is the live source of truth for
+        // wake-up time (re-read every time sync needs it in `effectiveWakeMinuteLocked()`).
+        // Mirror it into `raavu-sync-state.json` at startup without `try?` so any lasting write
+        // failure surfaces instead of being silently hidden.
+        let startupSettings = AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false)
+        let recoveredSettings: AndroidAppSettings?
+        switch startupSettings {
+        case .loaded(let s):
+            recoveredSettings = s
+        case .damaged(_, let s, _, let canRecover) where canRecover:
+            recoveredSettings = s
+        default:
+            recoveredSettings = nil
+        }
+        if let s = recoveredSettings {
+            if self.stateStore.state.wakeMinute != s.wakeMinute {
+                do {
+                    _ = try self.stateStore.update { $0.wakeMinute = s.wakeMinute }
+                } catch {
+                    if self.syncProblem == nil {
+                        self.syncProblem = .interrupted
+                        self.customProblemText = Self.wakeSyncStartupProblemText
+                    }
+                }
+            }
+            setOwnSleepNeedFromSettings(s.ownSleepNeedMinutes)
+        }
         refreshPairing()
     }
 
@@ -227,8 +261,20 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
     }
 
-    public func handleRadioPacket(connGen: Int64, channel: RadioPacketChannel, bytes: [UInt8]) {
-        realLink.handlePacket(connGen: connGen, channel: channel, bytes: bytes)
+    public func handleRadioPacket(
+        connGen: Int64,
+        channel: RadioPacketChannel,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) {
+        realLink.handlePacket(
+            connGen: connGen,
+            channel: channel,
+            bytes: bytes,
+            receivedAtUnixMs: receivedAtUnixMs,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
     }
 
     // MARK: - Public actions
@@ -433,17 +479,17 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Cancels an open confirmation dialog, an in-progress first connection, or a first sync that
     /// has just started right after choosing a ring (#269, point 6).
     public func cancelChoosing() -> SyncStatusSnapshot {
-        let (taskToCancel, storeToCancel): (Task<Void, Never>?, AndroidRingStore?) = lock.withLock {
+        let (taskToCancel, storeToCancel, wasSyncing): (Task<Void, Never>?, AndroidRingStore?, Bool) = lock.withLock {
             confirming = nil
             if connectingTo != nil || firstSyncInProgress {
                 activeOpCancelled = true
-                return (activeTask, firstSyncInProgress ? ringStore : nil)
+                return (activeTask, firstSyncInProgress ? ringStore : nil, isSyncing)
             }
-            return (nil, nil)
+            return (nil, nil, false)
         }
         storeToCancel?.running.cancel()
         taskToCancel?.cancel()
-        if taskToCancel != nil {
+        if taskToCancel != nil && !wasSyncing {
             realLink.cancelConnectionNow()
             #if DEBUG
             lock.withLock { pretendLink?.cancelConnectionNow() }
@@ -547,20 +593,26 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Cancels any active search, first connection, or sync cleanly, disconnecting the ring and
     /// leaving the controller ready for the next sync.
     public func cancelSync() -> SyncStatusSnapshot {
-        let (task, store, snap) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?, SyncStatusSnapshot) in
+        let (task, store, wasSyncing, snap) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?, Bool, SyncStatusSnapshot) in
             searchTracker.leave()
             confirming = nil
+            let syncingNow = isSyncing
             if isFinding || isSyncing || activeTask != nil {
                 activeOpCancelled = true
             }
-            return (activeTask, ringStore, buildSnapshotLocked())
+            return (activeTask, ringStore, syncingNow, buildSnapshotLocked())
         }
         store?.running.cancel()
         task?.cancel()
-        realLink.cancelConnectionNow()
-        #if DEBUG
-        lock.withLock { pretendLink?.cancelConnectionNow() }
-        #endif
+        // When a SyncEngine run is active, let SyncEngine.closeLink run disconnectAndDrainResult()
+        // so queued packets (including a late 0x81 clock rejection) finish draining instead of being
+        // dropped in the window right before disconnect starts (#269 point 3).
+        if !wasSyncing {
+            realLink.cancelConnectionNow()
+            #if DEBUG
+            lock.withLock { pretendLink?.cancelConnectionNow() }
+            #endif
+        }
         notify(snap)
         return snap
     }
@@ -625,8 +677,59 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
     }
 
-    public func statusSnapshot() -> SyncStatusSnapshot {
-        lock.withLock { buildSnapshotLocked() }
+    public func statusSnapshot(
+        timeZone: TimeZone? = nil,
+        use24HourClock: Bool? = nil,
+        locale: Locale? = nil
+    ) -> SyncStatusSnapshot {
+        lock.withLock {
+            if let timeZone { lastTimeZone = timeZone }
+            if let use24HourClock { lastUse24HourClock = use24HourClock }
+            if let locale { lastLocale = locale }
+            recheckBluetoothLocked()
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func readBatteryOverviewSync(
+        now: Date,
+        timeZone: TimeZone,
+        batterySince: WallMinute?
+    ) throws -> BatteryOverview {
+        openStoreIfNeeded()
+        let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
+            (ringStore, syncProblem)
+        }
+        guard let store else {
+            if problem == .dataFromNewerVersion {
+                throw AndroidRingStore.StoreError.newerVersion
+            }
+            throw AndroidRingStore.StoreError.cannotOpen
+        }
+        final class ResultBox: @unchecked Sendable {
+            var result: Result<BatteryOverview, Error>?
+        }
+        let box = ResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try await store.readBatteryOverview(
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince
+                )
+                box.result = .success(data)
+            } catch {
+                box.result = .failure(error)
+            }
+            sem.signal()
+        }
+        sem.wait()
+        switch box.result {
+        case .success(let data): return data
+        case .failure(let err): throw err
+        case nil: throw AndroidRingStore.StoreError.cannotOpen
+        }
     }
 
     internal var currentOpGeneration: Int64 {
@@ -637,14 +740,31 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { dataGeneration }
     }
 
+    /// Effective wake-up time used by sync: always read live from `raavu-settings.json` when
+    /// readable (Round 3 Point 4 & Note B), falling back to `stateStore.state.wakeMinute`.
+    public var effectiveWakeMinute: Int {
+        lock.withLock { effectiveWakeMinuteLocked() }
+    }
+
+    private func settingsWakeMinuteLocked() -> Int? {
+        switch AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false) {
+        case .loaded(let s):
+            return s.wakeMinute
+        case .damaged(_, let s, _, let canRecover) where canRecover:
+            return s.wakeMinute
+        default:
+            return nil
+        }
+    }
+
+    private func effectiveWakeMinuteLocked() -> Int {
+        settingsWakeMinuteLocked() ?? stateStore.state.wakeMinute
+    }
+
     /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
             let s = stateStore.state
-            var effectiveLog = s.syncLog
-            if let earlyStepsAt = inFlightStepsReadAt {
-                effectiveLog.stepsReadAt = earlyStepsAt
-            }
             return TodayPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
                 isSyncing: isSyncing,
@@ -652,10 +772,10 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncProblemCode: syncProblem.map { String(describing: $0) },
                 syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
                 lastSync: s.lastSync,
-                syncLog: effectiveLog,
+                syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
-                clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
-                wakeMinute: s.wakeMinute,
+                clockSent: stateStore.clockPolicy().lastSetDay != nil,
+                wakeMinute: effectiveWakeMinuteLocked(),
                 openCards: s.openCards,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
                 dataGeneration: dataGeneration
@@ -667,10 +787,6 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func trendsSyncContext() -> TrendsPageBuilder.SyncContext {
         lock.withLock {
             let s = stateStore.state
-            var effectiveLog = s.syncLog
-            if let earlyStepsAt = inFlightStepsReadAt {
-                effectiveLog.stepsReadAt = earlyStepsAt
-            }
             return TrendsPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
                 isSyncing: isSyncing,
@@ -678,7 +794,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncProblemCode: syncProblem.map { String(describing: $0) },
                 syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
                 lastSync: s.lastSync,
-                syncLog: effectiveLog,
+                syncLog: s.syncLog,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
                 settledWeekEnd: s.settledWeekEnd,
                 seenWeekEnd: s.seenWeekEnd,
@@ -715,7 +831,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func readTrendsHistorySync(
         now: Date,
         timeZone: TimeZone,
-        batterySince: WallMinute?
+        batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
         openStoreIfNeeded()
         let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
@@ -737,7 +854,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let data = try await store.readTrendsData(
                     now: now,
                     timeZone: timeZone,
-                    batterySince: batterySince
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
                 )
                 box.result = .success(data)
             } catch {
@@ -751,6 +869,116 @@ public final class AndroidSyncController: @unchecked Sendable {
         case .failure(let err): throw err
         case nil: throw AndroidRingStore.StoreError.cannotOpen
         }
+    }
+
+    // MARK: - Part 4a Setup, Settings & Sleep Times Hooks
+
+    public func clearSearchListForSetup() {
+        let snap: SyncStatusSnapshot = lock.withLock {
+            searchTracker.leave()
+            candidates = []
+            searched = false
+            choiceMessage = nil
+            confirming = nil
+            return buildSnapshotLocked()
+        }
+        notify(snap)
+    }
+
+    public func keepSavedRingForSetup() {
+        let snap: SyncStatusSnapshot? = lock.withLock {
+            guard stateStore.state.pinnedRing != nil, !isFinding else { return nil }
+            searchTracker.leave()
+            candidates = []
+            searched = false
+            choiceMessage = nil
+            confirming = nil
+            return buildSnapshotLocked()
+        }
+        if let snap { notify(snap) }
+    }
+
+    private static let wakeSyncStartupProblemText =
+        "Your chosen wake-up time is in use, but Raavu couldn't update its copy in the ring settings file just now and will try again at the next sync."
+    private static let syncStateWriteProblemText =
+        "Raavu couldn't update its ring settings file on this phone just now and will try again at the next sync."
+
+    public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
+        let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
+        let outcome: (snap: SyncStatusSnapshot?, thrown: Error?) = lock.withLock {
+            let changed = stateStore.state.wakeMinute != clamped
+            if changed {
+                do {
+                    _ = try stateStore.update { $0.wakeMinute = clamped }
+                } catch {
+                    // Publish wakeCopyMatchesSettings = false before throwing so cached status
+                    // cannot later look repaired on rotation or same-process reopen.
+                    return (buildSnapshotLocked(), error)
+                }
+            }
+            let clearedStartupProblem = (customProblemText == Self.wakeSyncStartupProblemText)
+            if clearedStartupProblem {
+                syncProblem = nil
+                customProblemText = nil
+            }
+            guard changed || clearedStartupProblem else { return (nil, nil) }
+            return (buildSnapshotLocked(), nil)
+        }
+        if let snap = outcome.snap { notify(snap) }
+        if let err = outcome.thrown { throw err }
+    }
+
+    public func setOwnSleepNeedFromSettings(_ minutes: Int?) {
+        let store = lock.withLock { ringStore }
+        guard let store else { return }
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await store.setOwnSleepNeed(minutes)
+            sem.signal()
+        }
+        sem.wait()
+    }
+
+    public func sleepTimeChoicesSync(dayISO: String) -> SleepTimeChoices? {
+        openStoreIfNeeded()
+        let store = lock.withLock { ringStore }
+        guard let store else { return nil }
+        final class Box: @unchecked Sendable { var value: SleepTimeChoices? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            box.value = try? await store.sleepTimeChoices(dayISO)
+            sem.signal()
+        }
+        sem.wait()
+        return box.value
+    }
+
+    public func correctSleepSync(dayISO: String, to correction: SleepCorrection?) -> Bool {
+        openStoreIfNeeded()
+        let store = lock.withLock { ringStore }
+        guard let store else { return false }
+        final class Box: @unchecked Sendable { var ok = false }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                try await store.correctSleep(dayISO, to: correction)
+                box.ok = true
+            } catch {
+                box.ok = false
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if box.ok {
+            let snap = lock.withLock { () -> SyncStatusSnapshot in
+                dataGeneration += 1
+                return buildSnapshotLocked()
+            }
+            notify(snap)
+        }
+        return box.ok
     }
 
     /// Synchronously reads Today data from the live WAL-enabled `AndroidRingStore` actor
@@ -989,7 +1217,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let startedAt = nowProvider()
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
-        let policy = AutoSyncPolicy.forWake(state.wakeMinute, calendar: cal)
+        let policy = AutoSyncPolicy.forWake(effectiveWakeMinuteLocked(), calendar: cal)
         let openedEarly = onOpening && !stepsOnly && SmartWakeSync.isInEarlyWakeWindow(policy: policy, now: startedAt)
         let scope = policy.scope(state.syncLog, now: startedAt)
         let engineScope: SyncScope = stepsOnly
@@ -1007,7 +1235,6 @@ public final class AndroidSyncController: @unchecked Sendable {
         let gen = opGeneration
         isSyncing = true
         activeSyncStartedAt = startedAt
-        inFlightStepsReadAt = nil
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -1181,41 +1408,27 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     internal func applyEarlyTodayDisplay(gen: Int64, store: AndroidRingStore) async {
-        // Publish in-memory stepsReadAt BEFORE advancing the WAL snapshot so no concurrent
-        // reader can observe newly stored today rows paired with the older steps read time,
-        // and restore the previous value if `showStoredSoFar()` returns false.
-        let capture = lock.withLock { () -> Date?? in
+        // Capture `startedAt` without mutating any shared read time ahead of the actor; `store.showStoredSoFar`
+        // pairs `stepsReadAt` atomically with the advanced WAL snapshot ONLY when `beginReadSnapshot()` succeeds
+        // so a failed/rolled-back read can never expose a newer read time next to older rows (Leftover #2).
+        let startedAt: Date? = lock.withLock {
             guard isSyncing, opGeneration == gen else { return nil }
-            let prev = inFlightStepsReadAt
-            if let startedAt = activeSyncStartedAt {
-                inFlightStepsReadAt = startedAt
-            }
-            return .some(prev)
+            return activeSyncStartedAt
         }
-        guard let previous = capture else { return }
-        let advanced = await store.showStoredSoFar()
-        let hasReadingsNow = advanced ? await store.hasReadings() : false
-        if advanced {
-            let earlySnap = lock.withLock { () -> SyncStatusSnapshot? in
-                guard isSyncing, opGeneration == gen else { return nil }
-                if hasReadingsNow {
-                    dbHasReadings = true
-                }
-                if let startedAt = activeSyncStartedAt {
-                    inFlightStepsReadAt = startedAt
-                }
-                dataGeneration += 1
-                return buildSnapshotLocked()
+        guard let startedAt else { return }
+        let advanced = await store.showStoredSoFar(stepsReadAt: startedAt)
+        guard advanced else { return }
+        let hasReadingsNow = await store.hasReadings()
+        let earlySnap = lock.withLock { () -> SyncStatusSnapshot? in
+            guard isSyncing, opGeneration == gen else { return nil }
+            if hasReadingsNow {
+                dbHasReadings = true
             }
-            if let earlySnap {
-                notify(earlySnap)
-            }
-        } else {
-            lock.withLock {
-                if isSyncing && opGeneration == gen {
-                    inFlightStepsReadAt = previous
-                }
-            }
+            dataGeneration += 1
+            return buildSnapshotLocked()
+        }
+        if let earlySnap {
+            notify(earlySnap)
         }
     }
 
@@ -1243,7 +1456,6 @@ public final class AndroidSyncController: @unchecked Sendable {
             isSyncing = false
             firstSyncInProgress = false
             activeSyncStartedAt = nil
-            inFlightStepsReadAt = nil
             syncFraction = nil
             syncStageLabel = nil
             dbHasReadings = hasDataNow
@@ -1252,6 +1464,10 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
 
             guard let result else {
+                if let liveWake = settingsWakeMinuteLocked(), stateStore.state.wakeMinute != liveWake {
+                    syncProblem = .interrupted
+                    customProblemText = Self.wakeSyncStartupProblemText
+                }
                 return buildSnapshotLocked()
             }
 
@@ -1273,83 +1489,106 @@ public final class AndroidSyncController: @unchecked Sendable {
                 nightsRead: result.nightsRead
             )
 
-            _ = try? stateStore.update { s in
-                s.syncLog = s.syncLog.recording(
-                    outcome,
-                    full: full,
-                    startedAt: startedAt,
-                    heldBySystem: held,
-                    stepsRead: result.todaysStepsRead,
-                    yesterdaysStepsRead: result.yesterdaysStepsRead,
-                    stepsOnly: stepsOnly,
-                    openedEarly: openedEarly,
-                    night: nightReply,
-                    nightEndBefore: nightBefore.end
-                )
-                if outcome != .failed && !stepsOnly {
-                    let rows = result.rows.values.reduce(0, +)
-                    let batteryPercent = result.battery?.percent ?? s.lastSync?.battery
-                    let batteryAt: Double? = result.battery != nil
-                        ? startedAt.timeIntervalSince1970
-                        : (s.lastSync?.batteryAtUnixSeconds ?? s.lastSync?.atUnixSeconds)
-                    s.lastSync = StoredLastSync(
-                        atUnixSeconds: startedAt.timeIntervalSince1970,
-                        battery: batteryPercent,
-                        batteryAtUnixSeconds: batteryPercent == nil ? nil : batteryAt,
-                        rows: rows
+            let liveSettingsWake = settingsWakeMinuteLocked()
+            var stateSaveFailed = false
+            do {
+                _ = try stateStore.update { s in
+                    if let liveSettingsWake {
+                        s.wakeMinute = liveSettingsWake
+                    }
+                    s.syncLog = s.syncLog.recording(
+                        outcome,
+                        full: full,
+                        startedAt: startedAt,
+                        heldBySystem: held,
+                        stepsRead: result.todaysStepsRead,
+                        yesterdaysStepsRead: result.yesterdaysStepsRead,
+                        stepsOnly: stepsOnly,
+                        openedEarly: openedEarly,
+                        night: nightReply,
+                        nightEndBefore: nightBefore.end
                     )
-                }
-                if !result.settings.isEmpty {
-                    let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
-                    let summaryForResult: () -> String = {
-                        if let writeProfile {
-                            return Self.loggingWords(
-                                for: writeProfile,
-                                reported: result.settings,
-                                drift: result.settingsDrift
-                            )
-                        }
-                        return Self.loggingWords(result.settings)
+                    if outcome != .failed && !stepsOnly {
+                        let rows = result.rows.values.reduce(0, +)
+                        let batteryPercent = result.battery?.percent ?? s.lastSync?.battery
+                        let batteryAt: Double? = result.battery != nil
+                            ? startedAt.timeIntervalSince1970
+                            : (s.lastSync?.batteryAtUnixSeconds ?? s.lastSync?.atUnixSeconds)
+                        s.lastSync = StoredLastSync(
+                            atUnixSeconds: startedAt.timeIntervalSince1970,
+                            battery: batteryPercent,
+                            batteryAtUnixSeconds: batteryPercent == nil ? nil : batteryAt,
+                            rows: rows
+                        )
                     }
-                    if prefsChangedDuringSync {
-                        // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
-                        // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
-                        // when a lost write read-back falls back to the pre-write value in
-                        // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
-                        // `loggingIsOn = false` so Apply stays offered and the next whole sync
-                        // sends `s.loggingPrefs`.
-                        // Round 4: When this sync was given a `writeProfile`, always build the
-                        // summary per setting of `writeProfile` (confirmed values + "<Setting> not
-                        // confirmed" for drift/missing) instead of keeping an outdated summary.
-                        if writeProfile != nil {
-                            s.loggingSummary = summaryForResult()
-                        } else {
-                            let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
-                            if requestedProfile.unconfirmed(by: result.settings).isEmpty {
-                                s.loggingSummary = Self.loggingWords(result.settings)
+                    if !result.settings.isEmpty {
+                        let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
+                        let summaryForResult: () -> String = {
+                            if let writeProfile {
+                                return Self.loggingWords(
+                                    for: writeProfile,
+                                    reported: result.settings,
+                                    drift: result.settingsDrift
+                                )
                             }
+                            return Self.loggingWords(result.settings)
                         }
-                        s.loggingIsOn = false
-                        s.loggingUnread = false
-                    } else {
-                        let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
-                        var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                        known.take(result.settings, for: desired)
-                        let isOn = known.confirmed == true
-                        if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                            s.loggingSummary = summaryForResult()
+                        if prefsChangedDuringSync {
+                            // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
+                            // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
+                            // when a lost write read-back falls back to the pre-write value in
+                            // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
+                            // `loggingIsOn = false` so Apply stays offered and the next whole sync
+                            // sends `s.loggingPrefs`.
+                            // Round 4: When this sync was given a `writeProfile`, always build the
+                            // summary per setting of `writeProfile` (confirmed values + "<Setting> not
+                            // confirmed" for drift/missing) instead of keeping an outdated summary.
+                            if writeProfile != nil {
+                                s.loggingSummary = summaryForResult()
+                            } else {
+                                // Leftover #12: On a read-only sync with a simultaneous phone edit,
+                                // still update `s.loggingSummary` when the ring's reply contradicts
+                                // `requestedLoggingPrefs` or confirms all settings, while keeping a
+                                // prior confirmed line only if the read was cut short with no contrary
+                                // evidence.
+                                let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                                var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                                known.take(result.settings, for: requestedProfile)
+                                if known.confirmed != true || requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                                    s.loggingSummary = Self.loggingWords(result.settings)
+                                }
+                            }
+                            s.loggingIsOn = false
+                            s.loggingUnread = false
+                        } else {
+                            let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
+                            var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                            known.take(result.settings, for: desired)
+                            let isOn = known.confirmed == true
+                            if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
+                                s.loggingSummary = summaryForResult()
+                            }
+                            s.loggingIsOn = isOn
+                            s.loggingUnread = known.unread
                         }
-                        s.loggingIsOn = isOn
-                        s.loggingUnread = known.unread
+                    }
+                    if hasDataNow {
+                        s.phoneHasData = true
                     }
                 }
-                if hasDataNow {
-                    s.phoneHasData = true
-                }
+            } catch {
+                stateSaveFailed = true
             }
 
-            syncProblem = problem
-            customProblemText = customText
+            if stateSaveFailed, problem == nil {
+                syncProblem = .interrupted
+                customProblemText = (liveSettingsWake != nil && stateStore.state.wakeMinute != liveSettingsWake)
+                    ? Self.wakeSyncStartupProblemText
+                    : Self.syncStateWriteProblemText
+            } else {
+                syncProblem = problem
+                customProblemText = customText
+            }
 
             if loggingAsked {
                 // Judge & word the Apply confirmation against the preferences THIS sync started
@@ -1373,6 +1612,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
             return buildSnapshotLocked()
         }
+        await store.clearInFlightStepsReadAt()
         refreshPairing()
         notify(finalSnap)
     }
@@ -1445,17 +1685,21 @@ public final class AndroidSyncController: @unchecked Sendable {
 
     private func recheckBluetooth() {
         lock.withLock {
-            let allowed = !realLink.bluetoothNotAllowed
-            let on = realLink.bluetoothIsPoweredOn
-            for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-                if choiceMessage == AndroidWording.syncProblemText(for: problem)
-                    || choiceMessage == RingWording.text(for: problem) {
-                    choiceMessage = nil
-                }
-                if syncProblem == problem {
-                    syncProblem = nil
-                    customProblemText = nil
-                }
+            recheckBluetoothLocked()
+        }
+    }
+
+    private func recheckBluetoothLocked() {
+        let allowed = !realLink.bluetoothNotAllowed
+        let on = realLink.bluetoothIsPoweredOn
+        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
+            if choiceMessage == AndroidWording.syncProblemText(for: problem)
+                || choiceMessage == RingWording.text(for: problem) {
+                choiceMessage = nil
+            }
+            if syncProblem == problem {
+                syncProblem = nil
+                customProblemText = nil
             }
         }
     }
@@ -1545,10 +1789,14 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
         let problemText = customProblemText ?? AndroidWording.syncProblemText(for: syncProblem)
         let lastSyncedText = TodayPageBuilder.formatLock.withLock {
-            AndroidWording.lastSyncedHeaderText(
+            let previousStyle = ClockText.style
+            ClockText.style = lastUse24HourClock ? .hours24 : .hours12
+            defer { ClockText.style = previousStyle }
+            return AndroidWording.lastSyncedHeaderText(
                 s.lastSync?.atUnixSeconds,
                 now: nowProvider(),
-                timeZone: lastTimeZone
+                timeZone: lastTimeZone,
+                locale: lastLocale
             )
         }
         let hasAnyMustBeAlone = rows.contains(where: { $0.mustBeAlone })
@@ -1559,7 +1807,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             LoggingIntervalOption(
                 minutes: $0,
                 label: RingLoggingPreferences.intervalShortLabel($0),
-                description: AndroidWording.intervalDescription($0)
+                description: RingLoggingPreferences.intervalDescription($0)
             )
         }
         #if DEBUG
@@ -1567,6 +1815,8 @@ public final class AndroidSyncController: @unchecked Sendable {
         #else
         let pretendOn = false
         #endif
+        let liveSettingsWake = settingsWakeMinuteLocked()
+        let wakeCopyMatches = liveSettingsWake.map { s.wakeMinute == $0 } ?? false
         return SyncStatusSnapshot(
             revision: Self.nextRevision(),
             hasRing: s.pinnedRing != nil,
@@ -1608,10 +1858,11 @@ public final class AndroidSyncController: @unchecked Sendable {
             loggingConfirmTitle: AndroidWording.loggingConfirmTitle,
             loggingConfirmMessage: prefs.confirmationMessage,
             loggingIntervalLabel: RingLoggingPreferences.intervalShortLabel(prefs.hrIntervalMinutes),
-            loggingIntervalDescription: AndroidWording.intervalDescription(prefs.hrIntervalMinutes),
+            loggingIntervalDescription: RingLoggingPreferences.intervalDescription(prefs.hrIntervalMinutes),
             loggingIntervalChoices: choices,
             loggingSettingsNote: AndroidWording.loggingSettingsNote,
-            footerText: AndroidWording.ringFooter
+            footerText: AndroidWording.ringFooter,
+            wakeCopyMatchesSettings: wakeCopyMatches
         )
     }
 

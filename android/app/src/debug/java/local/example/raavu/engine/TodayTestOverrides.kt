@@ -9,7 +9,10 @@ import java.util.TimeZone
  */
 object TodayTestOverrides {
     @Volatile
-    var autoSampleEnabled: Boolean = true
+    var autoSampleEnabled: Boolean = false
+
+    @Volatile
+    var installedBuildOverride: String? = null
 
     @Volatile
     var clockUnixSecondsProvider: (() -> Long)? = null
@@ -42,6 +45,12 @@ object TodayTestOverrides {
     var loadDelayMs: Long = 0L
 
     @Volatile
+    var settingsWriteDelayMs: Long = 0L
+
+    @Volatile
+    var sleepTimesWriteDelayMs: Long = 0L
+
+    @Volatile
     var failTempDirOnce: Boolean = false
 
     @Volatile
@@ -49,6 +58,9 @@ object TodayTestOverrides {
 
     @Volatile
     var onStartupBeforeUiCallback: (() -> Unit)? = null
+
+    @Volatile
+    var onBeforeRestoreStateCallback: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
@@ -75,7 +87,8 @@ object TodayTestOverrides {
             ?: EnglishRegionLocale.tagFor(Locale.getDefault())
 
     fun reset() {
-        autoSampleEnabled = true
+        autoSampleEnabled = false
+        installedBuildOverride = null
         clockUnixSecondsProvider = null
         timeZoneIdOverride = null
         localeIdOverride = null
@@ -86,8 +99,11 @@ object TodayTestOverrides {
         dbPathOverride = null
         initialDayOverride = null
         loadDelayMs = 0L
+        settingsWriteDelayMs = 0L
+        sleepTimesWriteDelayMs = 0L
         failTempDirOnce = false
         failTodayPageOnce = false
         onStartupBeforeUiCallback = null
+        onBeforeRestoreStateCallback = null
     }
 }

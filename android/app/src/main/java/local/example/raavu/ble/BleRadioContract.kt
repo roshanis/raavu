@@ -73,7 +73,13 @@ interface BleRadioCallback {
     fun onDiscoveryFailed(connGen: Long, error: String)
     fun onUnexpectedBonding(connGen: Long)
     fun onWriteCompleted(connGen: Long, opId: Long, error: String?)
-    fun onPacket(connGen: Long, channel: Int, bytes: ByteArray)
+    fun onPacket(
+        connGen: Long,
+        channel: Int,
+        bytes: ByteArray,
+        receivedAtUnixMs: Long = -1L,
+        utcOffsetSeconds: Int = 0
+    )
     fun onDisconnected(connGen: Long, reason: String?)
     fun onBluetoothStateChanged(isOn: Boolean)
     fun onPermissionRevoked()

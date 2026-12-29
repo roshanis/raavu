@@ -405,6 +405,116 @@ fun RaavuSymbol(
                 drawPath(p, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
+            "gearshape" -> {
+                drawCircle(tint, radius = w * 0.16f, center = Offset(cx, cy), style = Stroke(stroke))
+                drawCircle(tint, radius = w * 0.30f, center = Offset(cx, cy), style = Stroke(stroke))
+                for (i in 0 until 8) {
+                    val rad = i * (PI / 4.0)
+                    val r1 = w * 0.31f
+                    val r2 = w * 0.44f
+                    drawLine(
+                        tint,
+                        Offset(cx + (cos(rad) * r1).toFloat(), cy + (sin(rad) * r1).toFloat()),
+                        Offset(cx + (cos(rad) * r2).toFloat(), cy + (sin(rad) * r2).toFloat()),
+                        stroke * 1.2f,
+                        StrokeCap.Round
+                    )
+                }
+            }
+
+            "eye.slash" -> {
+                val eye = Path().apply {
+                    moveTo(w * 0.10f, cy)
+                    quadraticTo(cx, h * 0.18f, w * 0.90f, cy)
+                    quadraticTo(cx, h * 0.82f, w * 0.10f, cy)
+                    close()
+                }
+                drawPath(eye, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawCircle(tint, radius = w * 0.13f, center = Offset(cx, cy), style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.18f, h * 0.82f), Offset(w * 0.82f, h * 0.18f), stroke * 1.1f, StrokeCap.Round)
+            }
+
+            "clock" -> {
+                drawCircle(tint, radius = w * 0.40f, center = Offset(cx, cy), style = Stroke(stroke))
+                drawLine(tint, Offset(cx, cy), Offset(cx, h * 0.26f), stroke, StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy), Offset(w * 0.68f, cy), stroke, StrokeCap.Round)
+            }
+
+            "clock.arrow.circlepath" -> {
+                drawArc(
+                    color = tint,
+                    startAngle = -55f,
+                    sweepAngle = 290f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.12f, h * 0.12f),
+                    size = Size(w * 0.76f, h * 0.76f),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
+                )
+                val head = Path().apply {
+                    moveTo(w * 0.14f, h * 0.22f)
+                    lineTo(w * 0.16f, h * 0.40f)
+                    lineTo(w * 0.34f, h * 0.34f)
+                }
+                drawPath(head, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawLine(tint, Offset(cx, cy), Offset(cx, h * 0.30f), stroke, StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy), Offset(w * 0.66f, cy), stroke, StrokeCap.Round)
+            }
+
+            "bed.double" -> {
+                drawLine(tint, Offset(w * 0.12f, h * 0.78f), Offset(w * 0.12f, h * 0.30f), stroke, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.88f, h * 0.78f), Offset(w * 0.88f, h * 0.50f), stroke, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.12f, h * 0.64f), Offset(w * 0.88f, h * 0.64f), stroke, StrokeCap.Round)
+                drawRoundRect(
+                    tint,
+                    topLeft = Offset(w * 0.20f, h * 0.42f),
+                    size = Size(w * 0.24f, h * 0.18f),
+                    cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+                    style = Stroke(stroke)
+                )
+                drawRoundRect(
+                    tint,
+                    topLeft = Offset(w * 0.48f, h * 0.46f),
+                    size = Size(w * 0.34f, h * 0.14f),
+                    cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+                    style = Stroke(stroke)
+                )
+            }
+
+            "slider.horizontal.3" -> {
+                val ys = listOf(h * 0.24f, cy, h * 0.76f)
+                val knobs = listOf(w * 0.34f, w * 0.66f, w * 0.44f)
+                ys.zip(knobs).forEach { (y, kx) ->
+                    drawLine(tint, Offset(w * 0.12f, y), Offset(w * 0.88f, y), stroke, StrokeCap.Round)
+                    drawCircle(tint, radius = w * 0.09f, center = Offset(kx, y))
+                }
+            }
+
+            "sun.horizon" -> {
+                val horizonY = h * 0.68f
+                drawLine(tint, Offset(w * 0.10f, horizonY), Offset(w * 0.90f, horizonY), stroke, StrokeCap.Round)
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.26f, horizonY - w * 0.24f),
+                    size = Size(w * 0.48f, w * 0.48f),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
+                )
+                for (angleDeg in listOf(215.0, 270.0, 325.0)) {
+                    val rad = angleDeg * PI / 180.0
+                    val r1 = w * 0.32f
+                    val r2 = w * 0.42f
+                    drawLine(
+                        tint,
+                        Offset(cx + (cos(rad) * r1).toFloat(), horizonY + (sin(rad) * r1).toFloat()),
+                        Offset(cx + (cos(rad) * r2).toFloat(), horizonY + (sin(rad) * r2).toFloat()),
+                        stroke,
+                        StrokeCap.Round
+                    )
+                }
+            }
+
             else -> {
                 // Default subtle dot / ring glyph for fallback symbols.
                 drawCircle(tint, radius = w * 0.34f, center = Offset(cx, cy), style = Stroke(stroke))

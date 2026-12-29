@@ -87,7 +87,8 @@ data class RingBatteryInfo(
     val projectionLine: String?,
     val warn: Boolean,
     val chargeSoonLabel: String,
-    val lastSyncedText: String = "Not synced from this phone yet"
+    val lastSyncedText: String = "Not synced from this phone yet",
+    val fromDatabase: Boolean = true
 )
 
 data class SyncCandidate(
@@ -147,7 +148,8 @@ data class SyncStatus(
     val loggingIntervalDescription: String = "",
     val loggingIntervalChoices: List<LoggingIntervalOption> = emptyList(),
     val loggingSettingsNote: String = "",
-    val footerText: String = ""
+    val footerText: String = "",
+    val wakeCopyMatchesSettings: Boolean = true
 )
 
 /**
@@ -286,9 +288,13 @@ object EngineJsonParser {
             loggingIntervalDescription = data.optString("loggingIntervalDescription", ""),
             loggingIntervalChoices = intervalChoices,
             loggingSettingsNote = data.optString("loggingSettingsNote", ""),
-            footerText = data.optString("footerText", "")
+            footerText = data.optString("footerText", ""),
+            wakeCopyMatchesSettings = data.optBoolean("wakeCopyMatchesSettings", true)
         )
     }
+
+    fun parseRingBatteryEnvelope(rawJson: String): EngineResult<RingBatteryInfo> =
+        parseEnvelope(rawJson, ::parseRingBattery)
 
     internal fun parseRingBattery(obj: JSONObject): RingBatteryInfo = RingBatteryInfo(
         hasReadings = obj.getBoolean("hasReadings"),
@@ -306,7 +312,8 @@ object EngineJsonParser {
         projectionLine = optionalString(obj, "projectionLine"),
         warn = obj.getBoolean("warn"),
         chargeSoonLabel = obj.getString("chargeSoonLabel"),
-        lastSyncedText = obj.optString("lastSyncedText", "Not synced from this phone yet")
+        lastSyncedText = obj.optString("lastSyncedText", "Not synced from this phone yet"),
+        fromDatabase = obj.optBoolean("fromDatabase", true)
     )
 
     fun parseRuntimeProbe(rawJson: String): EngineResult<RuntimeProbe> = parseEnvelope(rawJson) { data ->

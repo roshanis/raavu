@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import local.example.raavu.engine.EngineError
+import local.example.raavu.engine.PrivacyCoverInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 
@@ -78,7 +80,13 @@ fun TodayScreen(
     onSelectDay: (String) -> Unit,
     onMoveDay: (Int) -> Unit,
     onToggleCardFold: (String) -> Unit,
+    onCanReveal: () -> Boolean = { true },
     onNavigateToRing: () -> Unit,
+    privacyModeActive: Boolean = false,
+    privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
+    onOpenPrivacySettings: (() -> Unit)? = null,
+    onOpenSleepTimes: (String) -> Unit = {},
+    onOpenExampleMorning: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
@@ -90,18 +98,39 @@ fun TodayScreen(
     // Save open sheet identifiers + source across rotation and resolve live payloads from the latest snapshot.
     var showDayPicker by rememberSaveable { mutableStateOf(false) }
     var showPointsSheet by rememberSaveable { mutableStateOf(false) }
+    var showRevisionSheet by rememberSaveable { mutableStateOf(false) }
     var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeExplainerSource by rememberSaveable { mutableStateOf<String?>(null) }
     var activeComparisonTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var lastScrubMs by remember { mutableLongStateOf(0L) }
 
-    val showingNightPage = snapshot != null &&
+    val isPrivacyCovered = privacyModeActive
+    val stalePrivacyPage = !isPrivacyCovered && snapshot?.emptyState == "privacy_mode"
+
+    fun reveal(action: () -> Unit) {
+        if (onCanReveal()) action()
+    }
+
+    // Promise P2: Turning Privacy mode on immediately dismisses every open reading sheet/dialog.
+    LaunchedEffect(isPrivacyCovered) {
+        if (isPrivacyCovered) {
+            showDayPicker = false
+            showPointsSheet = false
+            showRevisionSheet = false
+            activeExplainerId = null
+            activeExplainerSource = null
+            activeComparisonTitle = null
+        }
+    }
+
+    val showingNightPage = !isPrivacyCovered &&
+        snapshot != null &&
         snapshot.emptyState == null &&
         snapshot.nightPageDefault &&
         nightNumbersDay != snapshot.selectedIso
 
     val bgColor = if (showingNightPage) colors.nightGround else colors.page
-    val washTint = if (!showingNightPage) colors.momentWashTint(snapshot?.momentGlow) else null
+    val washTint = if (!showingNightPage && !isPrivacyCovered) colors.momentWashTint(snapshot?.momentGlow) else null
     val topWashBrush = washTint?.let { tint ->
         // Matches `MomentWash` 3-stop gradient in `MomentCards.swift:505-511`.
         Brush.verticalGradient(
@@ -119,7 +148,7 @@ fun TodayScreen(
     // and consumes clear horizontal swipes on Main pass (after children like IntradayLineCanvas)
     // so swiping across a clickable row never fires an accidental tap. Keyed only on
     // `swipeThresholdPx` (never `snapshot.selectedIso`) so an arriving snapshot never cancels a drag.
-    val canSwipe = snapshot != null && snapshot.emptyState == null && snapshot.availableDays.size > 1
+    val canSwipe = !isPrivacyCovered && snapshot != null && snapshot.emptyState == null && snapshot.availableDays.size > 1
     val currentOnMoveDay by rememberUpdatedState(onMoveDay)
     val currentIsLoadingDay by rememberUpdatedState(isLoadingDifferentDay)
     val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
@@ -199,7 +228,7 @@ fun TodayScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Compact sticky bar title once DayHeader scrolls out of view.
-            if (snapshot != null && snapshot.emptyState == null && !showingNightPage && headerScrolledOut) {
+            if (!isPrivacyCovered && snapshot != null && snapshot.emptyState == null && !showingNightPage && headerScrolledOut) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -215,7 +244,7 @@ fun TodayScreen(
                             .clickable(
                                 enabled = snapshot.availableDays.isNotEmpty() && !isLoadingDifferentDay,
                                 role = Role.Button,
-                                onClick = { showDayPicker = true }
+                                onClick = { reveal { showDayPicker = true } }
                             )
                             .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.s)
                             .semantics { contentDescription = "Day shown: ${snapshot.selectedLongDay}" },
@@ -242,6 +271,7 @@ fun TodayScreen(
                     .fillMaxSize()
                     .then(swipeModifier)
             ) {
+                val sectionSpacing = if (snapshot?.compactDashboard == true) RaavuSpace.m else RaavuSpace.xl
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -254,9 +284,27 @@ fun TodayScreen(
                         bottom = RaavuSpace.xxl
                     ),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
+                    verticalArrangement = Arrangement.spacedBy(sectionSpacing)
                 ) {
-                    if (snapshot == null && loadError != null) {
+                    if (isPrivacyCovered) {
+                        // Promise P2: Compose zero readings, charts, rings, tints, or explainers.
+                        item(key = "today_privacy_cover") {
+                            Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)) {
+                                    Text(
+                                        text = "Today",
+                                        style = RaavuType.pageTitle,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    PrivacyCoverCard(
+                                        cover = privacyCover,
+                                        onOpenSettings = onOpenPrivacySettings
+                                    )
+                                }
+                            }
+                        }
+                    } else if ((snapshot == null || stalePrivacyPage) && loadError != null) {
                         // Point 8: First read failed -> plain "couldn't read" page with footer, never stuck loading.
                         item(key = "first_read_error") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -285,7 +333,7 @@ fun TodayScreen(
                                 }
                             }
                         }
-                    } else if (snapshot == null) {
+                    } else if (snapshot == null || stalePrivacyPage) {
                         item(key = "loading") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayLoadingSkeleton(message = "Reading your ring data…")
@@ -310,7 +358,9 @@ fun TodayScreen(
                                             detail = snapshot.emptyDetail,
                                             spinning = snapshot.emptySpinning,
                                             actionLabel = snapshot.emptyActionLabel,
-                                            onAction = onNavigateToRing
+                                            onAction = onNavigateToRing,
+                                            secondaryActionLabel = snapshot.emptySecondaryActionLabel,
+                                            onSecondaryAction = onOpenExampleMorning
                                         )
                                     }
                                     if (snapshot.footerLines.isNotEmpty()) {
@@ -363,7 +413,7 @@ fun TodayScreen(
                                     hasPreviousDay = hasPrev,
                                     hasNextDay = hasNext,
                                     onShowNumbers = { onSetNightNumbersDay(snapshot.selectedIso) },
-                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },
+                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) reveal { showDayPicker = true } },
                                     onMoveDay = onMoveDay
                                 )
                             }
@@ -403,7 +453,7 @@ fun TodayScreen(
                                     showUpdating = headerStatus.showUpdating,
                                     hasPreviousDay = hasPrev,
                                     hasNextDay = hasNext,
-                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },
+                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) reveal { showDayPicker = true } },
                                     onJumpToToday = { onSelectDay(snapshot.todayIso) },
                                     onMoveDay = onMoveDay
                                 )
@@ -468,18 +518,25 @@ fun TodayScreen(
                                                     onOpen = { onSetMorningOpen(true) }
                                                 )
                                             } else {
-                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalArrangement = Arrangement.spacedBy(sectionSpacing)
+                                                ) {
                                                     ScoreHeroCard(
                                                         hero = hero,
                                                         onExplainScore = { s ->
-                                                            activeExplainerId = s.explainerId
-                                                            activeExplainerSource = "hero_score"
+                                                            reveal {
+                                                                activeExplainerId = s.explainerId
+                                                                activeExplainerSource = "hero_score"
+                                                            }
                                                         },
-                                                        onCompareScore = { s -> activeComparisonTitle = s.title },
-                                                        onOpenPoints = { showPointsSheet = true },
+                                                        onCompareScore = { s -> reveal { activeComparisonTitle = s.title } },
+                                                        onOpenPoints = { reveal { showPointsSheet = true } },
                                                         onExplainVital = { v ->
-                                                            activeExplainerId = v.explainerId
-                                                            activeExplainerSource = "hero_vital"
+                                                            reveal {
+                                                                activeExplainerId = v.explainerId
+                                                                activeExplainerSource = "hero_vital"
+                                                            }
                                                         }
                                                     )
                                                     if (snapshot.heroFolds) {
@@ -506,6 +563,12 @@ fun TodayScreen(
                                                                 RaavuSymbol(name = "chevron.up", tint = colors.inkSecondary, size = 14.dp)
                                                             }
                                                         }
+                                                    }
+                                                    snapshot.scoreRevision?.let { rev ->
+                                                        ScoreRevisionNoticeCard(
+                                                            revision = rev,
+                                                            onClick = { reveal { showRevisionSheet = true } }
+                                                        )
                                                     }
                                                 }
                                             }
@@ -543,9 +606,12 @@ fun TodayScreen(
                                                 LastNightSectionCard(
                                                     lastNight = ln,
                                                     onOpenExplainer = { id, source ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = source ?: "last_night_hr"
-                                                    }
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = source ?: "last_night_hr"
+                                                        }
+                                                    },
+                                                    onCorrectSleepTimes = { onOpenSleepTimes(snapshot.selectedIso) }
                                                 )
                                             }
                                         }
@@ -560,8 +626,10 @@ fun TodayScreen(
                                                 VitalsSectionCard(
                                                     vitals = vt,
                                                     onOpenVital = { v ->
-                                                        activeExplainerId = v.explainerId
-                                                        activeExplainerSource = "vitals"
+                                                        reveal {
+                                                            activeExplainerId = v.explainerId
+                                                            activeExplainerSource = "vitals"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -577,8 +645,10 @@ fun TodayScreen(
                                                 ActivitySectionCard(
                                                     activity = act,
                                                     onOpenExplainer = { id, _ ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = "activity"
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = "activity"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -596,8 +666,10 @@ fun TodayScreen(
                                                     use24HourClock = snapshot.use24HourClock,
                                                     onScrubActivity = { lastScrubMs = SystemClock.elapsedRealtime() },
                                                     onOpenExplainer = { id, _ ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = "through_the_day"
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = "through_the_day"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -627,7 +699,7 @@ fun TodayScreen(
     }
 
     // Modal sheets & dialogs resolved live from `snapshot` so they survive rotation and sync updates.
-    if (showDayPicker && snapshot != null && snapshot.availableDays.isNotEmpty()) {
+    if (!isPrivacyCovered && showDayPicker && snapshot != null && snapshot.availableDays.isNotEmpty()) {
         DayPickerSheet(
             days = snapshot.availableDays,
             selectedIso = snapshot.selectedIso,
@@ -636,7 +708,7 @@ fun TodayScreen(
         )
     }
 
-    if (showPointsSheet && snapshot != null) {
+    if (!isPrivacyCovered && showPointsSheet && snapshot != null) {
         val livePoints = snapshot.hero?.leadPoints
         if (livePoints != null) {
             ScorePointsBottomSheet(
@@ -648,7 +720,19 @@ fun TodayScreen(
         }
     }
 
-    if (snapshot != null) {
+    if (!isPrivacyCovered && showRevisionSheet && snapshot != null) {
+        val liveRev = snapshot.scoreRevision
+        if (liveRev != null) {
+            ScoreRevisionModalSheet(
+                revision = liveRev,
+                onDismiss = { showRevisionSheet = false }
+            )
+        } else {
+            showRevisionSheet = false
+        }
+    }
+
+    if (!isPrivacyCovered && snapshot != null) {
         activeExplainerId?.let { id ->
             val exp = snapshot.explainers[id]
             if (exp != null) {
@@ -677,8 +761,10 @@ fun TodayScreen(
                 ScoreComparisonDialog(
                     score = liveScore,
                     onExplain = {
-                        activeExplainerId = liveScore.explainerId
-                        activeExplainerSource = "hero_score"
+                        reveal {
+                            activeExplainerId = liveScore.explainerId
+                            activeExplainerSource = "hero_score"
+                        }
                     },
                     onDismiss = { activeComparisonTitle = null }
                 )

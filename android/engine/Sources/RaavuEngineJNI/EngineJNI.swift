@@ -25,7 +25,9 @@ public enum EngineJNIDispatch {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false,
+        installedBuild: String = ""
     ) -> String {
         AndroidSyncRuntime.todayPageJSON(
             storageDir: storageDir,
@@ -39,7 +41,9 @@ public enum EngineJNIDispatch {
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
-            localeID: localeID
+            localeID: localeID,
+            isSampleData: isSampleData,
+            installedBuild: installedBuild
         )
     }
 
@@ -55,7 +59,8 @@ public enum EngineJNIDispatch {
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false
     ) -> String {
         AndroidSyncRuntime.trendsPageJSON(
             storageDir: storageDir,
@@ -65,7 +70,8 @@ public enum EngineJNIDispatch {
             nowUnixSeconds: nowUnixSeconds,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
-            localeID: localeID
+            localeID: localeID,
+            isSampleData: isSampleData
         )
     }
 
@@ -89,8 +95,90 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.turnOnLoggingJSON(timeZoneID: timeZoneID)
     }
 
-    public static func syncStatus() -> String {
-        AndroidSyncRuntime.syncStatusJSON()
+    public static func ringBattery(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeID: String = ""
+    ) -> String {
+        AndroidSyncRuntime.ringBatteryJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            localeID: localeID
+        )
+    }
+
+    public static func settingsSnapshot(
+        storageDir: String,
+        appVersion: String,
+        buildNumber: String,
+        use24HourClock: Bool,
+        phoneUseImperial: Bool,
+        localeID: String = ""
+    ) -> String {
+        AndroidSyncRuntime.settingsSnapshotJSON(
+            storageDir: storageDir,
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            use24HourClock: use24HourClock,
+            phoneUseImperial: phoneUseImperial,
+            localeID: localeID
+        )
+    }
+
+    public static func updateSettings(storageDir: String, patchJSON: String) -> String {
+        AndroidSyncRuntime.updateSettingsJSON(storageDir: storageDir, patchJSON: patchJSON)
+    }
+
+    public static func sleepTimeChoices(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        use24HourClock: Bool
+    ) -> String {
+        AndroidSyncRuntime.sleepTimeChoicesJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            use24HourClock: use24HourClock
+        )
+    }
+
+    public static func correctSleepTimes(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        startISO: String?,
+        endISO: String?,
+        resetToRing: Bool,
+        use24HourClock: Bool
+    ) -> String {
+        AndroidSyncRuntime.correctSleepTimesJSON(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            startISO: startISO,
+            endISO: endISO,
+            resetToRing: resetToRing,
+            use24HourClock: use24HourClock
+        )
+    }
+
+    public static func syncStatus(
+        timeZoneID: String? = nil,
+        use24HourClock: Bool? = nil,
+        localeID: String? = nil
+    ) -> String {
+        AndroidSyncRuntime.syncStatusJSON(
+            timeZoneID: timeZoneID,
+            use24HourClock: use24HourClock,
+            localeID: localeID
+        )
     }
 
     public static func startSearch(timeZoneID: String) -> String {
@@ -121,8 +209,20 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.handleRadioEventJSON(eventJSON)
     }
 
-    public static func onRadioPacket(connGen: Int64, channel: Int32, bytes: [UInt8]) -> Bool {
-        AndroidSyncRuntime.handleRadioPacket(connGen: connGen, channel: channel, bytes: bytes)
+    public static func onRadioPacket(
+        connGen: Int64,
+        channel: Int32,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) -> Bool {
+        AndroidSyncRuntime.handleRadioPacket(
+            connGen: connGen,
+            channel: channel,
+            bytes: bytes,
+            receivedAtUnixMs: receivedAtUnixMs,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
     }
 
     #if DEBUG
@@ -250,7 +350,8 @@ public enum JNIBridgeCore {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         localeId: OpaquePointer? = nil,
-        dispatch: (String, String, Int, String, Int64, Bool, Bool, String) -> String = EngineJNIDispatch.trendsPage
+        isSampleData: Bool = false,
+        dispatch: (String, String, Int, String, Int64, Bool, Bool, String, Bool) -> String = EngineJNIDispatch.trendsPage
     ) -> OpaquePointer? {
         if env.exceptionCheck() { return nil }
         guard let storage = readString(from: env, jstr: storageDir),
@@ -259,7 +360,7 @@ public enum JNIBridgeCore {
               let loc = readString(from: env, jstr: localeId) else {
             return nil
         }
-        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits, loc))
+        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits, loc, isSampleData))
     }
 
     public static func handleTwoStrings(
@@ -315,20 +416,133 @@ public enum JNIBridgeCore {
         useImperialUnits: Bool,
         alwaysOpen: Bool,
         localeId: OpaquePointer? = nil,
-        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool, String) -> String = EngineJNIDispatch.todayPage
+        isSampleData: Bool = false,
+        installedBuild: OpaquePointer? = nil,
+        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool, String, Bool, String) -> String = EngineJNIDispatch.todayPage
     ) -> OpaquePointer? {
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath),
               let day = readString(from: env, jstr: dayIso),
               let zone = readString(from: env, jstr: timeZoneId),
-              let loc = readString(from: env, jstr: localeId) else {
+              let loc = readString(from: env, jstr: localeId),
+              let build = readString(from: env, jstr: installedBuild) else {
             return nil
         }
         return makeString(in: env, string: dispatch(
             storage, db, day, zone,
             nowUnixSeconds, momentNowUnixSeconds, heldNeedMinutes, holdEmptyNeed,
-            use24HourClock, useImperialUnits, alwaysOpen, loc
+            use24HourClock, useImperialUnits, alwaysOpen, loc, isSampleData, build
         ))
+    }
+
+    public static func handleSettingsSnapshot(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        appVersion: OpaquePointer?,
+        buildNumber: OpaquePointer?,
+        use24HourClock: Bool,
+        phoneUseImperial: Bool,
+        localeId: OpaquePointer? = nil,
+        dispatch: (String, String, String, Bool, Bool, String) -> String = EngineJNIDispatch.settingsSnapshot
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let ver = readString(from: env, jstr: appVersion),
+              let build = readString(from: env, jstr: buildNumber),
+              let loc = readString(from: env, jstr: localeId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, ver, build, use24HourClock, phoneUseImperial, loc))
+    }
+
+    public static func handleUpdateSettings(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        patchJson: OpaquePointer?,
+        dispatch: (String, String) -> String = EngineJNIDispatch.updateSettings
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let patch = readString(from: env, jstr: patchJson) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, patch))
+    }
+
+    public static func handleSleepTimeChoices(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        dayIso: OpaquePointer?,
+        use24HourClock: Bool,
+        dispatch: (String, String, String, Bool) -> String = EngineJNIDispatch.sleepTimeChoices
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let day = readString(from: env, jstr: dayIso) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, db, day, use24HourClock))
+    }
+
+    public static func handleCorrectSleepTimes(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        dayIso: OpaquePointer?,
+        startIso: OpaquePointer?,
+        endIso: OpaquePointer?,
+        resetToRing: Bool,
+        use24HourClock: Bool,
+        dispatch: (String, String, String, String?, String?, Bool, Bool) -> String = EngineJNIDispatch.correctSleepTimes
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let day = readString(from: env, jstr: dayIso),
+              let start = readString(from: env, jstr: startIso),
+              let end = readString(from: env, jstr: endIso) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(
+            storage, db, day,
+            start.isEmpty ? nil : start,
+            end.isEmpty ? nil : end,
+            resetToRing, use24HourClock
+        ))
+    }
+
+    public static func handleRingBattery(
+        env: JNIBridgeEnv,
+        storageDir: OpaquePointer?,
+        dbPath: OpaquePointer?,
+        timeZoneId: OpaquePointer?,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeId: OpaquePointer? = nil,
+        dispatch: (String, String, String, Int64, Bool, String) -> String = EngineJNIDispatch.ringBattery
+    ) -> OpaquePointer? {
+        guard let storage = readString(from: env, jstr: storageDir),
+              let db = readString(from: env, jstr: dbPath),
+              let zone = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
+            return nil
+        }
+        return makeString(in: env, string: dispatch(storage, db, zone, nowUnixSeconds, use24HourClock, loc))
+    }
+
+    public static func handleSyncStatus(
+        env: JNIBridgeEnv,
+        timeZoneId: OpaquePointer?,
+        use24HourClock: Bool,
+        localeId: OpaquePointer?,
+        dispatch: (String?, Bool?, String?) -> String = EngineJNIDispatch.syncStatus
+    ) -> OpaquePointer? {
+        guard let zone = readString(from: env, jstr: timeZoneId),
+              let loc = readString(from: env, jstr: localeId) else {
+            return nil
+        }
+        return makeString(
+            in: env,
+            string: dispatch(zone.isEmpty ? nil : zone, use24HourClock, loc.isEmpty ? nil : loc)
+        )
     }
 
     public static func handleToggleCardFold(
@@ -692,7 +906,9 @@ public func raavu_nativeTodayPage(
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
     alwaysOpen: jboolean,
-    localeId: jstring?
+    localeId: jstring?,
+    isSampleData: jboolean,
+    installedBuild: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     let resolvedHeldNeed: Int? = heldNeedMinutes >= 0 ? Int(heldNeedMinutes) : nil
@@ -710,7 +926,91 @@ public func raavu_nativeTodayPage(
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
         alwaysOpen: alwaysOpen != 0,
+        localeId: localeId.map { OpaquePointer($0) },
+        isSampleData: isSampleData != 0,
+        installedBuild: installedBuild.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeSettingsSnapshot")
+public func raavu_nativeSettingsSnapshot(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    appVersion: jstring?,
+    buildNumber: jstring?,
+    use24HourClock: jboolean,
+    phoneUseImperial: jboolean,
+    localeId: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleSettingsSnapshot(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        appVersion: appVersion.map { OpaquePointer($0) },
+        buildNumber: buildNumber.map { OpaquePointer($0) },
+        use24HourClock: use24HourClock != 0,
+        phoneUseImperial: phoneUseImperial != 0,
         localeId: localeId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeUpdateSettings")
+public func raavu_nativeUpdateSettings(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    patchJson: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleUpdateSettings(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        patchJson: patchJson.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeSleepTimeChoices")
+public func raavu_nativeSleepTimeChoices(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    dayIso: jstring?,
+    use24HourClock: jboolean
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleSleepTimeChoices(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        dayIso: dayIso.map { OpaquePointer($0) },
+        use24HourClock: use24HourClock != 0
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeCorrectSleepTimes")
+public func raavu_nativeCorrectSleepTimes(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    dayIso: jstring?,
+    startIso: jstring?,
+    endIso: jstring?,
+    resetToRing: jboolean,
+    use24HourClock: jboolean
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleCorrectSleepTimes(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        dayIso: dayIso.map { OpaquePointer($0) },
+        startIso: startIso.map { OpaquePointer($0) },
+        endIso: endIso.map { OpaquePointer($0) },
+        resetToRing: resetToRing != 0,
+        use24HourClock: use24HourClock != 0
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -729,6 +1029,29 @@ public func raavu_nativeToggleCardFold(
     ).map { UnsafeMutableRawPointer($0) }
 }
 
+@_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeRingBattery")
+public func raavu_nativeRingBattery(
+    env: UnsafeMutablePointer<JNIEnv?>?,
+    clazz: jclass?,
+    storageDir: jstring?,
+    dbPath: jstring?,
+    timeZoneId: jstring?,
+    nowUnixSeconds: jlong,
+    use24HourClock: jboolean,
+    localeId: jstring?
+) -> jstring? {
+    guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
+    return JNIBridgeCore.handleRingBattery(
+        env: bridgeEnv,
+        storageDir: storageDir.map { OpaquePointer($0) },
+        dbPath: dbPath.map { OpaquePointer($0) },
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        nowUnixSeconds: Int64(nowUnixSeconds),
+        use24HourClock: use24HourClock != 0,
+        localeId: localeId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
+}
+
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync")
 public func raavu_nativeConfigureSync(
     env: UnsafeMutablePointer<JNIEnv?>?,
@@ -736,12 +1059,15 @@ public func raavu_nativeConfigureSync(
     storageDir: jstring?,
     dbPath: jstring?,
     timeZoneId: jstring?,
+    use24HourClock: jboolean,
+    localeId: jstring?,
     radioHost: jobject?
 ) -> jstring? {
     guard let env, let bridgeEnv = makeBridgeEnv(env) else { return nil }
     guard let storage = JNIBridgeCore.readString(from: bridgeEnv, jstr: storageDir.map { OpaquePointer($0) }),
           let db = JNIBridgeCore.readString(from: bridgeEnv, jstr: dbPath.map { OpaquePointer($0) }),
-          let zone = JNIBridgeCore.readString(from: bridgeEnv, jstr: timeZoneId.map { OpaquePointer($0) }) else {
+          let zone = JNIBridgeCore.readString(from: bridgeEnv, jstr: timeZoneId.map { OpaquePointer($0) }),
+          let loc = JNIBridgeCore.readString(from: bridgeEnv, jstr: localeId.map { OpaquePointer($0) }) else {
         return nil
     }
     guard let radioHost, let transport = JNIRadioTransport(env: env, host: radioHost) else {
@@ -752,6 +1078,8 @@ public func raavu_nativeConfigureSync(
         storageDir: storage,
         dbPath: db,
         timeZoneID: zone,
+        use24HourClock: use24HourClock != 0,
+        localeID: loc,
         radio: transport,
         onStateChanged: { [weak transport] statusJSON in
             transport?.notifyStateChanged(statusJSON)
@@ -763,11 +1091,18 @@ public func raavu_nativeConfigureSync(
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus")
 public func raavu_nativeSyncStatus(
     env: UnsafeMutablePointer<JNIEnv?>?,
-    clazz: jclass?
+    clazz: jclass?,
+    timeZoneId: jstring?,
+    use24HourClock: jboolean,
+    localeId: jstring?
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
-    return JNIBridgeCore.handleNoArg(env: bridgeEnv, dispatch: EngineJNIDispatch.syncStatus)
-        .map { UnsafeMutableRawPointer($0) }
+    return JNIBridgeCore.handleSyncStatus(
+        env: bridgeEnv,
+        timeZoneId: timeZoneId.map { OpaquePointer($0) },
+        use24HourClock: use24HourClock != 0,
+        localeId: localeId.map { OpaquePointer($0) }
+    ).map { UnsafeMutableRawPointer($0) }
 }
 
 @_cdecl("Java_local_example_raavu_engine_NativeEngine_nativeStartSearch")
@@ -860,7 +1195,8 @@ public func raavu_nativeTrendsPage(
     nowUnixSeconds: jlong,
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
-    localeId: jstring?
+    localeId: jstring?,
+    isSampleData: jboolean
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     return JNIBridgeCore.handleTrendsPage(
@@ -872,7 +1208,8 @@ public func raavu_nativeTrendsPage(
         nowUnixSeconds: Int64(nowUnixSeconds),
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
-        localeId: localeId.map { OpaquePointer($0) }
+        localeId: localeId.map { OpaquePointer($0) },
+        isSampleData: isSampleData != 0
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -942,7 +1279,9 @@ public func raavu_nativeOnRadioPacket(
     clazz: jclass?,
     connGen: jlong,
     channel: jint,
-    bytesArray: jbyteArray?
+    bytesArray: jbyteArray?,
+    receivedAtUnixMs: jlong,
+    utcOffsetSeconds: jint
 ) -> jboolean {
     guard let env, let table = env.pointee?.pointee, table.ExceptionCheck(env) == 0 else { return 0 }
     guard let bytesArray else { return 0 }
@@ -957,7 +1296,13 @@ public func raavu_nativeOnRadioPacket(
         }
         if table.ExceptionCheck(env) != 0 { return 0 }
     }
-    return EngineJNIDispatch.onRadioPacket(connGen: connGen, channel: channel, bytes: bytes) ? 1 : 0
+    return EngineJNIDispatch.onRadioPacket(
+        connGen: connGen,
+        channel: channel,
+        bytes: bytes,
+        receivedAtUnixMs: Int64(receivedAtUnixMs),
+        utcOffsetSeconds: Int(utcOffsetSeconds)
+    ) ? 1 : 0
 }
 
 // MARK: - Debug-only JNI exports on DebugNativeEngine (excluded from Release builds)

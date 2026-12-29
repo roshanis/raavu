@@ -430,13 +430,21 @@ public actor SyncEngine {
     private func closeLink(_ state: RunState) async {
         if state.requestsOverAt == nil { state.requestsOverAt = clock.elapsed }
         report(.disconnecting, state)
-        let tail = await link.disconnectAndDrain()
+        let drain = await link.disconnectAndDrainResult()
         state.disconnected = true
         guard state.clockWrite != nil else { return }
-        for event in tail {
+        for event in drain.events {
             if case .uart(let bytes) = event, let packet = try? RingPacket(validating: bytes) {
                 _ = lateClockRejection(packet, state: state)
             }
+        }
+        if !drain.completed,
+           state.clockWrite?.outcome == .silent || state.clockWrite?.outcome == .acknowledgedOpen {
+            // The disconnect drain timed out or was cut short, so a late 0x81 clock rejection may
+            // still have been on the way: keep the clock uncertain rather than trusting it.
+            settleClockWrite(.unconfirmed, state: state)
+            invalidate(state)
+            return
         }
         if state.clockWrite?.outcome == .silent, state.closingBatteryReceived {
             settleClockWrite(.sent, state: state)
@@ -515,17 +523,21 @@ public actor SyncEngine {
             return
         }
         state.planned += drift.count * 2
+        var readBack: [RingSetting] = []
+        defer {
+            // Publish whatever read-backs arrived even if the link drops mid-verification so
+            // already-confirmed changes aren't lost and unverified writes are reported in drift.
+            state.settings = state.settings.map { old in readBack.first { $0.kind == old.kind } ?? old }
+            state.settingsDrift = drift.filter { !readBack.contains($0) }
+        }
         for setting in drift {
             _ = try await exchange(.settingsWrite(setting), state: state, session: session)
         }
-        var readBack: [RingSetting] = []
         for setting in drift {
             if let value = try await readSetting(setting.kind, state: state, session: session) {
                 readBack.append(value)
             }
         }
-        state.settings = state.settings.map { old in readBack.first { $0.kind == old.kind } ?? old }
-        state.settingsDrift = drift.filter { !readBack.contains($0) }
     }
 
     // MARK: - One request

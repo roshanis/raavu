@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import local.example.raavu.engine.DataCoverageInfo
 import local.example.raavu.engine.EngineError
+import local.example.raavu.engine.PrivacyCoverInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TrendsPageSnapshot
 import local.example.raavu.engine.WeekReviewInfo
@@ -81,6 +82,10 @@ fun TrendsScreen(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onMarkWeekSeen: (String) -> Unit,
+    onCanReveal: () -> Boolean = { true },
+    privacyModeActive: Boolean = false,
+    privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
+    onOpenPrivacySettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
@@ -90,10 +95,27 @@ fun TrendsScreen(
     }
     var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Mark Last week seen when its settled rows are shown (never while body composes).
-    val shownWeekToMark = snapshot?.weekReview
-        ?.takeIf { it.shouldMarkSeen && it.settled && it.enoughDays }
-        ?.weekEnd
+    val isPrivacyCovered = privacyModeActive
+    val stalePrivacyPage = !isPrivacyCovered && snapshot?.emptyState == "privacy_mode"
+
+    fun reveal(action: () -> Unit) {
+        if (onCanReveal()) action()
+    }
+
+    LaunchedEffect(isPrivacyCovered) {
+        if (isPrivacyCovered) {
+            activeExplainerId = null
+        }
+    }
+
+    // Mark Last week seen when its settled rows are shown (never in Privacy mode or while body composes).
+    val shownWeekToMark = if (isPrivacyCovered) {
+        null
+    } else {
+        snapshot?.weekReview
+            ?.takeIf { it.shouldMarkSeen && it.settled && it.enoughDays }
+            ?.weekEnd
+    }
     LaunchedEffect(shownWeekToMark) {
         if (shownWeekToMark != null) {
             onMarkWeekSeen(shownWeekToMark)
@@ -142,6 +164,27 @@ fun TrendsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
                 ) {
+                    if (isPrivacyCovered) {
+                        item(key = "trends_privacy_cover") {
+                            Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)) {
+                                    Text(
+                                        text = "Trends",
+                                        style = RaavuType.pageTitle,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .semantics { heading() }
+                                            .testTag("trends_header_title")
+                                    )
+                                    PrivacyCoverCard(
+                                        cover = privacyCover,
+                                        onOpenSettings = onOpenPrivacySettings
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     // Page header matching Today's large title + live subtitle + spinner.
                     item(key = "trends_header") {
                         Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
@@ -210,12 +253,12 @@ fun TrendsScreen(
                     snapshot?.weekReview?.let { week ->
                         item(key = "trends_week_review") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
-                                WeekReviewSectionCard(review = week)
+                                WeekReviewSectionCard(review = week, canRevealMore = onCanReveal)
                             }
                         }
                     }
 
-                    if (snapshot == null && loadError != null) {
+                    if ((snapshot == null || stalePrivacyPage) && loadError != null) {
                         item(key = "trends_load_error") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayEmptyStateCard(
@@ -227,7 +270,7 @@ fun TrendsScreen(
                                 )
                             }
                         }
-                    } else if (snapshot == null) {
+                    } else if (snapshot == null || stalePrivacyPage) {
                         item(key = "trends_loading") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                 TodayLoadingSkeleton(
@@ -293,7 +336,7 @@ fun TrendsScreen(
                                                     ScoreTrendRowCanvas(
                                                         row = row,
                                                         dayLabels = snapshot.dayLabels,
-                                                        onInfoTap = { activeExplainerId = row.explainerId }
+                                                        onInfoTap = { reveal { activeExplainerId = row.explainerId } }
                                                     )
                                                 }
                                                 Text(
@@ -321,7 +364,7 @@ fun TrendsScreen(
                                             TrendsMetricChartCanvas(
                                                 chart = chart,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = chart.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = chart.explainerId } }
                                             )
                                         }
                                     }
@@ -329,19 +372,19 @@ fun TrendsScreen(
                             }
                         }
 
-                        // Stress and steps card.
+                        // Stress and steps card (titled "Steps" when Hide stress is enabled).
                         if (snapshot.stress != null || snapshot.steps != null) {
                             item(key = "trends_stress_steps") {
                                 Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
                                     DashCard(
-                                        title = "Stress and steps",
+                                        title = snapshot.stressAndStepsTitle,
                                         modifier = Modifier.testTag("trends_stress_steps_card")
                                     ) {
                                         snapshot.stress?.let { stress ->
                                             TrendsMetricChartCanvas(
                                                 chart = stress,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = stress.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = stress.explainerId } }
                                             )
                                         }
                                         if (snapshot.stress != null && snapshot.steps != null) {
@@ -351,7 +394,7 @@ fun TrendsScreen(
                                             TrendsStepsChartCanvas(
                                                 chart = steps,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = steps.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = steps.explainerId } }
                                             )
                                         }
                                     }
@@ -400,12 +443,13 @@ fun TrendsScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
     }
 
-    if (snapshot != null) {
+    if (!isPrivacyCovered && snapshot != null) {
         activeExplainerId?.let { id ->
             val exp = snapshot.explainers[id]
             if (exp != null) {
@@ -466,7 +510,10 @@ private fun TrendsRangeSegmentedControl(
 }
 
 @Composable
-private fun WeekReviewSectionCard(review: WeekReviewInfo) {
+private fun WeekReviewSectionCard(
+    review: WeekReviewInfo,
+    canRevealMore: () -> Boolean = { true }
+) {
     val colors = LocalRaavuColors.current
     val reduceMotion = LocalReduceMotion.current
     var showMore by rememberSaveable(review.weekEnd) { mutableStateOf(false) }
@@ -508,7 +555,13 @@ private fun WeekReviewSectionCard(review: WeekReviewInfo) {
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(RaavuRadius.inner))
-                    .clickable(role = Role.Button) { showMore = !showMore }
+                    .clickable(role = Role.Button) {
+                        if (!showMore) {
+                            if (canRevealMore()) showMore = true
+                        } else {
+                            showMore = false
+                        }
+                    }
                     .semantics(mergeDescendants = true) {
                         contentDescription = if (showMore) "${review.moreTitle}, expanded" else "${review.moreTitle}, folded"
                     }

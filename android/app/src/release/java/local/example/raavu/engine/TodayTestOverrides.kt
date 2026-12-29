@@ -9,6 +9,7 @@ import java.util.TimeZone
  */
 object TodayTestOverrides {
     const val autoSampleEnabled: Boolean = false
+    val installedBuildOverride: String? = null
     val use24HourClockOverride: Boolean? = null
     val useImperialUnitsOverride: Boolean? = null
     const val alwaysOpenCards: Boolean = false
@@ -16,7 +17,10 @@ object TodayTestOverrides {
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
+    const val settingsWriteDelayMs: Long = 0L
+    const val sleepTimesWriteDelayMs: Long = 0L
     val onStartupBeforeUiCallback: (() -> Unit)? = null
+    val onBeforeRestoreStateCallback: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
 

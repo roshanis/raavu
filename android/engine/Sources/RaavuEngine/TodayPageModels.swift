@@ -8,13 +8,16 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
     /// Strictly increasing generation counter so older async responses never replace newer ones.
     public let snapshotGeneration: Int64
     /// Nil for a normal dashboard page; otherwise `"no_ring"`, `"first_sync_running"`, `"no_data_yet"`,
-    /// `"newer_version"`, or `"cannot_open_data"`.
+    /// `"newer_version"`, `"cannot_open_data"`, or `"privacy_mode"`.
     public let emptyState: String?
     public let emptyTitle: String?
     public let emptyMessage: String?
     public let emptyDetail: String?
     public let emptySpinning: Bool
     public let emptyActionLabel: String?
+    public let emptySecondaryActionLabel: String?
+    public let privacyCover: PrivacyCoverPayload?
+    public let compactDashboard: Bool
 
     public let sqliteVersion: String
     public let calibrating: Bool
@@ -57,6 +60,7 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
     public let nightPage: TodayNightPagePayload?
     public let nudges: [TodayNudgePayload]
     public let drift: TodayDriftPayload?
+    public let scoreRevision: TodayScoreRevisionPayload?
     public let scoreCards: [String: TodayScoreDetailPayload]
     public let lastNight: TodayLastNightPayload?
     public let vitals: TodayVitalsPayload?
@@ -259,6 +263,25 @@ public struct TodayDriftPayload: Codable, Equatable, Sendable {
     public let spoken: String
 }
 
+public struct TodayScoreRevisionRowPayload: Codable, Equatable, Sendable {
+    public let label: String
+    public let previousValue: String
+    public let updatedValue: String
+}
+
+public struct TodayScoreRevisionPayload: Codable, Equatable, Sendable {
+    public let day: String
+    public let headline: String
+    public let reasonLine: String
+    public let sheetTitle: String
+    public let measurementHeader: String
+    public let previousHeader: String
+    public let updatedHeader: String
+    public let rows: [TodayScoreRevisionRowPayload]
+    public let caption: String
+    public let accessibilityHint: String
+}
+
 // MARK: - Last Night
 
 public struct TodayLastNightPayload: Codable, Equatable, Sendable {
@@ -271,6 +294,9 @@ public struct TodayLastNightPayload: Codable, Equatable, Sendable {
     public let hypnogram: TodayHypnogramPayload?
     public let stages: [TodayStageTotalPayload]
     public let correctedLine: String?
+    public let canCorrectSleepTimes: Bool
+    public let correctSleepTimesLabel: String
+    public let isCorrected: Bool
     public let emptyNightMessage: String
     public let sleepBalance: TodaySleepBalancePayload?
     public let tonightBedtime: TodayBedtimeModulePayload?
