@@ -37,6 +37,7 @@ import local.example.raavu.engine.resetPretendRing
 import local.example.raavu.engine.seedSampleDatabase
 import local.example.raavu.engine.setPretendRingMode
 import local.example.raavu.ui.SettingsPersistence
+import local.example.raavu.ui.SleepTimesPersistence
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -98,6 +99,7 @@ class SetupAndSettingsEmulatorTest {
     fun setUp() {
         TodayTestOverrides.reset()
         SettingsPersistence.resetForTest()
+        SleepTimesPersistence.resetForTest()
         initialFontScale = readCurrentFontScale()
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -157,6 +159,7 @@ class SetupAndSettingsEmulatorTest {
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
         SettingsPersistence.resetForTest()
+        SleepTimesPersistence.resetForTest()
     }
 
     private fun markSetupCompleteAndFeaturesSeen(context: Context) {
@@ -1772,6 +1775,211 @@ class SetupAndSettingsEmulatorTest {
             }
         } finally {
             TodayTestOverrides.onStartupBeforeUiCallback = null
+        }
+    }
+
+    @Test
+    fun settingsFileBreakingWhileSettingsOpenShowsStartFreshButtonAndRecovers() {
+        // Round 2 Addition A: If raavu-settings.json becomes unreadable/damaged while Settings is
+        // already open, a failed edit says "Start with fresh settings first" AND Settings must
+        // show the "Start with fresh settings" button so the person can recover immediately.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val damagedBackup = File(context.filesDir, "raavu-settings.json.damaged")
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isEmpty())
+
+            // Break raavu-settings.json while Settings is already open, then scroll down and tap a switch.
+            settingsFile.writeText("{broken mid settings")
+            composeRule.onNodeWithTag("setting_hide_stress").performScrollTo().performClick()
+
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Start with fresh settings first", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("reset_settings_button").assertIsDisplayed().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isEmpty() &&
+                    damagedBackup.isFile
+            }
+            assertEquals("{broken mid settings", damagedBackup.readText())
+        }
+    }
+
+    @Test
+    fun sleepTimesSaveBehindSlowReadSurvivesImmediateRotationAndUpdatesToday() {
+        // Round 2 Addition C: Sleep times must save off the Activity's read worker so rotating the
+        // phone immediately after tapping Save never drops the write, and the recreated Activity
+        // waits for the pending save before reading Today.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            var originalAsleepText = ""
+            scenario.onActivity { act ->
+                originalAsleepText = act.lastTodaySnapshot?.lastNight?.asleepText ?: ""
+                assertNull(act.lastTodaySnapshot?.lastNight?.correctedLine)
+            }
+            assertTrue(originalAsleepText.isNotEmpty())
+
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
+            if (composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isEmpty()) {
+                composeRule.onNodeWithTag("today_slot_night").performClick()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("correct_sleep_times_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_fell_asleep_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("sleep_times_fell_asleep_row").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("sleep_time_option_start_1").fetchSemanticsNodes().isNotEmpty()
+            }
+            val pickTag = if (composeRule.onAllNodesWithTag("sleep_time_option_start_2").fetchSemanticsNodes().isNotEmpty()) {
+                "sleep_time_option_start_2"
+            } else {
+                "sleep_time_option_start_1"
+            }
+            composeRule.onNodeWithTag(pickTag).performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_save_button").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Queue a slow Today read on the old Activity's worker AND delay the sleep-times write,
+            // tap Save, and IMMEDIATELY rotate!
+            TodayTestOverrides.loadDelayMs = 1500L
+            TodayTestOverrides.sleepTimesWriteDelayMs = 600L
+            try {
+                scenario.onActivity { act -> act.onClockOrZoneChanged(false) }
+                composeRule.onNodeWithTag("sleep_times_save_button").assertIsEnabled().performClick()
+                scenario.recreate()
+            } finally {
+                TodayTestOverrides.loadDelayMs = 0L
+                TodayTestOverrides.sleepTimesWriteDelayMs = 0L
+            }
+
+            // Recreated Activity MUST wait for the pending write, close the sheet, and show the
+            // newly saved sleep times on Today!
+            composeRule.waitUntil(15_000L) {
+                var updated = false
+                scenario.onActivity { act ->
+                    val ln = act.lastTodaySnapshot?.lastNight
+                    updated = ln != null &&
+                        !ln.correctedLine.isNullOrBlank() &&
+                        ln.asleepText != originalAsleepText
+                }
+                updated && composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty()
+            }
+            val sleepTimesFile = File(dbFile.parentFile, "sleep-times.json")
+            assertTrue("Expected sleep-times.json on disk after mid-save rotation", sleepTimesFile.isFile)
+            assertTrue(sleepTimesFile.readText().contains(SAMPLE_DAY))
+        }
+    }
+
+    @Test
+    fun firstSavedSettingsChangeStillReloadsTodayWhenSecondQuickChangeFails() {
+        // Round 2 addition: When edit #1 saves (reloadPages=true) and edit #2 fails right behind
+        // it in the same SettingsPersistence burst, applySettingsPersistenceOutcome must still
+        // reload Today with edit #1's saved setting while displaying edit #2's fixed error banner!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            var genBefore = -1L
+            scenario.onActivity { act ->
+                val snap = act.lastTodaySnapshot!!
+                genBefore = snap.snapshotGeneration
+                assertFalse("Expected compactDashboard=false before edit #1", snap.compactDashboard)
+            }
+
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val storageDir = context.filesDir.absolutePath
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = true,
+                resetHeldMoment = false
+            ) {
+                gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                RaavuSyncHost.engineClient.updateSettings(
+                    storageDir = storageDir,
+                    patchJson = """{"compactDashboard":true,"appVersion":"0.7.5","buildNumber":"1","use24HourClock":false,"phoneUseImperial":false,"localeId":"en-US"}"""
+                )
+            }
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = false,
+                resetHeldMoment = false
+            ) {
+                EngineResult.Failure(
+                    local.example.raavu.engine.EngineError(
+                        "settings_save_failed",
+                        "Second change couldn't be saved."
+                    )
+                )
+            }
+            gate.countDown()
+
+            composeRule.waitUntil(15_000L) {
+                var reloadedCompact = false
+                scenario.onActivity { act ->
+                    val snap = act.lastTodaySnapshot
+                    reloadedCompact = snap != null &&
+                        snap.snapshotGeneration > genBefore &&
+                        snap.compactDashboard
+                }
+                reloadedCompact &&
+                    composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Second change couldn't be saved.", substring = true).assertIsDisplayed()
         }
     }
 }

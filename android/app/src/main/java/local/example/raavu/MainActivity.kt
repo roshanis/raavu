@@ -39,6 +39,7 @@ import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.PendingFoldOverlay
 import local.example.raavu.ui.RaavuApp
 import local.example.raavu.ui.SettingsPersistence
+import local.example.raavu.ui.SleepTimesPersistence
 import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
 import local.example.raavu.ui.TrendsPageCoordinator
@@ -186,6 +187,7 @@ class MainActivity : ComponentActivity() {
     private var sleepTimesLoading by mutableStateOf(false)
     private var sleepTimesSaving by mutableStateOf(false)
     private var sleepTimesError by mutableStateOf<String?>(null)
+    private var pendingSleepTimesSaveSeq: Long = -1L
     private var settingsRequestSeq: Long = 0L
     private var sleepTimesRequestSeq: Long = 0L
     private var lastSettingsSyncRevision: Long = -1L
@@ -278,6 +280,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val sleepTimesPersistenceListener: (SleepTimesPersistence.Outcome) -> Unit = { outcome ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                applySleepTimesPersistenceOutcome(outcome)
+            }
+        }
+    }
+
     private val clockAndZoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
@@ -305,6 +315,7 @@ class MainActivity : ComponentActivity() {
         privacyModeActive = initialPrivacy
         applyPrivacyWindowProtection(initialPrivacy)
         SettingsPersistence.addListener(settingsPersistenceListener)
+        SleepTimesPersistence.addListener(sleepTimesPersistenceListener)
 
         val tzIdOnCreate = TodayTestOverrides.currentTimeZoneId()
         val nowOnCreate = TodayTestOverrides.currentUnixSeconds()
@@ -347,6 +358,7 @@ class MainActivity : ComponentActivity() {
                 sleepTimesDayIso = null
                 sleepTimesPickedStartIso = null
                 sleepTimesPickedEndIso = null
+                pendingSleepTimesSaveSeq = -1L
             } else {
                 // Same day (e.g., rotation / configuration change): preserve day, open states,
                 // held moment clock, held sleep need, and open sleep times sheet + picked times (Point 15).
@@ -362,12 +374,50 @@ class MainActivity : ComponentActivity() {
                     null
                 }
                 val savedSleepDay = savedInstanceState.getString(STATE_SLEEP_TIMES_DAY)?.takeIf { it.isNotBlank() }
+                val savedSleepSeq = savedInstanceState.getLong(STATE_SLEEP_TIMES_SAVE_SEQ, -1L)
                 if (!initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_SLEEP_TIMES, false) && savedSleepDay != null) {
-                    showSleepTimesSheet = true
-                    sleepTimesDayIso = savedSleepDay
-                    sleepTimesPickedStartIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_START)
-                    sleepTimesPickedEndIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_END)
-                    sleepTimesLoading = true
+                    val completedSave = if (savedSleepSeq > 0L) {
+                        SleepTimesPersistence.completedOutcomeFor(savedSleepSeq)
+                    } else {
+                        null
+                    }
+                    if (completedSave != null &&
+                        completedSave.result is EngineResult.Success &&
+                        completedSave.result.data.saved
+                    ) {
+                        // Pending save already finished while recreating; close sheet cleanly and
+                        // let startup load the freshly saved sleep times (Round 2 Addition C).
+                        showSleepTimesSheet = false
+                        sleepTimesDayIso = null
+                        sleepTimesPickedStartIso = null
+                        sleepTimesPickedEndIso = null
+                        pendingSleepTimesSaveSeq = -1L
+                    } else {
+                        showSleepTimesSheet = true
+                        sleepTimesDayIso = savedSleepDay
+                        sleepTimesPickedStartIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_START)
+                        sleepTimesPickedEndIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_END)
+                        sleepTimesLoading = true
+                        if (completedSave != null) {
+                            pendingSleepTimesSaveSeq = -1L
+                            sleepTimesSaving = false
+                            when (val r = completedSave.result) {
+                                is EngineResult.Success -> {
+                                    r.data.refreshedChoices?.let {
+                                        sleepTimeChoicesState = it
+                                        sleepTimesLoading = false
+                                    }
+                                    sleepTimesError = r.data.errorMessage ?: "That didn't save. Try again."
+                                }
+                                is EngineResult.Failure -> {
+                                    sleepTimesError = r.error.message.ifBlank { "That didn't save. Try again." }
+                                }
+                            }
+                        } else if (savedSleepSeq > 0L) {
+                            pendingSleepTimesSaveSeq = savedSleepSeq
+                            sleepTimesSaving = true
+                        }
+                    }
                 }
             }
         } else {
@@ -672,10 +722,11 @@ class MainActivity : ComponentActivity() {
             var resolvedDbPath = ""
             var resolvedIsSample = false
 
-            // Ensure any fold or settings change queued right before recreation/close finishes
-            // saving on disk before reading settings or Today (Addition A & Round 1 Point 2).
+            // Ensure any fold, settings, or sleep-times change queued right before recreation/close
+            // finishes saving on disk before reading settings or Today (Addition A, Point 2, Addition C).
             FoldPersistence.awaitPending()
             SettingsPersistence.awaitPending()
+            SleepTimesPersistence.awaitPending()
 
             val initialResult: EngineResult<InitialLoadPayload> = runAfterConfiguringTempDir(
                 configureTempDir = {
@@ -963,6 +1014,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(STATE_SLEEP_TIMES_DAY, sleepTimesDayIso)
         outState.putString(STATE_SLEEP_TIMES_PICKED_START, sleepTimesPickedStartIso)
         outState.putString(STATE_SLEEP_TIMES_PICKED_END, sleepTimesPickedEndIso)
+        outState.putLong(STATE_SLEEP_TIMES_SAVE_SEQ, pendingSleepTimesSaveSeq)
         outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
     }
 
@@ -1022,7 +1074,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         unregisterClockReceiver()
         SettingsPersistence.removeListener(settingsPersistenceListener)
-        // Graceful shutdown for read workers; fold & settings writes run on process-scoped executors.
+        SleepTimesPersistence.removeListener(sleepTimesPersistenceListener)
+        // Graceful shutdown for read workers; fold, settings & sleep-times writes run on process-scoped executors.
         worker.shutdown()
         super.onDestroy()
     }
@@ -1224,6 +1277,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
         private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
         private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
+        private const val STATE_SLEEP_TIMES_SAVE_SEQ = "raavu.sleepTimesSaveSeq"
         private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
 
         internal fun parsePendingPermissionAction(savedName: String?): PendingAction =
@@ -1517,6 +1571,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: InterruptedException) {
                 }
             }
+            SleepTimesPersistence.awaitPending()
             val result = engineClient.todayPage(
                 storageDir = filesDir.absolutePath,
                 dbPath = next.dbPath,
@@ -1824,6 +1879,7 @@ class MainActivity : ComponentActivity() {
                 }
                 p
             }
+            SleepTimesPersistence.awaitPending()
             val result = engineClient.trendsPage(
                 storageDir = filesDir.absolutePath,
                 dbPath = next.dbPath,
@@ -2302,6 +2358,7 @@ class MainActivity : ComponentActivity() {
         }
         val client = engineClient
         worker.execute {
+            SleepTimesPersistence.awaitPending()
             val res = client.sleepTimeChoices(
                 storageDir = storageDir,
                 dbPath = dbPath,
@@ -2337,13 +2394,17 @@ class MainActivity : ComponentActivity() {
         val use24h = resolveUse24HourClock()
         sleepTimesSaving = true
         sleepTimesError = null
-        val seq = synchronized(reloadLock) {
+        synchronized(reloadLock) {
             sleepTimesRequestSeq += 1L
-            sleepTimesRequestSeq
         }
         val client = engineClient
-        worker.execute {
-            val res = client.correctSleepTimes(
+        // Round 2 Addition C: Persist sleep times off the Activity's read worker so rotating or
+        // closing the screen never drops the save, and a recreated page waits for it before reading.
+        pendingSleepTimesSaveSeq = SleepTimesPersistence.submitCorrection(
+            dayIso = dayIso,
+            resetToRing = false
+        ) {
+            client.correctSleepTimes(
                 storageDir = storageDir,
                 dbPath = dbPath,
                 dayIso = dayIso,
@@ -2352,33 +2413,6 @@ class MainActivity : ComponentActivity() {
                 resetToRing = false,
                 use24HourClock = use24h
             )
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    val isLatest = synchronized(reloadLock) { seq == sleepTimesRequestSeq }
-                    if (isLatest) {
-                        sleepTimesSaving = false
-                        when (res) {
-                            is EngineResult.Success -> {
-                                val payload = res.data
-                                if (payload.saved) {
-                                    closeSleepTimesSheet()
-                                    enqueueTodayReload()
-                                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
-                                        enqueueTrendsReload()
-                                    }
-                                } else {
-                                    payload.refreshedChoices?.let { sleepTimeChoicesState = it }
-                                    sleepTimesError = payload.errorMessage
-                                        ?: "That didn't save. Try again."
-                                }
-                            }
-                            is EngineResult.Failure -> {
-                                sleepTimesError = res.error.message
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -2390,13 +2424,15 @@ class MainActivity : ComponentActivity() {
         val use24h = resolveUse24HourClock()
         sleepTimesSaving = true
         sleepTimesError = null
-        val seq = synchronized(reloadLock) {
+        synchronized(reloadLock) {
             sleepTimesRequestSeq += 1L
-            sleepTimesRequestSeq
         }
         val client = engineClient
-        worker.execute {
-            val res = client.correctSleepTimes(
+        pendingSleepTimesSaveSeq = SleepTimesPersistence.submitCorrection(
+            dayIso = dayIso,
+            resetToRing = true
+        ) {
+            client.correctSleepTimes(
                 storageDir = storageDir,
                 dbPath = dbPath,
                 dayIso = dayIso,
@@ -2405,31 +2441,35 @@ class MainActivity : ComponentActivity() {
                 resetToRing = true,
                 use24HourClock = use24h
             )
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    val isLatest = synchronized(reloadLock) { seq == sleepTimesRequestSeq }
-                    if (isLatest) {
-                        sleepTimesSaving = false
-                        when (res) {
-                            is EngineResult.Success -> {
-                                val payload = res.data
-                                if (payload.saved) {
-                                    closeSleepTimesSheet()
-                                    enqueueTodayReload()
-                                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
-                                        enqueueTrendsReload()
-                                    }
-                                } else {
-                                    payload.refreshedChoices?.let { sleepTimeChoicesState = it }
-                                    sleepTimesError = payload.errorMessage
-                                        ?: "That didn't save. Try again."
-                                }
-                            }
-                            is EngineResult.Failure -> {
-                                sleepTimesError = res.error.message
-                            }
-                        }
+        }
+    }
+
+    private fun applySleepTimesPersistenceOutcome(outcome: SleepTimesPersistence.Outcome) {
+        val matchesPending = pendingSleepTimesSaveSeq == outcome.seq
+        if (matchesPending) {
+            pendingSleepTimesSaveSeq = -1L
+            sleepTimesSaving = false
+        }
+        when (val res = outcome.result) {
+            is EngineResult.Success -> {
+                val payload = res.data
+                if (payload.saved) {
+                    if (matchesPending || (showSleepTimesSheet && sleepTimesDayIso == outcome.dayIso)) {
+                        closeSleepTimesSheet()
                     }
+                    enqueueTodayReload()
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                } else if (matchesPending) {
+                    payload.refreshedChoices?.let { sleepTimeChoicesState = it }
+                    sleepTimesError = payload.errorMessage
+                        ?: "That didn't save. Try again."
+                }
+            }
+            is EngineResult.Failure -> {
+                if (matchesPending) {
+                    sleepTimesError = res.error.message.ifBlank { "That didn't save. Try again." }
                 }
             }
         }
@@ -2444,6 +2484,7 @@ class MainActivity : ComponentActivity() {
         sleepTimesLoading = false
         sleepTimesSaving = false
         sleepTimesError = null
+        pendingSleepTimesSaveSeq = -1L
     }
 
     private fun onSearchClicked() {

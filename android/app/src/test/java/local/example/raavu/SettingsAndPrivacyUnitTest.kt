@@ -6,8 +6,10 @@ import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SettingsJsonParser
 import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SleepTimeChoicesInfo
+import local.example.raavu.engine.SleepTimeCorrectionResult
 import local.example.raavu.engine.SleepTimeOption
 import local.example.raavu.ui.SettingsPersistence
+import local.example.raavu.ui.SleepTimesPersistence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -85,11 +87,21 @@ class SettingsAndPrivacyUnitTest {
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":null}""")
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
 
-        // 4. Malformed JSON or trailing garbage -> fail closed (true).
+        // 4. Malformed JSON, trailing commas, non-standard JSON, or trailing garbage -> fail closed (true, Addition D).
         file.writeText("{not valid json")
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false} trailing""")
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false,}""")
+        assertTrue("Trailing comma in root object MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"seenFeatures":["a",]}""")
+        assertTrue("Trailing comma in array MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("{'kind':'raavu-android-settings','schema':1,'privacyMode':false}")
+        assertTrue("Single-quoted JSON MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{kind:"raavu-android-settings",schema:1,privacyMode:false}""")
+        assertTrue("Unquoted keys MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false /* c */}""")
+        assertTrue("Comments in JSON MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
 
         // 5. Wrong kind: readable boolean privacyMode is honored; absent privacyMode fails closed (true).
         file.writeText("""{"kind":"something-else","schema":1,"privacyMode":true}""")
@@ -447,6 +459,51 @@ class SettingsAndPrivacyUnitTest {
         } finally {
             SettingsPersistence.removeListener(listener)
             SettingsPersistence.resetForTest()
+        }
+    }
+
+    @Test
+    fun sleepTimesPersistenceRunsOffWorkerAndBlocksReadersUntilSaveCompletes() {
+        SleepTimesPersistence.resetForTest()
+        val started = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val delivered = mutableListOf<SleepTimesPersistence.Outcome>()
+        val deliveredLatch = CountDownLatch(1)
+        val listener: (SleepTimesPersistence.Outcome) -> Unit = { outcome ->
+            delivered.add(outcome)
+            deliveredLatch.countDown()
+        }
+        SleepTimesPersistence.addListener(listener)
+        try {
+            val seq = SleepTimesPersistence.submitCorrection(dayIso = "2026-11-16", resetToRing = false) {
+                started.countDown()
+                allowFinish.await(5, TimeUnit.SECONDS)
+                EngineResult.Success(SleepTimeCorrectionResult(saved = true, errorMessage = null, refreshedChoices = null))
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertTrue(SleepTimesPersistence.hasPendingWrites())
+            assertNull(SleepTimesPersistence.completedOutcomeFor(seq))
+
+            val waiterDone = CountDownLatch(1)
+            val waiterThread = Thread {
+                SleepTimesPersistence.awaitPending()
+                waiterDone.countDown()
+            }
+            waiterThread.start()
+            assertFalse("awaitPending must wait while save is in flight", waiterDone.await(150, TimeUnit.MILLISECONDS))
+
+            allowFinish.countDown()
+            assertTrue(waiterDone.await(5, TimeUnit.SECONDS))
+            assertTrue(deliveredLatch.await(5, TimeUnit.SECONDS))
+            assertFalse(SleepTimesPersistence.hasPendingWrites())
+            val completed = SleepTimesPersistence.completedOutcomeFor(seq)
+            assertNotNull(completed)
+            assertEquals("2026-11-16", completed!!.dayIso)
+            assertTrue((completed.result as EngineResult.Success).data.saved)
+            assertEquals(1, delivered.size)
+        } finally {
+            SleepTimesPersistence.removeListener(listener)
+            SleepTimesPersistence.resetForTest()
         }
     }
 

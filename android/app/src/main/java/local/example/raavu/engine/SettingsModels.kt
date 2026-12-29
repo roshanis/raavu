@@ -331,20 +331,243 @@ object EarlyPrivacyModeReader {
     }
 
     private fun parseExplicitPrivacyBoolean(bytes: ByteArray): Boolean? {
-        return try {
+        val raw = try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-            val raw = decoder.decode(ByteBuffer.wrap(bytes)).toString()
-            val tokener = JSONTokener(raw)
-            val parsed = tokener.nextValue()
-            val root = parsed as? JSONObject ?: return null
-            if (tokener.nextClean() != '\u0000') return null
-            if (!root.has("privacyMode")) return null
-            val rawPrivacy = root.opt("privacyMode")
-            rawPrivacy as? Boolean
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
         } catch (_: Exception) {
-            null
+            return null
+        }
+        // Round 2 Addition D: Strict RFC 8259 JSON parser matching Swift JSONDecoder so non-standard
+        // forms accepted by org.json.JSONTokener (such as trailing commas, single quotes, unquoted
+        // keys, or comments) are treated as damaged -> fail-closed (covered) on Frame 1 too.
+        return StrictJsonPrivacyParser(raw).parseTopLevelPrivacyBoolean()
+    }
+
+    private sealed class JsonToken {
+        data class Bool(val value: Boolean) : JsonToken()
+        data object Other : JsonToken()
+    }
+
+    private class StrictJsonPrivacyParser(private val s: String) {
+        private var i: Int = 0
+
+        fun parseTopLevelPrivacyBoolean(): Boolean? {
+            skipWs()
+            if (i >= s.length || s[i] != '{') return null
+            i += 1
+            skipWs()
+            if (i < s.length && s[i] == '}') {
+                i += 1
+                skipWs()
+                return null
+            }
+            var foundPrivacy = false
+            var privacyValue: Boolean? = null
+            while (true) {
+                val key = readString() ?: return null
+                skipWs()
+                if (i >= s.length || s[i] != ':') return null
+                i += 1
+                skipWs()
+                val value = readValue(depth = 1) ?: return null
+                if (key == "privacyMode") {
+                    foundPrivacy = true
+                    privacyValue = (value as? JsonToken.Bool)?.value
+                }
+                skipWs()
+                if (i >= s.length) return null
+                when (s[i]) {
+                    ',' -> {
+                        i += 1
+                        skipWs()
+                    }
+                    '}' -> {
+                        i += 1
+                        break
+                    }
+                    else -> return null
+                }
+            }
+            skipWs()
+            if (i != s.length) return null
+            return if (foundPrivacy) privacyValue else null
+        }
+
+        private fun skipWs() {
+            while (i < s.length) {
+                when (s[i]) {
+                    ' ', '\t', '\n', '\r' -> i += 1
+                    else -> return
+                }
+            }
+        }
+
+        private fun readValue(depth: Int): JsonToken? {
+            if (depth > 64 || i >= s.length) return null
+            return when (s[i]) {
+                '{' -> readObject(depth + 1)
+                '[' -> readArray(depth + 1)
+                '"' -> if (readString() != null) JsonToken.Other else null
+                't' -> if (consumeLiteral("true")) JsonToken.Bool(true) else null
+                'f' -> if (consumeLiteral("false")) JsonToken.Bool(false) else null
+                'n' -> if (consumeLiteral("null")) JsonToken.Other else null
+                '-', in '0'..'9' -> if (readNumber()) JsonToken.Other else null
+                else -> null
+            }
+        }
+
+        private fun readObject(depth: Int): JsonToken? {
+            if (depth > 64 || i >= s.length || s[i] != '{') return null
+            i += 1
+            skipWs()
+            if (i < s.length && s[i] == '}') {
+                i += 1
+                return JsonToken.Other
+            }
+            while (true) {
+                if (readString() == null) return null
+                skipWs()
+                if (i >= s.length || s[i] != ':') return null
+                i += 1
+                skipWs()
+                if (readValue(depth + 1) == null) return null
+                skipWs()
+                if (i >= s.length) return null
+                when (s[i]) {
+                    ',' -> {
+                        i += 1
+                        skipWs()
+                    }
+                    '}' -> {
+                        i += 1
+                        return JsonToken.Other
+                    }
+                    else -> return null
+                }
+            }
+        }
+
+        private fun readArray(depth: Int): JsonToken? {
+            if (depth > 64 || i >= s.length || s[i] != '[') return null
+            i += 1
+            skipWs()
+            if (i < s.length && s[i] == ']') {
+                i += 1
+                return JsonToken.Other
+            }
+            while (true) {
+                if (readValue(depth + 1) == null) return null
+                skipWs()
+                if (i >= s.length) return null
+                when (s[i]) {
+                    ',' -> {
+                        i += 1
+                        skipWs()
+                    }
+                    ']' -> {
+                        i += 1
+                        return JsonToken.Other
+                    }
+                    else -> return null
+                }
+            }
+        }
+
+        private fun readString(): String? {
+            if (i >= s.length || s[i] != '"') return null
+            i += 1
+            val sb = StringBuilder()
+            while (i < s.length) {
+                val c = s[i]
+                i += 1
+                when {
+                    c == '"' -> return sb.toString()
+                    c < ' ' -> return null
+                    c == '\\' -> {
+                        if (i >= s.length) return null
+                        val esc = s[i]
+                        i += 1
+                        when (esc) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                val code = readHex4() ?: return null
+                                val ch = code.toChar()
+                                if (Character.isHighSurrogate(ch)) {
+                                    if (i + 6 > s.length || s[i] != '\\' || s[i + 1] != 'u') return null
+                                    i += 2
+                                    val low = readHex4() ?: return null
+                                    val lowCh = low.toChar()
+                                    if (!Character.isLowSurrogate(lowCh)) return null
+                                    sb.append(ch).append(lowCh)
+                                } else if (Character.isLowSurrogate(ch)) {
+                                    return null
+                                } else {
+                                    sb.append(ch)
+                                }
+                            }
+                            else -> return null
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            return null
+        }
+
+        private fun readHex4(): Int? {
+            if (i + 4 > s.length) return null
+            var value = 0
+            for (k in 0 until 4) {
+                val d = when (val c = s[i + k]) {
+                    in '0'..'9' -> c - '0'
+                    in 'a'..'f' -> c - 'a' + 10
+                    in 'A'..'F' -> c - 'A' + 10
+                    else -> return null
+                }
+                value = (value shl 4) or d
+            }
+            i += 4
+            return value
+        }
+
+        private fun readNumber(): Boolean {
+            if (i < s.length && s[i] == '-') i += 1
+            if (i >= s.length) return false
+            if (s[i] == '0') {
+                i += 1
+                if (i < s.length && s[i] in '0'..'9') return false
+            } else if (s[i] in '1'..'9') {
+                while (i < s.length && s[i] in '0'..'9') i += 1
+            } else {
+                return false
+            }
+            if (i < s.length && s[i] == '.') {
+                i += 1
+                if (i >= s.length || s[i] !in '0'..'9') return false
+                while (i < s.length && s[i] in '0'..'9') i += 1
+            }
+            if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
+                i += 1
+                if (i < s.length && (s[i] == '+' || s[i] == '-')) i += 1
+                if (i >= s.length || s[i] !in '0'..'9') return false
+                while (i < s.length && s[i] in '0'..'9') i += 1
+            }
+            return true
+        }
+
+        private fun consumeLiteral(lit: String): Boolean {
+            if (!s.startsWith(lit, i)) return false
+            i += lit.length
+            return true
         }
     }
 }

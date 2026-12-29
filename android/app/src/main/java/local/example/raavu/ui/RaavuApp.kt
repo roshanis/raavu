@@ -227,6 +227,7 @@ fun RaavuApp(
                     SettingsScreen(
                         settings = settingsSnapshot,
                         settingsSaveError = settingsSaveError,
+                        settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
                         onResetSettings = { onResetSettings(true) },
                         onBack = onCloseSettings,
                         onSetWakeMinute = onSetWakeMinute,

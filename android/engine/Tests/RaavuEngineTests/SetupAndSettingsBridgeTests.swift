@@ -1260,6 +1260,11 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             ("wrong-type-string-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":"false"}"#, false, true),
             ("newer-schema-missing-flag-covered", #"{"kind":"raavu-android-settings","schema":99,"compactDashboard":true}"#, false, true),
             ("newer-schema-explicit-false-wins", #"{"kind":"raavu-android-settings","schema":99,"privacyMode":false}"#, true, false),
+            ("trailing-comma-root-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,}"#, false, true),
+            ("trailing-comma-array-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"seenFeatures":["a",]}"#, false, true),
+            ("single-quotes-covered", "{'kind':'raavu-android-settings','schema':1,'privacyMode':false}", false, true),
+            ("unquoted-key-covered", #"{kind:"raavu-android-settings",schema:1,privacyMode:false}"#, false, true),
+            ("comment-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false /* c */}"#, false, true),
             ("malformed-json-covered", "{not json", false, true),
         ]
         for row in corpus {

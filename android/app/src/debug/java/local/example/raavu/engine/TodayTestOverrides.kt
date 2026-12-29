@@ -48,6 +48,9 @@ object TodayTestOverrides {
     var settingsWriteDelayMs: Long = 0L
 
     @Volatile
+    var sleepTimesWriteDelayMs: Long = 0L
+
+    @Volatile
     var failTempDirOnce: Boolean = false
 
     @Volatile
@@ -94,6 +97,7 @@ object TodayTestOverrides {
         initialDayOverride = null
         loadDelayMs = 0L
         settingsWriteDelayMs = 0L
+        sleepTimesWriteDelayMs = 0L
         failTempDirOnce = false
         failTodayPageOnce = false
         onStartupBeforeUiCallback = null

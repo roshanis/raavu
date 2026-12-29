@@ -460,6 +460,110 @@ object SettingsPersistence {
 }
 
 /**
+ * Process-scoped serial executor for saving or resetting sleep-time corrections (`sleep-times.json`)
+ * off the Activity's read worker so rotating or closing the screen never drops a pending save, and
+ * any newly created Activity waits for pending writes before reading Today, Trends, or choices
+ * (Round 2 Addition C).
+ */
+object SleepTimesPersistence {
+    data class Outcome(
+        val seq: Long,
+        val dayIso: String,
+        val resetToRing: Boolean,
+        val result: EngineResult<local.example.raavu.engine.SleepTimeCorrectionResult>
+    )
+
+    private val lock = Any()
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "raavu-sleep-times-persist").apply { isDaemon = true }
+    }
+    private val listeners = CopyOnWriteArraySet<(Outcome) -> Unit>()
+
+    private var latestSeq: Long = 0L
+    private var inFlightCount: Int = 0
+    private var latestCompletedOutcome: Outcome? = null
+
+    fun addListener(listener: (Outcome) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: (Outcome) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun hasPendingWrites(): Boolean = synchronized(lock) { inFlightCount > 0 }
+
+    fun completedOutcomeFor(seq: Long): Outcome? = synchronized(lock) {
+        latestCompletedOutcome?.takeIf { it.seq == seq }
+    }
+
+    fun submitCorrection(
+        dayIso: String,
+        resetToRing: Boolean,
+        performWrite: () -> EngineResult<local.example.raavu.engine.SleepTimeCorrectionResult>
+    ): Long {
+        val mySeq = synchronized(lock) {
+            latestSeq += 1L
+            inFlightCount += 1
+            latestSeq
+        }
+        executor.execute {
+            val delayMs = local.example.raavu.engine.TodayTestOverrides.sleepTimesWriteDelayMs
+            if (delayMs > 0L) {
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                }
+            }
+            val result = try {
+                performWrite()
+            } catch (_: Throwable) {
+                EngineResult.Failure(
+                    local.example.raavu.engine.EngineError(
+                        "sleep_times_save_failed",
+                        "That didn't save. Try again."
+                    )
+                )
+            }
+            val outcome = Outcome(
+                seq = mySeq,
+                dayIso = dayIso,
+                resetToRing = resetToRing,
+                result = result
+            )
+            synchronized(lock) {
+                inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
+                latestCompletedOutcome = outcome
+            }
+            for (listener in listeners) {
+                try {
+                    listener(outcome)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return mySeq
+    }
+
+    /** Waits on a background thread for any already-queued sleep-times writes to finish on disk. */
+    fun awaitPending() {
+        try {
+            executor.submit {}.get()
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun resetForTest() {
+        awaitPending()
+        synchronized(lock) {
+            latestSeq = 0L
+            inFlightCount = 0
+            latestCompletedOutcome = null
+        }
+    }
+}
+
+/**
  * Pure Today screen state rules (day swipe anchor, live sync header overlay, held sleep need
  * including "none", and calendar date change reset) so they can be verified directly on the JVM.
  */

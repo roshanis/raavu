@@ -18,6 +18,7 @@ object TodayTestOverrides {
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
     const val settingsWriteDelayMs: Long = 0L
+    const val sleepTimesWriteDelayMs: Long = 0L
     val onStartupBeforeUiCallback: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false

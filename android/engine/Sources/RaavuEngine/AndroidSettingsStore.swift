@@ -404,8 +404,11 @@ public enum AndroidSettingsStore {
             return .unreadable
         }
 
-        // Parse top-level JSON permissively so one bad field never drops valid fields or privacyMode.
-        guard let rootValue = try? JSONDecoder().decode(JSONValue.self, from: data),
+        // Parse top-level JSON strictly per RFC 8259 (matching Kotlin EarlyPrivacyModeReader so
+        // trailing commas or non-standard JSON are treated identically as damaged across macOS,
+        // Linux, and Android), while remaining permissive about individual schema-1 field values.
+        guard StrictRFC8259JSON.isValidObject(data),
+              let rootValue = try? JSONDecoder().decode(JSONValue.self, from: data),
               case .object(let dict) = rootValue else {
             var safe = AndroidAppSettings.defaults
             safe.privacyMode = true
@@ -858,5 +861,184 @@ public enum AndroidSettingsStore {
             _ = fsync(dirFD)
             close(dirFD)
         }
+    }
+}
+
+/// Strict RFC 8259 JSON object validator shared in semantics with Kotlin `EarlyPrivacyModeReader`
+/// so non-standard syntax (such as trailing commas accepted by Darwin `JSONDecoder` or Android's
+/// `org.json.JSONTokener`) is rejected identically on macOS, Linux, and Android (Round 2 Addition D).
+private struct StrictRFC8259JSON {
+    private let bytes: [UInt8]
+    private var i: Int = 0
+
+    static func isValidObject(_ data: Data) -> Bool {
+        guard String(data: data, encoding: .utf8) != nil else { return false }
+        var parser = StrictRFC8259JSON(bytes: Array(data))
+        return parser.parseRootObject()
+    }
+
+    private mutating func parseRootObject() -> Bool {
+        skipWs()
+        guard parseObject(depth: 1) else { return false }
+        skipWs()
+        return i == bytes.count
+    }
+
+    private mutating func skipWs() {
+        while i < bytes.count {
+            switch bytes[i] {
+            case 0x20, 0x09, 0x0A, 0x0D: i += 1
+            default: return
+            }
+        }
+    }
+
+    private mutating func parseValue(depth: Int) -> Bool {
+        guard depth <= 64, i < bytes.count else { return false }
+        switch bytes[i] {
+        case 0x7B: return parseObject(depth: depth + 1) // '{'
+        case 0x5B: return parseArray(depth: depth + 1)  // '['
+        case 0x22: return parseString()                 // '"'
+        case 0x74: return consume([0x74, 0x72, 0x75, 0x65]) // true
+        case 0x66: return consume([0x66, 0x61, 0x6C, 0x73, 0x65]) // false
+        case 0x6E: return consume([0x6E, 0x75, 0x6C, 0x6C]) // null
+        case 0x2D, 0x30...0x39: return parseNumber()
+        default: return false
+        }
+    }
+
+    private mutating func parseObject(depth: Int) -> Bool {
+        guard depth <= 64, i < bytes.count, bytes[i] == 0x7B else { return false }
+        i += 1
+        skipWs()
+        if i < bytes.count, bytes[i] == 0x7D {
+            i += 1
+            return true
+        }
+        while true {
+            guard parseString() else { return false }
+            skipWs()
+            guard i < bytes.count, bytes[i] == 0x3A else { return false } // ':'
+            i += 1
+            skipWs()
+            guard parseValue(depth: depth + 1) else { return false }
+            skipWs()
+            guard i < bytes.count else { return false }
+            if bytes[i] == 0x2C { // ','
+                i += 1
+                skipWs()
+            } else if bytes[i] == 0x7D { // '}'
+                i += 1
+                return true
+            } else {
+                return false
+            }
+        }
+    }
+
+    private mutating func parseArray(depth: Int) -> Bool {
+        guard depth <= 64, i < bytes.count, bytes[i] == 0x5B else { return false }
+        i += 1
+        skipWs()
+        if i < bytes.count, bytes[i] == 0x5D {
+            i += 1
+            return true
+        }
+        while true {
+            guard parseValue(depth: depth + 1) else { return false }
+            skipWs()
+            guard i < bytes.count else { return false }
+            if bytes[i] == 0x2C { // ','
+                i += 1
+                skipWs()
+            } else if bytes[i] == 0x5D { // ']'
+                i += 1
+                return true
+            } else {
+                return false
+            }
+        }
+    }
+
+    private mutating func parseString() -> Bool {
+        guard i < bytes.count, bytes[i] == 0x22 else { return false }
+        i += 1
+        while i < bytes.count {
+            let b = bytes[i]
+            i += 1
+            if b == 0x22 { return true }
+            if b < 0x20 { return false }
+            if b == 0x5C { // '\\'
+                guard i < bytes.count else { return false }
+                let esc = bytes[i]
+                i += 1
+                switch esc {
+                case 0x22, 0x5C, 0x2F, 0x62, 0x66, 0x6E, 0x72, 0x74:
+                    break
+                case 0x75: // 'u'
+                    guard let code = readHex4() else { return false }
+                    if code >= 0xD800 && code <= 0xDBFF {
+                        guard i + 6 <= bytes.count, bytes[i] == 0x5C, bytes[i + 1] == 0x75 else { return false }
+                        i += 2
+                        guard let low = readHex4(), low >= 0xDC00 && low <= 0xDFFF else { return false }
+                    } else if code >= 0xDC00 && code <= 0xDFFF {
+                        return false
+                    }
+                default:
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private mutating func readHex4() -> UInt16? {
+        guard i + 4 <= bytes.count else { return nil }
+        var val: UInt16 = 0
+        for k in 0..<4 {
+            let b = bytes[i + k]
+            let digit: UInt16
+            if b >= 0x30 && b <= 0x39 { digit = UInt16(b - 0x30) }
+            else if b >= 0x61 && b <= 0x66 { digit = UInt16(b - 0x61 + 10) }
+            else if b >= 0x41 && b <= 0x46 { digit = UInt16(b - 0x41 + 10) }
+            else { return nil }
+            val = (val << 4) | digit
+        }
+        i += 4
+        return val
+    }
+
+    private mutating func parseNumber() -> Bool {
+        if i < bytes.count, bytes[i] == 0x2D { i += 1 }
+        guard i < bytes.count else { return false }
+        if bytes[i] == 0x30 {
+            i += 1
+            if i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { return false }
+        } else if bytes[i] >= 0x31 && bytes[i] <= 0x39 {
+            while i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+        } else {
+            return false
+        }
+        if i < bytes.count, bytes[i] == 0x2E {
+            i += 1
+            guard i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 else { return false }
+            while i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+        }
+        if i < bytes.count, (bytes[i] == 0x65 || bytes[i] == 0x45) {
+            i += 1
+            if i < bytes.count, (bytes[i] == 0x2B || bytes[i] == 0x2D) { i += 1 }
+            guard i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 else { return false }
+            while i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+        }
+        return true
+    }
+
+    private mutating func consume(_ lit: [UInt8]) -> Bool {
+        guard i + lit.count <= bytes.count else { return false }
+        for k in 0..<lit.count {
+            if bytes[i + k] != lit[k] { return false }
+        }
+        i += lit.count
+        return true
     }
 }

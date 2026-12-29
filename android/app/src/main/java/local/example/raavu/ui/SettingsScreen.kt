@@ -63,6 +63,7 @@ import local.example.raavu.engine.SettingsSnapshot
 fun SettingsScreen(
     settings: SettingsSnapshot,
     settingsSaveError: String? = null,
+    settingsSaveErrorOffersReset: Boolean = false,
     onResetSettings: () -> Unit = {},
     onBack: () -> Unit,
     onSetWakeMinute: (Int) -> Unit,
@@ -93,9 +94,19 @@ fun SettingsScreen(
     val colors = LocalRaavuColors.current
     val scrollState = rememberScrollState()
     val editable = settings.canSaveSettings
+    val hasProblemMessage = !settings.settingsProblemMessage.isNullOrBlank()
+    val errorNamesReset = !settingsSaveError.isNullOrBlank() &&
+        settingsSaveError.contains("Start with fresh settings", ignoreCase = true)
+    val offersReset = hasProblemMessage || settingsSaveErrorOffersReset || errorNamesReset
 
     var activePicker by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmingReset by rememberSaveable { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(settingsSaveErrorOffersReset, errorNamesReset) {
+        if (settingsSaveErrorOffersReset || errorNamesReset) {
+            scrollState.scrollTo(0)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -155,13 +166,17 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(RaavuSpace.xl)
             ) {
                 // Visible warning when raavu-settings.json was damaged, unreadable, or newer version,
-                // plus confirmed "Start with fresh settings" recovery keeping the old file beside the new one.
-                if (!settings.settingsProblemMessage.isNullOrBlank()) {
+                // plus confirmed "Start with fresh settings" recovery keeping the old file beside
+                // the new one (shown whenever a settings problem exists OR a mid-Settings save error
+                // requires starting fresh, Round 2 Addition A).
+                if (offersReset) {
                     Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)) {
-                        RaavuBanner(
-                            text = settings.settingsProblemMessage,
-                            modifier = Modifier.testTag("settings_problem_banner")
-                        )
+                        if (hasProblemMessage) {
+                            RaavuBanner(
+                                text = settings.settingsProblemMessage!!,
+                                modifier = Modifier.testTag("settings_problem_banner")
+                            )
+                        }
                         OutlinedButton(
                             onClick = { confirmingReset = true },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
