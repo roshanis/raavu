@@ -100,6 +100,7 @@ fun SettingsScreen(
     syncBusy: Boolean = false,
     backupBusy: Boolean = false,
     backupProblem: String? = null,
+    backupNote: String? = null,
     backupLastTextOverride: String? = null,
     restoreBusy: Boolean = false,
     restoreResult: RestoreResult? = null,
@@ -395,6 +396,17 @@ fun SettingsScreen(
                                     text = backupProblem,
                                     tag = "backup_problem_row"
                                 )
+                            } else if (!backupNote.isNullOrBlank()) {
+                                RaavuHairline()
+                                Text(
+                                    text = backupNote,
+                                    style = RaavuType.caption,
+                                    color = colors.inkSecondary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .testTag("backup_note_row")
+                                )
                             }
                             if (backupBusy) {
                                 RaavuHairline()
@@ -489,6 +501,17 @@ fun SettingsScreen(
                                 SettingsProblemLine(
                                     text = backupProblem,
                                     tag = "backup_problem_row"
+                                )
+                            } else if (!backupNote.isNullOrBlank()) {
+                                RaavuHairline()
+                                Text(
+                                    text = backupNote,
+                                    style = RaavuType.caption,
+                                    color = colors.inkSecondary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .testTag("backup_note_row")
                                 )
                             }
                         }

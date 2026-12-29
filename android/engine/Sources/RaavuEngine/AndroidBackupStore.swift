@@ -5,6 +5,7 @@ import Android
 #elseif canImport(Glibc)
 import Glibc
 #endif
+import CRaavuZlib
 import Foundation
 import RingDiaryCore
 import RingKit
@@ -49,6 +50,15 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
     public var folderUri: String?
     public var folderName: String?
     public var state: PhoneBackupState
+    /// Hex-encoded 8-byte `BackupLock.keyID` of the last successful backup, used to ensure
+    /// "unchanged" skipping only happens when the day, folder, and password key are all unchanged.
+    public var lastBackupKeyIdHex: String?
+    /// Folder URI of the last successful backup.
+    public var lastBackupFolderUri: String?
+    /// Number of readings (`samples + sleep_sessions`) in each written copy, keyed by
+    /// `"\(folder)|\(day)|\(fileSHA256)"`. Used so a smaller snapshot (or an earlier copy whose
+    /// reading count isn't known) never replaces today's copy and instead sets it aside.
+    public var writtenReadingCounts: [String: Int]?
 
     public init(
         kind: String = AndroidBackupConfig.kindValue,
@@ -56,7 +66,10 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         owner: String = UUID().uuidString,
         folderUri: String? = nil,
         folderName: String? = nil,
-        state: PhoneBackupState = PhoneBackupState()
+        state: PhoneBackupState = PhoneBackupState(),
+        lastBackupKeyIdHex: String? = nil,
+        lastBackupFolderUri: String? = nil,
+        writtenReadingCounts: [String: Int]? = nil
     ) {
         self.kind = kind
         self.schema = schema
@@ -64,6 +77,33 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         self.folderUri = folderUri
         self.folderName = folderName
         self.state = state
+        self.lastBackupKeyIdHex = lastBackupKeyIdHex
+        self.lastBackupFolderUri = lastBackupFolderUri
+        self.writtenReadingCounts = writtenReadingCounts
+    }
+
+    public static func readingCountKey(folder: String, day: String, fileSHA256: String) -> String {
+        "\(folder)|\(day)|\(fileSHA256)"
+    }
+
+    public func readingCount(for copy: WrittenCopy) -> Int? {
+        guard let sha = copy.fileSHA256, !sha.isEmpty else { return nil }
+        return writtenReadingCounts?[Self.readingCountKey(folder: copy.folder, day: copy.day, fileSHA256: sha)]
+    }
+
+    public mutating func recordReadingCount(_ count: Int, for copy: PhoneBackupState.Copy) {
+        guard let sha = copy.fileSHA256, !sha.isEmpty else { return }
+        var counts = writtenReadingCounts ?? [:]
+        counts[Self.readingCountKey(folder: copy.folder, day: copy.day, fileSHA256: sha)] = count
+        // Keep only entries still referenced by `state.written` so the map never grows unbounded.
+        let validKeys = Set(state.written.compactMap { entry -> String? in
+            guard let s = entry.fileSHA256, !s.isEmpty else { return nil }
+            return Self.readingCountKey(folder: entry.folder, day: entry.day, fileSHA256: s)
+        })
+        if !validKeys.isEmpty {
+            counts = counts.filter { validKeys.contains($0.key) }
+        }
+        writtenReadingCounts = counts
     }
 
     public var hasFolder: Bool {
@@ -434,9 +474,30 @@ public struct BackupRunPayload: Codable, Equatable, Sendable {
     public let skippedUnchanged: Bool
     public let replacedOwnCopy: Bool
     public let setAsideName: String?
+    public let statusMessage: String?
     public let lastBackupText: String
     public let problemCode: String?
     public let problemMessage: String?
+
+    public init(
+        saved: Bool,
+        skippedUnchanged: Bool,
+        replacedOwnCopy: Bool,
+        setAsideName: String?,
+        statusMessage: String? = nil,
+        lastBackupText: String,
+        problemCode: String?,
+        problemMessage: String?
+    ) {
+        self.saved = saved
+        self.skippedUnchanged = skippedUnchanged
+        self.replacedOwnCopy = replacedOwnCopy
+        self.setAsideName = setAsideName
+        self.statusMessage = statusMessage
+        self.lastBackupText = lastBackupText
+        self.problemCode = problemCode
+        self.problemMessage = problemMessage
+    }
 }
 
 public struct BackupInspectionPayload: Codable, Equatable, Sendable {
@@ -808,7 +869,11 @@ public enum AndroidBackupRuntime {
             written: initialConfig.writtenCopies,
             day: today
         )
-        if case .failure(let problem) = checkResult {
+        let checkPlan: PhoneBackupPlan
+        switch checkResult {
+        case .success(let p):
+            checkPlan = p
+        case .failure(let problem):
             recordFailure(storageDir: trimmedStorage, at: now)
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
@@ -866,6 +931,32 @@ public enum AndroidBackupRuntime {
                 lastBackupText: currentLastText,
                 problemCode: noSpace ? "no_space" : "not_saved",
                 problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+            ))
+        }
+
+        // 2b. Judge the finished snapshot itself (never trust remembered phoneHasData):
+        //     count actual readings (`samples + sleep_sessions`) inside the verified `.db.gz`
+        //     snapshot. An empty snapshot writes nothing, keeps Last backup unchanged, and never
+        //     records a failure.
+        let snapshotReadingCount: Int
+        do {
+            snapshotReadingCount = try inspectSnapshotReadingCount(gzipPath: copy.path, workDir: workDir)
+        } catch {
+            recordFailure(storageDir: trimmedStorage, at: now)
+            let noSpace = isNoSpaceError(error)
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: noSpace ? "no_space" : "not_saved",
+                problemMessage: noSpace ? AndroidWording.backupNoSpace : AndroidWording.backupProblem(.notSaved)
+            ))
+        }
+        guard snapshotReadingCount > 0 else {
+            return .success(BackupRunPayload(
+                saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                lastBackupText: currentLastText,
+                problemCode: "no_data",
+                problemMessage: AndroidWording.backupProblem(.noData)
             ))
         }
 
@@ -950,15 +1041,44 @@ public enum AndroidBackupRuntime {
         }
 
         // 4. Write locked copy into the chosen folder with full D3 read-back verification.
+        //    - Point 1: Only allow `skipIfUnchanged` when the day, folder, and password key ID
+        //      match AND today's copy has a known reading count that isn't larger than this snapshot.
+        //    - Point 2 (8200171535): If today's copy has more readings than this snapshot, or its
+        //      reading count isn't known, mark it with a differing damage tag on the working copy
+        //      list so shared `PhoneBackupSave.save` sets the old copy aside under a free restorable
+        //      name instead of replacing it.
+        let currentKeyIdHex = BackupLock.keyID(keyBytes).map { String(format: "%02x", $0) }.joined()
+        let todayKnownCopies = initialConfig.writtenCopies.filter {
+            $0.folder == checkPlan.folder && $0.day == today.iso
+        }
+        var anyTodayNeedsSetAside = false
+        let writtenForSave: [WrittenCopy] = initialConfig.writtenCopies.map { existing in
+            var copyEntry = existing
+            if copyEntry.folder == checkPlan.folder && copyEntry.day == today.iso {
+                let recordedCount = initialConfig.readingCount(for: copyEntry)
+                if recordedCount == nil || snapshotReadingCount < recordedCount! {
+                    copyEntry.damage = "preserve-fewer-readings"
+                    anyTodayNeedsSetAside = true
+                }
+            }
+            return copyEntry
+        }
+        let canSkipUnchanged = initialConfig.state.lastBackupDay == today.iso
+            && initialConfig.lastBackupKeyIdHex == currentKeyIdHex
+            && initialConfig.lastBackupFolderUri == initialConfig.folderUri
+            && !todayKnownCopies.isEmpty
+            && !anyTodayNeedsSetAside
+
         let trackedAccess = NoSpaceTrackingFolderAccess(folderAccess)
         let saveResult = PhoneBackupSave.save(
             lockedCopy,
             day: today,
             into: trackedAccess,
             owner: initialConfig.owner,
-            written: initialConfig.writtenCopies,
+            written: writtenForSave,
             newFolder: UUID().uuidString,
-            damage: ""
+            damage: "",
+            skipIfUnchanged: canSkipUnchanged
         )
         switch saveResult {
         case .success(let saved):
@@ -972,6 +1092,9 @@ public enum AndroidBackupRuntime {
             )
             let updatedConfig = try? AndroidBackupStore.update(storageDir: trimmedStorage) { cfg in
                 cfg.state = cfg.state.recordingSuccess(at: now, day: saved.written.day, copy: entry)
+                cfg.lastBackupKeyIdHex = currentKeyIdHex
+                cfg.lastBackupFolderUri = cfg.folderUri
+                cfg.recordReadingCount(snapshotReadingCount, for: entry)
             }
             let newLastText = formatLastBackup(
                 updatedConfig?.state.lastBackupAt ?? now,
@@ -980,11 +1103,13 @@ public enum AndroidBackupRuntime {
                 use24HourClock: use24HourClock,
                 locale: locale
             )
+            let noteMessage = saved.setAsideName.map { AndroidWording.backupSetAsideMessage(setAsideName: $0) }
             return .success(BackupRunPayload(
                 saved: true,
                 skippedUnchanged: saved.skippedUnchanged,
                 replacedOwnCopy: saved.replacedOwnCopy,
                 setAsideName: saved.setAsideName,
+                statusMessage: noteMessage,
                 lastBackupText: newLastText,
                 problemCode: nil,
                 problemMessage: nil
@@ -1345,9 +1470,26 @@ public enum AndroidBackupRuntime {
         }
     }
 
+    private static func inspectSnapshotReadingCount(gzipPath: String, workDir: URL) throws -> Int {
+        let extractedURL = workDir.appendingPathComponent("inspect-snapshot-\(UUID().uuidString).db", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: extractedURL) }
+        let rc = gzipPath.withCString { src in
+            extractedURL.path.withCString { dst in
+                raavu_gunzip_file(src, dst, AndroidBackupStore.maxRestoreFileBytes)
+            }
+        }
+        guard rc == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        }
+        let conn = try SQLiteConnection.openReadOnly(path: extractedURL.path)
+        let samplesCount = try conn.scalar("SELECT COUNT(*) FROM samples")?.int ?? 0
+        let sleepCount = try conn.scalar("SELECT COUNT(*) FROM sleep_sessions")?.int ?? 0
+        return samplesCount + sleepCount
+    }
+
     private static func probeHasRingData(dbPath: String, liveController: AndroidSyncController?) -> Bool {
         if let liveController, liveController.dbPath == dbPath {
-            return liveController.statusSnapshot().hasData
+            return liveController.dbHasReadingsSync()
         }
         return EngineBridge.dbLock.withLock {
             guard (try? DataGate.shared.check()) != nil else { return false }

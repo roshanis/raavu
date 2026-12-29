@@ -829,6 +829,7 @@ class MainActivity : ComponentActivity() {
                 onCloseApp = { closeAppAfterDeleteAll() },
                 backupBusy = backupRestoreState.backupBusy,
                 backupProblem = backupRestoreState.backupProblem,
+                backupNote = backupRestoreState.backupNote,
                 backupLastTextOverride = backupRestoreState.backupLastTextOverride,
                 restoreBusy = backupRestoreState.restoreBusy,
                 restoreResult = backupRestoreState.restoreResult,

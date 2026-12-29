@@ -435,6 +435,13 @@ public enum AndroidSettingsBuilder {
 
         let hasRing = syncStatus?.hasRing ?? syncCtx.hasRing
         let hasData = (syncStatus?.hasData ?? false) || (dbProbe == .hasReadings)
+        let backupHasRingData: Bool = {
+            if let liveController,
+               liveController.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: trimmedStorage).path {
+                return liveController.dbHasReadingsSync()
+            }
+            return probeDatabasePresence(storageDir: trimmedStorage, fallbackDBPath: fallbackDBPath) == .hasReadings
+        }()
         let newerDatabase = (syncCtx.stateErrorCode == "newer_format")
             || (syncStatus?.syncProblemCode == "dataFromNewerVersion")
             || (syncCtx.syncProblemCode == "dataFromNewerVersion")
@@ -635,7 +642,7 @@ public enum AndroidSettingsBuilder {
                 lastBackupText: lastBackupText,
                 databaseBytes: dbBytes,
                 canBackUp: backupConfigProblemCode == nil && StoreAvailability.canBackUp(syncProblemEnum),
-                hasRingData: hasData,
+                hasRingData: backupHasRingData,
                 configProblemCode: backupConfigProblemCode,
                 configProblemMessage: backupConfigProblemMessage,
                 chooseFolderLabel: AndroidWording.backupChooseFolder,

@@ -251,6 +251,7 @@ enum class BackupPasswordPromptKind {
 data class BackupRestoreUiState(
     val backupBusy: Boolean = false,
     val backupProblem: String? = null,
+    val backupNote: String? = null,
     val backupLastTextOverride: String? = null,
     val restoreBusy: Boolean = false,
     val restoreResult: RestoreResult? = null,
@@ -336,6 +337,7 @@ object BackupAndRestoreHost {
         updateState {
             it.copy(
                 backupProblem = null,
+                backupNote = null,
                 backupLastTextOverride = null,
                 restoreResult = null,
                 activePasswordPrompt = BackupPasswordPromptKind.NONE,
@@ -454,7 +456,7 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupProblem = null)
+                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
                 true
             }
         }
@@ -551,7 +553,7 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupProblem = null)
+                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
                 true
             }
         }
@@ -696,13 +698,15 @@ object BackupAndRestoreHost {
             when (res) {
                 is EngineResult.Failure -> cur.copy(
                     backupBusy = false,
-                    backupProblem = res.error.message
+                    backupProblem = res.error.message,
+                    backupNote = null
                 )
                 is EngineResult.Success -> {
                     val data = res.data
                     cur.copy(
                         backupBusy = false,
                         backupProblem = if (data.saved) null else data.problemMessage,
+                        backupNote = if (data.saved) data.statusMessage else null,
                         backupLastTextOverride = if (data.saved) data.lastBackupText else cur.backupLastTextOverride,
                         settingsReloadSeq = cur.settingsReloadSeq + 1L
                     )
@@ -883,6 +887,7 @@ object BackupAndRestoreHost {
                     res is EngineResult.Success && res.data.stopped -> cur.copy(
                         backupBusy = false,
                         backupProblem = null,
+                        backupNote = null,
                         backupLastTextOverride = null,
                         settingsReloadSeq = cur.settingsReloadSeq + 1L
                     )

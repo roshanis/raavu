@@ -767,6 +767,28 @@ public final class AndroidSyncController: @unchecked Sendable {
         AndroidRingStore.databaseBytes(atPath: dbPath)
     }
 
+    /// Queries the live SQLite database directly for whether any sample or sleep session exists,
+    /// without trusting remembered `phoneHasData` from `raavu-sync-state.json`.
+    public func dbHasReadingsSync() -> Bool {
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return false
+        }
+        openStoreIfNeeded()
+        guard let store = lock.withLock({ ringStore }) else { return false }
+        final class Box: @unchecked Sendable { var value = false }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            box.value = await store.hasReadings()
+            sem.signal()
+        }
+        sem.wait()
+        lock.withLock {
+            dbHasReadings = box.value
+        }
+        return box.value
+    }
+
     public func writeBackupSync(toPath path: String) throws -> PhoneBackupCopy {
         try DataGate.shared.check()
         openStoreIfNeeded()

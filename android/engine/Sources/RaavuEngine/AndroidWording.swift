@@ -276,7 +276,10 @@ public enum AndroidWording {
     public static let backupStopConfirm = PhoneBackupWording.stopConfirm
     public static let backupStopCancel = PhoneBackupWording.stopCancel
     public static let backupFooterOn =
-        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy, and only if this phone made it. Raavu never deletes anything in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy only if this phone made it and it has at least as many readings; otherwise the earlier copy is kept under another name in the folder. Raavu never deletes anything in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+    public static func backupSetAsideMessage(setAsideName: String) -> String {
+        "Today's earlier backup was kept as \(setAsideName), and the new copy was saved."
+    }
     public static let backupConfigNewerVersion =
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
     public static let backupConfigUnreadable =
@@ -289,7 +292,7 @@ public enum AndroidWording {
     // Backup password creation & Keystore recovery wording
     public static let backupPasswordCreateTitle = "Choose a backup password"
     public static let backupPasswordCreateBody =
-        "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe."
+        "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe. Older days' copies already in your backups folder stay as they are and keep their old password."
     public static let backupPasswordLabel = "Backup password"
     public static let backupPasswordConfirmLabel = "Enter the password again"
     public static let backupPasswordSaveButton = "Save password and back up"

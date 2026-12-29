@@ -16,8 +16,15 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CRaavuZlib",
+            linkerSettings: [
+                .linkedLibrary("z"),
+            ]
+        ),
+        .target(
             name: "RaavuEngine",
             dependencies: [
+                "CRaavuZlib",
                 .product(name: "RingKit", package: "RingKit"),
                 .product(name: "RingSync", package: "RingKit"),
                 .product(name: "RingHealth", package: "RingKit"),

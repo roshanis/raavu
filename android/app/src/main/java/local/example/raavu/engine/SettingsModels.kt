@@ -153,6 +153,7 @@ data class BackupRunResult(
     val skippedUnchanged: Boolean,
     val replacedOwnCopy: Boolean,
     val setAsideName: String?,
+    val statusMessage: String? = null,
     val lastBackupText: String,
     val problemCode: String?,
     val problemMessage: String?
@@ -1063,6 +1064,7 @@ object SettingsJsonParser {
                 skippedUnchanged = d.getBoolean("skippedUnchanged"),
                 replacedOwnCopy = d.getBoolean("replacedOwnCopy"),
                 setAsideName = optStr(d, "setAsideName"),
+                statusMessage = optStr(d, "statusMessage"),
                 lastBackupText = d.getString("lastBackupText"),
                 problemCode = optStr(d, "problemCode"),
                 problemMessage = optStr(d, "problemMessage")
