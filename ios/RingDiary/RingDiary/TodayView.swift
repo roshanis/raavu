@@ -571,14 +571,16 @@ struct TodayView: View {
     private func arrival(_ moment: TodayMoment.Moment?, at part: TodayMoment.Moment, known: Bool, reading: Bool = false,
                          page: DayPage) -> Arrival.Moment? {
         guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
-        guard part != .morning || summaryDay != page.iso else { return nil }   // the score is on the screen already
         let held = DashboardDates.fixedNow ?? momentClock
         guard let clockDay = DashboardDates.wallDay(held),
               let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),
                                     wakeMinute: ring.wakeMinute) else { return nil }
-        return Arrival.Moment(day: day, part: moment, known: known, reading: reading,
-                              moves: !reduceMotion && !PowerMode.shared.isLow,
-                              inSight: nothingInFront && scenePhase == .active && !appCovered)
+        var now = Arrival.Moment(day: day, part: moment, known: known, reading: reading,
+                                 moves: !reduceMotion && !PowerMode.shared.isLow, movesWhenAsked: !reduceMotion,
+                                 inSight: nothingInFront && scenePhase == .active && !appCovered)
+        // In the morning the summary may have shown the score already. Then they fly into it only when somebody asks.
+        if part == .morning, summaryDay == page.iso { now.moves = false }
+        return now
     }
 
     /// The day's cards in the order of today's moment (TodayMoment.order).

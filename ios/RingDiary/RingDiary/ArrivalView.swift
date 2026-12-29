@@ -24,15 +24,18 @@ final class SwarmFlight {
     private(set) var aimedAt: Date?
     /// Sample mode only: one moment, held still for a picture.
     private(set) var held = false
+    /// Somebody asked for this one (`Arrival.again`), so it is drawn in Low Power Mode, too.
+    let asked: Bool
 
     /// The shortest time from one picture to the next, in seconds: a little under 1/30 and 1/60, so that no picture misses
     /// its turn on the screen by a hair and comes one later.
     let gap: Double
     private static let thirty = 0.03, sixty = 0.015
 
-    private init(_ kind: Kind, aimed: Bool, gap: Double = SwarmFlight.thirty) {
+    private init(_ kind: Kind, aimed: Bool, gap: Double = SwarmFlight.thirty, asked: Bool = false) {
         self.kind = kind
         self.gap = gap
+        self.asked = asked
         aimedAt = aimed ? .now : nil
         last = aimedAt
     }
@@ -46,11 +49,12 @@ final class SwarmFlight {
     static let moon: CGFloat = 70
 
     /// Starlings are in the air at once. The others begin with `aim(at:)`.
-    static func arriving(_ arrival: Arrival) -> SwarmFlight {
+    static func arriving(_ arrival: Arrival, asked: Bool) -> SwarmFlight {
         guard arrival == .starlings else {
-            return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty)
+            return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty, asked: asked)
         }
-        return SwarmFlight(.birds(Flock(count: 3_600, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
+        return SwarmFlight(.birds(Flock(count: 3_600, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]),
+                           aimed: false, asked: asked)
     }
 
     /// From here on they know the number they are flying into. `width`: the canvas's.
@@ -286,8 +290,8 @@ final class SwarmFlight {
 }
 
 /// Draws a flight, about 30 pictures a second, and 60 of butterflies: the others are streaks along their way, but a
-/// wing is a shape, and a shape shows every jump. Nothing is drawn while nobody sees it, with Reduce Motion or in Low Power
-/// Mode. It takes no tap, and VoiceOver has what it flies into.
+/// wing is a shape, and a shape shows every jump. Nothing is drawn while nobody sees it, with Reduce Motion or, unless somebody
+/// asked for it, in Low Power Mode. It takes no tap, and VoiceOver has what it flies into.
 struct SwarmView: View {
     let flight: SwarmFlight
     @State private var inSight = false
@@ -297,7 +301,7 @@ struct SwarmView: View {
     @Environment(\.pageInFront) private var pageInFront
 
     var body: some View {
-        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow,
+        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow && !flight.asked,
                                   seen: inSight && pageInFront && scenePhase == .active && !appCovered, done: false)
         ZStack {
             Color.clear
@@ -361,18 +365,29 @@ extension View {
     /// A tap: the number is there right away.
     func finish(_ moment: Arrival.Moment?) {
         guard let moment, hides(moment) else { return }
-        played = moment.stamp
+        played = moment.noted(played: played)
         withAnimation(.easeOut(duration: 0.2)) { end() }
     }
 
+    /// Whether the number's menu has `Arrival.again` in it.
+    func offers(_ moment: Arrival.Moment?) -> Bool { landing.offers(moment, played: played) }
+
+    /// Somebody chose it. The view then looks at its moment anew (`asks`).
+    func again() {
+        landing.again()
+        asks += 1
+    }
+
+    fileprivate var asks = 0
+
     fileprivate func sees(_ moment: Arrival.Moment?, number: String?, wordsOnly: Bool, ready: Bool) -> Landing.Orders {
-        // With Reduce Motion or in Low Power Mode the number is there without fading in.
-        withAnimation(moment?.moves == true ? .easeOut(duration: 0.3) : nil) {
+        // Where nothing flies by itself, the number is there without fading in.
+        withAnimation(moment?.moves == true || landing.asked ? .easeOut(duration: 0.3) : nil) {
             var next = landing
             let orders = next.sees(moment, number: number, wordsOnly: wordsOnly, ready: ready, played: played)
             if next != landing { landing = next }
             if orders.end { flight = nil }
-            if orders.begin, let moment { flight = .arriving(Arrival(moment.part)) }
+            if orders.begin, let moment { flight = .arriving(Arrival(moment.part), asked: next.asked) }
             return orders
         }
     }
@@ -396,6 +411,17 @@ extension View {
     }
 }
 
+/// The line in the menu of a number, or of the moon, that lets them fly into it once more. Without it that menu can be empty,
+/// and then none opens.
+struct FlyAgainButton: View {
+    let moment: Arrival.Moment?
+    let arriving: Arriving
+
+    var body: some View {
+        if arriving.offers(moment) { Button(Arrival.again) { arriving.again() } }
+    }
+}
+
 private struct ArrivesModifier: ViewModifier {
     let moment: Arrival.Moment?
     let arriving: Arriving
@@ -408,13 +434,14 @@ private struct ArrivesModifier: ViewModifier {
         let number: String?
         let wordsOnly: Bool
         let ready: Bool
+        let asks: Int
     }
 
     private var step: Step {
         var now = moment
         now?.inSight = arriving.numberSeen == true && moment?.inSight == true
         return Step(moment: now, number: number, wordsOnly: arriving.wordsOnly && moment?.inSight == true,
-                    ready: arriving.numberSeen != nil && room > 0)
+                    ready: arriving.numberSeen != nil && room > 0, asks: arriving.asks)
     }
 
     func body(content: Content) -> some View {
@@ -437,7 +464,8 @@ private struct ArrivesModifier: ViewModifier {
             .task(id: step) { await play(step) }
     }
 
-    /// Again with every change of the moment, the number or its place: what flies goes on from where it is, or is over.
+    /// Again with every change of the moment, the number or its place, and when somebody asks: what flies goes on from where it
+    /// is, or is over.
     private func play(_ now: Step) async {
         // What is over is over at once. What begins waits until the page has settled: this same step may have moved the number
         // out of sight, and then there is a new one.
@@ -452,7 +480,7 @@ private struct ArrivesModifier: ViewModifier {
             // A number that can't be drawn into a picture stands there at once.
             if now.number != nil, places.isEmpty { return arriving.finish(moment) }
             flight.aim(at: places, arrival: arrival, width: room + 2 * Space.xl)
-            arriving.played = moment.stamp
+            arriving.played = moment.noted(played: arriving.played)
         }
         guard flight.aimedAt != nil else { return }
         if let held = ArrivalSample.heldAt {

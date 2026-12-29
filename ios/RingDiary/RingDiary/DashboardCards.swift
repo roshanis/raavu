@@ -414,7 +414,8 @@ struct ScoreHero: View {
         return ScoreComparison.compute(day: dayISO, points: points(for: s))
     }
 
-    /// A score as a button: a tap opens its card, a long press shows yesterday and the averages.
+    /// A score as a button: a tap opens its card, a long press shows yesterday and the averages, and lets the birds fly into
+    /// the first one again.
     private func scoreButton<Content: View>(_ s: HeroScore, @ViewBuilder label: () -> Content) -> some View {
         Button { tapped(s) } label: { label() }
             .buttonStyle(.plain)
@@ -428,6 +429,7 @@ struct ScoreHero: View {
                     Divider()
                 }
                 Button("About \(s.title)") { explain(s) }
+                if s.id == scores.first?.id { FlyAgainButton(moment: landing, arriving: arriving) }
             }
     }
 

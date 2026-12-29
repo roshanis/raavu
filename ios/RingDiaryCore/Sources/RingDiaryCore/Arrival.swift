@@ -1,6 +1,7 @@
 // RingDiaryCore: what flies into the first thing on Today at each time of day: starlings into the morning's Readiness,
-// butterflies into the afternoon's steps, water into the evening's, fireflies into the night page's moon. Each plays once,
-// and the number shows only once they are done. Plain rules, so all of it can be tested without a phone.
+// butterflies into the afternoon's steps, water into the evening's, fireflies into the night page's moon. Each plays once by
+// itself, and again when somebody asks for it; the number shows only once they are done. Plain rules, so all of it can be
+// tested without a phone.
 import Foundation
 
 public enum Arrival: String, CaseIterable, Sendable {
@@ -20,6 +21,11 @@ public enum Arrival: String, CaseIterable, Sendable {
     public static let settles = 0.1
     /// Words under a number that is out of sight wait this long for it, in seconds: whoever scrolls up to it sees them first.
     public static let wordsWait = 0.5
+
+    /// In the menu that opens when a finger is held on the number (at night on the moon).
+    public static let again = "Fly again"
+    /// They wait this long after that, in seconds: until the menu has closed, a copy of the number lies over the page.
+    public static let menuCloses = 0.5
 
     /// How long the number (at night the moon) waits from when they know it, in seconds.
     public var lands: Double {
@@ -73,17 +79,21 @@ public enum Arrival: String, CaseIterable, Sendable {
         public var known: Bool
         /// Last night is still being read: the starlings are in the air already, and gather when the number comes.
         public var reading: Bool
-        /// Neither Reduce Motion nor Low Power Mode is on.
+        /// They fly by themselves: neither Reduce Motion nor Low Power Mode is on, and the number wasn't on the screen before.
         public var moves: Bool
+        /// They fly when somebody asks for it (`Landing.again`): Reduce Motion is off.
+        public var movesWhenAsked: Bool
         /// It is in sight, with nothing in front of it (App lock, another tab, a sheet).
         public var inSight: Bool
 
-        public init(day: String, part: TodayMoment.Moment, known: Bool, reading: Bool = false, moves: Bool, inSight: Bool) {
+        public init(day: String, part: TodayMoment.Moment, known: Bool, reading: Bool = false, moves: Bool,
+                    movesWhenAsked: Bool, inSight: Bool) {
             self.day = day
             self.part = part
             self.known = known
             self.reading = reading
             self.moves = moves
+            self.movesWhenAsked = movesWhenAsked
             self.inSight = inSight
         }
 
@@ -92,20 +102,30 @@ public enum Arrival: String, CaseIterable, Sendable {
 
         /// The number stays away until they have landed: from the page's first picture on, also while something is still in
         /// front of it. Never when nothing would play.
-        public func waits(played: String) -> Bool {
-            guard moves, !day.isEmpty, hasReason else { return false }
-            let last = played.split(separator: " ")
-            guard last.count == 2, let before = Int(last[1]) else { return true }
-            // A day that comes again after a flight west has had its own (`CheckInFirst.noted`).
-            guard CheckInFirst.noted(day, was: String(last[0])) == last[0] else { return true }
-            return last[0] == day && before < TodayMoment.Moment.allCases.firstIndex(of: part) ?? 0
-        }
+        public func waits(played: String) -> Bool { moves && !day.isEmpty && hasReason && !hadIts(played: played) }
 
         public func starts(played: String) -> Bool { inSight && waits(played: played) }
 
+        /// There is a number for them to fly into once more, and somebody who sees it.
+        public var startsWhenAsked: Bool { movesWhenAsked && inSight && known }
+
         /// Whether one that is in the air goes on. Out of sight it is over at once: whoever comes back sees the number.
-        public func goesOn(since start: Moment) -> Bool {
-            moves && inSight && day == start.day && part == start.part && hasReason
+        /// `asked`: somebody asked for this one.
+        public func goesOn(since start: Moment, asked: Bool = false) -> Bool {
+            (asked ? movesWhenAsked : moves) && inSight && day == start.day && part == start.part && hasReason
+        }
+
+        /// What `playedKey` holds once they know their way, or after a tap. One that somebody asked for leaves the turn of a
+        /// later part of the day as it was.
+        public func noted(played: String) -> String { hadIts(played: played) ? played : stamp }
+
+        /// Whether this part of the day has had its flight, or a later one has.
+        private func hadIts(played: String) -> Bool {
+            let last = played.split(separator: " ")
+            guard last.count == 2, let before = Int(last[1]) else { return false }
+            // A day that comes again after a flight west has had its own (`CheckInFirst.noted`).
+            guard CheckInFirst.noted(day, was: String(last[0])) == last[0] else { return false }
+            return last[0] != day || before >= TodayMoment.Moment.allCases.firstIndex(of: part) ?? 0
         }
 
         /// A number to fly into, or in the morning one that is on its way.

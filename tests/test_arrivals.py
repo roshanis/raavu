@@ -70,7 +70,7 @@ def test_the_view_does_what_the_rules_say():
     play = _body(VIEW, "private struct ArrivesModifier")
     # With every change of the moment, the number (a sync can bring another one) or its place on the screen.
     assert "return Step(moment: now, number: number, wordsOnly: arriving.wordsOnly && moment?.inSight == true," in play
-    assert "ready: arriving.numberSeen != nil && room > 0)" in play
+    assert "ready: arriving.numberSeen != nil && room > 0, asks: arriving.asks)" in play
     assert ".task(id: step) { await play(step) }" in play
     # Not in sight before it is known to be: a number below the fold keeps its turn. As soon as a little of the number is in
     # sight they come, so nothing is there first and then goes away. Its words alone take off nothing.
@@ -83,16 +83,37 @@ def test_the_view_does_what_the_rules_say():
     ended, settled = play.index("ready: false)"), play.index("Task.sleep(for: .seconds(settles))")
     assert ended < settled < play.index("ready: true)") < play.index("flight.aim(at: places,")
     # Noted when they know where to go, so an app that ends in the middle doesn't play it again.
-    assert play.index("flight.aim(at: places,") < play.index("arriving.played = moment.stamp") < play.index("arriving.landing.land()")
+    noted = play.index("arriving.played = moment.noted(played: arriving.played)")
+    assert play.index("flight.aim(at: places,") < noted < play.index("arriving.landing.land()")
     assert "if now.number != nil, places.isEmpty { return arriving.finish(moment) }" in play
     sees = _body(VIEW, "fileprivate func sees(")
     assert sees.index("next.sees(") < sees.index("if orders.end { flight = nil }") < sees.index("if orders.begin,")
 
 
+def test_a_finger_held_on_the_number_lets_them_fly_again():
+    # Readiness has a menu already: one more line there, for the score something flies into. The steps and the moon get one.
+    menu = _body(CARDS, "private func scoreButton<")
+    assert (menu.index(".contextMenu {") < menu.index('Button("About \\(s.title)")')
+            < menu.index("if s.id == scores.first?.id { FlyAgainButton(moment: landing, arriving: arriving) }"))
+    for card in ("private struct MomentNumber", "struct NightPageCard"):
+        body = _body(MOMENTS, card)
+        assert (body.index(".arrives(arrival, arriving,") < body.index(".onTapGesture { arriving.finish(arrival) }")
+                < body.index(".contextMenu { FlyAgainButton(moment: arrival, arriving: arriving) }")), card
+    # Whether the line is there, and what choosing it does, is `Landing`'s to say (ArrivalTests).
+    line = _body(VIEW, "struct FlyAgainButton")
+    assert "if arriving.offers(moment) { Button(Arrival.again) { arriving.again() } }" in line
+    assert "{ landing.offers(moment, played: played) }" in VIEW and "landing.again()" in _body(VIEW, "func again()")
+    # With each, the view looks at the moment anew. It is told to the one who draws it, for Low Power Mode.
+    assert "asks += 1" in _body(VIEW, "func again()") and "let asks: Int" in _body(VIEW, "private struct ArrivesModifier")
+    assert "flight = .arriving(Arrival(moment.part), asked: next.asked)" in _body(VIEW, "fileprivate func sees(")
+    # With Reduce Motion on nothing moves, asked for or not.
+    assert "movesWhenAsked: !reduceMotion," in _body(TODAY, "private func arrival(")
+
+
 def test_nothing_is_drawn_that_nobody_sees():
     # One place draws all of them, on Today, over the step bar and on Trends, and asks the flock's own rule (FlockTests).
     swarm = _body(VIEW, "struct SwarmView")
-    assert "lowPower: PowerMode.shared.isLow," in swarm and "reduceMotion: reduceMotion," in swarm
+    assert "lowPower: PowerMode.shared.isLow && !flight.asked," in swarm and "reduceMotion: reduceMotion," in swarm
     assert "seen: inSight && pageInFront && scenePhase == .active && !appCovered, done: false)" in swarm
     assert "@State private var inSight = false" in swarm and ".onSight(ofShare: 0.05) { inSight = $0 }" in swarm
     assert swarm.index("if flight.held || motion == .flying {") < swarm.index("TimelineView(")
@@ -162,7 +183,7 @@ def test_a_score_is_never_there_before_its_starlings():
     # A dash or yesterday's score takes nothing from today's first one.
     assert "let scored = s.latest.map { $0.date == day && $0.readiness != nil } ?? false" in phone[summary:]
     assert ".onChange(of: scored && !waiting && !privacyMode, initial: true)" in phone[summary:]
-    assert "guard part != .morning || summaryDay != page.iso else { return nil }" in _body(TODAY, "private func arrival(")
+    assert "if part == .morning, summaryDay == page.iso { now.moves = false }" in _body(TODAY, "private func arrival(")
 
 
 def test_the_held_pictures_are_for_the_simulator_only():
@@ -187,6 +208,6 @@ def test_the_guides_say_what_flies():
 def test_the_butterflies_are_drawn_whole_and_often_enough():
     flight = _body(VIEW, "final class SwarmFlight")
     # Their wings are shapes, not streaks along their way, and at 30 pictures a second shapes jump.
-    assert "gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty)" in flight and "thirty = 0.03, sixty = 0.015" in flight
+    assert "gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty, asked:" in flight and "thirty = 0.03, sixty = 0.015" in flight
     # A left wing is a right one's mirror image: in one path the two leave holes where they cross.
     assert "let i = w.color * 2 + (side < 0 ? 0 : 1)" in flight

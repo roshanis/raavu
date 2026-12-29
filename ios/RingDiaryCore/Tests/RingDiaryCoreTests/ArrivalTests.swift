@@ -4,8 +4,8 @@ import XCTest
 /// What flies into the first number on Today at each time of day (issue 274).
 final class ArrivalTests: XCTestCase {
     private func moment(_ day: String = "2026-12-29", _ part: TodayMoment.Moment = .day, known: Bool = true,
-                        reading: Bool = false, moves: Bool = true, inSight: Bool = true) -> Arrival.Moment {
-        Arrival.Moment(day: day, part: part, known: known, reading: reading, moves: moves, inSight: inSight)
+                        reading: Bool = false, moves: Bool = true, asked: Bool = true, inSight: Bool = true) -> Arrival.Moment {
+        Arrival.Moment(day: day, part: part, known: known, reading: reading, moves: moves, movesWhenAsked: asked, inSight: inSight)
     }
 
     /// A number like the app's own: two upright strokes, 100 points apart.
@@ -84,7 +84,7 @@ final class ArrivalTests: XCTestCase {
                                       ready: seen != nil && settled, played: played)
             if orders.aim, let moment {
                 into.append(number)
-                played = moment.stamp
+                played = moment.noted(played: played)
             }
             hidden = landing.hides(moment, played: played)
         }
@@ -331,25 +331,157 @@ final class ArrivalTests: XCTestCase {
     func testNothingInSightWaitsForNothing() {
         var random = Seeded(state: 274)
         let numbers = ["1,240", "5,789", "–"], days = ["2026-12-28", "2026-12-29"]
-        var page = Page(), flights = 0, stood = "", still = 0
+        var page = Page(), flights = 0, again = 0, stood = "", still = 0
         for i in 0..<20_000 {
             let known = random.next() < 0.7, seen = random.next() < 0.7, words = random.next() < 0.6
             let part = TodayMoment.Moment.allCases[Int(random.next() * 4) % 4]
             let now = Arrival.Moment(day: days[Int(random.next() * 2) % 2], part: part, known: known, reading: random.next() < 0.5,
-                                     moves: random.next() < 0.9, inSight: random.next() < 0.8)
+                                     moves: random.next() < 0.9, movesWhenAsked: random.next() < 0.95, inSight: random.next() < 0.8)
             if random.next() < 0.05 { (page, stood) = (Page(), "") }
+            // Somebody asks to see it again, now and then also where the menu wouldn't let them.
+            if random.next() < 0.1 { page.landing.again() }
             if random.next() < 0.3, page.landing.flies { page.landing.land() }
             let settled = random.next() < 0.7
             page.shows(now, numbers[Int(random.next() * 3) % 3], seen: seen, words: words, settled: settled)
             if page.landing.flies { flights += 1 }
+            if page.landing.flies, page.landing.asked { again += 1 }
+            if !page.landing.flies, page.landing.asked { XCTAssertFalse(settled, "\(i): what couldn't fly is forgotten") }
             if page.hidden, settled, seen, now.inSight { XCTAssertTrue(page.landing.flies, "\(i)") }
             if page.hidden, settled, !seen, words, now.inSight { XCTAssertFalse(known, "\(i): words without a flight in sight") }
-            if page.hidden, now.stamp == stood { XCTFail("\(i): it stood there and went away") }
+            if page.hidden, now.stamp == stood, !page.landing.asked { XCTFail("\(i): it stood there and went away") }
             stood = known && now.inSight && (seen || words) && !page.hidden ? now.stamp : ""
             still += stood.isEmpty || now.moves ? 0 : 1
         }
         XCTAssertGreaterThan(flights, 1_000)
+        XCTAssertGreaterThan(again, 300)
         XCTAssertGreaterThan(still, 300)
+    }
+
+    // MARK: somebody asks to see it again
+
+    /// "Fly again" in the number's menu: as often as somebody likes, and by itself still once.
+    func testTheyFlyAgainWhenSomebodyAsks() {
+        for part in TodayMoment.Moment.allCases {
+            let now = moment("2026-12-29", part), number = part == .night ? nil : "84"
+            var page = Page()
+            XCTAssertFalse(page.landing.offers(now, played: ""), "the first one is still to come")
+            for flight in 1...3 {
+                page.shows(now, number)
+                XCTAssertTrue(page.hidden && page.landing.flies)
+                XCTAssertFalse(page.landing.offers(now, played: page.played), "in the air")
+                page.lands(now)
+                XCTAssertFalse(page.hidden)
+                page.landing.end()
+                page.shows(now, number)
+                XCTAssertFalse(page.hidden || page.landing.flies || page.landing.asked, "nothing more by itself")
+                XCTAssertEqual(page.into.count, flight)
+                XCTAssertTrue(page.landing.offers(now, played: page.played))
+                page.landing.again()
+                // Its menu closes first, and the number stands there meanwhile.
+                XCTAssertEqual(page.landing.settles(now, wordsOnly: false, now: .now), Arrival.menuCloses)
+                page.shows(now, number, settled: false)
+                XCTAssertFalse(page.hidden || page.landing.flies)
+            }
+            XCTAssertEqual(page.played, now.stamp)
+        }
+        XCTAssert((0.3...0.8).contains(Arrival.menuCloses), "long enough for the menu, too short to wonder")
+    }
+
+    /// In Low Power Mode, and on a morning whose score the summary had shown, nothing flies by itself, but whoever asks sees it.
+    /// With Reduce Motion on, nothing moves at all.
+    func testAskedForTheyFlyInLowPowerModeToo() {
+        let saving = moment(moves: false)
+        var page = Page()
+        page.shows(saving, "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        XCTAssertTrue(page.landing.offers(saving, played: page.played))
+        page.landing.again()
+        page.shows(saving, "1,240")
+        XCTAssertTrue(page.hidden && page.landing.flies && page.landing.asked)
+        page.shows(moment(), "1,240")
+        page.shows(saving, "1,240")
+        XCTAssertTrue(page.hidden && page.landing.flies, "turned off and on again on the way")
+        XCTAssertEqual(page.into, ["1,240"])
+        XCTAssertEqual(page.played, saving.stamp, "and that was this afternoon's")
+
+        // One that began by itself is over when Low Power Mode comes on, also after another one was asked for.
+        page.lands(saving)
+        page.landing.end()
+        page.shows(moment("2026-12-29", .evening), "1,310")
+        XCTAssertTrue(page.landing.flies && !page.landing.asked)
+        page.landing.again()
+        page.shows(moment("2026-12-29", .evening, moves: false), "1,310")
+        XCTAssertFalse(page.hidden || page.landing.flies || page.landing.asked)
+
+        let reduced = moment(moves: false, asked: false)
+        XCTAssertFalse(page.landing.offers(reduced, played: page.played))
+        page.landing.again()
+        page.shows(reduced, "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+        // Turned on while one that was asked for is in the air.
+        var other = Page()
+        other.shows(saving, "1,240")
+        other.landing.again()
+        other.shows(saving, "1,240")
+        XCTAssertTrue(other.landing.flies)
+        other.shows(reduced, "1,240")
+        XCTAssertFalse(other.hidden || other.landing.flies)
+    }
+
+    /// The menu has no such line where there is nothing to fly into, or nobody to see it.
+    func testThereIsNothingToAskForWithoutANumberInSight() {
+        let page = Page()
+        for none in [nil, moment(known: false), moment(moves: false, asked: false), moment(inSight: false),
+                     moment("2026-12-29", .morning, known: false, reading: true)] as [Arrival.Moment?] {
+            XCTAssertFalse(page.landing.offers(none, played: moment("2026-12-29", .night).stamp), "\(String(describing: none))")
+        }
+    }
+
+    /// Out of the app, to another tab or into Privacy mode while the menu closes: nothing takes off when nobody expects it.
+    func testWhatCantFlyNowDoesNotTakeOffLater() {
+        for away in [nil, moment(inSight: false), moment(known: false), moment(moves: false, asked: false)] as [Arrival.Moment?] {
+            var page = Page()
+            page.shows(moment(moves: false), "1,240")
+            page.landing.again()
+            page.shows(away, "1,240")
+            XCTAssertFalse(page.hidden || page.landing.asked, "\(String(describing: away))")
+            page.shows(moment(), "1,240")
+            XCTAssertFalse(page.hidden || page.landing.flies, "\(String(describing: away))")
+        }
+    }
+
+    /// The ways out are the same as the first time: a tap, another number, out of sight.
+    func testOneThatWasAskedForEndsLikeTheFirst() {
+        for (out, number) in [(moment(), "5,789"), (moment(inSight: false), "1,240"), (moment("2026-12-30"), "1,240")] {
+            var page = Page()
+            page.played = moment("2026-12-30", .night).stamp
+            page.shows(moment(), "1,240")
+            page.landing.again()
+            page.shows(moment(), "1,240")
+            XCTAssertTrue(page.landing.flies)
+            page.shows(out, number)
+            XCTAssertFalse(page.hidden || page.landing.flies || page.landing.asked, "\(out)")
+        }
+        var page = Page()
+        page.shows(moment(moves: false), "1,240")
+        page.landing.again()
+        page.shows(moment(moves: false), "1,240")
+        page.landing.end()   // a tap
+        page.shows(moment(moves: false), "1,240")
+        XCTAssertFalse(page.hidden || page.landing.flies)
+    }
+
+    /// After a flight west the afternoon comes a second time. Seen again there, it doesn't give the evening a second turn.
+    func testAskingTakesNothingFromALaterPartAndGivesItNothing() {
+        let evening = moment("2026-12-29", .evening).stamp
+        XCTAssertEqual(moment().noted(played: evening), evening)
+        XCTAssertEqual(moment("2026-12-28", .night).noted(played: evening), evening)
+        XCTAssertEqual(moment().noted(played: moment("2026-12-29", .morning).stamp), moment().stamp)
+        XCTAssertEqual(moment().noted(played: ""), moment().stamp)
+        // Asked for in Low Power Mode, this afternoon's has been seen. The evening's still comes by itself.
+        let asked = moment(moves: false).noted(played: "")
+        XCTAssertFalse(moment().starts(played: asked))
+        XCTAssertTrue(moment("2026-12-29", .evening).starts(played: asked))
     }
 
     /// The same card goes on to the next day or the next part: the old flight ends and the new one starts in one go.
@@ -377,7 +509,7 @@ final class ArrivalTests: XCTestCase {
                   let day = day(clockDay, minute) else { return XCTFail("\(clockDay) \(minute)") }
             let before = page.into.count
             page.landing.end()
-            page.shows(Arrival.Moment(day: day, part: part, known: true, moves: true, inSight: true), "1,240")
+            page.shows(Arrival.Moment(day: day, part: part, known: true, moves: true, movesWhenAsked: true, inSight: true), "1,240")
             if page.into.count > before { flew.append(i) }
         }
         XCTAssertEqual(flew, [0, 2, 3, 4, 5], "all but the second look at the same evening")

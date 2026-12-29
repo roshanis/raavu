@@ -24,6 +24,8 @@ public struct Landing: Equatable, Sendable {
     private var number: String?
     private var aimed = false
     private var landed = false
+    /// Somebody asked to see it again (`again`), from then until that flight is over.
+    public private(set) var asked = false
     /// The part of the day (`Arrival.Moment.stamp`) whose number someone has seen without a flight: with Reduce Motion or in
     /// Low Power Mode, or because only its words were in sight. It doesn't go away when that changes. Kept while the page is
     /// open, and in no setting.
@@ -42,6 +44,14 @@ public struct Landing: Equatable, Sendable {
         return flies ? !landed : moment.stamp != stood && moment.waits(played: played)
     }
 
+    /// Whether `Arrival.again` is in the number's menu: not while something flies or is still to come.
+    public func offers(_ moment: Arrival.Moment?, played: String) -> Bool {
+        moment?.startsWhenAsked == true && !flies && !hides(moment, played: played)
+    }
+
+    /// Somebody chose it: they take off once more as soon as the view is `ready`. The number stays until then.
+    public mutating func again() { if !flies { asked = true } }
+
     /// With every change of the moment, the number or the room for it. `moment` is in sight when the number is: what flies
     /// into it is drawn around it. `wordsOnly`: of all that waits only words under the number are in sight. Nobody could see a
     /// flight there, so the words show without one, and nothing on the screen waits without something on its way. `ready`: the
@@ -50,17 +60,22 @@ public struct Landing: Equatable, Sendable {
                               played: String) -> Orders {
         var orders = Orders()
         // A sync that brings another number ends the flight into the old one: the new one is there at once.
-        if let start, moment?.goesOn(since: start) != true || (aimed && number != self.number) {
+        if let start, moment?.goesOn(since: start, asked: asked) != true || (aimed && number != self.number) {
             end()
             orders.end = true
         }
-        guard let moment else { return orders }
+        guard let moment else {
+            asked = false
+            return orders
+        }
         if !flies, moment.known, wordsOnly || moment.inSight, (wordsOnly && ready) || !hides(moment, played: played) {
             stood = moment.stamp
         }
         guard ready else { return orders }
         if !flies {
-            guard moment.stamp != stood, moment.starts(played: played) else { return orders }
+            // What can't fly now doesn't take off later, when nobody expects it any more.
+            asked = asked && moment.startsWhenAsked
+            guard asked || (moment.stamp != stood && moment.starts(played: played)) else { return orders }
             start = moment
             orders.begin = true
         }
@@ -75,7 +90,7 @@ public struct Landing: Equatable, Sendable {
     /// alone don't wait longer because something else changed meanwhile, such as the end of a sync.
     public mutating func settles(_ moment: Arrival.Moment?, wordsOnly: Bool, now: Date) -> Double {
         wordsSince = wordsOnly && moment?.known == true ? wordsSince ?? now : nil
-        guard wordsOnly else { return Arrival.settles }
+        guard wordsOnly else { return asked && !flies ? Arrival.menuCloses : Arrival.settles }
         let waited = wordsSince.map(now.timeIntervalSince) ?? 0
         return min(max(Arrival.wordsWait - waited, 0), Arrival.wordsWait)
     }
