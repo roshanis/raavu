@@ -140,6 +140,7 @@ class PrivacyManifestContractTest {
                 android:name="android.permission.BLUETOOTH_SCAN"
                 android:usesPermissionFlags="neverForLocation" />
             <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+            <uses-permission android:name="android.permission.USE_BIOMETRIC" />
             <application
                 android:allowBackup="false"
                 android:dataExtractionRules="@xml/data_extraction_rules"
@@ -471,6 +472,23 @@ class PrivacyManifestContractTest {
             )
         }
         ReleaseArtifactVerifier.verifyManifestAndBackupRules(explicitFalse, resXmlDir())
+
+        // USE_BIOMETRIC is allowed for platform BiometricPrompt, while deprecated USE_FINGERPRINT is rejected.
+        assertTrue(
+            "Expected merged release manifest to declare USE_BIOMETRIC",
+            baseXml.contains("android.permission.USE_BIOMETRIC")
+        )
+        val withFingerprint = tempFolder.newFile("fingerprint-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.USE_FINGERPRINT\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(withFingerprint, resXmlDir())
+        }
     }
 
     @Test

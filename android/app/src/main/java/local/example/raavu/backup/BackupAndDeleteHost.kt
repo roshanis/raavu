@@ -146,13 +146,13 @@ object DeleteAllHost {
                 NativeEngine.configureTempDirectory(appCtx.cacheDir, overwrite = true)
                 ensureMainLooperAttached(storageDir, dbPath)
                 val callbacks = object : DeleteAllCallbacks {
-                    override fun confirmDeviceLock(): Boolean =
+                    override fun confirmDeviceLock(): Int =
                         DeviceLockPrompt.confirmBlocking(
                             activityProvider = activityProvider,
                             context = appCtx,
                             title = unlockTitle,
                             subtitle = unlockSubtitle
-                        )
+                        ).wireCode
 
                     override fun erasePlatformData(): Boolean {
                         return eraseAndroidPlatformData(appCtx, storageDir)

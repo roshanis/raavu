@@ -310,6 +310,8 @@ public enum AndroidWording {
     public static let restoreNoScreenLockNote =
         "This phone has no screen lock set, so Android won't ask for one."
     public static let restoreNotConfirmed = "Not confirmed, so nothing was changed."
+    public static let restorePromptUnavailable =
+        "Android couldn't show the screen-lock prompt just now, so nothing was changed. Try again."
     public static let restorePasswordTitle = "Enter the backup password"
     public static let restorePasswordBody =
         "Enter the password that locked this backup. Nothing is changed if it doesn't match."
@@ -379,6 +381,8 @@ public enum AndroidWording {
     public static let deleteAllWorking = DeleteAllWording.working
     public static let deleteAllBusy = DeleteAllWording.busy
     public static let deleteAllNotConfirmed = DeleteAllWording.notConfirmed
+    public static let deleteAllPromptUnavailable =
+        "Android couldn't show the screen-lock prompt just now. Nothing in Raavu was deleted. Try again."
     public static let deleteAllCouldNotStart =
         "Couldn't start deleting. Nothing in Raavu was deleted. Restart your phone and try again."
     public static let deleteAllUnknownTitle = DeleteAllWording.unknownTitle

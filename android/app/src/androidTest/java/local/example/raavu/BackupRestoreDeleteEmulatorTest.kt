@@ -35,8 +35,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import local.example.raavu.backup.BackupCrypto
 import local.example.raavu.backup.BackupKeyStore
+import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.JcaBackupSealerCallbacks
 import local.example.raavu.backup.LocalDirBackupFolderBridge
+import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.EngineResult
@@ -54,6 +56,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -939,6 +942,251 @@ class BackupRestoreDeleteEmulatorTest {
             val btnBounds = composeRule.onNodeWithTag("delete_all_start_button").performScrollTo()
                 .assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
             assertTrue("DeleteAll button clipped at 200% scale", btnBounds.right <= delWidth)
+        }
+    }
+
+    private fun isSystemCredentialPromptVisible(): Boolean {
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val roots = buildList {
+            uiAutomation.rootInActiveWindow?.let { add(it) }
+            for (window in uiAutomation.windows) {
+                window.root?.let { add(it) }
+            }
+        }
+        for (root in roots) {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg == "com.android.systemui" || pkg == "com.android.settings" || pkg == "android") {
+                if (containsCredentialNode(root)) return true
+            }
+        }
+        return false
+    }
+
+    private fun containsCredentialNode(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val id = node.viewIdResourceName.orEmpty().lowercase()
+        val cls = node.className?.toString().orEmpty()
+        val text = node.text?.toString().orEmpty().lowercase()
+        if (cls == "android.widget.EditText" && (node.isPassword || id.contains("password") || id.contains("pin"))) {
+            return true
+        }
+        if (id.contains("lockpassword") || id.contains("pinentry") || id.contains("auth_credential") ||
+            id.contains("biometric") || text.contains("enter your pin") || text.contains("confirm your pin")
+        ) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (containsCredentialNode(node.getChild(i))) return true
+        }
+        return false
+    }
+
+    private fun waitForSystemCredentialPrompt(timeoutMs: Long = 10_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (isSystemCredentialPromptVisible()) {
+                Thread.sleep(250L)
+                return
+            }
+            Thread.sleep(100L)
+        }
+        throw AssertionError("Expected Android's real system screen-lock prompt to appear within ${timeoutMs}ms")
+    }
+
+    private fun waitForSystemCredentialPromptDismissed(timeoutMs: Long = 10_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!isSystemCredentialPromptVisible()) return
+            Thread.sleep(100L)
+        }
+        throw AssertionError("Expected Android's system screen-lock prompt to dismiss within ${timeoutMs}ms")
+    }
+
+    private fun cancelRealSystemCredentialPrompt() {
+        waitForSystemCredentialPrompt()
+        runShellCommand("input keyevent 4")
+        val deadline = System.currentTimeMillis() + 2_500L
+        while (System.currentTimeMillis() < deadline && isSystemCredentialPromptVisible()) {
+            Thread.sleep(100L)
+        }
+        if (isSystemCredentialPromptVisible()) {
+            runShellCommand("input keyevent 4")
+        }
+        waitForSystemCredentialPromptDismissed()
+    }
+
+    private fun confirmRealSystemCredentialPromptWithPin(pin: String) {
+        waitForSystemCredentialPrompt()
+        runShellCommand("input text $pin")
+        Thread.sleep(150L)
+        runShellCommand("input keyevent 66")
+        waitForSystemCredentialPromptDismissed()
+    }
+
+    @Test
+    fun realSystemPinPromptConfirmsAndCancelsRestoreAndDeleteAllAndDistinguishesUnavailable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val externalDir = newExternalTempDir(context, "ext-real-pin-backup")
+
+        // 1. Create a valid locked backup from synthetic data, then wipe local DB so Restore starts clean.
+        val seedDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        val passChars = MADE_UP_PASS_RESTORE.toCharArray()
+        val unwrapped = try {
+            BackupKeyStore().setNewPassword(context.filesDir, passChars)
+        } finally {
+            passChars.fill('\u0000')
+        }
+        val bridge = LocalDirBackupFolderBridge(externalDir)
+        val checked = RaavuSyncHost.engineClient.checkBackupFolder(
+            context.filesDir.absolutePath, seedDb.absolutePath,
+            "file://${externalDir.absolutePath}", "Backups", TIME_ZONE_CHICAGO, bridge
+        )
+        assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
+        val backed = unwrapped.use { k ->
+            RaavuSyncHost.engineClient.runBackup(
+                context.filesDir.absolutePath, seedDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
+            )
+        }
+        assertTrue("runBackup failed: $backed", backed is EngineResult.Success && backed.data.saved)
+        val validBackup = externalDir.listFiles()!!
+            .first { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+
+        cleanupAllFilesAndKeys(context)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(validBackup) }
+
+        val syntheticEmulatorPin = "1234"
+        runShellCommand("locksettings set-pin $syntheticEmulatorPin")
+        runShellCommand("wm dismiss-keyguard")
+        try {
+            assertTrue(
+                "Expected emulator KeyguardManager.isDeviceSecure to be true after setting synthetic PIN",
+                DeviceLockPrompt.isDeviceSecure(context)
+            )
+            assertNull("Must NOT override deviceSecure during real PIN test", TodayTestOverrides.deviceSecureOverride)
+            assertNull("Must NOT override deviceLockPrompt during real PIN test", TodayTestOverrides.deviceLockPromptOverride)
+            assertNull("Must NOT override deviceLockOutcome during real PIN test", TodayTestOverrides.deviceLockOutcomeOverride)
+
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openSettingsFromMainTabs()
+
+                // A. Unavailable prompt on Restore shows distinct message (not "Not confirmed").
+                TodayTestOverrides.deviceLockOutcomeOverride = { _, _ -> LockConfirmOutcome.UNAVAILABLE.wireCode }
+                composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                    .assertTextContains("Android couldn't show the screen-lock prompt just now", substring = true)
+                TodayTestOverrides.deviceLockOutcomeOverride = null
+
+                // B. Real PIN prompt cancelled on Restore -> "Not confirmed, so nothing was changed."
+                val syncDb = SampleDataSupport.syncDatabaseFile(context)
+                val beforeCancel = RaavuSyncHost.engineClient.dayScores(
+                    syncDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+                )
+                assertTrue("Expected empty DB before Restore: $beforeCancel", beforeCancel is EngineResult.Success && !beforeCancel.data.hasData)
+                composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+                cancelRealSystemCredentialPrompt()
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                    .assertTextContains("Not confirmed, so nothing was changed.", substring = true)
+                val emptyAfterCancel = RaavuSyncHost.engineClient.dayScores(
+                    syncDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+                )
+                assertTrue(emptyAfterCancel is EngineResult.Success && !emptyAfterCancel.data.hasData)
+
+                // C. Real PIN prompt confirmed on Restore -> opens password prompt and restores cleanly!
+                composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+                confirmRealSystemCredentialPromptWithPin(syntheticEmulatorPin)
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_RESTORE)
+                composeRule.onNodeWithTag("restore_password_confirm").performClick()
+                composeRule.waitUntil(30_000L) {
+                    composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                    .assertTextContains("from the backup.", substring = true)
+                val restoredScores = RaavuSyncHost.engineClient.dayScores(
+                    syncDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+                )
+                assertTrue("Expected restored readings in DB: $restoredScores", restoredScores is EngineResult.Success && restoredScores.data.hasData)
+
+                // D. Open Delete all -> Unavailable prompt shows distinct message (not "Not confirmed").
+                composeRule.onNodeWithTag("setting_delete_all").performScrollTo().performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_page").fetchSemanticsNodes().isNotEmpty()
+                }
+                TodayTestOverrides.deviceLockOutcomeOverride = { _, _ -> LockConfirmOutcome.UNAVAILABLE.wireCode }
+                composeRule.onNodeWithTag("delete_all_start_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_confirm_button").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_message").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_message").performScrollTo()
+                    .assertTextContains("Android couldn't show the screen-lock prompt just now", substring = true)
+                assertTrue("Unavailable prompt must not delete DB", syncDb.isFile)
+                TodayTestOverrides.deviceLockOutcomeOverride = null
+
+                // E. Real PIN prompt cancelled on Delete all -> "Not confirmed, so nothing was deleted."
+                composeRule.onNodeWithTag("delete_all_start_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_confirm_button").performClick()
+                cancelRealSystemCredentialPrompt()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_message").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_message").performScrollTo()
+                    .assertTextContains("Not confirmed, so nothing was deleted.", substring = true)
+                assertTrue("Cancelled real PIN must not delete DB", syncDb.isFile)
+
+                // F. Real PIN prompt confirmed on Delete all -> proceeds and deletes everything!
+                composeRule.onNodeWithTag("delete_all_start_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_confirm_button").performClick()
+                confirmRealSystemCredentialPromptWithPin(syntheticEmulatorPin)
+                composeRule.waitUntil(20_000L) {
+                    composeRule.onAllNodesWithTag("delete_all_blocking_screen").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("delete_all_blocking_title")
+                    .assertTextContains("Your data is deleted", substring = true)
+                assertFalse("Confirmed real PIN Delete all must remove ring DB", syncDb.isFile)
+            }
+        } finally {
+            TodayTestOverrides.deviceLockOutcomeOverride = null
+            runShellCommand("locksettings clear --old $syntheticEmulatorPin")
         }
     }
 }

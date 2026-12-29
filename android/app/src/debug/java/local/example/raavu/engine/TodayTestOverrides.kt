@@ -69,6 +69,9 @@ object TodayTestOverrides {
     var deviceLockPromptOverride: ((title: String, subtitle: String) -> Boolean)? = null
 
     @Volatile
+    var deviceLockOutcomeOverride: ((title: String, subtitle: String) -> Int)? = null
+
+    @Volatile
     var allowLocalBackupFileUris: Boolean = false
 
     @Volatile
@@ -122,6 +125,7 @@ object TodayTestOverrides {
         onBeforeRestoreStateCallback = null
         deviceSecureOverride = null
         deviceLockPromptOverride = null
+        deviceLockOutcomeOverride = null
         allowLocalBackupFileUris = false
         pickedBackupFolderUriOverride = null
         pickedRestoreFileUriOverride = null

@@ -1331,7 +1331,7 @@ private final class JNIDeleteAllHost: @unchecked Sendable {
             return mid
         }
 
-        guard let mConfirmDeviceLock = find("confirmDeviceLock", "()Z"),
+        guard let mConfirmDeviceLock = find("confirmDeviceLock", "()I"),
               let mErasePlatformData = find("erasePlatformData", "()Z"),
               let mOnStateChanged = find("onStateChanged", "(Ljava/lang/String;)V") else {
             table.DeleteGlobalRef(env, globalRef)
@@ -1350,13 +1350,17 @@ private final class JNIDeleteAllHost: @unchecked Sendable {
         }
     }
 
-    func confirmDeviceLock() -> Bool {
-        JVMThreadAttachment.withEnv(vm: vm) { env -> Bool in
-            guard let table = env.pointee?.pointee else { return false }
-            let ok = table.CallBooleanMethodA(env, hostGlobalRef, mConfirmDeviceLock, nil)
-            if table.ExceptionCheck(env) != 0 { table.ExceptionClear(env); return false }
-            return ok != 0
-        } ?? false
+    func confirmDeviceLockOutcome() -> DeleteAllLockOutcome {
+        let raw: Int32 = JVMThreadAttachment.withEnv(vm: vm) { env -> Int32 in
+            guard let table = env.pointee?.pointee else { return DeleteAllLockOutcome.unavailable.rawValue }
+            let code = table.CallIntMethodA(env, hostGlobalRef, mConfirmDeviceLock, nil)
+            if table.ExceptionCheck(env) != 0 {
+                table.ExceptionClear(env)
+                return DeleteAllLockOutcome.unavailable.rawValue
+            }
+            return code
+        } ?? DeleteAllLockOutcome.unavailable.rawValue
+        return DeleteAllLockOutcome(rawValue: raw) ?? .unavailable
     }
 
     func erasePlatformData() -> Bool {
@@ -2053,7 +2057,7 @@ public func raavu_nativeDeleteAllAction(
         ? []
         : [URL(fileURLWithPath: cache, isDirectory: true)]
     let callbacks = DeleteAllPlatformCallbacks(
-        confirmDeviceLock: { host.confirmDeviceLock() },
+        confirmDeviceLockOutcome: { host.confirmDeviceLockOutcome() },
         erasePlatformData: { host.erasePlatformData() },
         onStateChanged: { statusJSON in host.onStateChanged(statusJSON) }
     )

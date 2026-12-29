@@ -16,6 +16,7 @@ import local.example.raavu.backup.DeleteAllCallbacks
 import local.example.raavu.backup.DeleteAllHost
 import local.example.raavu.backup.JcaBackupSealerCallbacks
 import local.example.raavu.backup.LocalDirBackupFolderBridge
+import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.PhoneIdentityStatus
 import local.example.raavu.ble.RaavuSyncHost
@@ -320,7 +321,7 @@ class ProcessRestartProbeService : Service() {
             }
 
             val callbacks = object : DeleteAllCallbacks {
-                override fun confirmDeviceLock(): Boolean = true
+                override fun confirmDeviceLock(): Int = LockConfirmOutcome.CONFIRMED.wireCode
                 override fun erasePlatformData(): Boolean =
                     DeleteAllHost.eraseAndroidPlatformData(applicationContext, storageDir)
                 override fun onStateChanged(statusJson: String) {}
@@ -380,7 +381,7 @@ class ProcessRestartProbeService : Service() {
 
             // 3. Run retry in this restarted process -> must finish erasing, remove Keystore keys, clear mark!
             val callbacks = object : DeleteAllCallbacks {
-                override fun confirmDeviceLock(): Boolean = false // must not ask lock again on restart!
+                override fun confirmDeviceLock(): Int = LockConfirmOutcome.CANCELLED.wireCode // must not ask lock again on restart!
                 override fun erasePlatformData(): Boolean =
                     DeleteAllHost.eraseAndroidPlatformData(applicationContext, storageDir)
                 override fun onStateChanged(statusJson: String) {}

@@ -105,6 +105,7 @@ public struct SettingsBackupsSectionPayload: Codable, Equatable, Sendable {
     public let restoreUnlockReason: String
     public let restoreNoScreenLockNote: String
     public let restoreNotConfirmed: String
+    public let restorePromptUnavailable: String
     public let restorePasswordTitle: String
     public let restorePasswordBody: String
     public let restorePasswordButton: String
@@ -666,6 +667,7 @@ public enum AndroidSettingsBuilder {
                 restoreUnlockReason: AndroidWording.restoreUnlockReason,
                 restoreNoScreenLockNote: AndroidWording.restoreNoScreenLockNote,
                 restoreNotConfirmed: AndroidWording.restoreNotConfirmed,
+                restorePromptUnavailable: AndroidWording.restorePromptUnavailable,
                 restorePasswordTitle: AndroidWording.restorePasswordTitle,
                 restorePasswordBody: AndroidWording.restorePasswordBody,
                 restorePasswordButton: AndroidWording.restorePasswordButton,

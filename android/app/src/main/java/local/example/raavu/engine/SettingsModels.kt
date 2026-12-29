@@ -109,6 +109,8 @@ data class SettingsBackupsSection(
     val restoreUnlockReason: String,
     val restoreNoScreenLockNote: String,
     val restoreNotConfirmed: String,
+    val restorePromptUnavailable: String =
+        "Android couldn't show the screen-lock prompt just now, so nothing was changed. Try again.",
     val restorePasswordTitle: String,
     val restorePasswordBody: String,
     val restorePasswordButton: String,
@@ -866,6 +868,8 @@ object SettingsJsonParser {
             restoreUnlockReason = bObj.getString("restoreUnlockReason"),
             restoreNoScreenLockNote = bObj.getString("restoreNoScreenLockNote"),
             restoreNotConfirmed = bObj.getString("restoreNotConfirmed"),
+            restorePromptUnavailable = optStr(bObj, "restorePromptUnavailable")
+                ?: "Android couldn't show the screen-lock prompt just now, so nothing was changed. Try again.",
             restorePasswordTitle = bObj.getString("restorePasswordTitle"),
             restorePasswordBody = bObj.getString("restorePasswordBody"),
             restorePasswordButton = bObj.getString("restorePasswordButton"),

@@ -1,7 +1,10 @@
 package local.example.raavu
 
+import android.hardware.biometrics.BiometricPrompt
 import local.example.raavu.backup.BackupFolderCallbacks
+import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.LocalDirBackupFolderBridge
+import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SettingsJsonParser
 import org.json.JSONArray
@@ -103,5 +106,36 @@ class BackupFolderAndParserUnitTest {
         assertEquals("close_raavu", delete.data.state)
         assertTrue(delete.data.hidesApp)
         assertTrue(delete.data.blocksWork)
+    }
+
+    @Test
+    fun deviceLockPromptClassifiesCancelSeparatelyFromUnavailable() {
+        assertEquals(
+            LockConfirmOutcome.CANCELLED,
+            DeviceLockPrompt.classifyErrorCode(BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED)
+        )
+        assertEquals(
+            LockConfirmOutcome.CANCELLED,
+            DeviceLockPrompt.classifyErrorCode(BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
+        )
+        for (unavailableCode in listOf(
+            BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+            BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
+            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
+            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+            BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT,
+            BiometricPrompt.BIOMETRIC_ERROR_UNABLE_TO_PROCESS,
+            BiometricPrompt.BIOMETRIC_ERROR_VENDOR
+        )) {
+            assertEquals(
+                "Expected errorCode=$unavailableCode to classify as UNAVAILABLE",
+                LockConfirmOutcome.UNAVAILABLE,
+                DeviceLockPrompt.classifyErrorCode(unavailableCode)
+            )
+        }
+        assertEquals(LockConfirmOutcome.CANCELLED, LockConfirmOutcome.fromWireCode(0))
+        assertEquals(LockConfirmOutcome.CONFIRMED, LockConfirmOutcome.fromWireCode(1))
+        assertEquals(LockConfirmOutcome.UNAVAILABLE, LockConfirmOutcome.fromWireCode(2))
     }
 }

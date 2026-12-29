@@ -55,12 +55,16 @@ public final class ReleaseArtifactVerifier {
     public static final String REMOVED_ANDROIDX_RECEIVER_PERMISSION =
         "${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
 
-    // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
+    // Explicit permission allowlist: Android 12+ Bluetooth scan + connect and normal USE_BIOMETRIC
+    // for platform BiometricPrompt screen-lock confirmation on Restore and Delete all my data.
+    // Never INTERNET, location, storage, or deprecated USE_FINGERPRINT.
     public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
     public static final String PERMISSION_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    public static final String PERMISSION_USE_BIOMETRIC = "android.permission.USE_BIOMETRIC";
     public static final Set<String> ALLOWED_PERMISSIONS = Set.of(
         PERMISSION_BLUETOOTH_SCAN,
-        PERMISSION_BLUETOOTH_CONNECT
+        PERMISSION_BLUETOOTH_CONNECT,
+        PERMISSION_USE_BIOMETRIC
     );
 
     // Required domains that must be fully excluded in backup_rules.xml and data_extraction_rules.xml.

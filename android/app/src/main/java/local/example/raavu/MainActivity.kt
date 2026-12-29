@@ -3297,18 +3297,21 @@ class MainActivity : ComponentActivity() {
         val unlockTitle = backupsWording?.restoreButtonTitle ?: "Restore from a backup"
         val unlockReason = backupsWording?.restoreUnlockReason ?: "Confirm that you want to restore a backup into Raavu."
         val notConfirmedText = backupsWording?.restoreNotConfirmed ?: "Not confirmed, so nothing was changed."
+        val promptUnavailableText = backupsWording?.restorePromptUnavailable
+            ?: "Android couldn't show the screen-lock prompt just now, so nothing was changed. Try again."
         val copyFailedText = backupsWording?.restoreCopyFailed ?: "Raavu couldn't read that backup file. Nothing was changed. Try again."
 
         restoreBusy = true
         restoreResult = null
         backupWorker.execute {
-            val confirmed = DeviceLockPrompt.confirmBlocking(
+            val confirmOutcome = DeviceLockPrompt.confirmBlocking(
                 activityProvider = { this },
                 context = appCtx,
                 title = unlockTitle,
                 subtitle = unlockReason
             )
-            if (!confirmed) {
+            if (confirmOutcome != local.example.raavu.backup.LockConfirmOutcome.CONFIRMED) {
+                val isUnavailable = (confirmOutcome == local.example.raavu.backup.LockConfirmOutcome.UNAVAILABLE)
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         restoreBusy = false
@@ -3317,9 +3320,9 @@ class MainActivity : ComponentActivity() {
                             alreadyImported = false,
                             wrongPassword = false,
                             rowsAdded = 0,
-                            title = notConfirmedText,
+                            title = if (isUnavailable) promptUnavailableText else notConfirmedText,
                             lines = emptyList(),
-                            errorCode = "not_confirmed"
+                            errorCode = if (isUnavailable) "prompt_unavailable" else "not_confirmed"
                         )
                     }
                 }

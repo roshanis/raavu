@@ -51,7 +51,8 @@ interface BackupSealerCallbacks {
  * JNI callback contract bound by `EngineJNI.swift` (`JNIDeleteAllHost`).
  */
 interface DeleteAllCallbacks {
-    fun confirmDeviceLock(): Boolean
+    /** Returns [LockConfirmOutcome.wireCode]: 0 = cancelled, 1 = confirmed, 2 = unavailable. */
+    fun confirmDeviceLock(): Int
     fun erasePlatformData(): Boolean
     fun onStateChanged(statusJson: String)
 }

@@ -23,6 +23,7 @@ object TodayTestOverrides {
     val onBeforeRestoreStateCallback: (() -> Unit)? = null
     val deviceSecureOverride: Boolean? = null
     val deviceLockPromptOverride: ((title: String, subtitle: String) -> Boolean)? = null
+    val deviceLockOutcomeOverride: ((title: String, subtitle: String) -> Int)? = null
     const val allowLocalBackupFileUris: Boolean = false
     val pickedBackupFolderUriOverride: (() -> android.net.Uri?)? = null
     val pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null

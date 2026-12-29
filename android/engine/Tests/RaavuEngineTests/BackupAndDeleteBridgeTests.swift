@@ -522,10 +522,20 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         // 1. Cancelled screen lock deletes nothing.
         let cancelled = await AndroidDeleteAllRuntime.performActionAsync(
             storageDir: storage.path, dbPath: dbPath, action: "start",
-            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLock: { false }, erasePlatformData: { true })
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLockOutcome: { .cancelled }, erasePlatformData: { true })
         )
         XCTAssertEqual(cancelled.data?.state, "none")
         XCTAssertEqual(cancelled.data?.message, AndroidWording.deleteAllNotConfirmed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbPath))
+
+        // 1b. Unavailable screen-lock prompt deletes nothing and reports a distinct message from cancel.
+        let unavailable = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start",
+            callbacks: DeleteAllPlatformCallbacks(confirmDeviceLockOutcome: { .unavailable }, erasePlatformData: { true })
+        )
+        XCTAssertEqual(unavailable.data?.state, "none")
+        XCTAssertEqual(unavailable.data?.message, AndroidWording.deleteAllPromptUnavailable)
+        XCTAssertNotEqual(unavailable.data?.message, AndroidWording.deleteAllNotConfirmed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: dbPath))
 
         // 2. Confirmed, but platform keystore deletion fails -> `.failed`, mark stays on disk!

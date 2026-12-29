@@ -94,11 +94,18 @@ public struct DeleteAllStatusPayload: Codable, Equatable, Sendable {
     public let leftParts: [String]
 }
 
+/// Distinct outcomes returned by Android's screen-lock prompt before Delete all my data.
+public enum DeleteAllLockOutcome: Int32, Sendable {
+    case cancelled = 0
+    case confirmed = 1
+    case unavailable = 2
+}
+
 /// Platform callbacks supplied by Android Kotlin (or Swift unit tests) for Delete all my data.
 public struct DeleteAllPlatformCallbacks: Sendable {
-    /// Native screen-lock confirmation (`BiometricPrompt` on Android; true immediately if phone has
-    /// no screen lock and the user already confirmed in the dialog).
-    public let confirmDeviceLock: @Sendable () -> Bool
+    /// Native screen-lock confirmation outcome (`BiometricPrompt` on Android; `.confirmed`
+    /// immediately if phone has no screen lock and the user already confirmed in the dialog).
+    public let confirmDeviceLockOutcome: @Sendable () -> DeleteAllLockOutcome
     /// Deletes Android-only Keystore aliases (`raavu.ring.phone-binding.v1`, `raavu.backup.wrap.v1`),
     /// removes `raavu-backup-key.json`, releases persisted SAF folder permissions, and clears
     /// in-memory Kotlin persistence caches. Returns true only when all are confirmed gone.
@@ -112,7 +119,17 @@ public struct DeleteAllPlatformCallbacks: Sendable {
         erasePlatformData: @escaping @Sendable () -> Bool = { true },
         onStateChanged: (@Sendable (String) -> Void)? = nil
     ) {
-        self.confirmDeviceLock = confirmDeviceLock
+        self.confirmDeviceLockOutcome = { confirmDeviceLock() ? .confirmed : .cancelled }
+        self.erasePlatformData = erasePlatformData
+        self.onStateChanged = onStateChanged
+    }
+
+    public init(
+        confirmDeviceLockOutcome: @escaping @Sendable () -> DeleteAllLockOutcome,
+        erasePlatformData: @escaping @Sendable () -> Bool = { true },
+        onStateChanged: (@Sendable (String) -> Void)? = nil
+    ) {
+        self.confirmDeviceLockOutcome = confirmDeviceLockOutcome
         self.erasePlatformData = erasePlatformData
         self.onStateChanged = onStateChanged
     }
@@ -128,6 +145,7 @@ final class AndroidDeleteAllWorker: DeleteAllWork {
     let dbPath: String
     let extraTempDirs: [URL]
     var callbacks: DeleteAllPlatformCallbacks
+    var lastConfirmUnavailable: Bool = false
 
     init(
         storageDir: URL,
@@ -151,12 +169,15 @@ final class AndroidDeleteAllWorker: DeleteAllWork {
     }
 
     func confirmed() async -> Bool {
-        let confirmFn = callbacks.confirmDeviceLock
-        return await withCheckedContinuation { cont in
+        lastConfirmUnavailable = false
+        let confirmFn = callbacks.confirmDeviceLockOutcome
+        let outcome = await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 cont.resume(returning: confirmFn())
             }
         }
+        lastConfirmUnavailable = (outcome == .unavailable)
+        return outcome == .confirmed
     }
 
     func turnOffHealth() -> Bool { true }
@@ -240,7 +261,11 @@ public enum AndroidDeleteAllRuntime {
                 if nextState.blocksWork {
                     DataGate.shared.set(shut: true)
                 }
-                let payload = AndroidDeleteAllRuntime.payload(for: nextState, message: self.flow.message)
+                let payload = AndroidDeleteAllRuntime.payload(
+                    for: nextState,
+                    message: self.flow.message,
+                    promptUnavailable: self.worker.lastConfirmUnavailable
+                )
                 let encoded = EngineBridge.encodeEnvelope(EngineEnvelope.success(payload))
                 self.worker.callbacks.onStateChanged?(encoded)
             }
@@ -294,7 +319,11 @@ public enum AndroidDeleteAllRuntime {
             extraTempDirs: extraTempDirs,
             callbacks: nil
         )
-        return .success(payload(for: session.flow.state, message: session.flow.message))
+        return .success(payload(
+            for: session.flow.state,
+            message: session.flow.message,
+            promptUnavailable: session.worker.lastConfirmUnavailable
+        ))
     }
 
     /// Executes `"start"` or `"retry"` on the shared `DeleteAllFlow`.
@@ -331,7 +360,11 @@ public enum AndroidDeleteAllRuntime {
         default:
             return .failure(code: "invalid_action", message: "Unknown delete-all action.")
         }
-        return .success(payload(for: session.flow.state, message: session.flow.message))
+        return .success(payload(
+            for: session.flow.state,
+            message: session.flow.message,
+            promptUnavailable: session.worker.lastConfirmUnavailable
+        ))
     }
 
     @MainActor
@@ -572,8 +605,12 @@ public enum AndroidDeleteAllRuntime {
 
     // MARK: - Payload mapping
 
-    static func payload(for state: DeleteAllState, message: String?) -> DeleteAllStatusPayload {
-        let androidMessage = normalizeAndroidMessage(message)
+    static func payload(
+        for state: DeleteAllState,
+        message: String?,
+        promptUnavailable: Bool = false
+    ) -> DeleteAllStatusPayload {
+        let androidMessage = normalizeAndroidMessage(message, promptUnavailable: promptUnavailable)
         switch state {
         case .none:
             return DeleteAllStatusPayload(
@@ -655,8 +692,11 @@ public enum AndroidDeleteAllRuntime {
         }
     }
 
-    private static func normalizeAndroidMessage(_ message: String?) -> String? {
+    private static func normalizeAndroidMessage(_ message: String?, promptUnavailable: Bool = false) -> String? {
         guard let message else { return nil }
+        if promptUnavailable && message == DeleteAllWording.notConfirmed {
+            return AndroidWording.deleteAllPromptUnavailable
+        }
         if message == DeleteAllWording.couldNotStart {
             return AndroidWording.deleteAllCouldNotStart
         }
