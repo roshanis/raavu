@@ -1,6 +1,6 @@
-// RingDiaryCore: a flock of starlings, drawn as short strokes. The birds fly in a loose, turning flock and gather into a
-// shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, the morning's Readiness, the
-// step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on every phone and can be
+// RingDiaryCore: a flock of starlings, drawn as short strokes. The birds fly as one long body that bends, folds and thins out
+// (`FlockBody`) and gather into a shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, the
+// morning's Readiness, the step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on every phone and can be
 // tested without one.
 import Foundation
 
@@ -69,12 +69,22 @@ public struct Flock: Sendable {
         public fileprivate(set) var vy = 0.0
         /// 0 up to `tints`: which of the picture's colours.
         public fileprivate(set) var tint = 0
-        /// A third of the birds are drawn fainter, as if farther away.
-        public let far: Bool
+        public fileprivate(set) var look = Look.near
 
-        /// Its place in the round, loose flock before that turns and bends.
-        fileprivate let home: (x: Double, y: Double, z: Double)
-        /// 0 to 1: how late it follows the others.
+        /// How it is drawn at this moment.
+        public enum Look: Int, CaseIterable, Sendable {
+            /// Fainter, as if farther away.
+            case far
+            case near
+            /// In a turn its whole wing is seen: darker and broader. Turns run through the flock as dark waves.
+            case turning
+        }
+
+        /// Its place in the flock's body.
+        fileprivate let home: FlockBody.Home
+        /// 0 to 1, by chance: who is drawn fainter, and who turns first.
+        fileprivate let chance: Double
+        /// 0 to 1: how late it follows the others to the shape.
         fileprivate let lag: Double
         fileprivate let pull: Double
         /// Its place in the shape: an angle, and the way from the middle.
@@ -88,7 +98,7 @@ public struct Flock: Sendable {
         }
 
         public static func == (a: Bird, b: Bird) -> Bool {
-            a.x == b.x && a.y == b.y && a.vx == b.vx && a.vy == b.vy && a.tint == b.tint && a.far == b.far
+            a.x == b.x && a.y == b.y && a.vx == b.vx && a.vy == b.vy && a.tint == b.tint && a.look == b.look
         }
     }
 
@@ -114,12 +124,10 @@ public struct Flock: Sendable {
         self.tints = max(1, tints)
         self.seed = seed
         time = 0
-        birds = (0..<max(0, min(count, 4_000))).map { _ in
-            let up = random.next(-1, 1), around = random.next(0, 2 * .pi), flat = (1 - up * up).squareRoot()
-            // Most fly on the outside of the flock, a few well away from it.
-            let out = random.next() < 0.1 ? random.next(1.1, 1.9) : 0.62 + 0.38 * random.next().squareRoot()
-            return Bird(far: random.next() < 0.33, home: (cos(around) * flat * out, up * out, sin(around) * flat * out),
-                        lag: random.next(), pull: random.next(9, 23))
+        birds = (0..<max(0, min(count, 4_000))).map { i in
+            let home = FlockBody.home(of: i, &random)
+            // The head leaves first, the tail follows.
+            return Bird(home: home, chance: random.next(), lag: 0.6 * home.along + 0.4 * random.next(), pull: random.next(9, 23))
         }
         aim(at: shape)
         settle()
@@ -170,69 +178,74 @@ public struct Flock: Sendable {
                 for i in birds.indices { air.advance(&birds[i], by: step) }
             }
         }
+        let now = air
+        for i in birds.indices { birds[i].look = now.look(of: birds[i]) }
     }
 
     /// All birds at once where they are on their way to: for a picture that holds still, and for a shape that was there
     /// before the screen opened.
     public mutating func settle(gathered isGathered: Bool? = nil) {
         if let isGathered { gathered = isGathered ? 1 : 0 }
-        let ahead = 0.02, now = air
-        var later = air
-        later.time += ahead
+        let ahead = 0.02, now = air, later = air(at: time + ahead)
         for i in birds.indices {
-            let (now, next) = (now.place(of: birds[i]).point, later.place(of: birds[i]).point)
-            birds[i].x = now.x
-            birds[i].y = now.y
-            birds[i].vx = (next.x - now.x) / ahead
-            birds[i].vy = (next.y - now.y) / ahead
+            let (at, next) = (now.place(of: birds[i]).point, later.place(of: birds[i]).point)
+            birds[i].vx = (next.x - at.x) / ahead
+            birds[i].vy = (next.y - at.y) / ahead
+            // As far behind its place as a bird that has been flying for a while, so that none has to brake first.
+            birds[i].x = at.x - birds[i].vx * Air.behind * (1 - gathered)
+            birds[i].y = at.y - birds[i].vy * Air.behind * (1 - gathered)
+            birds[i].look = now.look(of: birds[i])
         }
     }
 
-    private var air: Air { Air(time: time, gathered: gathered, wide: wide) }
+    private var air: Air { air(at: time) }
+    /// Once all birds are in the shape there is no body to work out.
+    private func air(at time: Double) -> Air {
+        Air(gathered: gathered, body: gathered < 1 ? FlockBody(time: time, wide: wide) : nil)
+    }
 
     /// What all birds share at one moment.
     private struct Air {
-        var time: Double
         let gathered: Double
-        let wide: Double
+        let body: FlockBody?
+
+        /// How firmly a loose bird keeps to its place in the body, and the time by which it is behind it.
+        static let hold = 60.0
+        static let behind = 2 / hold.squareRoot()
 
         func advance(_ bird: inout Bird, by dt: Double) {
             let (to, near) = place(of: bird)
             let dx = to.x - bird.x, dy = to.y - bird.y
-            // A spring that comes to rest, with a push to the side while they fly: that is what makes the flock swirl.
-            let pull = bird.pull * (1 + near * 1.4), rest = 2 * pull.squareRoot() * 0.72, side = 0.55 * (1 - near * 0.75)
+            // Loose birds keep to their places, which is what gives the flock its edge. On the way to the shape each has a
+            // spring of its own that comes to rest, with a push to the side: that is what makes them swirl.
+            let loose = Swarm.within(1 - gathered * 5) * Swarm.within(1 - near * 6)
+            let pull = Swarm.mix(bird.pull * (1 + near * 1.4), Self.hold, loose)
+            let rest = 2 * pull.squareRoot() * Swarm.mix(0.72, 1, loose), side = 0.55 * (1 - near * 0.75) * (1 - loose)
             bird.vx += (pull * (dx - dy * side) - rest * bird.vx) * dt
             bird.vy += (pull * (dy + dx * side) - rest * bird.vy) * dt
             bird.x += bird.vx * dt
             bird.y += bird.vy * dt
         }
 
-        /// Where a bird is flying to at `time`, and how near to its place in the shape that is (0 to 1).
+        /// Where a bird is flying to, and how near to its place in the shape that is (0 to 1).
         func place(of bird: Bird) -> (point: (x: Double, y: Double), near: Double) {
-            let near = Swarm.eased(gathered * 1.45 - bird.lag * 0.45)
+            let near = near(bird)
+            if near <= 0, let body { return (body.place(of: bird.home), 0) }
             // Slowly round, so that the ring still lives while the last birds come in.
             let angle = bird.angle + (near < 1 ? (1 - near) * bird.swing : 0)
             let shape = (x: cos(angle) * bird.reach, y: sin(angle) * bird.reach)
-            guard near < 1 else { return (shape, near) }
-            let q = time - bird.lag * 0.9
-            let turn = q * 0.75, c = cos(turn), s = sin(turn)
-            let x = bird.home.x * c + bird.home.z * s, z = bird.home.z * c - bird.home.x * s, y = bird.home.y
-            // The flock turns, gets longer and shorter, leans, and a wave goes through it.
-            let stretch = sin(q * 0.53), lean = 0.55 * sin(q * 0.37)
-            let wave = sin(x * 2.4 + q * 1.3) * 0.32 + sin(z * 2 - q) * 0.12
-            let size = 0.5
-            let looseX = sin(q * 0.41) * 0.28 * wide + (x * (1.15 + 0.4 * stretch) + y * lean) * size
-            let looseY = sin(q * 0.67 + 1) * 0.12 + (y * (0.8 - 0.28 * stretch) - x * lean * 0.6 + wave) * size
-            let loose = (x: Flock.kept(looseX, inside: 0.92 * wide), y: Flock.kept(looseY, inside: 0.92))
+            guard near < 1, let body else { return (shape, 1) }
+            let loose = body.place(of: bird.home)
             return ((loose.x + (shape.x - loose.x) * near, loose.y + (shape.y - loose.y) * near), near)
         }
-    }
 
-    /// Unchanged in the middle, and never past `edge`: no bird flies over the words above or below the picture.
-    fileprivate static func kept(_ x: Double, inside edge: Double) -> Double {
-        let free = edge * 0.7, over = abs(x) - free
-        guard over > 0 else { return x }
-        return (x < 0 ? -1 : 1) * (free + (edge - free) * tanh(over / (edge - free)))
+        private func near(_ bird: Bird) -> Double { Swarm.eased(gathered * 1.45 - bird.lag * 0.45) }
+
+        /// No more dark waves once they are in the shape, and fewer faint birds.
+        func look(of bird: Bird) -> Bird.Look {
+            let near = near(bird), turn = (body?.turn(of: bird.home) ?? 0) * (1 - near)
+            return turn > 0.25 + 0.6 * bird.chance ? .turning : bird.chance < 0.5 - 0.3 * near ? .far : .near
+        }
     }
 
     // MARK: a flight that ends

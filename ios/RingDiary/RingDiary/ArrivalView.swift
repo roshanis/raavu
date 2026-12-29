@@ -50,7 +50,7 @@ final class SwarmFlight {
         guard arrival == .starlings else {
             return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty)
         }
-        return SwarmFlight(.birds(Flock(count: 1_800, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
+        return SwarmFlight(.birds(Flock(count: 3_600, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
     }
 
     /// From here on they know the number they are flying into. `width`: the canvas's.
@@ -88,7 +88,7 @@ final class SwarmFlight {
             flock = before
             flock.aim(at: shape)
         } else {
-            flock = Flock(count: 700, shape: shape, tints: 2, wide: canvas.width / canvas.height)
+            flock = Flock(count: 1_400, shape: shape, tints: 2, wide: canvas.width / canvas.height)
         }
         return SwarmFlight(.birds(flock, .nights, colors: [Metric.sleep, Metric.sleepInk]), aimed: true)
     }

@@ -8,7 +8,7 @@ public enum StepBirds {
     public static let playedDayKey = "display.sparkle-shower-day"
 
     public static let flight = Flock.Flight.steps
-    public static let count = 1_200
+    public static let count = 2_400
 
     /// They rise once their `Moment` has stayed the same this long, in seconds: the page that a sync brings can push the
     /// line out of sight in the same update, and the day's one flight would go unseen.

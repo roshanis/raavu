@@ -66,6 +66,58 @@ final class FlockTests: XCTestCase {
         }
     }
 
+    /// Like a real murmuration: one body without strays or holes, that crosses the whole picture and never stays the same.
+    func testTheLooseFlockIsOneBodyThatFliesAcrossThePicture() {
+        for wide in [1.0, 2.0] {
+            var flock = Flock(count: 600, shape: .ring, wide: wide)
+            var middles: [Double] = [], lengths: [Double] = []
+            for _ in 0..<15 {
+                flock = flown(flock, 0.8, gathering: false)
+                let birds = flock.birds
+                let alone = birds.filter { bird in
+                    birds.filter { hypot($0.x - bird.x, $0.y - bird.y) < 0.16 }.count < 4
+                }.count
+                XCTAssertLessThan(alone, 15, "hardly any bird is by itself")
+                let xs = birds.map(\.x).sorted()
+                middles.append(xs[300])
+                lengths.append(xs[570] - xs[30])
+            }
+            XCTAssertGreaterThan(middles.max()! - middles.min()!, 0.7 * wide, "from one side to the other")
+            XCTAssertGreaterThan(lengths.max()!, 1.8 * lengths.min()!, "drawn out, then close together")
+        }
+    }
+
+    /// Nobody jumps or brakes, also not in the first pictures.
+    func testTheLooseFlockMovesSmoothly() {
+        var flock = Flock(count: 800, shape: .ring, wide: 2)
+        func speed(_ flock: Flock) -> Double { flock.birds.reduce(0) { $0 + hypot($1.vx, $1.vy) } / 800 }
+        let start = speed(flock)
+        for picture in 0..<(20 * 30) {
+            let before = flock.birds
+            flock.fly(1.0 / 30, gathering: false)
+            let far = zip(before, flock.birds).map { hypot($0.x - $1.x, $0.y - $1.y) }.max()!
+            XCTAssertLessThan(far, 0.12, "picture \(picture)")
+            if picture < 6 { XCTAssertEqual(speed(flock), start, accuracy: 0.15 * start) }
+        }
+    }
+
+    /// Dark waves run through the loose flock, and are gone once the shape stands.
+    func testDarkWavesRunThroughTheFlock() {
+        var flock = Flock(count: 1_000, shape: .ring)
+        var turned = Set<Int>()
+        for _ in 0..<60 {
+            flock.fly(1.0 / 30, gathering: false)
+            let turning = flock.birds.indices.filter { flock.birds[$0].look == .turning }
+            XCTAssertGreaterThan(turning.count, 60)
+            XCTAssertLessThan(turning.count, 450, "a wave, not all of them")
+            turned.formUnion(turning)
+        }
+        XCTAssertGreaterThan(turned.count, 900, "within two seconds it has reached nearly all")
+        flock.settle(gathered: true)
+        XCTAssertFalse(flock.birds.contains { $0.look == .turning })
+        XCTAssertGreaterThan(flock.birds.filter { $0.look == .near }.count, 700)
+    }
+
     func testTheyLetGoOfTheShapeAgain() {
         var flock = Flock(count: 200, shape: .ring)
         flock.settle(gathered: true)

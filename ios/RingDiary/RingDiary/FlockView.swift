@@ -12,7 +12,7 @@ struct FlockView: View {
     /// They show themselves as a flock for this long first, in seconds. At 0, a shape that is there when the screen opens
     /// shows finished.
     var fliesFirst: Double = 0
-    var count = 1_500
+    var count = 3_600
     /// The picture's width over its height, about: a wide one gives the loose flock more room.
     var wide: Double = 1.3
 
@@ -64,28 +64,31 @@ struct FlockView: View {
         .accessibilityHidden(true)
     }
 
-    /// All birds of one colour in one stroke, the farther ones thinner and fainter.
+    /// All birds of one colour that look the same in one stroke.
     static func draw(_ birds: [Flock.Bird], colors: [Color], on canvas: GraphicsContext, size: CGSize) {
         let unit = min(size.width, size.height) / 2, middle = CGPoint(x: size.width / 2, y: size.height / 2)
-        var near = [Path](repeating: Path(), count: colors.count), far = near
+        let looks = Flock.Bird.Look.allCases
+        var paths = [Path](repeating: Path(), count: colors.count * looks.count)
         for bird in birds where bird.tint < colors.count {
             let speed = max(hypot(bird.vx, bird.vy) * unit, 0.001)
             // A stroke behind the bird, longer the faster it flies.
-            let back = min(4.5, 1 + speed * 0.028) / speed * unit
+            let back = min(2.6, 0.8 + speed * 0.016) / speed * unit
             let at = CGPoint(x: middle.x + bird.x * unit, y: middle.y + bird.y * unit)
+            let path = bird.tint * looks.count + bird.look.rawValue
+            paths[path].move(to: at)
             // A bird that stands still is a dot, and a line without length may not be drawn at all.
-            let end = CGPoint(x: at.x - bird.vx * back - 0.01, y: at.y - bird.vy * back)
-            if bird.far {
-                far[bird.tint].move(to: at)
-                far[bird.tint].addLine(to: end)
-            } else {
-                near[bird.tint].move(to: at)
-                near[bird.tint].addLine(to: end)
-            }
+            paths[path].addLine(to: CGPoint(x: at.x - bird.vx * back - 0.01, y: at.y - bird.vy * back))
         }
         for (i, color) in colors.enumerated() {
-            canvas.stroke(far[i], with: .color(color.opacity(0.45)), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
-            canvas.stroke(near[i], with: .color(color.opacity(0.9)), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+            for look in looks {
+                let (opacity, width) = switch look {
+                case .far: (0.5, 0.85)
+                case .near: (0.9, 1.0)
+                case .turning: (1.0, 1.35)
+                }
+                canvas.stroke(paths[i * looks.count + look.rawValue], with: .color(color.opacity(opacity)),
+                              style: StrokeStyle(lineWidth: width, lineCap: .round))
+            }
         }
     }
 
