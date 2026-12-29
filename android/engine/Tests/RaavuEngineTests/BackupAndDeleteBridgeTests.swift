@@ -1254,4 +1254,143 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         let setAside2 = try XCTUnwrap(runUnknownCount.data?.setAsideName)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(setAside2).path))
     }
+
+    // MARK: - 14. Round 1 Point 3a & 3c: Verify locked temp against in-memory bytes & recover hidden .replacing-*.tmp
+
+    func testPoint3aSameLengthCorruptLockedTempFileNeverReplacesGoodCopy() throws {
+        let storage = tempDir.appendingPathComponent("r1-point3a", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r1-point3a-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x61, count: 32)
+        let salt = Data(repeating: 0x62, count: 16)
+        let t1 = fixedDate("2026-11-16T15:30:00Z")
+        let t2 = fixedDate("2026-11-16T15:35:00Z")
+
+        let sel = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/p3a", folderName: "Backups",
+            timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+        )
+        XCTAssertEqual(sel.data?.accepted, true)
+
+        // 1. Good initial backup.
+        let run1 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(run1.data?.saved, true)
+        let backupURL = folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz")
+        let goodBytes = try Data(contentsOf: backupURL)
+
+        // 2. Add a reading and inject a same-length 1-byte corruption when writing the locked temp file.
+        let db = try RingDatabase(path: dbPath)
+        try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:15")!, value: 71)])
+
+        let runCorrupt = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer,
+            writeLockedFile: { data, url in
+                var corrupted = data
+                corrupted[corrupted.count / 2] ^= 0xFF
+                try corrupted.write(to: url, options: .atomic)
+            }
+        )
+        XCTAssertEqual(runCorrupt.data?.saved, false, "Same-length corrupted locked temp file must be rejected against sealed bytes in memory")
+        XCTAssertEqual(runCorrupt.data?.problemCode, "not_saved")
+        XCTAssertEqual(try Data(contentsOf: backupURL), goodBytes, "Today's good copy must stay untouched")
+
+        // Verify the good copy still restores cleanly.
+        let restoreDir = tempDir.appendingPathComponent("r1-point3a-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreDir, withIntermediateDirectories: true)
+        let restored = AndroidBackupRuntime.restoreBackup(
+            storageDir: restoreDir.path, dbPath: restoreDir.appendingPathComponent("ring.db").path,
+            sourcePath: backupURL.path, timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+        )
+        XCTAssertEqual(restored.data?.restored, true)
+    }
+
+    func testPoint3cNextBackupRecoversGoodCopyLeftUnderHiddenReplacingName() throws {
+        let storage = tempDir.appendingPathComponent("r1-point3c", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r1-point3c-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x71, count: 32)
+        let salt = Data(repeating: 0x72, count: 16)
+        let t1 = fixedDate("2026-11-16T15:30:00Z")
+        let t2 = fixedDate("2026-11-16T15:35:00Z")
+
+        let sel = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath,
+            folderUri: "content://test/p3c", folderName: "Backups",
+            timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+        )
+        XCTAssertEqual(sel.data?.accepted, true)
+
+        let run1 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(run1.data?.saved, true)
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let hiddenName = ".\(todayName).replacing-1.tmp"
+        let todayURL = folder.dir.appendingPathComponent(todayName)
+        let hiddenURL = folder.dir.appendingPathComponent(hiddenName)
+        let goodBytes = try Data(contentsOf: todayURL)
+
+        // Case A: App stopped right after moving today's good copy to .replacing-1.tmp,
+        // and database is now empty -> next backup MUST recover the good copy back to todayName
+        // BEFORE refusing due to empty database!
+        try FileManager.default.moveItem(at: todayURL, to: hiddenURL)
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            try? FileManager.default.removeItem(atPath: dbPath + suffix)
+        }
+        _ = try RingDatabase(path: dbPath)
+
+        let runEmpty = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runEmpty.data?.saved, false)
+        XCTAssertEqual(runEmpty.data?.problemCode, "no_data")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: todayURL.path), "Good copy under hidden .replacing-1.tmp must be restored to visible name")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hiddenURL.path))
+        XCTAssertEqual(try Data(contentsOf: todayURL), goodBytes)
+
+        // Case B: App stopped with BOTH an unproven bad file at todayName AND our proven good copy
+        // still under .replacing-1.tmp -> next backup rescues our good copy back to todayName (setting
+        // the unproven file aside without deleting it) and then saves the new backup cleanly!
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            try? FileManager.default.removeItem(atPath: dbPath + suffix)
+        }
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let db = try RingDatabase(path: dbPath)
+        try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:20")!, value: 75)])
+        try FileManager.default.moveItem(at: todayURL, to: hiddenURL)
+        try Data("unproven-aborted-file".utf8).write(to: todayURL)
+
+        let runRecover = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2.addingTimeInterval(60),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runRecover.data?.saved, true, "Next backup must recover hidden good copy instead of failing with today_taken")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hiddenURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: todayURL.path))
+    }
 }

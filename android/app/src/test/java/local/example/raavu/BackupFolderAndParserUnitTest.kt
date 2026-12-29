@@ -53,18 +53,31 @@ class BackupFolderAndParserUnitTest {
         assertEquals(64, digest1.length)
         assertNull(bridge.rename(".ring-phone-2026-11-16.db.gz.tmp", "ring-phone-2026-11-16.db.gz"))
 
-        // Copy second local file; wrong digest on replace MUST return ERROR_FILE_CHANGED and leave both intact.
+        // Copy second local file; wrong old digest on replace MUST return ERROR_FILE_CHANGED and leave both intact.
         val localSrc2 = File(tempFolder.root, "copy2.locked").apply { writeBytes("second-backup-bytes-updated".toByteArray()) }
         assertNull(bridge.copyLocalFile(localSrc2.absolutePath, ".ring-phone-2026-11-16.db.gz.tmp"))
         val digest2 = bridge.digestOf(".ring-phone-2026-11-16.db.gz.tmp")!!
+        val bytes2 = localSrc2.length()
         assertEquals(
             BackupFolderCallbacks.ERROR_FILE_CHANGED,
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", "0".repeat(64))
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", "0".repeat(64), digest2, bytes2)
         )
         assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
-        // Exact digest succeeds and swaps atomically via staging without leaving staging files behind.
-        assertNull(bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1))
+        // Wrong expected new digest or size MUST fail BEFORE moving or deleting original!
+        assertEquals(
+            "new_file_mismatch",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, "f".repeat(64), bytes2)
+        )
+        assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+        assertEquals(
+            "new_file_mismatch",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, digest2, bytes2 + 1)
+        )
+        assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+
+        // Exact old + new digest & bytes succeeds and swaps atomically via staging without leaving staging files behind.
+        assertNull(bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, digest2, bytes2))
         assertEquals(digest2, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
         assertEquals(localSrc2.length(), bridge.sizeOf("ring-phone-2026-11-16.db.gz"))
         assertFalse(File(dir, ".ring-phone-2026-11-16.db.gz.tmp").exists())
@@ -262,5 +275,140 @@ class BackupFolderAndParserUnitTest {
         assertEquals("provider_renamed", bridge.create(".roshi-ring-backups.json.tmp", "hi".toByteArray()))
         assertTrue("Misnamed document left behind", docs.isEmpty())
         assertEquals(4, deletedHandles.size)
+    }
+
+    @Test
+    fun safReplaceRejectsMutatedNewFileAndRollsBackOriginalWithoutDeletingIt() {
+        val docs = linkedMapOf<String, Pair<String, ByteArray>>()
+        var nextId = 1
+        var mutateSourceDuringRenameToTarget = false
+        var failSwapRenameWithThrow = false
+        var falseSuccessOnSwapRename = false
+        var throwAfterStageMove = false
+
+        val fakeOps = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+
+            override fun createDocument(mimeType: String, displayName: String): Any {
+                val id = "doc-${nextId++}"
+                docs[id] = displayName to ByteArray(0)
+                return id
+            }
+
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                if (throwAfterStageMove && displayName.contains(".replacing-")) {
+                    throwAfterStageMove = false
+                    docs[id] = displayName to existing.second
+                    throw RuntimeException("simulated provider throw after moving target to staging")
+                }
+                if (failSwapRenameWithThrow && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp") && !existing.first.contains(".replacing-")) {
+                    failSwapRenameWithThrow = false
+                    throw RuntimeException("simulated provider throw during swap")
+                }
+                if (falseSuccessOnSwapRename && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp") && !existing.first.contains(".replacing-")) {
+                    falseSuccessOnSwapRename = false
+                    // Provider claims success (returns handle) without actually renaming!
+                    return id
+                }
+                val bytes = if (mutateSourceDuringRenameToTarget && displayName == "ring-phone-2026-11-16.db.gz") {
+                    mutateSourceDuringRenameToTarget = false
+                    "corrupted-after-readback".toByteArray()
+                } else {
+                    existing.second
+                }
+                docs[id] = displayName to bytes
+                return id
+            }
+
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                val id = handle as String
+                val name = docs[id]?.first ?: return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        docs[id] = name to toByteArray()
+                    }
+                }
+            }
+
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val bridge = SafBackupFolderBridge(fakeOps)
+        val goodOriginal = "good-original-backup-bytes".toByteArray()
+        val goodNew = "good-new-backup-bytes-12345".toByteArray()
+        assertNull(bridge.create("ring-phone-2026-11-16.db.gz", goodOriginal))
+        val oldDigest = bridge.digestOf("ring-phone-2026-11-16.db.gz")!!
+
+        // 1. Source temp file mutated after read-back, BEFORE replace runs -> rejected before staging!
+        assertNull(bridge.create(".ring-phone-2026-11-16.db.gz.tmp", goodNew))
+        val expectedNewDigest = bridge.digestOf(".ring-phone-2026-11-16.db.gz.tmp")!!
+        val expectedNewBytes = goodNew.size.toLong()
+        val tmpId = docs.entries.first { it.value.first == ".ring-phone-2026-11-16.db.gz.tmp" }.key
+        docs[tmpId] = ".ring-phone-2026-11-16.db.gz.tmp" to "mutated-before-replace".toByteArray()
+        assertEquals(
+            "new_file_mismatch",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+
+        // Restore goodNew bytes for the remaining fault-injection checks.
+        docs[tmpId] = ".ring-phone-2026-11-16.db.gz.tmp" to goodNew
+
+        // 2. Provider mutates bytes DURING swap rename -> final verify fails, original rolled back cleanly!
+        mutateSourceDuringRenameToTarget = true
+        assertEquals(
+            "final_verify_failed",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(
+            "Original good backup must remain intact under targetName after final verification failure",
+            oldDigest,
+            bridge.digestOf("ring-phone-2026-11-16.db.gz")
+        )
+
+        // 3. Provider throws during swap rename -> original rolled back cleanly!
+        assertNull(bridge.create(".ring-phone-2026-11-16.1.db.gz.tmp", goodNew))
+        failSwapRenameWithThrow = true
+        assertEquals(
+            "swap_rename_failed",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+
+        // 4. Provider returns false success on swap rename (claims success without renaming) -> original rolled back cleanly!
+        falseSuccessOnSwapRename = true
+        assertEquals(
+            "swap_rename_failed",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+
+        // 5. Provider throws on staging rename AFTER moving target to staging -> original rolled back cleanly!
+        throwAfterStageMove = true
+        assertEquals(
+            "stage_rename_failed",
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+
+        // 6. Clean replace with matching final bytes succeeds and deletes only the staged old copy!
+        assertNull(
+            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+        )
+        assertEquals(expectedNewDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
+        assertTrue(docs.values.none { it.first.contains(".replacing-") })
     }
 }

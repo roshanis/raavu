@@ -25,7 +25,13 @@ interface BackupFolderCallbacks {
     fun create(name: String, contents: ByteArray): String?
     fun copyLocalFile(localPath: String, destName: String): String?
     fun rename(fromName: String, toName: String): String?
-    fun replace(targetName: String, fromName: String, expectedDigest: String): String?
+    fun replace(
+        targetName: String,
+        fromName: String,
+        expectedOldDigest: String,
+        expectedNewDigest: String,
+        expectedNewBytes: Long
+    ): String?
     fun sizeOf(name: String): Long
     fun digestOf(name: String): String?
 
@@ -387,43 +393,119 @@ class SafBackupFolderBridge internal constructor(
         }
     }
 
-    override fun replace(targetName: String, fromName: String, expectedDigest: String): String? =
+    override fun replace(
+        targetName: String,
+        fromName: String,
+        expectedOldDigest: String,
+        expectedNewDigest: String,
+        expectedNewBytes: Long
+    ): String? =
         synchronized(opLock) {
+            if (expectedOldDigest.isEmpty() || expectedNewDigest.isEmpty() || expectedNewBytes <= 0L) {
+                return "invalid_expected_copy"
+            }
             val children = queryChildren() ?: return "list_failed"
             val target = children.firstOrNull { it.name == targetName } ?: return "target_missing"
             val source = children.firstOrNull { it.name == fromName } ?: return "source_missing"
-            val liveDigest = streamDigest(target.handle) ?: return "digest_failed"
-            if (liveDigest != expectedDigest) {
+
+            // R2: Re-verify the existing file under targetName still has the recorded old digest.
+            val liveOldDigest = streamDigest(target.handle) ?: return "digest_failed"
+            if (liveOldDigest != expectedOldDigest) {
                 return BackupFolderCallbacks.ERROR_FILE_CHANGED
             }
+
+            // R3: Re-verify the new temp file matches the verified size & digest BEFORE moving target.
+            val sourceCheck = streamSizeAndDigest(source.handle) ?: return "source_verify_failed"
+            if (sourceCheck.first != expectedNewBytes || sourceCheck.second != expectedNewDigest) {
+                return "new_file_mismatch"
+            }
+
             val names = children.mapTo(HashSet()) { it.name }
             val stagingName = (1..99)
                 .map { ".$targetName.replacing-$it.tmp" }
                 .firstOrNull { it !in names }
                 ?: return "no_staging_name"
 
-            val stagedUri = try {
+            // R4: Move the old copy to the hidden staging name and verify via a fresh listing
+            //     (catches both throws and provider false-successes).
+            val stagedHandle = try {
                 ops.renameDocument(target.handle, stagingName)
             } catch (_: Throwable) {
                 null
-            } ?: return "stage_rename_failed"
+            }
+            val afterStage = queryChildren()
+            val stagedEntry = afterStage?.firstOrNull { it.name == stagingName }
+            val targetStillPresentAfterStage = afterStage?.any { it.name == targetName } ?: true
+            if (stagedHandle == null || stagedEntry == null || targetStillPresentAfterStage) {
+                // If the provider threw after actually moving target -> stagingName, roll it back.
+                if (stagedEntry != null && !targetStillPresentAfterStage) {
+                    try {
+                        ops.renameDocument(stagedEntry.handle, targetName)
+                    } catch (_: Throwable) {
+                    }
+                }
+                return "stage_rename_failed"
+            }
 
+            fun rollbackStagedOriginal() {
+                val cur = queryChildren()
+                val badTarget = cur?.firstOrNull { it.name == targetName && it.documentId != stagedEntry.documentId }
+                if (badTarget != null) {
+                    val curNames = cur.mapTo(HashSet()) { it.name }
+                    val abortedName = (1..99)
+                        .map { ".$targetName.aborted-$it.tmp" }
+                        .firstOrNull { it !in curNames }
+                    val movedAside = if (abortedName != null) {
+                        try {
+                            val moved = ops.renameDocument(badTarget.handle, abortedName)
+                            moved != null && queryDisplayName(moved) == abortedName
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    if (!movedAside) {
+                        // Only delete the failed new copy so targetName is free for the original.
+                        deleteQuietly(badTarget.handle)
+                    }
+                }
+                val liveStaged = queryChildren()?.firstOrNull { it.name == stagingName }?.handle ?: stagedEntry.handle
+                try {
+                    ops.renameDocument(liveStaged, targetName)
+                } catch (_: Throwable) {
+                }
+            }
+
+            // R5: Move the verified temp copy into targetName.
             val swappedUri = try {
                 ops.renameDocument(source.handle, targetName)
             } catch (_: Throwable) {
                 null
             }
             if (swappedUri == null || queryDisplayName(swappedUri) != targetName) {
-                // Roll back the staged original file back to targetName so nothing is lost.
-                try {
-                    ops.renameDocument(stagedUri, targetName)
-                } catch (_: Throwable) {
-                }
+                rollbackStagedOriginal()
                 return "swap_rename_failed"
             }
 
-            // New verified backup is in place under targetName; remove only the staged old copy.
-            deleteQuietly(stagedUri)
+            // R6: Freshly list and re-verify the file under targetName against expectedNewBytes
+            //     and expectedNewDigest BEFORE deleting the staged original copy!
+            val afterSwap = queryChildren()
+            val finalTarget = afterSwap?.firstOrNull {
+                it.name == targetName && it.documentId != stagedEntry.documentId
+            }
+            val finalCheck = finalTarget?.let { streamSizeAndDigest(it.handle) }
+            if (finalCheck == null ||
+                finalCheck.first != expectedNewBytes ||
+                finalCheck.second != expectedNewDigest
+            ) {
+                rollbackStagedOriginal()
+                return "final_verify_failed"
+            }
+
+            // R7: Final target is freshly listed and proven byte-for-byte; now remove only staged old copy.
+            val stagedToDelete = afterSwap.firstOrNull { it.name == stagingName }?.handle ?: stagedEntry.handle
+            deleteQuietly(stagedToDelete)
             null
         }
 
@@ -454,18 +536,22 @@ class SafBackupFolderBridge internal constructor(
         streamDigest(entry.handle)
     }
 
-    private fun streamDigest(handle: Any): String? {
+    private fun streamDigest(handle: Any): String? = streamSizeAndDigest(handle)?.second
+
+    private fun streamSizeAndDigest(handle: Any): Pair<Long, String>? {
         return try {
             val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             ops.openInputStream(handle)?.use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
+                    total += n
                     md.update(buf, 0, n)
                 }
             } ?: return null
-            md.digest().joinToString("") { "%02x".format(it) }
+            total to md.digest().joinToString("") { "%02x".format(it) }
         } catch (_: Throwable) {
             null
         }
@@ -576,24 +662,65 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         return if (src.renameTo(dst)) null else "rename_failed"
     }
 
-    override fun replace(targetName: String, fromName: String, expectedDigest: String): String? =
+    override fun replace(
+        targetName: String,
+        fromName: String,
+        expectedOldDigest: String,
+        expectedNewDigest: String,
+        expectedNewBytes: Long
+    ): String? =
         synchronized(opLock) {
+            if (expectedOldDigest.isEmpty() || expectedNewDigest.isEmpty() || expectedNewBytes <= 0L) {
+                return "invalid_expected_copy"
+            }
             val target = child(targetName)
             val src = child(fromName)
             if (!target.isFile) return "target_missing"
             if (!src.isFile) return "source_missing"
             val liveDigest = streamDigest(target) ?: return "digest_failed"
-            if (liveDigest != expectedDigest) {
+            if (liveDigest != expectedOldDigest) {
                 return BackupFolderCallbacks.ERROR_FILE_CHANGED
+            }
+            val srcCheck = streamSizeAndDigest(src) ?: return "source_verify_failed"
+            if (srcCheck.first != expectedNewBytes || srcCheck.second != expectedNewDigest) {
+                return "new_file_mismatch"
             }
             val staging = (1..99)
                 .map { child(".$targetName.replacing-$it.tmp") }
                 .firstOrNull { !it.exists() }
                 ?: return "no_staging_name"
-            if (!target.renameTo(staging)) return "stage_rename_failed"
-            if (!src.renameTo(target)) {
-                staging.renameTo(target)
+            if (!target.renameTo(staging) || !staging.isFile || target.exists()) {
+                if (staging.isFile && !target.exists()) {
+                    staging.renameTo(target)
+                }
+                return "stage_rename_failed"
+            }
+
+            fun rollback() {
+                if (target.exists()) {
+                    val aborted = (1..99)
+                        .map { child(".$targetName.aborted-$it.tmp") }
+                        .firstOrNull { !it.exists() }
+                    if (aborted == null || !target.renameTo(aborted)) {
+                        target.delete()
+                    }
+                }
+                if (staging.isFile && !target.exists()) {
+                    staging.renameTo(target)
+                }
+            }
+
+            if (!src.renameTo(target) || !target.isFile) {
+                rollback()
                 return "swap_rename_failed"
+            }
+            val finalCheck = streamSizeAndDigest(target)
+            if (finalCheck == null ||
+                finalCheck.first != expectedNewBytes ||
+                finalCheck.second != expectedNewDigest
+            ) {
+                rollback()
+                return "final_verify_failed"
             }
             staging.delete()
             null
@@ -610,18 +737,22 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         streamDigest(f)
     }
 
-    private fun streamDigest(file: File): String? {
+    private fun streamDigest(file: File): String? = streamSizeAndDigest(file)?.second
+
+    private fun streamSizeAndDigest(file: File): Pair<Long, String>? {
         return try {
             val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             FileInputStream(file).use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
+                    total += n
                     md.update(buf, 0, n)
                 }
             }
-            md.digest().joinToString("") { "%02x".format(it) }
+            total to md.digest().joinToString("") { "%02x".format(it) }
         } catch (_: Throwable) {
             null
         }

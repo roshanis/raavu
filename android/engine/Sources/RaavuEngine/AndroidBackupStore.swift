@@ -346,7 +346,14 @@ private func isNoSpaceError(_ error: Error) -> Bool {
     return false
 }
 
-private final class NoSpaceTrackingFolderAccess: PhoneBackupFolderAccess {
+/// Optional extension for Android folder bridges (`JNIBackupFolderAccess` and tests) so
+/// `replace` also receives the verified digest and byte count of the new copy and refuses to
+/// delete the staged old copy until the final file under today's name matches both (Point 3).
+public protocol AndroidVerifiedReplaceFolderAccess: PhoneBackupFolderAccess {
+    func setExpectedNewCopy(digest: String, bytes: Int64)
+}
+
+private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private let base: any PhoneBackupFolderAccess
     private let lock = NSLock()
     private var _sawNoSpace = false
@@ -355,6 +362,10 @@ private final class NoSpaceTrackingFolderAccess: PhoneBackupFolderAccess {
 
     init(_ base: any PhoneBackupFolderAccess) {
         self.base = base
+    }
+
+    func setExpectedNewCopy(digest: String, bytes: Int64) {
+        (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(digest: digest, bytes: bytes)
     }
 
     private func recordIfNoSpace(_ error: Error) {
@@ -660,6 +671,11 @@ public enum AndroidBackupRuntime {
 
         let today = (WallMinute(instant: now, timeZone: zone)
             ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute).ringDay
+        recoverInterruptedReplace(
+            folderAccess: folderAccess,
+            owner: config.owner,
+            written: config.writtenCopies
+        )
         let checkResult = PhoneBackupSave.check(
             folderAccess,
             owner: config.owner,
@@ -838,6 +854,14 @@ public enum AndroidBackupRuntime {
                 problemMessage: blockedLine
             ))
         }
+        // Point 3c: If an earlier replace was interrupted by an app stop/crash while today's (or an
+        // earlier day's) proven copy was staged under a hidden `.replacing-N.tmp` name, rescue it
+        // back to its visible name BEFORE checking whether the DB is empty or starting a new backup.
+        recoverInterruptedReplace(
+            folderAccess: folderAccess,
+            owner: initialConfig.owner,
+            written: initialConfig.writtenCopies
+        )
         guard probeHasRingData(dbPath: trimmedDB, liveController: matchingController) else {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
@@ -1014,13 +1038,21 @@ public enum AndroidBackupRuntime {
             ))
         }
 
-        // 3d. Write the locked copy to temp disk and verify its digest (out-of-space says so!).
+        // 3d. Write the locked copy to temp disk and verify every byte and exact length on disk
+        //     directly against `lockedData` in memory (streaming in 64 KiB chunks so no second
+        //     32 MiB buffer is allocated, and never trusting a corrupted file's own digest — Point 3a).
         let lockedCopy: PhoneBackupCopy
         do {
             let lockedPath = copy.path + ".locked"
             let lockedURL = URL(fileURLWithPath: lockedPath)
             try writeLockedFile(lockedData, lockedURL)
+            guard verifyFileMatchesData(at: lockedURL, expected: lockedData) else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+            }
             let lockedDigest = try PhoneBackupSave.fileDigest(at: lockedURL)
+            guard verifyFileMatchesData(at: lockedURL, expected: lockedData) else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+            }
             // Remove the unencrypted snapshot immediately before touching the chosen folder.
             try? FileManager.default.removeItem(atPath: copy.path)
             lockedCopy = PhoneBackupCopy(
@@ -1070,6 +1102,7 @@ public enum AndroidBackupRuntime {
             && !anyTodayNeedsSetAside
 
         let trackedAccess = NoSpaceTrackingFolderAccess(folderAccess)
+        trackedAccess.setExpectedNewCopy(digest: lockedCopy.sha256, bytes: lockedCopy.bytes)
         let saveResult = PhoneBackupSave.save(
             lockedCopy,
             day: today,
@@ -1463,6 +1496,121 @@ public enum AndroidBackupRuntime {
     }
 
     // MARK: - Helpers
+
+    /// Streams `url` from disk in 64 KiB chunks and verifies exact byte-for-byte and length
+    /// equality against `expected` in memory without allocating a duplicate whole-file buffer.
+    private static func verifyFileMatchesData(at url: URL, expected: Data) -> Bool {
+        var st = stat()
+        guard stat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              Int64(st.st_size) == Int64(expected.count) else {
+            return false
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let chunkSize = 64 * 1024
+        var offset = 0
+        while offset < expected.count {
+            let remaining = expected.count - offset
+            let want = min(chunkSize, remaining)
+            guard let chunk = try? handle.read(upToCount: want), chunk.count == want else {
+                return false
+            }
+            let expectedSlice = expected.subdata(in: offset..<(offset + want))
+            if chunk != expectedSlice {
+                return false
+            }
+            offset += want
+        }
+        let trailing = (try? handle.read(upToCount: 1)) ?? Data()
+        return trailing.isEmpty
+    }
+
+    /// Parses a hidden staging filename created by `SafBackupFolderBridge.replace` /
+    /// `LocalDirBackupFolderBridge.replace`: `".<backupName>.replacing-<n>.tmp"`.
+    static func baseBackupNameFromHiddenReplaceStaging(_ hiddenName: String) -> PhoneBackupName? {
+        guard hiddenName.hasPrefix("."), hiddenName.hasSuffix(".tmp") else { return nil }
+        let inner = String(hiddenName.dropFirst().dropLast(4))
+        guard let markerRange = inner.range(of: ".replacing-", options: .backwards) else { return nil }
+        let suffixDigits = inner[markerRange.upperBound...]
+        guard !suffixDigits.isEmpty, suffixDigits.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        let baseName = String(inner[..<markerRange.lowerBound])
+        return PhoneBackupName(baseName)
+    }
+
+    /// Rescues any proven copy of this install that was left under a hidden `.replacing-N.tmp`
+    /// name after an app stop/crash during replacement (Point 3c). Operates only after verifying
+    /// the folder marker belongs to this install, and never deletes any file.
+    private static func recoverInterruptedReplace(
+        folderAccess: any PhoneBackupFolderAccess,
+        owner: String,
+        written: [WrittenCopy]
+    ) {
+        guard !owner.isEmpty, !written.isEmpty,
+              let listing = try? folderAccess.list() else { return }
+        let names = listing.map(\.name)
+        let marker = folderAccess.readMarker(listed: names)
+        guard case .ready(writeMarker: false, let folderNumber) = PhoneBackupFolder.verdict(
+            names: names,
+            marker: marker,
+            owner: owner
+        ), let folderNumber, !folderNumber.isEmpty else {
+            return
+        }
+
+        var listedNames = Set(names)
+        for entry in listing {
+            guard let parsed = baseBackupNameFromHiddenReplaceStaging(entry.name),
+                  let stagedBytes = entry.bytes else { continue }
+            let matchingKnown = written.filter {
+                $0.folder == folderNumber
+                    && $0.day == parsed.day.iso
+                    && $0.bytes == stagedBytes
+                    && $0.fileSHA256?.isEmpty == false
+            }
+            guard !matchingKnown.isEmpty,
+                  let stagedDigest = try? folderAccess.digest(of: entry.name),
+                  matchingKnown.contains(where: { $0.fileSHA256 == stagedDigest }) else {
+                continue
+            }
+
+            let visibleName = parsed.fileName
+            if !listedNames.contains(visibleName) && !listedNames.contains(parsed.placeholderName) {
+                if (try? folderAccess.rename(entry.name, to: visibleName)) != nil {
+                    listedNames.remove(entry.name)
+                    listedNames.insert(visibleName)
+                }
+            } else if let visibleEntry = listing.first(where: { $0.name == visibleName }) {
+                // If both the visible file AND our proven hidden staged copy exist, check whether
+                // the visible file is already a proven copy of ours. If not, move the unproven
+                // visible file to a free set-aside name (never deleting it!) and restore our proven
+                // copy to the visible name.
+                let visibleMatchesWritten: Bool = {
+                    guard let vBytes = visibleEntry.bytes else { return false }
+                    let vKnown = written.filter {
+                        $0.folder == folderNumber && $0.day == parsed.day.iso && $0.bytes == vBytes && $0.fileSHA256?.isEmpty == false
+                    }
+                    guard !vKnown.isEmpty, let vDigest = try? folderAccess.digest(of: visibleName) else { return false }
+                    return vKnown.contains(where: { $0.fileSHA256 == vDigest })
+                }()
+                if !visibleMatchesWritten,
+                   let freeSetAside = parsed.setAsideNames.first(where: {
+                       !listedNames.contains($0) && !listedNames.contains("." + $0 + ".icloud")
+                   }) {
+                    if (try? folderAccess.rename(visibleName, to: freeSetAside)) != nil {
+                        listedNames.insert(freeSetAside)
+                        listedNames.remove(visibleName)
+                        if (try? folderAccess.rename(entry.name, to: visibleName)) != nil {
+                            listedNames.remove(entry.name)
+                            listedNames.insert(visibleName)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private static func recordFailure(storageDir: String, at now: Date) {
         _ = try? AndroidBackupStore.update(storageDir: storageDir) { cfg in

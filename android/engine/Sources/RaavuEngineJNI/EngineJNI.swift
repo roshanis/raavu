@@ -1031,7 +1031,7 @@ private func makeJByteArray(_ env: UnsafeMutablePointer<JNIEnv?>, table: JNINati
     return arr
 }
 
-private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
+private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private struct WireListed: Decodable {
         let name: String
         let bytes: Int64?
@@ -1048,6 +1048,16 @@ private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
     private let mReplace: jmethodID
     private let mSizeOf: jmethodID
     private let mDigestOf: jmethodID
+    private let expectedLock = NSLock()
+    private var expectedNewDigest: String?
+    private var expectedNewBytes: Int64 = -1
+
+    func setExpectedNewCopy(digest: String, bytes: Int64) {
+        expectedLock.withLock {
+            expectedNewDigest = digest
+            expectedNewBytes = bytes
+        }
+    }
 
     init?(env: UnsafeMutablePointer<JNIEnv?>, host: jobject) {
         guard let table = env.pointee?.pointee else { return nil }
@@ -1072,7 +1082,7 @@ private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
               let mCreate = find("create", "(Ljava/lang/String;[B)Ljava/lang/String;"),
               let mCopyLocalFile = find("copyLocalFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
               let mRename = find("rename", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
-              let mReplace = find("replace", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+              let mReplace = find("replace", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;"),
               let mSizeOf = find("sizeOf", "(Ljava/lang/String;)J"),
               let mDigestOf = find("digestOf", "(Ljava/lang/String;)Ljava/lang/String;") else {
             table.DeleteGlobalRef(env, globalRef)
@@ -1200,13 +1210,24 @@ private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
     }
 
     func replace(_ name: String, with from: String, expecting digest: String) throws {
+        let (newDigest, newBytes) = expectedLock.withLock { (expectedNewDigest, expectedNewBytes) }
+        guard let newDigest, !newDigest.isEmpty, newBytes > 0 else {
+            throw AndroidBackupFolderError.failed("missing_expected_new_copy")
+        }
         let err: String? = withLocalFrame { env, table -> String? in
             guard let jName = makeJString(name, env: env, table: table),
                   let jFrom = makeJString(from, env: env, table: table),
-                  let jDigest = makeJString(digest, env: env, table: table) else {
+                  let jOldDigest = makeJString(digest, env: env, table: table),
+                  let jNewDigest = makeJString(newDigest, env: env, table: table) else {
                 return "jni_oom"
             }
-            let args = [jvalue(l: jName), jvalue(l: jFrom), jvalue(l: jDigest)]
+            let args = [
+                jvalue(l: jName),
+                jvalue(l: jFrom),
+                jvalue(l: jOldDigest),
+                jvalue(l: jNewDigest),
+                jvalue(j: jlong(newBytes)),
+            ]
             let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, mReplace, $0.baseAddress) }
             if clearException(env, table: table) { return "jni_exception" }
             return readOptionalJString(obj, env: env, table: table)
