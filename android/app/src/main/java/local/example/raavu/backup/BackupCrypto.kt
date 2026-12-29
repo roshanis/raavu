@@ -109,11 +109,11 @@ object BackupCrypto {
         if (aad.isNotEmpty()) {
             cipher.updateAAD(aad)
         }
-        val cipherTextAndTag = cipher.doFinal(plain)
-        val combined = ByteArray(GCM_NONCE_BYTES + cipherTextAndTag.size)
+        val outLen = cipher.getOutputSize(plain.size)
+        val combined = ByteArray(GCM_NONCE_BYTES + outLen)
         System.arraycopy(nonce, 0, combined, 0, GCM_NONCE_BYTES)
-        System.arraycopy(cipherTextAndTag, 0, combined, GCM_NONCE_BYTES, cipherTextAndTag.size)
-        return combined
+        val written = cipher.doFinal(plain, 0, plain.size, combined, GCM_NONCE_BYTES)
+        return if (written == outLen) combined else combined.copyOf(GCM_NONCE_BYTES + written)
     }
 
     /**

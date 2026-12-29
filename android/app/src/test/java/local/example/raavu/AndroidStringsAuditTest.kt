@@ -25,6 +25,8 @@ class AndroidStringsAuditTest {
             Regex("""\bMac folder\b""", RegexOption.IGNORE_CASE),
             Regex("""\bDream diary\b""", RegexOption.IGNORE_CASE),
             Regex("""\bstarlings?\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bFly again\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bfirefl(?:y|ies)\b""", RegexOption.IGNORE_CASE),
             Regex("""\bbutterfl(?:y|ies)\b""", RegexOption.IGNORE_CASE),
             Regex("""\bApple Watch\b""", RegexOption.IGNORE_CASE),
             Regex("""\bwatch workouts?\b""", RegexOption.IGNORE_CASE),

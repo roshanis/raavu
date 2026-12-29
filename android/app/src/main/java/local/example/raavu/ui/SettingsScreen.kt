@@ -364,12 +364,20 @@ fun SettingsScreen(
                 // 3. Your backups section (SettingsLayout.Part.yourBackups)
                 val backups = settings.backups
                 val anyBusy = syncBusy || backupBusy || restoreBusy
+                val backupConfigBroken = !backups.configProblemMessage.isNullOrBlank()
                 SettingsSectionBlock(
                     title = backups.title,
                     footer = backups.footer
                 ) {
                     DashCard(modifier = Modifier.testTag("settings_backups_card")) {
-                        if (backups.hasFolder) {
+                        if (backupConfigBroken) {
+                            SettingsProblemLine(
+                                text = backups.configProblemMessage!!,
+                                tag = "backup_config_problem_row"
+                            )
+                            RaavuHairline()
+                        }
+                        if (backups.hasFolder && !backupConfigBroken) {
                             SettingsValueRow(
                                 title = backups.folderLabel,
                                 value = backups.folderName ?: "",
@@ -444,7 +452,7 @@ fun SettingsScreen(
                             SettingsActionRow(
                                 title = backups.chooseFolderLabel,
                                 symbol = "folder.badge.plus",
-                                enabled = !backupBusy,
+                                enabled = !backupBusy && !backupConfigBroken,
                                 tag = "backup_choose_folder_button",
                                 onClick = { confirmingBackupFolder = true }
                             )

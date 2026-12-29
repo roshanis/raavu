@@ -69,6 +69,8 @@ public struct SettingsBackupsSectionPayload: Codable, Equatable, Sendable {
     public let databaseBytes: Int64
     public let canBackUp: Bool
     public let hasRingData: Bool
+    public let configProblemCode: String?
+    public let configProblemMessage: String?
     public let chooseFolderLabel: String
     public let chooseAnotherLabel: String
     public let backUpNowLabel: String
@@ -500,7 +502,10 @@ public enum AndroidSettingsBuilder {
 
         // Read backup metadata, timezone, and database bytes OUTSIDE TodayPageBuilder.formatLock
         // so formatLock remains strictly a leaf lock (never acquiring AndroidSyncController.lock).
-        let backupConfig = AndroidBackupStore.read(storageDir: trimmedStorage)
+        let backupConfigState = AndroidBackupStore.readState(storageDir: trimmedStorage)
+        let backupConfig = backupConfigState.config ?? AndroidBackupConfig()
+        let backupConfigProblemCode = backupConfigState.problemCode
+        let backupConfigProblemMessage = backupConfigState.problemMessage
         let resolvedTimeZone: TimeZone = {
             if !timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let parsed = EngineBridge.resolveTimeZone(timeZoneID) {
@@ -622,15 +627,17 @@ public enum AndroidSettingsBuilder {
             )
             let backups = SettingsBackupsSectionPayload(
                 title: AndroidWording.backupSectionHeader,
-                hasFolder: backupConfig.hasFolder,
-                folderUri: backupConfig.folderUri,
-                folderName: backupConfig.folderName,
+                hasFolder: backupConfigProblemCode == nil && backupConfig.hasFolder,
+                folderUri: backupConfigProblemCode == nil ? backupConfig.folderUri : nil,
+                folderName: backupConfigProblemCode == nil ? backupConfig.folderName : nil,
                 folderLabel: AndroidWording.backupFolderLabel,
                 lastBackupLabel: AndroidWording.backupLastBackupLabel,
                 lastBackupText: lastBackupText,
                 databaseBytes: dbBytes,
-                canBackUp: StoreAvailability.canBackUp(syncProblemEnum),
+                canBackUp: backupConfigProblemCode == nil && StoreAvailability.canBackUp(syncProblemEnum),
                 hasRingData: hasData,
+                configProblemCode: backupConfigProblemCode,
+                configProblemMessage: backupConfigProblemMessage,
                 chooseFolderLabel: AndroidWording.backupChooseFolder,
                 chooseAnotherLabel: AndroidWording.backupChooseAnother,
                 backUpNowLabel: AndroidWording.backupNow,

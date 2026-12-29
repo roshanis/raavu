@@ -1162,7 +1162,10 @@ private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
             if clearException(env, table: table) { return "jni_exception" }
             return readOptionalJString(obj, env: env, table: table)
         } ?? "jni_attach_failed"
-        if let err { throw AndroidBackupFolderError.failed(err) }
+        if let err {
+            if err == "no_space" { throw AndroidBackupFolderError.noSpace }
+            throw AndroidBackupFolderError.failed(err)
+        }
     }
 
     func copy(localFile path: String, to name: String) throws {
@@ -1176,7 +1179,10 @@ private final class JNIBackupFolderAccess: PhoneBackupFolderAccess {
             if clearException(env, table: table) { return "jni_exception" }
             return readOptionalJString(obj, env: env, table: table)
         } ?? "jni_attach_failed"
-        if let err { throw AndroidBackupFolderError.failed(err) }
+        if let err {
+            if err == "no_space" { throw AndroidBackupFolderError.noSpace }
+            throw AndroidBackupFolderError.failed(err)
+        }
     }
 
     func rename(_ from: String, to: String) throws {

@@ -764,18 +764,7 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     public func databaseBytesSync() -> Int64 {
-        openStoreIfNeeded()
-        let store = lock.withLock { ringStore }
-        guard let store else { return 0 }
-        final class Box: @unchecked Sendable { var bytes: Int64 = 0 }
-        let box = Box()
-        let sem = DispatchSemaphore(value: 0)
-        Task.detached(priority: .userInitiated) {
-            box.bytes = await store.databaseBytes()
-            sem.signal()
-        }
-        sem.wait()
-        return box.bytes
+        AndroidRingStore.databaseBytes(atPath: dbPath)
     }
 
     public func writeBackupSync(toPath path: String) throws -> PhoneBackupCopy {

@@ -8,6 +8,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -185,11 +186,11 @@ class BackupCryptoAndKeyStoreTest {
 
         assertTrue(store.status(dir) is BackupKeyStore.KeyStatus.NotSet)
 
-        // 1. Set password (using smaller rounds in unit test only; 600,000 tested above).
+        // 1. Set password (using internal test helper with smaller rounds; 600,000 minimum tested below).
         val firstKeyBytes: ByteArray
         val firstKeyId: String
         val firstSalt: ByteArray
-        store.setNewPassword(dir, pw.toCharArray(), rounds = 4096).use { created ->
+        store.setNewPasswordForTest(dir, pw.toCharArray(), rounds = 4096).use { created ->
             firstKeyBytes = created.key.copyOf()
             firstKeyId = created.keyIdHex
             firstSalt = created.salt.copyOf()
@@ -239,7 +240,7 @@ class BackupCryptoAndKeyStoreTest {
         assertTrue(store.status(dir) is BackupKeyStore.KeyStatus.Ready)
 
         // 4. Setting a brand-new password generates a fresh random salt!
-        store.setNewPassword(dir, "another-synthetic-pass".toCharArray(), rounds = 4096).use { second ->
+        store.setNewPasswordForTest(dir, "another-synthetic-pass".toCharArray(), rounds = 4096).use { second ->
             assertNotEquals(BackupCrypto.toHex(firstSalt), BackupCrypto.toHex(second.salt))
             assertNotEquals(firstKeyId, second.keyIdHex)
         }
@@ -249,5 +250,21 @@ class BackupCryptoAndKeyStoreTest {
         assertFalse(metaFile.exists())
         assertFalse(backend.containsKey(BackupKeyStore.DEFAULT_KEY_ALIAS))
         assertTrue(store.status(dir) is BackupKeyStore.KeyStatus.NotSet)
+    }
+
+    @Test
+    fun setNewPasswordRefusesFewerThan600000Rounds() {
+        val dir = tempFolder.newFolder("backup-keystore-rounds")
+        val backend = FakeWrapBackend()
+        val store = BackupKeyStore(backend = backend)
+        for (badRounds in listOf(0, 1, 4096, 599_999, 5_000_001)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store.setNewPassword(dir, "synthetic-4b-passphrase".toCharArray(), rounds = badRounds)
+            }
+        }
+        assertTrue(
+            "Refused setNewPassword must not write any key file",
+            store.status(dir) is BackupKeyStore.KeyStatus.NotSet
+        )
     }
 }

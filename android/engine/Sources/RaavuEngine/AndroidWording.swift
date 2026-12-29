@@ -277,6 +277,14 @@ public enum AndroidWording {
     public static let backupStopCancel = PhoneBackupWording.stopCancel
     public static let backupFooterOn =
         "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy, and only if this phone made it. Raavu never deletes anything in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+    public static let backupConfigNewerVersion =
+        "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
+    public static let backupConfigUnreadable =
+        "Your backup settings couldn't be read, so Raavu stopped backups here instead of starting over with a new backup folder."
+    public static let backupNoSpace =
+        "There isn't enough free space on this phone to save a backup. Free up space and tap Back up now again."
+    public static let backupLockedTooLarge =
+        "This phone's backup copy is larger than the 32 MB limit Raavu can lock at once on Android. Nothing was saved."
 
     // Backup password creation & Keystore recovery wording
     public static let backupPasswordCreateTitle = "Choose a backup password"
@@ -323,6 +331,8 @@ public enum AndroidWording {
     public static let restoreNewerVersion = PhoneBackupRestoreWording.newerVersion
     public static let restoreDamaged = PhoneBackupRestoreWording.damaged
     public static let restoreTooLarge = PhoneBackupRestoreWording.tooLarge
+    public static let restoreLockedTooLarge =
+        "That locked backup is larger than the 32 MB limit Raavu can open on this phone. Nothing was changed."
     public static let restoreNotABackup = PhoneBackupRestoreWording.notABackup
     public static let restoreFailed = PhoneBackupRestoreWording.restoreFailed
     public static let restoreSameDatabase = "That is this phone's own data. Nothing was changed."

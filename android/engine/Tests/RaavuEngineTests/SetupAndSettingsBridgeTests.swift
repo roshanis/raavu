@@ -146,7 +146,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(AndroidFeatureTour.all.count, 9)
 
         let forbiddenIds: Set<String> = [
-            "check-in", "dreams", "tags", "experiments", "ask", "starlings",
+            "check-in", "dreams", "tags", "experiments", "ask", "starlings", "fly-again",
             "widget", "reminders", "watch-workouts", "health", "files", "ring-help",
         ]
         for id in forbiddenIds {
@@ -157,7 +157,8 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         let forbiddenTerms = [
             "check-in", "Morning check-in", "Daily tags", "Experiments", "Ask Raavu",
             "Widgets", "Home Screen", "Lock Screen", "Reminders", "Dream diary", "dream",
-            "Starlings", "starling", "butterflies", "butterfly",
+            "Starlings", "starling", "Fly again", "fireflies", "firefly", "Low Power Mode",
+            "butterflies", "butterfly",
             "Apple Watch", "watch workouts", "sparkle", "sparkles",
             "Apple Health", "App lock", "Face ID", "Touch ID", "doctor",
             "All your days", "Ring nearby", "Setup check",
@@ -187,10 +188,22 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             phoneUseImperial: false
         ).data)
         let snapJSON = String(decoding: try JSONEncoder().encode(snap), as: UTF8.self)
-        for term in ["starling", "butterfl", "Apple Watch", "watch workout", "Dream diary", "sparkle"] {
+        for term in [
+            "starling", "Fly again", "fly-again", "firefl", "Low Power Mode", "0.7.4",
+            "butterfl", "Apple Watch", "watch workout", "Dream diary", "sparkle"
+        ] {
             XCTAssertFalse(
                 snapJSON.localizedCaseInsensitiveContains(term),
                 "Settings snapshot (tour + news) must not contain '\(term)'"
+            )
+        }
+        // ReleaseNotes.current is the iPhone 0.7.4 release; none of its lines may appear in Android's
+        // About/Settings snapshot or "New in Raavu" news for Android 0.7.5.
+        XCTAssertNil(ReleaseNotes.shown(appVersion: "0.7.5"))
+        for change in ReleaseNotes.current.changes {
+            XCTAssertFalse(
+                snapJSON.contains(change),
+                "Android 0.7.5 settings/news must never show iPhone 0.7.4 release note: \(change)"
             )
         }
 

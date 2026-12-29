@@ -729,4 +729,238 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(box.all(), ["mark_set", "ring_data_deleted", "settings_deleted", "platform_deleted"])
         #endif
     }
+
+    // MARK: - 7. Point 5: Damaged and newer-version raavu-backups.json are never silently reset or overwritten
+
+    func testDamagedAndNewerBackupConfigFileSurfacesProblemWithoutOverwritingOrInventingOwner() throws {
+        let storage = tempDir.appendingPathComponent("cfg-problem", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("cfg-problem-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x33, count: 32)
+        let salt = Data(repeating: 0x44, count: 16)
+        let now = fixedDate("2026-11-16T15:00:00Z")
+        let cfgURL = AndroidBackupStore.fileURL(in: storage.path)
+
+        // 1. Newer schema version (schema 99): never overwritten, surfaces problem everywhere.
+        let newerBytes = Data(#"{"kind":"raavu-android-backups","schema":99,"owner":"future-owner","folderUri":"content://future"}"#.utf8)
+        try newerBytes.write(to: cfgURL)
+        XCTAssertEqual(AndroidBackupStore.readState(storageDir: storage.path), .newerVersion)
+        XCTAssertThrowsError(try AndroidBackupStore.update(storageDir: storage.path) { $0.folderName = "Nope" }) { err in
+            XCTAssertEqual(err as? AndroidBackupConfigError, .newerVersion)
+        }
+        let newerSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: storage.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false
+        ).data)
+        XCTAssertEqual(newerSnap.backups.configProblemCode, "config_newer_version")
+        XCTAssertEqual(newerSnap.backups.configProblemMessage, AndroidWording.backupConfigNewerVersion)
+        XCTAssertFalse(newerSnap.backups.hasFolder)
+        XCTAssertFalse(newerSnap.backups.canBackUp)
+
+        let checkNewer = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath, folderUri: "content://test/new", folderName: "New",
+            timeZoneID: "America/Chicago", now: now, folderAccess: folder
+        )
+        XCTAssertEqual(checkNewer.data?.accepted, false)
+        XCTAssertEqual(checkNewer.data?.problemCode, "config_newer_version")
+        let runNewer = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runNewer.data?.saved, false)
+        XCTAssertEqual(runNewer.data?.problemCode, "config_newer_version")
+        let stopNewer = AndroidBackupRuntime.stopBackups(storageDir: storage.path)
+        XCTAssertEqual(stopNewer.data?.stopped, false)
+        XCTAssertEqual(stopNewer.data?.message, AndroidWording.backupConfigNewerVersion)
+        XCTAssertEqual(try Data(contentsOf: cfgURL), newerBytes, "Newer raavu-backups.json must NEVER be overwritten")
+
+        // 2. Damaged JSON: never silently treated as "no backups yet" with a new owner!
+        let damagedBytes = Data("{not valid json".utf8)
+        try damagedBytes.write(to: cfgURL)
+        XCTAssertEqual(AndroidBackupStore.readState(storageDir: storage.path), .damaged)
+        XCTAssertThrowsError(try AndroidBackupStore.update(storageDir: storage.path) { $0.folderName = "Nope" }) { err in
+            XCTAssertEqual(err as? AndroidBackupConfigError, .damaged)
+        }
+        let damagedSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: storage.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false
+        ).data)
+        XCTAssertEqual(damagedSnap.backups.configProblemCode, "config_damaged")
+        XCTAssertEqual(damagedSnap.backups.configProblemMessage, AndroidWording.backupConfigUnreadable)
+        XCTAssertFalse(damagedSnap.backups.hasFolder)
+        let runDamaged = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runDamaged.data?.saved, false)
+        XCTAssertEqual(runDamaged.data?.problemCode, "config_damaged")
+        XCTAssertEqual(try Data(contentsOf: cfgURL), damagedBytes, "Damaged raavu-backups.json must not be silently replaced")
+
+        // 3. Unreadable (directory in place of file).
+        try FileManager.default.removeItem(at: cfgURL)
+        try FileManager.default.createDirectory(at: cfgURL, withIntermediateDirectories: true)
+        XCTAssertEqual(AndroidBackupStore.readState(storageDir: storage.path), .unreadable)
+        let unreadableSnap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: storage.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: false, phoneUseImperial: false
+        ).data)
+        XCTAssertEqual(unreadableSnap.backups.configProblemCode, "config_unreadable")
+        XCTAssertEqual(unreadableSnap.backups.configProblemMessage, AndroidWording.backupConfigUnreadable)
+    }
+
+    // MARK: - 8. Point 7: Out-of-space & disk errors during locking are never reported as key problems
+
+    func testRunBackupDistinguishesOutOfSpaceAndDiskErrorsFromKeyProblems() throws {
+        let storage = tempDir.appendingPathComponent("disk-errors", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("disk-errors-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x55, count: 32)
+        let salt = Data(repeating: 0x66, count: 16)
+        let now = fixedDate("2026-11-16T15:00:00Z")
+
+        let sel = AndroidBackupRuntime.checkAndSelectFolder(
+            storageDir: storage.path, dbPath: dbPath, folderUri: "content://test/disk", folderName: "Disk",
+            timeZoneID: "America/Chicago", now: now, folderAccess: folder
+        )
+        XCTAssertEqual(sel.data?.accepted, true)
+
+        // 1. Out of space writing the locked temp copy -> "no_space" with clear free-space sentence (NOT "no_key").
+        let tempEnospc = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: folder, sealer: sealer,
+            writeLockedFile: { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        )
+        XCTAssertEqual(tempEnospc.data?.saved, false)
+        XCTAssertEqual(tempEnospc.data?.problemCode, "no_space")
+        XCTAssertEqual(tempEnospc.data?.problemMessage, AndroidWording.backupNoSpace)
+
+        // 2. Non-space disk I/O error writing locked temp copy -> "not_saved" (NOT "no_key").
+        let tempEio = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: folder, sealer: sealer,
+            writeLockedFile: { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+        )
+        XCTAssertEqual(tempEio.data?.saved, false)
+        XCTAssertEqual(tempEio.data?.problemCode, "not_saved")
+        XCTAssertEqual(tempEio.data?.problemMessage, AndroidWording.backupProblem(.notSaved))
+
+        // 3. Out of space copying into the chosen folder -> "no_space" with clear free-space sentence.
+        let noSpaceFolder = AndroidBackupFolderBridge(
+            list: { try folder.list() },
+            readMarker: { folder.readMarker(listed: $0) },
+            create: { try folder.create($0, contents: $1) },
+            copy: { _, _ in throw AndroidBackupFolderError.noSpace },
+            rename: { try folder.rename($0, to: $1) },
+            replace: { try folder.replace($0, with: $1, expecting: $2) },
+            size: { try folder.size(of: $0) },
+            digest: { try folder.digest(of: $0) }
+        )
+        let folderEnospc = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: noSpaceFolder, sealer: sealer
+        )
+        XCTAssertEqual(folderEnospc.data?.saved, false)
+        XCTAssertEqual(folderEnospc.data?.problemCode, "no_space")
+        XCTAssertEqual(folderEnospc.data?.problemMessage, AndroidWording.backupNoSpace)
+
+        // 4. Genuine sealer failure during locking still reports "no_key".
+        let failingSealer = CallbackBackupSealer(
+            seal: { _, _, _ in throw BackupLockError.damaged },
+            open: { _, _, _ in throw BackupLockError.damaged }
+        )
+        let keyFail = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            use24HourClock: false, localeID: "en-US", keyBytes: key, saltBytes: salt, rounds: 600_000,
+            now: now, folderAccess: folder, sealer: failingSealer
+        )
+        XCTAssertEqual(keyFail.data?.saved, false)
+        XCTAssertEqual(keyFail.data?.problemCode, "no_key")
+        XCTAssertEqual(keyFail.data?.problemMessage, AndroidWording.backupProblem(.noKey))
+    }
+
+    // MARK: - 9. Point 8: databaseBytesSync() reads file size via stat() without waiting on AndroidRingStore
+
+    func testDatabaseBytesSyncReadsFileSizeDirectlyWithoutOpeningOrWaitingOnRingStore() throws {
+        let storage = tempDir.appendingPathComponent("db-bytes-stat", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbURL = storage.appendingPathComponent("ring.db")
+        let walURL = storage.appendingPathComponent("ring.db-wal")
+        // Write non-SQLite bytes BEFORE init so opening AndroidRingStore fails (ringStore stays nil),
+        // then recreate -wal after init and prove databaseBytesSync() reads exact stat() sizes directly
+        // without opening or waiting on AndroidRingStore (previously returned 0 when ringStore == nil
+        // and blocked on the actor via DispatchSemaphore when ringStore was open).
+        try Data(repeating: 0xAA, count: 12_345).write(to: dbURL)
+        let controller = try AndroidSyncController(
+            storageDir: storage.path,
+            dbPath: dbURL.path,
+            timeZone: TimeZone(identifier: "America/Chicago")!,
+            radio: DummyRadio(),
+            onStateChanged: nil
+        )
+        try Data(repeating: 0xBB, count: 6_789).write(to: walURL)
+        XCTAssertEqual(AndroidRingStore.databaseBytes(atPath: dbURL.path), 12_345 + 6_789)
+        XCTAssertEqual(controller.databaseBytesSync(), 12_345 + 6_789)
+    }
+
+    // MARK: - 10. Point 9: Locked backups above Android's 32 MiB memory limit are refused cleanly
+
+    func testInspectAndRestoreRefuseOversizedLockedBackupWithPlainSentenceWithoutReadingWholeFile() throws {
+        let storage = tempDir.appendingPathComponent("oversized-locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let bigFile = tempDir.appendingPathComponent("ring-phone-2026-11-16-oversized.db.gz")
+
+        // Write a valid RRBK key-kind-2 file, then extend sparsely to 32 MiB + 4096 bytes.
+        let key = Data(repeating: 0x33, count: 32)
+        let salt = Data(repeating: 0x22, count: 16)
+        let lockedSmall = try BackupLock.lock(
+            Data("synthetic-small-payload".utf8),
+            key: key,
+            kind: .password,
+            salt: salt,
+            rounds: 600_000,
+            sealer: makeTestSealer()
+        )
+        try lockedSmall.write(to: bigFile)
+        let handle = try FileHandle(forWritingTo: bigFile)
+        try handle.truncate(atOffset: UInt64(AndroidBackupStore.maxLockedBackupBytes + 4096))
+        try handle.close()
+
+        let inspected = AndroidBackupRuntime.inspectBackupFile(atPath: bigFile.path)
+        XCTAssertEqual(inspected.ok, true)
+        XCTAssertEqual(inspected.data?.status, "too_large")
+        XCTAssertEqual(inspected.data?.message, AndroidWording.restoreLockedTooLarge)
+
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var called = false
+            func mark() { lock.withLock { called = true } }
+            func wasCalled() -> Bool { lock.withLock { called } }
+        }
+        let sealerCalled = FlagBox()
+        let neverCalledSealer = CallbackBackupSealer(
+            seal: { _, _, _ in sealerCalled.mark(); throw BackupLockError.damaged },
+            open: { _, _, _ in sealerCalled.mark(); throw BackupLockError.damaged }
+        )
+        let restored = AndroidBackupRuntime.restoreBackup(
+            storageDir: storage.path, dbPath: dbPath, sourcePath: bigFile.path,
+            timeZoneID: "America/Chicago", keyBytes: Data(repeating: 0x33, count: 32),
+            now: fixedDate("2026-11-16T15:00:00Z"), sealer: neverCalledSealer
+        )
+        XCTAssertEqual(restored.data?.restored, false)
+        XCTAssertEqual(restored.data?.errorCode, "too_large")
+        XCTAssertEqual(restored.data?.title, AndroidWording.restoreLockedTooLarge)
+        XCTAssertFalse(sealerCalled.wasCalled(), "Oversized locked backup must be refused before invoking sealer")
+    }
 }

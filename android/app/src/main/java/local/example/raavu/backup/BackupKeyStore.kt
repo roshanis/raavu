@@ -216,21 +216,46 @@ class BackupKeyStore(
 
     /**
      * Creates a new backup key from [password] with a fresh 16-byte random salt and [rounds]
-     * (>= 600,000 by default), wraps it under AndroidKeyStore, and saves metadata atomically.
-     * Caller should zero [password] in `finally`.
+     * (must be in `600_000..5_000_000`; defaults to `600_000`), wraps it under AndroidKeyStore,
+     * and saves metadata atomically. Caller should zero [password] in `finally`.
      */
     fun setNewPassword(
         storageDir: File,
         password: CharArray,
         rounds: Int = BackupCrypto.DEFAULT_PBKDF2_ROUNDS
     ): UnwrappedBackupKey = synchronized(lock) {
-        require(rounds >= BackupCrypto.DEFAULT_PBKDF2_ROUNDS || rounds in BackupCrypto.MIN_PBKDF2_ROUNDS..BackupCrypto.MAX_PBKDF2_ROUNDS)
+        require(rounds in BackupCrypto.DEFAULT_PBKDF2_ROUNDS..BackupCrypto.MAX_PBKDF2_ROUNDS) {
+            "New backup passwords must use between ${BackupCrypto.DEFAULT_PBKDF2_ROUNDS} and ${BackupCrypto.MAX_PBKDF2_ROUNDS} PBKDF2 rounds."
+        }
+        createAndStorePasswordLocked(storageDir, password, rounds)
+    }
+
+    /**
+     * Internal test-only entry point allowing unit tests to exercise wrapping, recovery, and
+     * erasure with lower round counts without weakening production [setNewPassword].
+     */
+    internal fun setNewPasswordForTest(
+        storageDir: File,
+        password: CharArray,
+        rounds: Int
+    ): UnwrappedBackupKey = synchronized(lock) {
+        require(BackupCrypto.isAllowedRounds(rounds)) {
+            "Test PBKDF2 rounds must be between ${BackupCrypto.MIN_PBKDF2_ROUNDS} and ${BackupCrypto.MAX_PBKDF2_ROUNDS}."
+        }
+        createAndStorePasswordLocked(storageDir, password, rounds)
+    }
+
+    private fun createAndStorePasswordLocked(
+        storageDir: File,
+        password: CharArray,
+        rounds: Int
+    ): UnwrappedBackupKey {
         val salt = BackupCrypto.randomSalt()
         val derived = BackupCrypto.deriveKey(password, salt, rounds)
         try {
             val keyIdHex = BackupCrypto.keyIdHex(derived)
             wrapAndStoreLocked(storageDir, derived, salt, rounds, keyIdHex)
-            UnwrappedBackupKey(derived.copyOf(), salt, rounds, keyIdHex)
+            return UnwrappedBackupKey(derived.copyOf(), salt, rounds, keyIdHex)
         } finally {
             BackupCrypto.zero(derived)
         }

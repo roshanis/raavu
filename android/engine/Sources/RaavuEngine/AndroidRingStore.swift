@@ -242,7 +242,8 @@ public actor AndroidRingStore {
     }
 
     /// Approximate size of `ring.db` + `-wal` on disk, for the backup folder confirmation alert.
-    public func databaseBytes() -> Int64 {
+    /// Reads file metadata directly via `stat()` without waiting on the actor.
+    public static func databaseBytes(atPath dbPath: String) -> Int64 {
         var total: Int64 = 0
         for path in [dbPath, dbPath + "-wal"] {
             var st = stat()
@@ -251,6 +252,10 @@ public actor AndroidRingStore {
             }
         }
         return total
+    }
+
+    public func databaseBytes() -> Int64 {
+        Self.databaseBytes(atPath: dbPath)
     }
 
     /// Writes a checked, integrity-verified SQLite online backup (gzipped when `path` ends with `.gz`)
