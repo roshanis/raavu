@@ -101,7 +101,9 @@ public enum AndroidSyncRuntime {
             )
             beforeInstall?()
             let installed = lock.withLock { () -> Bool in
-                guard runtimeGeneration == myGen else { return false }
+                guard runtimeGeneration == myGen,
+                      (try? DataGate.shared.check()) != nil,
+                      !AndroidDeleteAllRuntime.blocksWork else { return false }
                 activeController = controller
                 return true
             }
@@ -238,6 +240,11 @@ public enum AndroidSyncRuntime {
         guard !storageDir.utf8.contains(0), !weekEnd.utf8.contains(0) else {
             return EngineBridge.encodeEnvelope(
                 EngineEnvelope<MarkWeekSeenPayload>.failure(code: "invalid_path", message: "Path or week end contains an embedded NUL byte.")
+            )
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "deleting", message: AndroidWording.deleteAllWorking)
             )
         }
         let trimmedWeek = weekEnd.trimmingCharacters(in: .whitespacesAndNewlines)

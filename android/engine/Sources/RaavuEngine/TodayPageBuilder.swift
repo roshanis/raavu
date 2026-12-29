@@ -514,18 +514,20 @@ public enum TodayPageBuilder {
         EngineBridge.dbLock.lock()
         defer { EngineBridge.dbLock.unlock() }
 
-        let history = try RingHistory(path: dbPath)
-        // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
-        history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
-        _ = try? history.database.enableWAL()
-        return try AndroidRingStore.extractTodayData(
-            from: history,
-            requestedDay: requestedDay,
-            now: now,
-            timeZone: timeZone,
-            batterySince: batterySince,
-            ownSleepNeed: ownSleepNeed
-        )
+        return try AndroidDataGateBarrier.withAccess {
+            let history = try RingHistory(path: dbPath)
+            // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
+            history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
+            _ = try? history.database.enableWAL()
+            return try AndroidRingStore.extractTodayData(
+                from: history,
+                requestedDay: requestedDay,
+                now: now,
+                timeZone: timeZone,
+                batterySince: batterySince,
+                ownSleepNeed: ownSleepNeed
+            )
+        }
     }
 
     // MARK: - Score revisions (`score-revisions.json` beside `ring.db`)
@@ -545,6 +547,9 @@ public enum TodayPageBuilder {
             .appendingPathComponent(ScoreRevisionFile.name, isDirectory: false)
         let selectedISO = data.selectedDay.iso
         return revisionLock.withLock {
+            guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+                return nil
+            }
             let was = ScoreRevisionFile.read(url)
             guard var log = was.shownLog else { return nil }
             guard !isSyncing, data.selectedEntry.hasData else {
@@ -568,7 +573,9 @@ public enum TodayPageBuilder {
             )
             let res = log.record(snap)
             if res.changed {
-                _ = try? ScoreRevisionFile.save(log, to: url, was: was)
+                _ = try? AndroidDataGateBarrier.withAccess {
+                    try ScoreRevisionFile.save(log, to: url, was: was)
+                }
             }
             return log.revision(for: selectedISO)
         }

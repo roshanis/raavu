@@ -102,38 +102,41 @@ public actor AndroidRingStore {
     }
 
     public init(dbPath: String) throws {
-        try DataGate.shared.check()
-        let history = try RingHistory(path: dbPath)
         let sleepTimesURL = URL(fileURLWithPath: dbPath)
             .deletingLastPathComponent()
             .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
-        var times = SleepTimes()
-        var loadedProblem: SleepTimes.FileError? = nil
-        do {
-            times = try SleepTimes.read(sleepTimesURL)
-        } catch {
-            loadedProblem = error as? SleepTimes.FileError ?? .notReadable
-        }
-        history.sleepTimes = times
-        let alreadyHasReadings = (try? history.hasReadings()) ?? false
-        var reader: RingHistory?
-        if (try? history.database.enableWAL()) != nil {
-            do {
-                reader = try RingHistory.openConcurrentReader(path: dbPath)
-                reader?.sleepTimes = times
-            } catch let newer as RingSchemaError {
-                throw newer
-            } catch {
-                reader = nil
+        let opened: (RingHistory, RingHistory?, SleepTimes, SleepTimes.FileError?, Bool) =
+            try AndroidDataGateBarrier.withAccess {
+                let history = try RingHistory(path: dbPath)
+                var times = SleepTimes()
+                var loadedProblem: SleepTimes.FileError? = nil
+                do {
+                    times = try SleepTimes.read(sleepTimesURL)
+                } catch {
+                    loadedProblem = error as? SleepTimes.FileError ?? .notReadable
+                }
+                history.sleepTimes = times
+                let alreadyHasReadings = (try? history.hasReadings()) ?? false
+                var reader: RingHistory?
+                if (try? history.database.enableWAL()) != nil {
+                    do {
+                        reader = try RingHistory.openConcurrentReader(path: dbPath)
+                        reader?.sleepTimes = times
+                    } catch let newer as RingSchemaError {
+                        throw newer
+                    } catch {
+                        reader = nil
+                    }
+                }
+                return (history, reader, times, loadedProblem, alreadyHasReadings)
             }
-        }
         self.dbPath = dbPath
         self.sleepTimesURL = sleepTimesURL
-        self.history = history
-        self.reader = reader
-        self.currentSleepTimes = times
-        self.sleepTimesProblem = loadedProblem
-        self.initialHasReadings = alreadyHasReadings
+        self.history = opened.0
+        self.reader = opened.1
+        self.currentSleepTimes = opened.2
+        self.sleepTimesProblem = opened.3
+        self.initialHasReadings = opened.4
     }
 
     private func dataChanged() {
@@ -175,7 +178,9 @@ public actor AndroidRingStore {
         guard times != history.sleepTimes else { return }
         var damaged: Data?
         if case .damaged(let bytes) = sleepTimesProblem { damaged = bytes }
-        try times.write(to: sleepTimesURL, keeping: damaged)
+        try AndroidDataGateBarrier.withAccess {
+            try times.write(to: sleepTimesURL, keeping: damaged)
+        }
         sleepTimesProblem = nil
         currentSleepTimes = times
         history.sleepTimes = times

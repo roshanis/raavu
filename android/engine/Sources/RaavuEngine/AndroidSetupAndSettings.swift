@@ -402,6 +402,9 @@ public enum AndroidSettingsBuilder {
         guard !storageDir.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
         }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedStorage.isEmpty else {
             return .failure(code: "invalid_path", message: "Storage path is empty.")
@@ -851,6 +854,9 @@ public enum AndroidSettingsBuilder {
         guard !storageDir.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Storage path contains an embedded NUL byte.")
         }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedStorage.isEmpty else {
             return .failure(code: "invalid_path", message: "Storage path is empty.")
@@ -1091,6 +1097,9 @@ public enum AndroidSettingsBuilder {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
         }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDay = dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedDB.isEmpty, RingDay(iso: trimmedDay) != nil else {
@@ -1119,6 +1128,9 @@ public enum AndroidSettingsBuilder {
     ) -> EngineEnvelope<SleepTimeCorrectionResultPayload> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
         }
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDay = dayISO.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1188,39 +1200,52 @@ public enum AndroidSettingsBuilder {
         let url = URL(fileURLWithPath: dbPath)
             .deletingLastPathComponent()
             .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
-        guard let history = try? RingHistory(path: dbPath) else { return nil }
-        var problem: SleepTimes.FileError?
-        do {
-            history.sleepTimes = try SleepTimes.read(url)
-        } catch {
-            problem = error as? SleepTimes.FileError ?? .notReadable
+        return EngineBridge.dbLock.withLock {
+            try? AndroidDataGateBarrier.withAccess {
+                var st = stat()
+                guard lstat(dbPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+                let history = try RingHistory(path: dbPath)
+                var problem: SleepTimes.FileError?
+                do {
+                    history.sleepTimes = try SleepTimes.read(url)
+                } catch {
+                    problem = error as? SleepTimes.FileError ?? .notReadable
+                }
+                guard var choices = try history.sleepTimeChoices(for: day) else { return nil }
+                choices.earlierLost = (problem != nil)
+                return choices
+            }
         }
-        guard var choices = try? history.sleepTimeChoices(for: day) else { return nil }
-        choices.earlierLost = (problem != nil)
-        return choices
     }
 
     private static func saveStandaloneSleepCorrection(dbPath: String, day: RingDay, correction: SleepCorrection?) -> Bool {
         let url = URL(fileURLWithPath: dbPath)
             .deletingLastPathComponent()
             .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
-        guard let history = try? RingHistory(path: dbPath) else { return false }
-        var problem: SleepTimes.FileError?
-        do {
-            history.sleepTimes = try SleepTimes.read(url)
-        } catch {
-            problem = error as? SleepTimes.FileError ?? .notReadable
+        return EngineBridge.dbLock.withLock {
+            (try? AndroidDataGateBarrier.withAccess {
+                var st = stat()
+                guard lstat(dbPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+                let history = try RingHistory(path: dbPath)
+                var problem: SleepTimes.FileError?
+                do {
+                    history.sleepTimes = try SleepTimes.read(url)
+                } catch {
+                    problem = error as? SleepTimes.FileError ?? .notReadable
+                }
+                guard problem != .notReadable else { return false }
+                if let correction, (try? history.recordedNight(for: day).map(correction.isInside)) != true {
+                    return false
+                }
+                var times = history.sleepTimes
+                times[day] = correction
+                guard times != history.sleepTimes else { return true }
+                var damaged: Data?
+                if case .damaged(let bytes) = problem { damaged = bytes }
+                try times.write(to: url, keeping: damaged)
+                return true
+            }) ?? false
         }
-        guard problem != .notReadable else { return false }
-        if let correction, (try? history.recordedNight(for: day).map(correction.isInside)) != true {
-            return false
-        }
-        var times = history.sleepTimes
-        times[day] = correction
-        guard times != history.sleepTimes else { return true }
-        var damaged: Data?
-        if case .damaged(let bytes) = problem { damaged = bytes }
-        return (try? times.write(to: url, keeping: damaged)) != nil
     }
 
     private static func formatSleepTimeChoices(
@@ -1316,18 +1341,22 @@ public enum AndroidSettingsBuilder {
         let dbPath = fallbackDBPath
             ?? URL(fileURLWithPath: storageDir, isDirectory: true)
                 .appendingPathComponent("ring.db", isDirectory: false).path
-        var st = stat()
-        if lstat(dbPath, &st) != 0 {
-            return (errno == ENOENT || errno == ENOTDIR) ? .empty : .unreadableOrNewer
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            return .unreadableOrNewer
-        }
-        do {
-            let history = try RingHistory(path: dbPath)
-            return (try history.hasReadings()) ? .hasReadings : .empty
-        } catch {
-            return .unreadableOrNewer
+        return EngineBridge.dbLock.withLock {
+            do {
+                return try AndroidDataGateBarrier.withAccess {
+                    var st = stat()
+                    if lstat(dbPath, &st) != 0 {
+                        return (errno == ENOENT || errno == ENOTDIR) ? .empty : .unreadableOrNewer
+                    }
+                    guard (st.st_mode & S_IFMT) == S_IFREG else {
+                        return .unreadableOrNewer
+                    }
+                    let history = try RingHistory(path: dbPath)
+                    return (try history.hasReadings()) ? .hasReadings : .empty
+                }
+            } catch {
+                return .unreadableOrNewer
+            }
         }
     }
 

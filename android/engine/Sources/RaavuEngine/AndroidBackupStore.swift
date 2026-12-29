@@ -270,55 +270,57 @@ public enum AndroidBackupStore {
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(config)
 
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var lastErrno: Int32 = EIO
-        var tmpURL: URL?
-        var fd: Int32 = -1
-        for _ in 0..<16 {
-            let candidate = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-            let opened = open(candidate.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            if opened >= 0 {
-                fd = opened
-                tmpURL = candidate
-                break
-            }
-            lastErrno = errno
-            if lastErrno != EEXIST { break }
-        }
-        guard fd >= 0, let tmp = tmpURL else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(lastErrno))
-        }
-        var committed = false
-        defer {
-            if fd >= 0 { close(fd) }
-            if !committed { _ = unlink(tmp.path) }
-        }
-        try data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var written = 0
-            while written < raw.count {
-                let n = write(fd, base.advanced(by: written), raw.count - written)
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        try AndroidDataGateBarrier.withAccess {
+            let dir = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var lastErrno: Int32 = EIO
+            var tmpURL: URL?
+            var fd: Int32 = -1
+            for _ in 0..<16 {
+                let candidate = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+                let opened = open(candidate.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                if opened >= 0 {
+                    fd = opened
+                    tmpURL = candidate
+                    break
                 }
-                written += n
+                lastErrno = errno
+                if lastErrno != EEXIST { break }
             }
-        }
-        if fsync(fd) != 0 {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        close(fd)
-        fd = -1
-        if rename(tmp.path, url.path) != 0 {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        committed = true
-        let dirFD = open(dir.path, O_RDONLY)
-        if dirFD >= 0 {
-            _ = fsync(dirFD)
-            close(dirFD)
+            guard fd >= 0, let tmp = tmpURL else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(lastErrno))
+            }
+            var committed = false
+            defer {
+                if fd >= 0 { close(fd) }
+                if !committed { _ = unlink(tmp.path) }
+            }
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let n = write(fd, base.advanced(by: written), raw.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    written += n
+                }
+            }
+            if fsync(fd) != 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            close(fd)
+            fd = -1
+            if rename(tmp.path, url.path) != 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            committed = true
+            let dirFD = open(dir.path, O_RDONLY)
+            if dirFD >= 0 {
+                _ = fsync(dirFD)
+                close(dirFD)
+            }
         }
     }
 }
@@ -935,9 +937,10 @@ public enum AndroidBackupRuntime {
                 copy = try ctrl.writeBackupSync(toPath: plainPath)
             } else {
                 copy = try EngineBridge.dbLock.withLock {
-                    try DataGate.shared.check()
-                    let db = try RingDatabase(path: trimmedDB)
-                    return try db.writeBackup(toPath: plainPath)
+                    try AndroidDataGateBarrier.withAccess {
+                        let db = try RingDatabase(path: trimmedDB)
+                        return try db.writeBackup(toPath: plainPath)
+                    }
                 }
             }
         } catch AndroidRingStore.StoreError.busy, PhoneBackupError.storeBusy {
@@ -1444,20 +1447,21 @@ public enum AndroidBackupRuntime {
                 outcome = try ctrl.importPhoneBackupSync(atPath: importPath, now: now, timeZone: zone)
             } else {
                 outcome = try EngineBridge.dbLock.withLock {
-                    try DataGate.shared.check()
-                    let db = try RingDatabase(path: trimmedDB)
-                    let minute = WallMinute(instant: now, timeZone: zone)
-                        ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute
-                    let report = try db.importHistory(
-                        fromBackupAt: importPath,
-                        now: minute,
-                        kind: HistoryImport.phoneBackupKind
-                    )
-                    let hasData = (try? db.hasReadings()) ?? false
-                    if hasData, let stateStore = try? AndroidStateStore(storageDir: trimmedStorage) {
-                        _ = try? stateStore.update { $0.phoneHasData = true }
+                    try AndroidDataGateBarrier.withAccess {
+                        let db = try RingDatabase(path: trimmedDB)
+                        let minute = WallMinute(instant: now, timeZone: zone)
+                            ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute
+                        let report = try db.importHistory(
+                            fromBackupAt: importPath,
+                            now: minute,
+                            kind: HistoryImport.phoneBackupKind
+                        )
+                        let hasData = (try? db.hasReadings()) ?? false
+                        if hasData, let stateStore = try? AndroidStateStore(storageDir: trimmedStorage) {
+                            _ = try? stateStore.update { $0.phoneHasData = true }
+                        }
+                        return (report, hasData)
                     }
-                    return (report, hasData)
                 }
             }
             let summary = formatRestoreSummary(outcome.report)
@@ -1640,11 +1644,12 @@ public enum AndroidBackupRuntime {
             return liveController.dbHasReadingsSync()
         }
         return EngineBridge.dbLock.withLock {
-            guard (try? DataGate.shared.check()) != nil else { return false }
-            var st = stat()
-            guard stat(dbPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
-            guard let history = try? RingHistory(path: dbPath) else { return false }
-            return (try? history.hasReadings()) ?? false
+            (try? AndroidDataGateBarrier.withAccess {
+                var st = stat()
+                guard stat(dbPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+                let history = try RingHistory(path: dbPath)
+                return try history.hasReadings()
+            }) ?? false
         }
     }
 

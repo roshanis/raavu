@@ -81,6 +81,48 @@ private func ensureAndroidMainQueueAttached() {
 }
 #endif
 
+/// Process-wide barrier coordinating every leaf disk write and standalone SQLite database open in
+/// `RaavuEngine` against `DataGate` shutdown during Delete all my data (Promise D8, Round 1 Point 4).
+///
+/// Every leaf write (`writeAtomic`, `writeRawAtomic`, `ScoreRevisionFile.save`, `SleepTimes.write`,
+/// privacy marker writes) and every standalone `RingHistory` / `RingDatabase` open runs inside
+/// `withAccess`, which verifies `DataGate.shared.check()` and `!AndroidDeleteAllRuntime.blocksWork`
+/// while holding `lock`. `shutAndDrain()` acquires `lock` (draining any in-flight leaf I/O to
+/// completion before the first file is erased) and shuts `DataGate` atomically while holding `lock`.
+/// Because `withAccess` only wraps synchronous leaf I/O (never actor hops or UI callbacks),
+/// `shutAndDrain()` is guaranteed deadlock-free and establishes a strict happens-before boundary:
+/// nothing paused before a write can recreate a file once deletion begins.
+public enum AndroidDataGateBarrier {
+    public struct Shut: Error, Sendable {
+        public init() {}
+    }
+
+    private static let lock = NSRecursiveLock()
+
+    public static func shutAndDrain() {
+        lock.lock()
+        defer { lock.unlock() }
+        DataGate.shared.set(shut: true)
+    }
+
+    public static func openForRecovery() {
+        lock.lock()
+        defer { lock.unlock() }
+        DataGate.shared.set(shut: false)
+    }
+
+    @discardableResult
+    public static func withAccess<T>(_ body: () throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        try DataGate.shared.check()
+        if AndroidDeleteAllRuntime.blocksWork {
+            throw Shut()
+        }
+        return try body()
+    }
+}
+
 /// Status snapshot for Delete all my data (Promise D8), driven by shared `RingDiaryCore.DeleteAllFlow`.
 public struct DeleteAllStatusPayload: Codable, Equatable, Sendable {
     /// One of `"none"`, `"unknown"`, `"working"`, `"finishing"`, `"erasing"`, `"close_raavu"`, `"failed"`.
@@ -186,12 +228,12 @@ final class AndroidDeleteAllWorker: DeleteAllWork {
     func removeFromHealth() async -> DeleteAllState.HealthLeft? { nil }
 
     func closeData() async {
-        DataGate.shared.set(shut: true)
+        AndroidDataGateBarrier.shutAndDrain()
         await AndroidSyncRuntime.closeForDeletion(storageDir: storageDir.path)
     }
 
     func erase(confirmed: Date) async -> [DeleteAllData.Left] {
-        DataGate.shared.set(shut: true)
+        AndroidDataGateBarrier.shutAndDrain()
         let dir = storageDir
         let db = dbPath
         let extras = extraTempDirs
@@ -210,7 +252,7 @@ final class AndroidDeleteAllWorker: DeleteAllWork {
     }
 
     func resume() {
-        DataGate.shared.set(shut: false)
+        AndroidDataGateBarrier.openForRecovery()
     }
 }
 
@@ -253,14 +295,14 @@ public enum AndroidDeleteAllRuntime {
             let state = self.flow.state
             AndroidDeleteAllRuntime.setBlockingActive(state.blocksWork)
             if state.blocksWork {
-                DataGate.shared.set(shut: true)
+                AndroidDataGateBarrier.shutAndDrain()
             }
             self.flow.changed = { [weak self] in
                 guard let self else { return }
                 let nextState = self.flow.state
                 AndroidDeleteAllRuntime.setBlockingActive(nextState.blocksWork)
                 if nextState.blocksWork {
-                    DataGate.shared.set(shut: true)
+                    AndroidDataGateBarrier.shutAndDrain()
                 }
                 let payload = AndroidDeleteAllRuntime.payload(
                     for: nextState,
@@ -289,7 +331,7 @@ public enum AndroidDeleteAllRuntime {
     public static func resetForTests() {
         activeSession = nil
         setBlockingActive(false)
-        DataGate.shared.set(shut: false)
+        AndroidDataGateBarrier.openForRecovery()
         #if DEBUG
         debugOnEraseStep = nil
         #endif

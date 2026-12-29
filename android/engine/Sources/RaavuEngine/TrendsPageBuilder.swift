@@ -173,10 +173,14 @@ public enum RingBatteryBuilder {
                     batterySince: batterySince
                 )
             } else {
-                let history = try RingHistory(path: trimmedDB)
-                let minute = WallMinute(instant: now, timeZone: timeZone)
-                    ?? AndroidRingStore.phoneNow(at: now, timeZone: timeZone).wall.minute
-                overview = try history.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
+                overview = try EngineBridge.dbLock.withLock {
+                    try AndroidDataGateBarrier.withAccess {
+                        let history = try RingHistory(path: trimmedDB)
+                        let minute = WallMinute(instant: now, timeZone: timeZone)
+                            ?? AndroidRingStore.phoneNow(at: now, timeZone: timeZone).wall.minute
+                        return try history.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
+                    }
+                }
             }
             return .success(TodayPageBuilder.formatLock.withLock {
                 let previousStyle = ClockText.style
@@ -578,15 +582,19 @@ public enum TrendsPageBuilder {
         batterySince: WallMinute?,
         ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
-        let store = try RingHistory(path: dbPath)
-        store.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
-        return try AndroidRingStore.extractTrendsData(
-            from: store,
-            now: now,
-            timeZone: timeZone,
-            batterySince: batterySince,
-            ownSleepNeed: ownSleepNeed
-        )
+        try EngineBridge.dbLock.withLock {
+            try AndroidDataGateBarrier.withAccess {
+                let store = try RingHistory(path: dbPath)
+                store.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
+                return try AndroidRingStore.extractTrendsData(
+                    from: store,
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
+                )
+            }
+        }
     }
 
     private static func buildEmptySnapshot(

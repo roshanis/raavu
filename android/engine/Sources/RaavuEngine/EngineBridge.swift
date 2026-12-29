@@ -158,27 +158,32 @@ public enum EngineBridge {
         defer { dbLock.unlock() }
 
         do {
-            try DataGate.shared.check()
-            let history = try RingHistory(path: trimmedPath)
-            // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
-            history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: trimmedPath)
-            _ = try? history.database.enableWAL()
-            let entry = try history.dashboardDay(for: targetDay)
-            let scores = entry.scores
-            let payload = DayScoresPayload(
-                day: entry.date.iso,
-                hasData: entry.hasData,
-                sleep: scores.sleep.score,
-                readiness: scores.readiness.score,
-                activity: scores.activity.score,
-                sleepInsight: Wording.spacedDurations(entry.insights.sleep),
-                readinessInsight: Wording.spacedDurations(entry.insights.readiness),
-                activityInsight: Wording.spacedDurations(DashboardWording.activityInsight(entry.insights.activity)),
-                calibrating: scores.readiness.calibrating,
-                nights: scores.readiness.nights,
-                sqliteVersion: RingSchema.sqliteVersion
-            )
-            return .success(payload)
+            return try AndroidDataGateBarrier.withAccess {
+                let history = try RingHistory(path: trimmedPath)
+                // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
+                history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: trimmedPath)
+                _ = try? history.database.enableWAL()
+                let entry = try history.dashboardDay(for: targetDay)
+                let scores = entry.scores
+                let payload = DayScoresPayload(
+                    day: entry.date.iso,
+                    hasData: entry.hasData,
+                    sleep: scores.sleep.score,
+                    readiness: scores.readiness.score,
+                    activity: scores.activity.score,
+                    sleepInsight: Wording.spacedDurations(entry.insights.sleep),
+                    readinessInsight: Wording.spacedDurations(entry.insights.readiness),
+                    activityInsight: Wording.spacedDurations(DashboardWording.activityInsight(entry.insights.activity)),
+                    calibrating: scores.readiness.calibrating,
+                    nights: scores.readiness.nights,
+                    sqliteVersion: RingSchema.sqliteVersion
+                )
+                return .success(payload)
+            }
+        } catch is DataGate.Shut {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        } catch is AndroidDataGateBarrier.Shut {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
         } catch let schemaError as RingSchemaError {
             return .failure(code: "newer_format", message: schemaError.description)
         } catch let sqliteError as SQLiteError {

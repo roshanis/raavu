@@ -1393,4 +1393,187 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: hiddenURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: todayURL.path))
     }
+
+    // MARK: - 15. Round 1 Point 4: Nothing comes back after "Your data is deleted" (D8)
+
+    func testPoint4PausedTodayReloadAcrossDeletionNeverRecreatesScoreRevisionsOrDatabase() async throws {
+        let storage = tempDir.appendingPathComponent("r1-point4-today", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let controller = try AndroidSyncController(
+            storageDir: storage.path, dbPath: dbPath,
+            timeZone: TimeZone(identifier: "America/Chicago")!, radio: DummyRadio(), onStateChanged: nil
+        )
+
+        let pausedAfterRead = DispatchSemaphore(value: 0)
+        let allowResume = DispatchSemaphore(value: 0)
+        let reloadFinished = DispatchSemaphore(value: 0)
+        let nowUnix = Int64(fixedDate("2026-11-16T15:30:00Z").timeIntervalSince1970)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = TodayPageBuilder.build(
+                storageDir: storage.path,
+                dbPath: dbPath,
+                dayISO: "2026-11-16",
+                timeZoneID: "America/Chicago",
+                nowUnixSeconds: nowUnix,
+                momentNowUnixSeconds: nowUnix,
+                heldNeedMinutes: nil,
+                use24HourClock: true,
+                useImperialUnits: false,
+                alwaysOpen: false,
+                localeID: "en-US",
+                isSampleData: false,
+                installedBuild: "42",
+                liveController: controller,
+                afterHistoryRead: { _ in
+                    pausedAfterRead.signal()
+                    allowResume.wait()
+                }
+            )
+            reloadFinished.signal()
+        }
+
+        // Wait until the Today reload has read history and is paused right before resolveScoreRevision.
+        XCTAssertEqual(pausedAfterRead.wait(timeout: .now() + 5), .success)
+
+        // Confirm Delete all my data all the way through close_raavu while Today is paused.
+        let callbacks = DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: { true })
+        let del = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start", callbacks: callbacks
+        )
+        XCTAssertEqual(del.data?.state, "close_raavu")
+
+        // Resume the paused Today reload and wait for it to finish.
+        allowResume.signal()
+        XCTAssertEqual(reloadFinished.wait(timeout: .now() + 5), .success)
+
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: storage.path)
+        XCTAssertEqual(
+            Set(remaining),
+            Set([DeleteAllMark.eraseName]),
+            "Paused Today reload must NEVER recreate score-revisions.json or ring.db after deletion; found: \(remaining)"
+        )
+    }
+
+    func testPoint4PausedSavesAcrossDeletionNeverRecreateSettingsStateOrBackupFiles() async throws {
+        let storage = tempDir.appendingPathComponent("r1-point4-saves", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let stateStore = try AndroidStateStore(storageDir: storage.path)
+        _ = try stateStore.update { $0.phoneHasData = true }
+        _ = try AndroidSettingsStore.update(storageDir: storage.path) { $0.startedWithRing = true }
+        _ = try AndroidBackupStore.update(storageDir: storage.path) { $0.folderName = "Backups" }
+
+        // Pause three in-flight saves AFTER their entry DataGate.check() and BEFORE their writeAtomic!
+        let enteredSettings = DispatchSemaphore(value: 0)
+        let enteredState = DispatchSemaphore(value: 0)
+        let enteredBackup = DispatchSemaphore(value: 0)
+        let allowResume = DispatchSemaphore(value: 0)
+        let doneGroup = DispatchGroup()
+
+        doneGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? AndroidSettingsStore.update(storageDir: storage.path) { s in
+                enteredSettings.signal()
+                allowResume.wait()
+                s.privacyMode = true
+            }
+            doneGroup.leave()
+        }
+        doneGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? stateStore.update { s in
+                enteredState.signal()
+                allowResume.wait()
+                s.phoneHasData = true
+            }
+            doneGroup.leave()
+        }
+        doneGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? AndroidBackupStore.update(storageDir: storage.path) { cfg in
+                enteredBackup.signal()
+                allowResume.wait()
+                cfg.folderName = "CameBack"
+            }
+            doneGroup.leave()
+        }
+
+        XCTAssertEqual(enteredSettings.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(enteredState.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(enteredBackup.wait(timeout: .now() + 5), .success)
+
+        // Confirm Delete all my data through close_raavu while all three saves are paused mid-flight.
+        let callbacks = DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: { true })
+        let del = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start", callbacks: callbacks
+        )
+        XCTAssertEqual(del.data?.state, "close_raavu")
+
+        // Resume all three paused saves.
+        for _ in 0..<3 { allowResume.signal() }
+        XCTAssertEqual(doneGroup.wait(timeout: .now() + 5), .success)
+
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: storage.path)
+        XCTAssertEqual(
+            Set(remaining),
+            Set([DeleteAllMark.eraseName]),
+            "Paused settings/state/backup saves must NEVER recreate files after deletion; found: \(remaining)"
+        )
+    }
+
+    func testPoint4DirectStandaloneCallsWhileGateShutNeverRecreateDatabaseOrFiles() async throws {
+        let storage = tempDir.appendingPathComponent("r1-point4-standalone", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+
+        let callbacks = DeleteAllPlatformCallbacks(confirmDeviceLock: { true }, erasePlatformData: { true })
+        let del = await AndroidDeleteAllRuntime.performActionAsync(
+            storageDir: storage.path, dbPath: dbPath, action: "start", callbacks: callbacks
+        )
+        XCTAssertEqual(del.data?.state, "close_raavu")
+
+        // Exercise every standalone reader/writer while DataGate is shut.
+        let nowUnix = Int64(fixedDate("2026-11-16T15:30:00Z").timeIntervalSince1970)
+        _ = AndroidSettingsBuilder.sleepTimeChoices(
+            storageDir: storage.path, dbPath: dbPath, dayISO: "2026-11-16", use24HourClock: true
+        )
+        _ = AndroidSettingsBuilder.correctSleepTimes(
+            storageDir: storage.path, dbPath: dbPath, dayISO: "2026-11-16",
+            startISO: "2026-11-15T23:00", endISO: "2026-11-16T07:00",
+            resetToRing: false, use24HourClock: true
+        )
+        _ = AndroidSettingsBuilder.buildSnapshot(
+            storageDir: storage.path, appVersion: "0.7.5", buildNumber: "1",
+            use24HourClock: true, phoneUseImperial: false, fallbackDBPath: dbPath
+        )
+        _ = TodayPageBuilder.build(
+            storageDir: storage.path, dbPath: dbPath, dayISO: "2026-11-16",
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowUnix, momentNowUnixSeconds: nowUnix,
+            heldNeedMinutes: nil, use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+        )
+        _ = TrendsPageBuilder.build(
+            storageDir: storage.path, dbPath: dbPath, rangeDays: 7,
+            timeZoneID: "America/Chicago", nowUnixSeconds: nowUnix,
+            use24HourClock: true, useImperialUnits: false
+        )
+        _ = RingBatteryBuilder.fetch(
+            storageDir: storage.path, dbPath: dbPath, timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowUnix, use24HourClock: true
+        )
+        _ = EngineBridge.dayScores(dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago")
+        _ = TodayPageBuilder.toggleCardFold(storageDir: storage.path, cardKey: "night")
+        _ = AndroidSyncRuntime.markWeekSeenJSON(storageDir: storage.path, weekEnd: "2026-11-15")
+
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: storage.path)
+        XCTAssertEqual(
+            Set(remaining),
+            Set([DeleteAllMark.eraseName]),
+            "Standalone calls while DataGate is shut must NEVER recreate ring.db or any file; found: \(remaining)"
+        )
+    }
 }

@@ -683,68 +683,75 @@ public enum AndroidSettingsStore {
             let existingState = readLocked(storageDir: storageDir, migrateWakeMinute: false)
             let wasProtectedOrUnknown = existingState.effectiveSettings.privacyMode
 
-            if wasProtectedOrUnknown {
-                try createPrivacyMarker(at: markerURL)
-            }
-
             var movedBackupURL: URL? = nil
-            var st = stat()
-            if lstat(url.path, &st) == 0 {
-                let suffixBase: String
-                switch existingState {
-                case .damaged: suffixBase = ".damaged"
-                default: suffixBase = ".previous"
-                }
-                guard let backupURL = nextFreeBackupURL(for: url, suffixBase: suffixBase) else {
-                    throw AndroidSettingsStoreError.cannotMoveOldFile(
-                        "Raavu couldn't move the old settings file aside because too many saved copies already exist. Nothing was changed."
-                    )
-                }
-                if rename(url.path, backupURL.path) != 0 {
-                    throw AndroidSettingsStoreError.cannotMoveOldFile(
-                        "Raavu couldn't move the old settings file aside, so your settings were not reset. Check that storage isn't full and try again."
-                    )
-                }
-                movedBackupURL = backupURL
-                let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
-                if dirFD >= 0 {
-                    _ = fsync(dirFD)
-                    close(dirFD)
-                }
-            } else if errno != ENOENT && errno != ENOTDIR {
-                throw AndroidSettingsStoreError.cannotMoveOldFile(
-                    "Raavu couldn't reach its settings folder on this phone, so your settings were not reset. Try again."
-                )
-            }
-
             var fresh = AndroidAppSettings.defaults
             if keepSetupCompleted {
                 fresh.startedWithRing = true
                 fresh.seenFeatures = AndroidFeatureTour.noted(seen: nil)
             }
             do {
-                #if DEBUG
-                try debugBeforeResetWrite?()
-                #endif
-                try writeAtomic(fresh, to: url)
-            } catch {
-                if let backupURL = movedBackupURL {
-                    if rename(backupURL.path, url.path) == 0 {
+                try AndroidDataGateBarrier.withAccess {
+                    if wasProtectedOrUnknown {
+                        try createPrivacyMarker(at: markerURL)
+                    }
+                    var st = stat()
+                    if lstat(url.path, &st) == 0 {
+                        let suffixBase: String
+                        switch existingState {
+                        case .damaged: suffixBase = ".damaged"
+                        default: suffixBase = ".previous"
+                        }
+                        guard let backupURL = nextFreeBackupURL(for: url, suffixBase: suffixBase) else {
+                            throw AndroidSettingsStoreError.cannotMoveOldFile(
+                                "Raavu couldn't move the old settings file aside because too many saved copies already exist. Nothing was changed."
+                            )
+                        }
+                        if rename(url.path, backupURL.path) != 0 {
+                            throw AndroidSettingsStoreError.cannotMoveOldFile(
+                                "Raavu couldn't move the old settings file aside, so your settings were not reset. Check that storage isn't full and try again."
+                            )
+                        }
+                        movedBackupURL = backupURL
                         let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
                         if dirFD >= 0 {
                             _ = fsync(dirFD)
                             close(dirFD)
                         }
+                    } else if errno != ENOENT && errno != ENOTDIR {
+                        throw AndroidSettingsStoreError.cannotMoveOldFile(
+                            "Raavu couldn't reach its settings folder on this phone, so your settings were not reset. Try again."
+                        )
                     }
+
+                    do {
+                        #if DEBUG
+                        try debugBeforeResetWrite?()
+                        #endif
+                        try writeAtomic(fresh, to: url)
+                    } catch {
+                        if let backupURL = movedBackupURL {
+                            if rename(backupURL.path, url.path) == 0 {
+                                let dirFD = open(url.deletingLastPathComponent().path, O_RDONLY)
+                                if dirFD >= 0 {
+                                    _ = fsync(dirFD)
+                                    close(dirFD)
+                                }
+                            }
+                        }
+                        if let storeErr = error as? AndroidSettingsStoreError {
+                            throw storeErr
+                        }
+                        throw AndroidSettingsStoreError.ioFailed(
+                            "Raavu couldn't save fresh settings on this phone. Your earlier settings file was kept. Check that storage isn't full and try again."
+                        )
+                    }
+                    removePrivacyMarker(at: markerURL)
                 }
-                if let storeErr = error as? AndroidSettingsStoreError {
-                    throw storeErr
-                }
-                throw AndroidSettingsStoreError.ioFailed(
-                    "Raavu couldn't save fresh settings on this phone. Your earlier settings file was kept. Check that storage isn't full and try again."
-                )
+            } catch let storeErr as AndroidSettingsStoreError {
+                throw storeErr
+            } catch {
+                throw AndroidSettingsStoreError.ioFailed("Data deletion is in progress.")
             }
-            removePrivacyMarker(at: markerURL)
             return fresh
         }
     }
@@ -826,50 +833,58 @@ public enum AndroidSettingsStore {
         let dir = url.deletingLastPathComponent()
         let plainSaveFailure = "Raavu couldn't save your settings on this phone. Check that storage isn't full and try again."
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        } catch {
-            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
-        }
-        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else {
-            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
-        }
-        var closed = false
-        defer {
-            if !closed { close(fd) }
-        }
-        var totalWritten = 0
-        try data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            while totalWritten < data.count {
-                let n = write(fd, base.advanced(by: totalWritten), data.count - totalWritten)
-                if n < 0 {
-                    if errno == EINTR { continue }
+            try AndroidDataGateBarrier.withAccess {
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                } catch {
+                    throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+                }
+                let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+                let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+                guard fd >= 0 else {
+                    throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+                }
+                var closed = false
+                defer {
+                    if !closed { close(fd) }
+                }
+                var totalWritten = 0
+                try data.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    while totalWritten < data.count {
+                        let n = write(fd, base.advanced(by: totalWritten), data.count - totalWritten)
+                        if n < 0 {
+                            if errno == EINTR { continue }
+                            _ = unlink(tmpURL.path)
+                            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+                        }
+                        totalWritten += n
+                    }
+                }
+                if fsync(fd) != 0 {
                     _ = unlink(tmpURL.path)
                     throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
                 }
-                totalWritten += n
+                if close(fd) != 0 {
+                    closed = true
+                    _ = unlink(tmpURL.path)
+                    throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+                }
+                closed = true
+                if rename(tmpURL.path, url.path) != 0 {
+                    _ = unlink(tmpURL.path)
+                    throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
+                }
+                let dirFD = open(dir.path, O_RDONLY)
+                if dirFD >= 0 {
+                    _ = fsync(dirFD)
+                    close(dirFD)
+                }
             }
-        }
-        if fsync(fd) != 0 {
-            _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
-        }
-        if close(fd) != 0 {
-            closed = true
-            _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
-        }
-        closed = true
-        if rename(tmpURL.path, url.path) != 0 {
-            _ = unlink(tmpURL.path)
-            throw AndroidSettingsStoreError.ioFailed(plainSaveFailure)
-        }
-        let dirFD = open(dir.path, O_RDONLY)
-        if dirFD >= 0 {
-            _ = fsync(dirFD)
-            close(dirFD)
+        } catch let storeErr as AndroidSettingsStoreError {
+            throw storeErr
+        } catch {
+            throw AndroidSettingsStoreError.ioFailed("Data deletion is in progress.")
         }
     }
 }
