@@ -247,7 +247,7 @@ final class ArrivalTests: XCTestCase {
             Arrival.pieces(of: gap).forEach { water.flow($0); swarm.fly($0) }
         }
         XCTAssertTrue(water.strokes.allSatisfy { $0.strength == 0 }, "gone when the number shows")
-        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 330)
+        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 1_180)
     }
 
     // MARK: the swarms
@@ -280,14 +280,14 @@ final class ArrivalTests: XCTestCase {
 
     func testTheButterfliesSettleBeforeTheNumberShows() {
         var swarm = Butterflies(places: places, width: 350)
-        XCTAssertEqual(swarm.all.count, 340)
+        XCTAssertEqual(swarm.all.count, 1_200)
         let wings = swarm.all.compactMap(\.wings)
         XCTAssertEqual(wings.count, 64)
         XCTAssertFalse(wings.indices.contains { i in wings.dropFirst(i + 1).contains(wings[i]) }, "no two alike")
         XCTAssertEqual(Set(wings.map(\.color)).count, Butterflies.colors)
         XCTAssertTrue(swarm.all.allSatisfy { $0.x > 180 }, "none is there from nowhere: they all come in from the right")
         for _ in 0..<Int(Butterflies.lands * 60) { swarm.fly(1.0 / 60) }
-        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 330, "settled")
+        XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 1_180, "settled")
         XCTAssertEqual(swarm.strength, 1)
         let before = swarm.all
         swarm.fly(1.0 / 60)
@@ -299,7 +299,7 @@ final class ArrivalTests: XCTestCase {
     /// "Afternoon is still not smooth": they hovered, each its own way, and jumped into the number.
     func testTheButterfliesFlyAsOneAndNeverJump() {
         var swarm = Butterflies(places: places, width: 350)
-        var before = swarm.all, alike: [Double] = [], middle = 0.0
+        var before = swarm.all, alike: [Double] = [], middle = 0.0, narrowest = Double.infinity, turning = Set<Int>()
         for picture in 1...Int(Butterflies.lands * 60) {
             swarm.fly(1.0 / 60)
             let ways = zip(before, swarm.all).map { SwarmPlace(x: $1.x - $0.x, y: $1.y - $0.y) }
@@ -308,11 +308,18 @@ final class ArrivalTests: XCTestCase {
                 XCTAssertLessThan(hypot(way.x, way.y), 6, "\(i) at \(time)")
                 XCTAssertLessThan(abs(swarm.all[i].tilt - before[i].tilt), 0.12, "\(i) at \(time)")
                 XCTAssertLessThan(abs(swarm.all[i].open - before[i].open), 0.07, "\(i) at \(time)")
-                XCTAssertLessThan(abs(swarm.all[i].y), 100)
+                XCTAssertLessThan(abs(swarm.all[i].y), 80, "\(i) at \(time): not over the words above or below")
             }
+            let x = swarm.all.reduce(0) { $0 + $1.x } / Double(swarm.all.count)
+            let apart = swarm.all.reduce(0) { $0 + ($1.x - x) * ($1.x - x) } / Double(swarm.all.count)
+            narrowest = min(narrowest, apart.squareRoot())
             if time > 0.5, time < Butterflies.flies {
-                middle += swarm.all.reduce(0) { $0 + $1.x } / Double(swarm.all.count) < 100 ? 1.0 / 60 : 0
-                if picture % 15 == 0 { alike.append(sameWay(swarm.all, ways)) }
+                middle += x < 100 ? 1.0 / 60 : 0
+                turning.formUnion(swarm.all.indices.filter { swarm.all[$0].tint == 1 })
+                if picture % 30 == 0 {
+                    alike.append(sameWay(swarm.all, ways))
+                    XCTAssertLessThan(swarm.all.filter { $0.tint == 1 }.count, 480, "a wave, and never all at once")
+                }
             }
             before = swarm.all
         }
@@ -320,6 +327,10 @@ final class ArrivalTests: XCTestCase {
         XCTAssertGreaterThan(alike.reduce(0, +) / Double(alike.count), 0.8, "neighbours fly the same way")
         XCTAssertGreaterThan(alike.min() ?? 0, 0.5)
         XCTAssertGreaterThan(middle, 0.4, "a turn over the number before they settle")
+        // Told to settle by where they were and not by where they would be, they crossed in one knot, 16 points wide.
+        XCTAssertGreaterThan(narrowest, 18, "nobody has to cross the others")
+        XCTAssertGreaterThan(turning.count, 1_100, "a darker wave runs through all of them")
+        XCTAssertFalse(swarm.all.contains { $0.tint == 1 }, "and is over when they have settled")
     }
 
     /// How alike the ways of neighbours are: 1 for the same way, 0 for each its own.
@@ -349,18 +360,44 @@ final class ArrivalTests: XCTestCase {
                 XCTAssertLessThan(abs(s.y), 85)
             }
         }
-        XCTAssertGreaterThan(most, 1_400)
+        XCTAssertEqual(most, 2_600)
         let last = water.strokes.filter { $0.strength > 0 }
         XCTAssertTrue(last.allSatisfy { distance($0.x, $0.y) < 3 }, "what is left stands in the number")
         water.flow(0.1)
         XCTAssertTrue(water.strokes.allSatisfy { $0.strength == 0 })
     }
 
+    /// It isn't there from nowhere, on any phone, and a turn of the bed never brings a part of it across the page early.
     func testItRunsInFromTheLeft() {
-        var water = Water(places: places, width: 350)
-        water.flow(0.2)
-        XCTAssertTrue(water.strokes.contains { $0.strength > 0 })
-        XCTAssertTrue(water.strokes.filter { $0.strength > 0 }.allSatisfy { $0.x < -90 })
+        for width in [320.0, 350, 440] {
+            var water = Water(places: places, width: width), front = -Double.infinity
+            water.flow(0.01)
+            XCTAssertTrue(water.strokes.allSatisfy { $0.x < -width / 2 }, "\(width)")
+            for _ in 0..<45 {
+                water.flow(1.0 / 30)
+                let now = water.strokes.map(\.x).max() ?? 0
+                XCTAssertGreaterThan(now, front)
+                XCTAssertLessThan(now - max(front, -width / 2), 14, "one stream, not a second one")
+                front = now
+            }
+            XCTAssertGreaterThan(front, 0)
+            XCTAssertTrue(water.strokes.contains { $0.x < -width / 2 }, "and more of it to come")
+            XCTAssertTrue(Butterflies(places: places, width: width).all.allSatisfy { $0.x > width / 2 }, "from the right")
+        }
+    }
+
+    /// Light on the water runs along the stream, and is gone in the number.
+    func testLightRunsAlongTheWater() {
+        var water = Water(places: places, width: 350), lit = Set<Int>()
+        for _ in 0..<60 {
+            water.flow(1.0 / 30)
+            let now = water.strokes.indices.filter { water.strokes[$0].tint == 2 }
+            XCTAssertLessThan(now.count, 1_100)
+            lit.formUnion(now)
+        }
+        XCTAssertGreaterThan(lit.count, 2_000)
+        for _ in 0..<85 { water.flow(1.0 / 30) }
+        XCTAssertFalse(water.strokes.contains { $0.tint == 2 })
     }
 
     func testTheFirefliesMakeAMoonAndGoOut() {
@@ -368,7 +405,7 @@ final class ArrivalTests: XCTestCase {
         XCTAssertTrue(swarm.all.allSatisfy { $0.light == 0 }, "dark first")
         func fly(to second: Double, from: Double) { for _ in 0..<Int((second - from) * 20) { swarm.fly(0.05) } }
         fly(to: 11, from: 0)
-        XCTAssertGreaterThan(swarm.all.filter { $0.light > 0.2 }.count, 600)
+        XCTAssertGreaterThan(swarm.all.filter { $0.light > 0.2 }.count, 1_700)
         for f in swarm.all {
             XCTAssertLessThan(hypot(f.x, f.y), 78, "in the moon")
             XCTAssertGreaterThan(hypot(f.x - 0.42 * 70, f.y + 0.2 * 70), 56, "and it is a thin one")
@@ -379,9 +416,36 @@ final class ArrivalTests: XCTestCase {
         }
         fly(to: 25, from: 18)
         let left = swarm.all.filter { $0.light > 0 }.count
-        XCTAssert((100...620).contains(left), "one by one: \(left)")
+        XCTAssert((250...1_550).contains(left), "one by one: \(left)")
         fly(to: Fireflies.seconds + 0.5, from: 25)
         XCTAssertTrue(swarm.all.allSatisfy { $0.light == 0 })
+    }
+
+    /// They come up from below as one, and light runs through them: those next to each other light up nearly together.
+    func testTheFirefliesRiseAsOneAndLightInWaves() {
+        var swarm = Fireflies(width: 360, height: 264, moon: 70)
+        XCTAssertTrue(swarm.all.allSatisfy { $0.y > 70 }, "low down, and still dark")
+        var before = swarm.all
+        for picture in 1...150 {
+            swarm.fly(1.0 / 30)
+            for (i, f) in swarm.all.enumerated() {
+                XCTAssertLessThan(hypot(f.x - before[i].x, f.y - before[i].y), 6.5, "\(i) at \(picture)")
+                XCTAssertLessThan(abs(f.x), 180)
+            }
+            before = swarm.all
+        }
+        var near = 0.0, any = 0.0, count = 0.0
+        for i in stride(from: 0, to: swarm.all.count, by: 6) {
+            let f = swarm.all[i]
+            let next = swarm.all.indices.filter { $0 != i }.min { hypot(swarm.all[$0].x - f.x, swarm.all[$0].y - f.y)
+                < hypot(swarm.all[$1].x - f.x, swarm.all[$1].y - f.y) } ?? i
+            near += abs(swarm.all[next].light - f.light)
+            any += abs(swarm.all[(i + 907) % swarm.all.count].light - f.light)
+            count += 1
+        }
+        XCTAssertLessThan(near, any * 0.6)
+        XCTAssertGreaterThan(any / count, 0.1, "bright and dim at the same time")
+        XCTAssertLessThan(swarm.all.reduce(0) { $0 + $1.y } / Double(swarm.all.count), 60, "up in the sky")
     }
 
     /// The same on every phone, and nothing odd after the app was away, or for an empty number.

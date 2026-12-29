@@ -1,7 +1,7 @@
 // RingDiaryCore: a flock of starlings, drawn as short strokes. The birds fly as one long body that bends, folds and thins out
-// (`FlockBody`) and gather into a shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, the
-// morning's Readiness, the step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on every phone and can be
-// tested without one.
+// (`SwarmBody`) and gather into a shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, the
+// morning's Readiness, the step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on
+// every phone and can be tested without one.
 import Foundation
 
 public struct Flock: Sendable {
@@ -81,7 +81,7 @@ public struct Flock: Sendable {
         }
 
         /// Its place in the flock's body.
-        fileprivate let home: FlockBody.Home
+        fileprivate let home: SwarmBody.Home
         /// 0 to 1, by chance: who is drawn fainter, and who turns first.
         fileprivate let chance: Double
         /// 0 to 1: how late it follows the others to the shape.
@@ -125,7 +125,7 @@ public struct Flock: Sendable {
         self.seed = seed
         time = 0
         birds = (0..<max(0, min(count, 4_000))).map { i in
-            let home = FlockBody.home(of: i, &random)
+            let home = SwarmBody.home(of: i, trail: 0.11, &random)
             // The head leaves first, the tail follows.
             return Bird(home: home, chance: random.next(), lag: 0.6 * home.along + 0.4 * random.next(), pull: random.next(9, 23))
         }
@@ -201,13 +201,22 @@ public struct Flock: Sendable {
     private var air: Air { air(at: time) }
     /// Once all birds are in the shape there is no body to work out.
     private func air(at time: Double) -> Air {
-        Air(gathered: gathered, body: gathered < 1 ? FlockBody(time: time, wide: wide) : nil)
+        Air(gathered: gathered, body: gathered < 1 ? Self.body(at: time, wide: wide) : nil)
+    }
+
+    /// Round a slow figure of eight that is never quite the same.
+    private static func body(at time: Double, wide: Double) -> SwarmBody {
+        SwarmBody(time: time, long: 2.9, edge: SwarmPlace(x: 0.97 * wide, y: 0.95)) { then in
+            let q = then * 0.56 + 0.9
+            return SwarmPlace(x: (0.66 * sin(q) + 0.05 * sin(q * 2.7)) * wide,
+                              y: 0.3 * sin(2 * q + 0.7 * sin(q * 0.31) + 0.5) + 0.08 * sin(q * 0.73))
+        } half: { along in 0.39 * SwarmBody.round(along, waist: time) + 0.015 }
     }
 
     /// What all birds share at one moment.
     private struct Air {
         let gathered: Double
-        let body: FlockBody?
+        let body: SwarmBody?
 
         /// How firmly a loose bird keeps to its place in the body, and the time by which it is behind it.
         static let hold = 60.0
@@ -228,15 +237,15 @@ public struct Flock: Sendable {
         }
 
         /// Where a bird is flying to, and how near to its place in the shape that is (0 to 1).
-        func place(of bird: Bird) -> (point: (x: Double, y: Double), near: Double) {
+        func place(of bird: Bird) -> (point: SwarmPlace, near: Double) {
             let near = near(bird)
             if near <= 0, let body { return (body.place(of: bird.home), 0) }
             // Slowly round, so that the ring still lives while the last birds come in.
             let angle = bird.angle + (near < 1 ? (1 - near) * bird.swing : 0)
-            let shape = (x: cos(angle) * bird.reach, y: sin(angle) * bird.reach)
+            let shape = SwarmPlace(x: cos(angle) * bird.reach, y: sin(angle) * bird.reach)
             guard near < 1, let body else { return (shape, 1) }
             let loose = body.place(of: bird.home)
-            return ((loose.x + (shape.x - loose.x) * near, loose.y + (shape.y - loose.y) * near), near)
+            return (SwarmPlace(x: Swarm.mix(loose.x, shape.x, near), y: Swarm.mix(loose.y, shape.y, near)), near)
         }
 
         private func near(_ bird: Bird) -> Double { Swarm.eased(gathered * 1.45 - bird.lag * 0.45) }

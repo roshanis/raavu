@@ -1,5 +1,5 @@
-// RingDiaryCore: water in short strokes. It runs in from the left, pools where a number will stand and sinks into the
-// number's own strokes. The number shows only once the water is gone.
+// RingDiaryCore: water in short strokes. It runs in from the left as one stream that winds, folds and thins out, goes round
+// where a number will stand and sinks into the number's own strokes. The number shows only once the water is gone.
 import Foundation
 
 public struct Water: Sendable {
@@ -13,16 +13,17 @@ public struct Water: Sendable {
         public fileprivate(set) var length = 0.0
         /// 0 to 1: how much of it is seen.
         public fileprivate(set) var strength = 0.0
-        /// 0 to 2.
-        public let tint: Int
+        /// 0 to 2. 2 is the light on it, which runs along the stream.
+        public fileprivate(set) var tint: Int
 
-        fileprivate var flows = false
+        fileprivate let ownTint: Int
+        fileprivate let home: SwarmBody.Home
         fileprivate let place: SwarmPlace
-        fileprivate let around: Double, out: Double, lane: Double, order: Double, lag: Double, pace: Double, size: Double
+        fileprivate let chance: Double, lag: Double, size: Double
     }
 
-    /// It runs in, pools and sinks. In seconds.
-    static let runs = 2.2, pools = 1.2, sinks = 1.6
+    /// It runs in, goes round and sinks. In seconds.
+    static let runs = 2.2, pools = 1.0, sinks = 1.8
     public static let lands = runs + pools + sinks
     public static let seconds = lands + 0.1
 
@@ -31,15 +32,15 @@ public struct Water: Sendable {
     private let width: Double
 
     /// `places`: what the number is made of, from its middle (`SwarmPlace.drawn`). `width`: the picture's.
-    public init(places: [SwarmPlace], width: Double, count: Int = 1_500, seed: UInt64 = 7) {
+    public init(places: [SwarmPlace], width: Double, count: Int = 2_600, seed: UInt64 = 7) {
         var random = Seeded(state: seed)
-        self.width = max(120, Swarm.side(width))
+        self.width = min(1_200, max(120, Swarm.side(width)))
         strokes = places.isEmpty ? [] : (0..<max(0, count)).map { i in
-            let band = Int(random.next(0, 11))
-            return Stroke(tint: band % 3 == 1 ? 1 : i % 6 == 0 ? 2 : 0, place: .one(of: places, for: i),
-                          around: random.next(0, 2 * .pi), out: random.next().squareRoot(),
-                          lane: (Double(band) + random.next(0.3, 0.7)) / 11 * 2 - 1, order: random.next(),
-                          lag: random.next(), pace: random.next(0.85, 1.15), size: random.next(4, 8.5))
+            let home = SwarmBody.home(of: i, trail: 0, &random)
+            // Darker and lighter lanes, as water has.
+            let tint = Int((home.across + 1.3) * 4.6) % 3 == 1 ? 1 : 0
+            return Stroke(tint: tint, ownTint: tint, home: home, place: .one(of: places, for: i), chance: random.next(),
+                          lag: 0.75 * home.along + 0.25 * random.next(), size: random.next(3.2, 6.4))
         }
     }
 
@@ -47,35 +48,47 @@ public struct Water: Sendable {
     public mutating func flow(_ seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
         time += min(seconds, Swarm.longestGap)
-        let time = time, width = width
+        let time = time, now = Self.body(at: time, width: width), soon = Self.body(at: time + 0.03, width: width)
         strokes.withUnsafeMutableBufferPointer { strokes in
-            for i in strokes.indices { Self.place(&strokes[i], time: time, width: width) }
+            for i in strokes.indices { Self.place(&strokes[i], time: time, now: now, soon: soon) }
         }
     }
 
-    private static func place(_ s: inout Stroke, time t: Double, width: Double) {
-        let age = t - s.order * runs
-        guard age >= 0, t < lands else {
+    /// Points in one of the body's units: half the height of the picture around a number.
+    private static let unit = 82.0
+
+    /// The bed of the stream: it winds in from the left edge, and goes round in the middle, closer and closer.
+    private static func body(at time: Double, width: Double) -> SwarmBody {
+        let half = width / 2 / unit
+        return SwarmBody(time: time, long: 2.3, pace: 1.1, folds: 0.8, edge: SwarmPlace(x: .infinity, y: 0.95)) { then in
+            let away = Swarm.after(1 - then, soft: 0.4) / 1.03, round = .pi - 0.35 + 1.6 * Swarm.after(then - 0.1, soft: 0.25)
+            return SwarmPlace(x: cos(round) * (0.5 * half + (0.5 * half + 0.35) * away),
+                              y: -sin(round) * (0.4 + 0.1 * away) + 0.1 * sin(then * 4 + 1))
+        } half: { along in
+            let ends = min(1, along / 0.12, (1 - along) / 0.3)
+            return 0.27 * (ends * (2 - ends)).squareRoot() * (1 + 0.35 * sin(9 * along - time * 2.6)) + 0.02
+        }
+    }
+
+    private static func place(_ s: inout Stroke, time t: Double, now: SwarmBody, soon: SwarmBody) {
+        guard t < lands else {
             s.strength = 0
             return
         }
-        let wide = width * 0.36, tall = 36.0, left = -width / 2 - 30
-        // Along its lane from the left edge: the bed winds, and comes level where the pool is.
-        let run = left + age * width * 0.65 * s.pace, along = min(run, width / 2)
-        let level = Swarm.within((along - left) / (-wide - left))
-        let bed = (1 - Swarm.eased(level)) * 40 * sin((along + width / 2) * 0.02 + 1.2) + s.lane * Swarm.mix(20, tall, level)
-            + sin(along * 0.045 - t * 3.2 + s.lane * 2) * 3.4
-        // Then round in the pool, and down into the number.
-        let turn = s.around + age * 1.25 * s.pace, poolX = cos(turn) * s.out * wide
-        let poolY = sin(turn) * s.out * tall + sin(poolX * 0.045 - t * 3) * 2.6
-        let arrived = Swarm.eased((run + wide * 0.82 - s.out * wide * 0.9 + 40) / 110)
-        let down = Swarm.eased((t - runs - pools - s.lag * sinks * 0.4) / (sinks * 0.45))
-        let x = Swarm.mix(Swarm.mix(run, poolX, arrived), s.place.x, down)
-        let y = Swarm.mix(Swarm.mix(bed, poolY, arrived), s.place.y, down)
-        let far = hypot(x - s.x, y - s.y)
-        if s.flows, far > 0.02 { (s.dx, s.dy) = ((x - s.x) / far, (y - s.y) / far) }
-        (s.x, s.y, s.flows) = (x, y, true)
-        s.length = Swarm.mix(s.size, 1.6, down)
-        s.strength = Swarm.within(age * 5) * (1 - Swarm.eased((t - runs - pools - sinks * 0.72) / (sinks * 0.28)))
+        // What came in first sinks first.
+        func down(at t: Double) -> Double {
+            Swarm.eased((t - runs - pools * 0.5 - s.lag * (sinks + pools * 0.5) * 0.45) / (sinks * 0.5))
+        }
+        func point(_ body: SwarmBody, _ down: Double) -> SwarmPlace {
+            let at = body.place(of: s.home)
+            return SwarmPlace(x: Swarm.mix(at.x * unit, s.place.x, down), y: Swarm.mix(at.y * unit, s.place.y, down))
+        }
+        let sunk = down(at: t), at = point(now, sunk), next = point(soon, down(at: t + 0.03))
+        let far = hypot(next.x - at.x, next.y - at.y)
+        if far > 0.02 { (s.dx, s.dy) = ((next.x - at.x) / far, (next.y - at.y) / far) }
+        (s.x, s.y) = (at.x, at.y)
+        s.length = Swarm.mix(s.size, 1.6, sunk)
+        s.strength = 1 - Swarm.eased((t - runs - pools - sinks * 0.72) / (sinks * 0.28))
+        s.tint = now.turn(of: s.home) * (1 - sunk) > 0.25 + 0.6 * s.chance ? 2 : s.ownTint
     }
 }

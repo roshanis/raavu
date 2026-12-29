@@ -72,5 +72,8 @@ enum Swarm {
         return x * x * (3 - 2 * x)
     }
 
+    /// 0 for a long time before 0, then the time itself, with a soft change from one to the other: `soft` seconds.
+    static func after(_ x: Double, soft: Double) -> Double { soft * log(1 + exp(x / soft)) }
+
     static func mix(_ a: Double, _ b: Double, _ share: Double) -> Double { a + (b - a) * share }
 }

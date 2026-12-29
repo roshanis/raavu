@@ -21,8 +21,8 @@ Raavu is an iPhone app. It asks the ring for what it recorded, keeps every reply
 | The Today page | `TodayView.swift`, with its cards in `DashboardCards.swift` and the order of the day in `TodayMoment.swift` |
 | Trends | `TrendsScreen.swift` |
 | The first setup | `SetupView.swift`, with its steps and words in `FirstSetup.swift` |
-| The flock of starlings | `FlockView.swift` draws it; where each bird is, and when it moves, is in `Flock.swift`, and the shape of the flock while it flies in `FlockBody.swift` |
-| What flies into Today's first number | `ArrivalView.swift` draws it; when each plays is in `Arrival.swift`, when the number shows is in `Landing.swift`, and where every butterfly, stroke of water and firefly is in `Butterflies.swift`, `Water.swift` and `Fireflies.swift` |
+| The flock of starlings | `FlockView.swift` draws it; where each bird is, and when it moves, is in `Flock.swift`, and the shape of the flock while it flies in `SwarmBody.swift` |
+| What flies into Today's first number | `ArrivalView.swift` draws it; when each plays is in `Arrival.swift`, when the number shows is in `Landing.swift`, and where every butterfly, stroke of water and firefly is in `Butterflies.swift`, `Water.swift` and `Fireflies.swift`. Like the starlings, each swarm is one body (`SwarmBody.swift`) |
 | The feature tour and "New in Raavu" | `FeatureTour.swift` (the features, one entry each), `FeatureTourViews.swift` |
 | The Ring tab and Settings | `RingScreen.swift`, `SettingsPage.swift` |
 | How a score is worked out | `Scores.swift`, explained in [SCORES.md](SCORES.md) |

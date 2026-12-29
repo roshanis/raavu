@@ -224,7 +224,7 @@ final class SwarmFlight {
             }
         }
         for (i, color) in Self.small.enumerated() {
-            canvas.stroke(strokes[i], with: .color(color), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+            canvas.stroke(strokes[i], with: .color(color), style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
         }
         for (i, ink) in Self.inks.enumerated() {
             for side in [i * 2, i * 2 + 1] { canvas.fill(wings[side], with: .color(ink.wing)) }
@@ -250,7 +250,7 @@ final class SwarmFlight {
                 }
                 guard count > 0 else { continue }
                 canvas.stroke(path, with: .color(color.opacity(strength / count * 0.92)),
-                              style: StrokeStyle(lineWidth: tint == 2 ? 1.9 : 1.5, lineCap: .round))
+                              style: StrokeStyle(lineWidth: tint == 2 ? 1.4 : 1.1, lineCap: .round))
             }
         }
     }
@@ -272,7 +272,7 @@ final class SwarmFlight {
                             with: .radialGradient(glow, center: at, startRadius: 0, endRadius: 15))
             }
             // A dot, longer the faster it flies.
-            let speed = max(hypot(f.vx, f.vy), 0.001), back = min(3.4, 0.4 + speed * 0.07) / speed
+            let speed = max(hypot(f.vx, f.vy), 0.001), back = min(1.9, 0.4 + speed * 0.07) / speed
             let i = min(steps.count - 1, Int(f.light * Double(steps.count))) + (f.bright ? steps.count : 0)
             dots[i].move(to: CGPoint(x: f.x - f.vx * back, y: f.y - f.vy * back))
             dots[i].addLine(to: CGPoint(x: f.x + f.vx * back * 0.2, y: f.y + f.vy * back * 0.2))
@@ -280,7 +280,7 @@ final class SwarmFlight {
         for (i, path) in dots.enumerated() {
             let bright = i >= steps.count
             canvas.stroke(path, with: .color((bright ? paleAmber : NightPageCard.amber).opacity(steps[i % steps.count])),
-                          style: StrokeStyle(lineWidth: bright ? 2.6 : 1.6, lineCap: .round))
+                          style: StrokeStyle(lineWidth: bright ? 2.4 : 1.25, lineCap: .round))
         }
     }
 }
